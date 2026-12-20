@@ -56,7 +56,7 @@ $(RENDER_STAMP):
 
 # ---- Flags -------------------------------------------------------------------
 COMMON_DEFS := -DLV_CONF_INCLUDE_SIMPLE -I$(MOCK_DIR) -I$(LVGL_DIR) -I$(LVGL_DIR)/include \
-               $(SDL_RENDER_DEFS) -I$(REPO_DIR)/core -I$(REPO_DIR)/ui -I$(REPO_DIR)/ui/fonts -I$(MOCK_DIR) $(SDL_CFLAGS_RA)
+               $(SDL_RENDER_DEFS) -I$(REPO_DIR)/core -I$(REPO_DIR)/ui -I$(REPO_DIR)/ui/fonts -I$(REPO_DIR)/ui/icons -I$(MOCK_DIR) $(SDL_CFLAGS_RA)
 
 LV_CFLAGS   := -std=gnu99 -O2 -g $(COMMON_DEFS) -DLV_CONF_PATH='"$(MOCK_DIR)/lv_conf.h"'
 APP_CFLAGS  := -std=gnu99 -O2 -g -Wall -Wextra -Wno-unused-parameter $(COMMON_DEFS) \
@@ -78,7 +78,7 @@ HOST_OBJS := $(patsubst $(MOCK_DIR)/%.c,$(OBJ)/%.o,$(HOST_SRCS))
 CORE_OBJS := $(OBJ)/core_readalong.o
 FONT_SRCS := $(sort $(wildcard $(REPO_DIR)/ui/fonts/*.c))
 FONT_OBJS := $(patsubst $(REPO_DIR)/ui/fonts/%.c,$(OBJ)/font_%.o,$(FONT_SRCS))
-UI_OBJS   := $(OBJ)/ui_ra_ui.o $(OBJ)/ui_ra_edge.o $(OBJ)/ui_ra_library.o $(OBJ)/ui_ra_theme.o $(OBJ)/ui_ra_figure.o $(FONT_OBJS)
+UI_OBJS   := $(OBJ)/ui_ra_ui.o $(OBJ)/ui_ra_edge.o $(OBJ)/ui_ra_library.o $(OBJ)/ui_ra_theme.o $(OBJ)/ui_ra_figure.o $(OBJ)/ui_ra_icons.o $(FONT_OBJS)
 
 .PHONY: all clean run selftest lvgl-only print-config
 
@@ -125,6 +125,10 @@ $(OBJ)/ui_ra_theme.o: $(REPO_DIR)/ui/ra_theme.c $(REPO_DIR)/ui/ra_theme.h $(MOCK
 $(OBJ)/ui_ra_figure.o: $(REPO_DIR)/ui/ra_figure.c $(REPO_DIR)/ui/ra_figure.h $(REPO_DIR)/ui/ra_theme.h $(MOCK_DIR)/lv_conf.h
 	@mkdir -p $(dir $@) $(DEPS)
 	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_figure.d -c $< -o $@
+
+$(OBJ)/ui_ra_icons.o: $(REPO_DIR)/ui/icons/ra_icons.c $(REPO_DIR)/ui/icons/ra_icons.h $(MOCK_DIR)/lv_conf.h
+	@mkdir -p $(dir $@) $(DEPS)
+	$(CC) $(APP_CFLAGS) -c $< -o $@
 
 $(OBJ)/font_%.o: $(REPO_DIR)/ui/fonts/%.c $(REPO_DIR)/ui/fonts/ra_fonts.h $(MOCK_DIR)/lv_conf.h
 	@mkdir -p $(dir $@) $(DEPS)
