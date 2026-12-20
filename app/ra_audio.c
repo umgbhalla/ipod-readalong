@@ -189,7 +189,9 @@ static uint64_t ms_to_frame(int32_t ms)
     uint64_t total = total_pcm_frames();
     if (ms <= 0) return 0;
     if (ms >= s.duration_ms) return total;
-    uint64_t f = ((uint64_t)(uint32_t)ms * (uint64_t)(uint32_t)s.info.sample_rate) / 1000ull;
+    /* A cue includes its start. Select the first frame at or after it.
+     * Rounding down on both conversions can land in the preceding cue. */
+    uint64_t f = ((uint64_t)(uint32_t)ms * (uint32_t)s.info.sample_rate + 999u) / 1000ull;
     if (f >= total) return total;
     return f;
 }
@@ -1114,7 +1116,10 @@ int ra_audio_start_at(int32_t ms)
     sync_playing_end();
     if (ms < 0) ms = 0;
     if (ms > s.duration_ms) ms = s.duration_ms;
-    uint64_t target = ms_to_frame(ms);
+    /* A pause captures a sample offset more precise than its UI timestamp.
+     * Resume that exact sample unless the caller supplied a different time. */
+    uint64_t target = s.paused && ms < s.duration_ms && ms == s.held_ms
+                    ? s.held_frame : ms_to_frame(ms);
     const char *tag = (s.paused && s.ever_played) ? "RARESUM" : "RASTART";
     RA_TRACE(tag, (uint32_t)ms, (uint32_t)target);
     return player_play_from(target);

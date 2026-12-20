@@ -531,7 +531,8 @@ static int g_info_only;   /* informational scenario: report, do not print FAIL *
 
 static uint64_t ms_to_frame(const pkg_t *pk, int32_t ms)
 {
-    uint64_t f = ((uint64_t)ms * (uint64_t)pk->info.sample_rate) / 1000u;
+    uint64_t scaled = (uint64_t)ms * (uint64_t)pk->info.sample_rate;
+    uint64_t f = scaled / 1000u + (scaled % 1000u != 0);
     return f > pk->total_pcm ? pk->total_pcm : f;
 }
 
@@ -830,7 +831,7 @@ static void t_seek(const pkg_t *pk, const char *label)
                                (uint64_t)pk->info.sample_rate);
     int32_t targets[] = {
         0, seg_ms - 700, seg_ms, seg_ms + 1, 2 * seg_ms - 300, 1234, 3 * seg_ms + 5000,
-        seg_ms * 2 + 7, pk->info.duration_ms - 2500, 400,
+        seg_ms * 2 + 7, pk->info.duration_ms - 2500, 400, 7488,
     };
     int nt = (int)(sizeof targets / sizeof targets[0]);
     for (int i = 0; i < nt; i++) {
@@ -863,8 +864,9 @@ static void t_seek(const pkg_t *pk, const char *label)
             CHECK(ra_audio_seek(targets[i + 1]) == 1, "seek %d", i + 1);
             ra_audio_state_t st;
             ra_audio_get_state(&st);
-            /* playing seek reports floor(frame(ms) * 1000 / rate): may be 1 ms under */
-            CHECK(st.pos_ms <= targets[i + 1] && st.pos_ms >= targets[i + 1] - 1,
+            /* The cue includes its start. Landing one ms early leaves the
+             * preceding sentence active and Next goes to the same cue. */
+            CHECK(st.pos_ms == targets[i + 1],
                   "seek %d: pos right after seek %d", i + 1, st.pos_ms);
         }
     }
@@ -989,11 +991,14 @@ static void t_pause_resume(const pkg_t *pk)
     printf("  resume at %d ms via quiet handoff: compared %zu, bad %zu, pos_bad %u\n", tgt, cmp, bad, res.pos_bad);
 
     /* pause + resume in place */
+    uint64_t pause_frame = r.target + run_played(&r, NULL, 0);
     ra_audio_pause();
     ra_audio_get_state(&st);
     held = st.pos_ms;
     for (int i = 0; i < 20; i++) { ra_audio_tick(); sim_advance(33333); }
-    run_begin(&r, ms_to_frame(pk, held), 1);
+    CHECK(held == (int32_t)(pause_frame * 1000u / pk->info.sample_rate),
+          "pause disagrees with simulated consumer");
+    run_begin(&r, pause_frame, 1);
     ra_audio_start_at(held);
     memset(&res, 0, sizeof res);
     drive(pk, &r, &d, 3000000u, &res);
