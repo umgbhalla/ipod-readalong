@@ -164,6 +164,67 @@ class PackFigureTests(unittest.TestCase):
         self.assertEqual(rep["figures"]["count"], 2)
         self.assertEqual(len(rep["figures"]["skipped"]), 1)
 
+    def test_report_coverage_leaves_out_markers(self):
+        out, se = self.pack()
+        rep = json.loads((out / "alignment-report.json").read_text(encoding="utf-8"))
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        # 'sentences' in the manifest counts text lines (markers included) ...
+        self.assertEqual(m["chapters"][0]["sentences"], 5)
+        # ... the report's narrated-coverage denominator does not.
+        self.assertEqual(rep["summary"]["figure_markers"], 2)
+        self.assertEqual(rep["summary"]["sentences"], m["chapters"][0]["sentences"] + m["chapters"][1]["sentences"] - 2)
+        self.assertEqual(rep["chapters"][0]["figure_markers"], 1)
+        self.assertEqual(rep["chapters"][0]["sentences"], 4)
+        for u in rep["unmatched_epub"]:
+            self.assertFalse(u["text"].startswith("[Figure "), u)
+        s = rp.validate_package(str(out))
+        self.assertEqual(s["narratable_sentences"], s["sentences"] - 2)
+
+    def test_dedupe_sentences_keeps_markers(self):
+        out, se = self.pack("--dedupe-sentences")
+        t1 = (out / "chapters/ch01.txt").read_text(encoding="utf-8")
+        self.assertIn("[Figure 1] The bell tower.", t1)
+        s = rp.validate_package(str(out))        # every .figs row has its marker line
+        self.assertEqual(s["figures"], 2)
+
+    def test_dedupe_sentences_on_figures_fixture(self):
+        repo = HERE.parents[1]
+        epub = repo / "fixture/src/the-lantern-keeper-figures.epub"
+        audio = repo / "fixture/src/narration.mp3"
+        if not epub.is_file() or not audio.is_file():
+            self.skipTest("figures fixture not present")
+        out = self.tmp / "fixture-dedupe"
+        rc, so, se = run_cli("pack", "--smil", "--epub", epub, "--audio", audio, "--out", out,
+                             "--book-id", "the-lantern-keeper-figures", "--copy-audio", "--dedupe-sentences")
+        self.assertEqual(rc, 0, se)
+        rc, so, se = run_cli("validate", out)
+        self.assertEqual(rc, 0, se)
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["book"]["figures"]["count"], 2)
+        rep = json.loads((out / "alignment-report.json").read_text(encoding="utf-8"))
+        self.assertEqual(rep["summary"]["figure_markers"], 2)
+        self.assertEqual(rep["summary"]["sentences"], 11)          # 9/11 as before F2, not 9/13
+        self.assertEqual(rep["summary"]["narrated_sentences"], 9)
+        self.assertFalse(any(u["text"].startswith("[Figure ") for u in rep["unmatched_epub"]))
+
+    def test_missing_pillow_packs_without_figures(self):
+        saved = sys.modules.get("PIL")
+        sys.modules["PIL"] = None              # "import PIL" now raises ImportError
+        try:
+            out, se = self.pack()
+        finally:
+            if saved is None:
+                del sys.modules["PIL"]
+            else:
+                sys.modules["PIL"] = saved
+        self.assertEqual(se.count("Pillow is not installed (pip install pillow)"), 1)
+        self.assertNotIn("[Figure", (out / "chapters/ch01.txt").read_text(encoding="utf-8"))
+        self.assertNotIn("figures", json.loads((out / "manifest.json").read_text())["book"])
+        rep = json.loads((out / "alignment-report.json").read_text(encoding="utf-8"))
+        reasons = [s["reason"] for s in rep["figures"]["skipped"]]
+        self.assertEqual(reasons.count("Pillow is not installed"), 2)
+        rp.validate_package(str(out))
+
     def test_no_figures_flag(self):
         out, _ = self.pack("--no-figures")
         self.assertFalse((out / "images").exists())

@@ -2547,12 +2547,21 @@ def insert_figure_markers(doc_figures, paragraphs, read_image, state: dict, warn
         except (KeyError, OSError, PackError):
             state["skipped"].append({"chapter": cid, "src": src, "reason": "image not in EPUB"})
             continue
+        if state.get("no_pillow"):
+            state["skipped"].append({"chapter": cid, "src": src, "reason": "Pillow is not installed"})
+            continue
         try:
             img = prepare_figure_image(data)
         except PackError as exc:
-            state["skipped"].append({"chapter": cid, "src": src, "reason": str(exc)})
             if "Pillow" in str(exc):
-                raise
+                # Pack the book without figures, as before F2 and as
+                # tools/duet_pack.py does; warn once, list every skip.
+                state["no_pillow"] = True
+                warnings.append("figures left out: Pillow is not installed (pip install pillow); "
+                                "pass --no-figures to silence this")
+                state["skipped"].append({"chapter": cid, "src": src, "reason": "Pillow is not installed"})
+                continue
+            state["skipped"].append({"chapter": cid, "src": src, "reason": str(exc)})
             continue
         state["running"] += 1
         num, short = figure_caption(f.get("caption", ""), f.get("alt", ""), state["running"])
@@ -2668,7 +2677,9 @@ def cmd_pack(args) -> int:
             # flag the repeats instead of refusing the whole book.
             seen_norm = set()
             deduped_sentences, deduped_paragraphs = [], []
-            for para in item.doc.paragraphs:
+            # Walk the figure-marked paragraphs, not item.doc.paragraphs:
+            # the marker lines must survive or .figs rows point at nothing.
+            for para in paragraphs_for_chapter:
                 kept_para = []
                 for s in para:
                     n = normalize_text(s)
@@ -2746,13 +2757,18 @@ def cmd_pack(args) -> int:
         ch_start = rows[0][1] if rows else 0
         ch_end = max(r[2] for r in rows) if rows else 0
         narrated = len(seen_text)
-        unmatched_epub_texts = [s for idx, s in enumerate(sentences) if sent_ids[idx] not in seen_text]
+        # Figure marker lines are text rows but never narrated: keep them out
+        # of the coverage denominator and out of unmatched_epub.
+        marker_lines = set(fg["line"] for fg in chapter_figs)
+        unmatched_epub_texts = [s for idx, s in enumerate(sentences)
+                                if sent_ids[idx] not in seen_text and s not in marker_lines]
         rc = {
             "id": cid,
             "order": order,
             "source": source,
             "title": ch_title,
-            "sentences": len(sentences),
+            "sentences": len(sentences) - len(marker_lines),
+            "figure_markers": len(marker_lines),
             "narrated_sentences": narrated,
             "unmatched_epub": unmatched_epub_texts,
             "narration_unmatched": narr_unm,
@@ -2888,7 +2904,8 @@ def cmd_pack(args) -> int:
     if gw:
         warnings.append(gw)
 
-    total_sentences = sum(len(c["sentences"]) for c in pkg_chapters)
+    total_markers = sum(len(c.get("figures") or []) for c in pkg_chapters)
+    total_sentences = sum(len(c["sentences"]) for c in pkg_chapters) - total_markers
     total_narrated = sum(c["narrated"] for c in pkg_chapters)
     total_rows = sum(len(c["rows"]) for c in pkg_chapters)
     all_unm_narr = []
@@ -2909,6 +2926,7 @@ def cmd_pack(args) -> int:
             "chapters_packed": len(pkg_chapters),
             "chapters_skipped": len(skipped_chapters),
             "sentences": total_sentences,
+            "figure_markers": total_markers,
             "narrated_sentences": total_narrated,
             "unmatched_epub_sentences": len(all_unm_epub),
             "unmatched_narration_spans": len(all_unm_narr),
@@ -2933,6 +2951,7 @@ def cmd_pack(args) -> int:
     print(
         "packed: %s -> %s (%d chapters, %d/%d sentences narrated, %d cue rows, %d unmatched narration span(s), %d skipped chapter(s))"
         % (book_id, out_dir, len(pkg_chapters), total_narrated, total_sentences, total_rows, len(all_unm_narr), len(skipped_chapters))
+        + (", %d figure(s)" % total_markers if total_markers else "")
     )
     return 0
 
@@ -3497,6 +3516,7 @@ def validate_package(pkg_dir: str) -> dict:
             )
         n_figs = _validate_chapter_figures(pkg_dir, ch, cctx, cid, sent_lines, seen_text_ids)
         total_figures += n_figs
+        # 'sentences' counts every text line, figure marker lines included.
         if sentences_decl != len(sent_ids):
             raise PackError("%s: manifest 'sentences' is %d but text file has %d sentences" % (cctx, sentences_decl, len(sent_ids)))
         if narrated_decl != len(seen_text_ids):
@@ -3564,6 +3584,7 @@ def validate_package(pkg_dir: str) -> dict:
         "audio_files": audio_details,
         "chapters": ch_summaries,
         "sentences": total_sentences,
+        "narratable_sentences": total_sentences - total_figures,
         "narrated_sentences": total_narrated,
         "cue_rows": total_cues,
         "text_cues": total_narrated,
@@ -3586,7 +3607,7 @@ def cmd_validate(args) -> int:
             summary["book"]["id"],
             len(summary["chapters"]),
             summary["narrated_sentences"],
-            summary["sentences"],
+            summary["narratable_sentences"],
             summary["cue_rows"],
             summary["text_cues"],
             summary["unmatched_cues"],

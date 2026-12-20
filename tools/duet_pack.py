@@ -400,7 +400,10 @@ def main(argv=None):
             "text_rows": sum(1 for r in all_rows if r["kind"] == "text"),
             "unmatched_rows": sum(1 for r in all_rows if r["kind"] == "unmatched"),
             "chapters": len(final_chapters),
-            "sentences": sum(c["sentences"] and len(c["sentences"]) for c in final_chapters),
+            # Figure marker lines are never narrated: not in the coverage
+            # denominator (manifest 'sentences' still counts every text line).
+            "sentences": sum(len(c["sentences"]) - len(c.get("figures") or []) for c in final_chapters),
+            "figure_markers": fig_total,
             "narrated_sentences": sum(c["narrated"] for c in final_chapters),
             "leaf_duet_kind_counts": kind_counts,
             "duplicate_sentences_skipped": len(duplicate_skipped),
@@ -408,7 +411,9 @@ def main(argv=None):
         "chapters": [{
             "id": c["cid"], "title": c["title"], "source": c["source"],
             "start_ms": m["start_ms"], "end_ms": m["end_ms"],
-            "sentences": m["sentences"], "narrated_sentences": m["narrated_sentences"],
+            "sentences": m["sentences"] - m.get("figure_count", 0),
+            "figure_markers": m.get("figure_count", 0),
+            "narrated_sentences": m["narrated_sentences"],
             "rows": len(c["rows"]),
             "kind_counts": {k: sum(1 for r in c["rows"] if r["dkind"] == k) for k in sorted({r["dkind"] for r in c["rows"]})},
         } for c, m in zip(final_chapters, manifest_chapters)],
@@ -422,7 +427,7 @@ def main(argv=None):
           f"{len(cues)} leaf-duet cues -> {len(all_rows)} rows ({report['summary']['text_rows']} text, {report['summary']['unmatched_rows']} unmatched)")
     print("  lane counts:", kind_counts)
     for c, m in zip(final_chapters, manifest_chapters):
-        print(f"  {c['cid']} {c['title'][:48]:48} {m['start_ms']:>9}..{m['end_ms']:<9} ms  {m['narrated_sentences']:4}/{m['sentences']:<4} sentences  rows={len(c['rows'])}")
+        print(f"  {c['cid']} {c['title'][:48]:48} {m['start_ms']:>9}..{m['end_ms']:<9} ms  {m['narrated_sentences']:4}/{m['sentences'] - m.get('figure_count', 0):<4} sentences  rows={len(c['rows'])}")
 
 
 if __name__ == "__main__":
