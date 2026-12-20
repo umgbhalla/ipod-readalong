@@ -109,9 +109,14 @@ typedef struct {
     int speed;        /* RA_SPEED_* */
     int sleep_min;    /* 0, 15, 30 or 60 */
     int reduce_motion;/* motion=reduce: the key echo never animates (F7) */
+    int font;         /* RA_FONT_VIBES (default) / RA_FONT_INTER: font= (F8) */
     int key_y[3];     /* key_y_volup/_play/_voldown: physical key centres in
                          display y, RA_EDGE_Y_* (ui/ra_edge.h) by default */
 } ra_settings_t;
+#ifndef RA_FONT_VIBES
+#define RA_FONT_VIBES 0   /* same values as ui/fonts/ra_fonts.h */
+#define RA_FONT_INTER 1
+#endif
 void ra_settings_defaults(ra_settings_t *s);
 /* Starts from the defaults; unknown keys and bad values are ignored. */
 void ra_settings_parse(const char *buf, int len, ra_settings_t *s);

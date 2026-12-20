@@ -1436,6 +1436,7 @@ static void load_theme_setting(void)
     s_cfg = s;                 /* motion= and key_y_* (F7) ride along */
     int theme = s.theme;
     ra_theme_set(theme);
+    ra_font_family_set(s.font);            /* F8: before any widget exists */
     s_figures_on = s.figures_on;
     s_speed = s.speed;
     s_sleep_min = s.sleep_min;
@@ -1454,6 +1455,8 @@ static void trace_fonts(void)
         if (ra_font_covers(probe[i])) bits |= 1u << i;
     hb_trace_log("RAFONT", bits, (uint32_t)lv_font_get_line_height(&ra_font_body16) |
                                  ((uint32_t)ra_font_covered_count() << 8));
+    /* F8: a = family (0 Vibes Mono, 1 Inter), b = its body line height. */
+    hb_trace_log("RAFAM", (uint32_t)ra_font_family_get(), (uint32_t)lv_font_get_line_height(ra_font_body));
 }
 
 /* Library toggle: the Library already switched the palette and restyled
@@ -1467,6 +1470,7 @@ static void current_settings(ra_settings_t *s)
     s->figures_on = s_figures_on;
     s->speed = s_speed;
     s->sleep_min = s_sleep_min;
+    s->font = ra_font_family_get();
 }
 
 /* The whole settings.cfg in one tiny write, only on a user choice. */
@@ -1538,6 +1542,10 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
         if (s_lib) ra_library_apply_theme(s_lib);
     }
     if (what == RA_UI_SET_SPEED) apply_speed();
+    /* The hidden Library takes the new family on its next show (refresh),
+     * so the tap does no Library work while narration plays. */
+    if (what == RA_UI_SET_FONT)
+        hb_trace_log("RAFAM", (uint32_t)ra_font_family_get() | 0x100u, (uint32_t)n);
     hb_trace_log("RASET", (uint32_t)what | ((uint32_t)s->theme << 4) | ((uint32_t)s->speed << 8) |
                  ((uint32_t)s->figures_on << 12) | ((uint32_t)s->sleep_min << 16), (uint32_t)n);
 }

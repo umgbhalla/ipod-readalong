@@ -129,7 +129,7 @@ static lv_obj_t *mk_text_button(lv_obj_t *parent, int x, int y, int w, int h, co
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_t *l = lv_label_create(b);
     lv_obj_remove_style_all(l);
-    lv_obj_set_style_text_font(l, &ra_font_ui14, 0);
+    lv_obj_set_style_text_font(l, ra_font_ui, 0);
     lv_obj_set_style_text_color(l, HEX(fg), 0);
     lv_label_set_text(l, text);
     if(out_label) *out_label = l;
@@ -374,7 +374,7 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     /* Height follows the wrapped text (two lines of Inter 14 for the longer
      * notes); ra_figure_set_message() re-aligns it after each change. */
     lv_obj_set_size(f->msg, RA_FIG_BODY_W - 32, LV_SIZE_CONTENT);
-    lv_obj_set_style_text_font(f->msg, &ra_font_ui14, 0);
+    lv_obj_set_style_text_font(f->msg, ra_font_ui, 0);
     lv_obj_set_style_text_color(f->msg, HEX(p->ink_soft), 0);
     lv_obj_set_style_text_align(f->msg, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(f->msg, LV_LABEL_LONG_MODE_WRAP);

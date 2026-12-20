@@ -120,6 +120,7 @@ typedef struct {
 #define RA_UI_SET_SLEEP   3
 #define RA_UI_SET_FIGURES 4
 #define RA_UI_SET_MOTION  5
+#define RA_UI_SET_FONT    6   /* F8: Vibes Mono / Inter */
 
 typedef enum {
     RA_UI_BTN_DRAWER_TOGGLE = 0,
@@ -147,6 +148,8 @@ typedef enum {
     RA_UI_BTN_SET_FIG_OFF,
     RA_UI_BTN_SET_MOTION_FULL,  /* F7: key echo animates */
     RA_UI_BTN_SET_MOTION_REDUCED, /* F7: static tick instead of the dent */
+    RA_UI_BTN_SET_FONT_VIBES,   /* F8: Vibes Mono (default) */
+    RA_UI_BTN_SET_FONT_INTER,   /* F8: Inter */
     RA_UI_BTN_CHAPTER_BASE,
     RA_UI_BTN_COUNT = RA_UI_BTN_CHAPTER_BASE + RA_UI_MAX_CHAPTER_BUTTONS
 } ra_ui_button_id_t;
@@ -173,7 +176,7 @@ typedef struct ra_ui ra_ui_t;
 ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs);
 void ra_ui_destroy(ra_ui_t *ui);
 
-/* Paginate a finished chapter using real LVGL text metrics (ra_font_body16).
+/* Paginate a finished chapter using real LVGL text metrics (ra_font_body, the current family).
  * texts[i] is sentence i; para_start[i] (may be NULL) marks a paragraph start.
  * Calls ra_chapter_set_pages(). Returns 0 or a negative core error code.
  * *out_max_used_px (optional) receives the tallest page content height. */
@@ -313,6 +316,13 @@ void ra_ui_reset_counters(ra_ui_t *ui);
  * when the theme changed, so a host may also just refresh. Never part of the
  * idle poll cost: after one apply, refreshes add 0 sets again. */
 int ra_ui_apply_theme(ra_ui_t *ui);
+/* Font family (F8, ui/fonts/ra_fonts.h). Move the widget tree from the family
+ * it was built with to ra_font_family_get(), once, then paginate the bound
+ * chapter again with the new metrics and keep the reader on the same text
+ * (the playhead page while following, else the page of the first sentence
+ * shown). Returns the number of font writes, 0 when nothing changed.
+ * ra_ui_refresh() calls it when the family changed. */
+int ra_ui_apply_fonts(ra_ui_t *ui);
 uint32_t ra_ui_theme_apply_count(const ra_ui_t *ui);
 
 /* Root container (240x432) so the host can snapshot it. */

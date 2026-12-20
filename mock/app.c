@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include "ra_library.h"
 #include "ra_theme.h"
+#include "ra_fonts.h"
 #include "ra_figure.h"
 
 /* F2 figure loading in the mock mirrors the device: at most one bounded read
@@ -280,6 +281,7 @@ static void mock_current_settings(const app_t *a, ra_settings_t *s)
     s->figures_on = a->figures_on;
     s->speed = a->speed;
     s->sleep_min = a->sleep_min;
+    s->font = ra_font_family_get();
 }
 
 /* One small write of the whole settings.cfg, only on a user choice. */
@@ -309,6 +311,7 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
     a->sleep_min = s->sleep_min;
     if(a->backend) mock_backend_set_speed(a->backend, ra_speed_permille(a->speed));
     if(what == RA_UI_SET_THEME && a->lib) ra_library_apply_theme(a->lib);
+    /* RA_UI_SET_FONT: the Library restyles on its next show (refresh). */
     int ok = mock_save_settings(a);
     app_log(a, "settings: theme=%s figures=%s speed=%d%% sleep=%d (what=%d) -> %s %s",
             ra_theme_name(ra_theme_get()), a->figures_on ? "on" : "off", ra_speed_permille(a->speed) / 10,
@@ -1079,6 +1082,7 @@ static void mock_settings_path(app_t *a)
 static void mock_load_theme(app_t *a)
 {
     int theme = RA_THEME_LIGHT;
+    int font = RA_FONT_VIBES;
     FILE *f = fopen(a->settings_path, "rb");
     if(f != NULL) {
         char buf[256];
@@ -1089,6 +1093,7 @@ static void mock_load_theme(app_t *a)
         ra_settings_parse(buf, (int)n, &s);
         a->cfg = s;
         theme = s.theme;
+        font = s.font;
         a->figures_on = s.figures_on;
         a->speed = s.speed;
         a->sleep_min = s.sleep_min;
@@ -1096,8 +1101,9 @@ static void mock_load_theme(app_t *a)
     if(a->opts.theme == APP_THEME_DARK) theme = RA_THEME_DARK;
     else if(a->opts.theme == APP_THEME_LIGHT) theme = RA_THEME_LIGHT;
     ra_theme_set(theme);
-    app_log(a, "theme: %s (settings %s%s)", ra_theme_name(theme), a->settings_path,
-            f != NULL ? "" : ", missing");
+    ra_font_family_set(font);
+    app_log(a, "theme: %s font: %s (settings %s%s)", ra_theme_name(theme),
+            font == RA_FONT_INTER ? "inter" : "vibes", a->settings_path, f != NULL ? "" : ", missing");
 }
 
 /* Library toggle: the widget already switched the theme and restyled

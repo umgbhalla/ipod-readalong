@@ -72,7 +72,7 @@ const ra_edge_preset_t *ra_edge_preset(int key);
 #define RA_EDGE_GLYPH_NEXT  3   /* »  next sentence */
 #define RA_EDGE_GLYPH_PREV  4   /* «  previous sentence / restart */
 #define RA_EDGE_GLYPH_NA    5   /* –  claimed but unavailable */
-/* UTF-8 text of a glyph (ra_font_ui14 covers all of them). */
+/* UTF-8 text of a glyph (ra_font_ui covers all of them, via the Inter fallback for Vibes). */
 const char *ra_edge_glyph_text(int glyph);
 
 /* Press flags. */

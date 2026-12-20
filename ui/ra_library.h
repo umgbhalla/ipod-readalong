@@ -15,7 +15,7 @@
  * image descriptor it is shown instead, for rows and for the hero cover.
  *
  * Layout (240x432, warm paper palette shared with ui/ra_ui.c):
- *   y   0..55  header: "Library" (ra_font_head20 ink) on the left; on the
+ *   y   0..55  header: "Library" (ra_font_head ink) on the left; on the
  *              right the "Dark"/"Light" theme toggle when the host gives a
  *              set_theme callback, else the "N books" count
  *   y  60..60  hairline
@@ -154,6 +154,10 @@ int ra_library_overflow_px(const ra_library_t *ui);
  * Returns 1 if it restyled, 0 if the widget already used that palette.
  * ra_library_refresh() also calls it when the theme changed. */
 int ra_library_apply_theme(ra_library_t *ui);
+/* Same for the font family (F8, ra_font_family_get()): header and toast take
+ * the new fonts, the body is rebuilt with the new metrics. Returns 1 if it
+ * restyled. ra_library_refresh() also calls it when the family changed. */
+int ra_library_apply_fonts(ra_library_t *ui);
 
 /* Header theme toggle ("Dark" / "Light"); NULL without a set_theme cb. */
 lv_obj_t *ra_library_theme_button(const ra_library_t *ui);

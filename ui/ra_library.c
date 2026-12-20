@@ -3,7 +3,7 @@
  *
  * Real LVGL 9 widgets laid out for the 240x432 iPod nano 7 panel, matching
  * the reader's palette and the book fonts in ui/fonts
- * (ra_font_ui14 / ra_font_head20, Inter). No SDL, no file I/O, no libc printf/malloc:
+ * (ra_font_ui / ra_font_head: Vibes Mono or Inter, ui/fonts/ra_fonts.h). No SDL, no file I/O, no libc printf/malloc:
  * strings use lv_snprintf / lv_strlcpy, allocation uses lv_malloc_zeroed /
  * lv_free, and the widget tree is rebuilt in place (never from a callback).
  *
@@ -128,6 +128,7 @@ typedef struct {
 struct ra_library {
     ra_library_cbs_t cbs;
     const ra_palette_t *pal;  /* palette the current widgets were painted with */
+    int fam;                  /* font family they were built with (F8) */
     lv_obj_t *theme_btn;      /* header right: "Dark" / "Light" (NULL: no cb)  */
     lv_obj_t *theme_label;
     lv_obj_t *footer;         /* bottom bar (NULL without set_figures)          */
@@ -383,7 +384,7 @@ static void badge_update(lv_obj_t *cover, lv_obj_t **badge, lv_obj_t **badge_lab
             lv_obj_t *b = mk_box(cover, x, y, size, size, COL_CREAM, LV_OPA_COVER,
                                  LV_RADIUS_CIRCLE);
             lv_obj_t *l = mk_label(b, 0, 0, size, size, LV_SYMBOL_OK,
-                                   &ra_font_ui14, ink,
+                                   ra_font_ui, ink,
                                    LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
             *badge = b;
             *badge_label = l;
@@ -539,9 +540,9 @@ static int row_title_lines(const char *title)
     lv_point_t sz;
     sz.x = 0;
     sz.y = 0;
-    lv_text_get_size(&sz, title ? title : "", &ra_font_ui14, 0, 0,
+    lv_text_get_size(&sz, title ? title : "", ra_font_ui, 0, 0,
                      RA_LIB_ROW_TEXT_W, LV_TEXT_FLAG_NONE);
-    return (sz.y > lv_font_get_line_height(&ra_font_ui14)) ? 2 : 1;
+    return (sz.y > lv_font_get_line_height(ra_font_ui)) ? 2 : 1;
 }
 
 /* Number of lines a 20 px hero title needs at width 208 (1 or 2). */
@@ -550,9 +551,9 @@ static int hero_title_lines(const char *title)
     lv_point_t sz;
     sz.x = 0;
     sz.y = 0;
-    lv_text_get_size(&sz, title ? title : "", &ra_font_head20, 0, 0,
+    lv_text_get_size(&sz, title ? title : "", ra_font_head, 0, 0,
                      RA_LIB_W - 32, LV_TEXT_FLAG_NONE);
-    return (sz.y > lv_font_get_line_height(&ra_font_head20)) ? 2 : 1;
+    return (sz.y > lv_font_get_line_height(ra_font_head)) ? 2 : 1;
 }
 
 /* ---- Forward declarations -------------------------------------------------- */
@@ -678,13 +679,13 @@ static void build_empty(ra_library_t *ui)
     (void)rule3;
 
     mk_label(ui->list, 0, 228 - RA_LIB_LIST_Y, RA_LIB_W, 28, "No books yet",
-             &ra_font_head20, COL_INK, LV_LABEL_LONG_MODE_CLIP,
+             ra_font_head, COL_INK, LV_LABEL_LONG_MODE_CLIP,
              LV_TEXT_ALIGN_CENTER);
 
     lv_obj_t *body = mk_label(ui->list, 20, 262 - RA_LIB_LIST_Y, 200, 76,
                               "Pack a book on your Mac,\nthen copy it to\n"
                               "/Data/ReadAlong/books\non this iPod.",
-                              &ra_font_ui14, COL_INK_SOFT,
+                              ra_font_ui, COL_INK_SOFT,
                               LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
     lv_obj_set_style_text_line_space(body, 2, 0);
 }
@@ -725,10 +726,10 @@ static void build_hero(ra_library_t *ui)
      * starts 6 px in because of the spine border (the border keeps its width
      * but turns transparent in real-cover mode, so content offsets never
      * change): x=8 lands at 14 on the cover. */
-    h->cover_title = mk_label(h->cover, 8, 18, 92, 82, "", &ra_font_ui14,
+    h->cover_title = mk_label(h->cover, 8, 18, 92, 82, "", ra_font_ui,
                               COL_CREAM, LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
     h->cover_rule = mk_box(h->cover, 40, 124, 28, 2, COL_CREAM, LV_OPA_60, 1);
-    h->cover_author = mk_label(h->cover, 8, 134, 92, 18, "", &ra_font_ui14,
+    h->cover_author = mk_label(h->cover, 8, 134, 92, 18, "", ra_font_ui,
                                COL_CREAM, LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
     lv_obj_set_style_text_opa(h->cover_author, LV_OPA_70, 0);
 
@@ -736,19 +737,19 @@ static void build_hero(ra_library_t *ui)
      * y302, meta y324, bar y346, quiet hint y366. There is deliberately no
      * filled primary button: the cover and this title area are the target. */
     h->title = mk_label(ui->list, 16, 254 - RA_LIB_LIST_Y, RA_LIB_W - 32, 48, "",
-                        &ra_font_head20, COL_INK, LV_LABEL_LONG_MODE_DOTS,
+                        ra_font_head, COL_INK, LV_LABEL_LONG_MODE_DOTS,
                         LV_TEXT_ALIGN_CENTER);
     h->author = mk_label(ui->list, 16, 310 - RA_LIB_LIST_Y, RA_LIB_W - 32, 18, "",
-                         &ra_font_ui14, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
+                         ra_font_ui, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
                          LV_TEXT_ALIGN_CENTER);
     h->meta = mk_label(ui->list, 16, 332 - RA_LIB_LIST_Y, RA_LIB_W - 32, 18, "",
-                       &ra_font_ui14, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
+                       ra_font_ui, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
                        LV_TEXT_ALIGN_CENTER);
     h->bar = mk_bar(ui->list, 60, 356 - RA_LIB_LIST_Y, 120, 3);
 
     /* Quiet muted hint; the cover/title area is the tap target. */
     h->hint = mk_label(ui->list, 16, (ui->footer ? 364 : 382) - RA_LIB_LIST_Y, RA_LIB_W - 32, 18,
-                       "Tap to open", &ra_font_ui14, COL_INK_SOFT,
+                       "Tap to open", ra_font_ui, COL_INK_SOFT,
                        LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
 }
 
@@ -802,7 +803,7 @@ static void update_hero(ra_library_t *ui)
     int tlines = hero_title_lines(title);
     lv_label_set_text(h->title, title);
     lv_obj_set_pos(h->title, 16, (tlines > 1 ? 252 : 263) - RA_LIB_LIST_Y);
-    lv_obj_set_height(h->title, (tlines > 1 ? 2 : 1) * lv_font_get_line_height(&ra_font_head20));
+    lv_obj_set_height(h->title, (tlines > 1 ? 2 : 1) * lv_font_get_line_height(ra_font_head));
 
     lv_label_set_text(h->author, author_s);
 
@@ -900,20 +901,20 @@ static void create_row(ra_library_t *ui, int i)
     /* Content origin starts 4 px in: monogram x=-2 w=48 and rule x=12 are
      * centred on the 52 px cover. */
     r->cover_mono = mk_label(r->cover, -2, 20, 48, 26, "",
-                             &ra_font_head20, COL_CREAM,
+                             ra_font_head, COL_CREAM,
                              LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
     r->cover_rule = mk_box(r->cover, 12, 52, 20, 2, COL_CREAM, LV_OPA_60, 1);
 
     /* Text column x=82 w=142: title (1-2 lines), author, meta, progress bar.
      * No separator rules; whitespace alone groups each 92 px row. */
     r->title = mk_label(row, RA_LIB_ROW_TEXT_X, 18, RA_LIB_ROW_TEXT_W, 18, "",
-                        &ra_font_ui14, COL_INK, LV_LABEL_LONG_MODE_DOTS,
+                        ra_font_ui, COL_INK, LV_LABEL_LONG_MODE_DOTS,
                         LV_TEXT_ALIGN_LEFT);
     r->author = mk_label(row, RA_LIB_ROW_TEXT_X, 38, RA_LIB_ROW_TEXT_W, 18, "",
-                         &ra_font_ui14, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
+                         ra_font_ui, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
                          LV_TEXT_ALIGN_LEFT);
     r->meta = mk_label(row, RA_LIB_ROW_TEXT_X, 58, RA_LIB_ROW_TEXT_W, 18, "",
-                       &ra_font_ui14, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
+                       ra_font_ui, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
                        LV_TEXT_ALIGN_LEFT);
     r->bar = mk_bar(row, RA_LIB_ROW_TEXT_X, RA_LIB_ROW_BAR_Y, RA_LIB_ROW_TEXT_W,
                     RA_LIB_ROW_BAR_H);
@@ -923,7 +924,7 @@ static void create_row(ra_library_t *ui, int i)
 static void build_rows(ra_library_t *ui)
 {
     ui->footnote = mk_label(ui->list, 0, 0, RA_LIB_W, 18, "Add books from your Mac",
-                            &ra_font_ui14, COL_INK_FAINT,
+                            ra_font_ui, COL_INK_FAINT,
                             LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
     lv_obj_add_flag(ui->footnote, LV_OBJ_FLAG_HIDDEN);
 }
@@ -998,7 +999,7 @@ static void update_row(ra_library_t *ui, int i)
      * Two lines: title 4..40 (2 full lines, descenders kept), author 42,
      * meta 62..80; the bar stays at y=84 inside the 92 px row. */
     int tlines = row_title_lines(title);
-    int32_t lh = lv_font_get_line_height(&ra_font_ui14);
+    int32_t lh = lv_font_get_line_height(ra_font_ui);
     int32_t ty = (tlines > 1) ? 4 : 18;
     int32_t th = tlines * lh;
     lv_label_set_text(r->title, title);
@@ -1095,6 +1096,20 @@ int ra_library_apply_theme(ra_library_t *ui)
     return 1;
 }
 
+int ra_library_apply_fonts(ra_library_t *ui)
+{
+    if(ui == NULL || ui->root == NULL) return 0;
+    if(ui->fam == ra_font_family_get()) return 0;
+    /* Header, footer and toast keep their widgets; the body is rebuilt so
+     * title line counts and heights come from the new metrics. */
+    ra_font_family_restyle(ui->root, ui->fam);
+    ui->fam = ra_font_family_get();
+    clear_body(ui);
+    ui->mode = RA_LIB_MODE_NONE;
+    ra_library_refresh(ui);
+    return 1;
+}
+
 lv_obj_t *ra_library_theme_button(const ra_library_t *ui)
 {
     return (ui != NULL) ? ui->theme_btn : NULL;
@@ -1133,6 +1148,7 @@ ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
     ui->mode = RA_LIB_MODE_NONE;
     ui->visible = 1;
     ui->pal = ra_theme();
+    ui->fam = ra_font_family_get();
     ui->figures_on = (cbs->figures_on != NULL) ? (cbs->figures_on(cbs->ctx) ? 1 : 0) : 1;
     ui->list_h = (cbs->set_figures != NULL) ? (RA_LIB_FOOTER_Y - RA_LIB_LIST_Y) : RA_LIB_LIST_H;
 
@@ -1145,11 +1161,11 @@ ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
 
     /* Header y 0..56: "Library" 20 px ink at (16,14) and a right-aligned
      * 14 px soft count; whitespace separates the list, no rule line. */
-    ui->title_label = mk_label(ui->root, 16, 14, 88, 26, "Library",
-                               &ra_font_head20, COL_INK,
+    ui->title_label = mk_label(ui->root, 16, 14, 96, 26, "Library",   /* Vibes Bold 20: 7 x 13 px */
+                               ra_font_head, COL_INK,
                                LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
     ui->count_label = mk_label(ui->root, 112, 21, 112, 18, "",
-                               &ra_font_ui14, COL_INK_SOFT,
+                               ra_font_ui, COL_INK_SOFT,
                                LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_RIGHT);
     lv_obj_add_flag(ui->count_label, LV_OBJ_FLAG_HIDDEN);
     ui->header_line = NULL;
@@ -1173,7 +1189,7 @@ ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
         lv_obj_add_event_cb(b, theme_btn_cb, LV_EVENT_CLICKED, ui);
         ui->theme_btn = b;
         ui->theme_label = mk_label(b, 0, 12, RA_LIB_THEME_W - 16, 18, theme_btn_text(),
-                                   &ra_font_ui14, COL_ACCENT,
+                                   ra_font_ui, COL_ACCENT,
                                    LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_RIGHT);
     }
 
@@ -1196,7 +1212,7 @@ ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
         lv_obj_add_event_cb(b, figures_btn_cb, LV_EVENT_CLICKED, ui);
         ui->figures_btn = b;
         ui->figures_label = mk_label(b, 16, 13, RA_LIB_FOOTER_W - 16, 18, figures_btn_text(ui),
-                                     &ra_font_ui14, COL_ACCENT,
+                                     ra_font_ui, COL_ACCENT,
                                      LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
     }
 
@@ -1215,7 +1231,7 @@ ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
     ui->toast = mk_box(ui->root, 60, ui->footer ? RA_LIB_FOOTER_Y - RA_LIB_TOAST_H - 8 : RA_LIB_TOAST_Y, 120, RA_LIB_TOAST_H,
                        COL_TOAST_BG, LV_OPA_90, 10);
     ui->toast_label = mk_label(ui->toast, 8, 7, 104, 18, "",
-                               &ra_font_ui14, COL_TOAST_INK,
+                               ra_font_ui, COL_TOAST_INK,
                                LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_CENTER);
     lv_obj_add_flag(ui->toast, LV_OBJ_FLAG_HIDDEN);
 
@@ -1249,6 +1265,10 @@ void ra_library_refresh(ra_library_t *ui)
     /* One-time restyle when the global theme changed since the last paint. */
     if(ui->pal != ra_theme()) {
         ra_library_apply_theme(ui);
+        return;
+    }
+    if(ui->fam != ra_font_family_get()) {
+        ra_library_apply_fonts(ui);
         return;
     }
 
@@ -1327,7 +1347,7 @@ void ra_library_set_notice(ra_library_t *ui, const char *msg)
     lv_point_t sz;
     sz.x = 0;
     sz.y = 0;
-    lv_text_get_size(&sz, ui->notice, &ra_font_ui14, 0, 0,
+    lv_text_get_size(&sz, ui->notice, ra_font_ui, 0, 0,
                      LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     int w = (int)sz.x + 28;
     if(w < 80) w = 80;
@@ -1336,7 +1356,7 @@ void ra_library_set_notice(ra_library_t *ui, const char *msg)
                    ui->footer ? RA_LIB_FOOTER_Y - RA_LIB_TOAST_H - 8 : RA_LIB_TOAST_Y);
     lv_obj_set_width(ui->toast, w);
     lv_obj_set_pos(ui->toast_label, 8, 7);
-    lv_obj_set_size(ui->toast_label, w - 16, lv_font_get_line_height(&ra_font_ui14));
+    lv_obj_set_size(ui->toast_label, w - 16, lv_font_get_line_height(ra_font_ui));
     lv_obj_remove_flag(ui->toast, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_to_index(ui->toast, -1);
 

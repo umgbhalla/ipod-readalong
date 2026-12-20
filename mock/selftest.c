@@ -1435,11 +1435,11 @@ static void st_rm_rf_sandbox(const char *path)
     (void)rc;
 }
 
-/* Library row text label (ra_font_ui14) whose text is exactly `text`. */
+/* Library row text label (ra_font_ui) whose text is exactly `text`. */
 static lv_obj_t *lib_row_label(lv_obj_t *obj, const char *text)
 {
     if(obj == NULL) return NULL;
-    if(lv_obj_check_type(obj, &lv_label_class) && lv_obj_get_style_text_font(obj, LV_PART_MAIN) == &ra_font_ui14) {
+    if(lv_obj_check_type(obj, &lv_label_class) && lv_obj_get_style_text_font(obj, LV_PART_MAIN) == ra_font_ui) {
         const char *t = lv_label_get_text(obj);
         if(t != NULL && strcmp(t, text) == 0) return obj;
     }
@@ -1451,14 +1451,33 @@ static lv_obj_t *lib_row_label(lv_obj_t *obj, const char *text)
     return NULL;
 }
 
-/* Row title geometry for Inter 14 (18 px lines): a one-line title sits at
- * y=18 with one line of height; a wrapped title holds lines*line_height; the
+/* First row label (ra_font_ui) whose text starts with the first n bytes of
+ * text: a title cut to two lines carries LVGL's DOTS ending. */
+static lv_obj_t *lib_row_label_prefix(lv_obj_t *obj, const char *text, size_t n)
+{
+    if(obj == NULL) return NULL;
+    if(lv_obj_check_type(obj, &lv_label_class) && lv_obj_get_style_text_font(obj, LV_PART_MAIN) == ra_font_ui) {
+        const char *t = lv_label_get_text(obj);
+        if(t != NULL && strncmp(t, text, n) == 0) return obj;
+    }
+    uint32_t c = lv_obj_get_child_count(obj);
+    for(uint32_t i = 0; i < c; i++) {
+        lv_obj_t *hit = lib_row_label_prefix(lv_obj_get_child(obj, (int32_t)i), text, n);
+        if(hit != NULL) return hit;
+    }
+    return NULL;
+}
+
+/* Row title geometry for the UI font (Inter 14: 18 px lines, Vibes Mono 14:
+ * 17 px): a one-line title sits at y=18 with one line of height; a wrapped
+ * title holds lines*line_height (at most two, the rest is cut with dots); the
  * author always starts 2 px below the title box. */
 static void check_row_title(st_t *st, lv_obj_t *row, const char *title, const char *author, int want_lines)
 {
     /* The author label is the title's next sibling (create_row order); its
      * text may already carry LVGL's DOTS truncation, so match its start only. */
     lv_obj_t *tl = lib_row_label(row, title);
+    if(tl == NULL) tl = lib_row_label_prefix(row, title, 12);
     lv_obj_t *al = tl ? lv_obj_get_child(lv_obj_get_parent(tl), lv_obj_get_index(tl) + 1) : NULL;
     const char *at = (al && lv_obj_check_type(al, &lv_label_class)) ? lv_label_get_text(al) : NULL;
     int author_ok = at != NULL && strncmp(at, author, 8) == 0;
@@ -1470,11 +1489,12 @@ static void check_row_title(st_t *st, lv_obj_t *row, const char *title, const ch
     }
     if(!st_check(st, tl != NULL && author_ok, "row labels '%s' / '%s' must exist (author got '%s')", title, author, at ? at : "?")) return;
     lv_obj_update_layout(row);
-    int32_t lh = lv_font_get_line_height(&ra_font_ui14);
+    int32_t lh = lv_font_get_line_height(ra_font_ui);
     int32_t ty = lv_obj_get_y(tl), th = lv_obj_get_height(tl), ay = lv_obj_get_y(al);
     lv_point_t sz = { 0, 0 };
-    lv_text_get_size(&sz, title, &ra_font_ui14, 0, 0, lv_obj_get_width(tl), LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&sz, title, ra_font_ui, 0, 0, lv_obj_get_width(tl), LV_TEXT_FLAG_NONE);
     int lines = (int)((sz.y + lh - 1) / lh);
+    if(lines > 2) lines = 2;   /* the row shows two lines at most */
     st_check(st, lines == want_lines, "row title '%s' should wrap to %d line(s) at its width (got %d)", title, want_lines, lines);
     if(want_lines == 1)
         st_check(st, ty == 18 && th == lh, "one-line row title '%s' must sit at y=18 h=%d (got y=%d h=%d)", title, (int)lh, (int)ty, (int)th);
@@ -1536,8 +1556,11 @@ static void step_library(st_t *st, const app_opts_t *base)
     lv_obj_t *row0 = app_library_row(app, 0);
     lv_obj_t *row1 = app_library_row(app, 1);
     st_check(st, row0 != NULL && row1 != NULL, "library rows must exist for both books");
-    if(row0 != NULL) check_row_title(st, row0, "The Lantern Keeper", "ReadAlong Fixture Authors", 1);
-    if(row1 != NULL) check_row_title(st, row1, "The Tide Almanac", "Another Author", 1);
+    /* Inter fits both titles on one 142 px line; Vibes Mono (9 px cells, 15
+     * columns) wraps them to two. */
+    int short_lines = ra_font_family_get() == RA_FONT_INTER ? 1 : 2;
+    if(row0 != NULL) check_row_title(st, row0, "The Lantern Keeper", "ReadAlong Fixture Authors", short_lines);
+    if(row1 != NULL) check_row_title(st, row1, "The Tide Almanac", "Another Author", short_lines);
     if(row0 != NULL) {
         st_check(st, do_click(st, row0, "library row 0") == 0, "tap row 0 failed");
         lv_timer_handler();
@@ -1909,17 +1932,19 @@ static int ft_retext(const char *pkg, const char *cid, const char *from, const c
 static void step_fonts(st_t *st, const app_opts_t *base)
 {
     const char *id = "19";
-    int fb = st_step_begin(st, id, "F1 book fonts (Inter 14/16/20 cover the books' typography; reader, Contents and Library draw it unfolded)");
+    int fb = st_step_begin(st, id, "F1 book fonts (Inter 14/16/20 and Vibes Mono 14/20 with Inter fallback cover the books' typography; reader, Contents and Library draw it unfolded)");
 
     /* 1. Every glyph the packaged books use, in every font, without placeholder. */
     static const uint32_t book_cps[] = {
         0x2014, 0x2019, 0x201D, 0x201C, 0x2026, 0x2013, 0x00D7, 0x00B0, 0x2022,
         0x00F6, 0x00B1, 0x00E1, 0x2018, 0x00E9, 0x00F7,
     };
-    const lv_font_t *fonts[3] = { &ra_font_body16, &ra_font_ui14, &ra_font_head20 };
-    const char *fnames[3] = { "body16", "ui14", "head20" };
+    /* F8: the Vibes Mono fonts count through their Inter fallback chain. */
+    const lv_font_t *fonts[6] = { &ra_font_body16, &ra_font_ui14, &ra_font_head20,
+                                  &ra_font_vibes14, &ra_font_vibes_ui14, &ra_font_vibes20b };
+    const char *fnames[6] = { "body16", "ui14", "head20", "vibes14", "vibes_ui14", "vibes20b" };
     int missing = 0;
-    for(int f = 0; f < 3; f++) {
+    for(int f = 0; f < 6; f++) {
         for(uint32_t c = 0x20; c < 0x7F; c++) {
             lv_font_glyph_dsc_t g;
             if(!lv_font_get_glyph_dsc(fonts[f], &g, c, 0)) { missing++; st_out(st, "  %s lacks U+%04X", fnames[f], (unsigned)c); }
@@ -1935,7 +1960,7 @@ static void step_fonts(st_t *st, const app_opts_t *base)
     lv_font_glyph_dsc_t gs;
     int sym = lv_font_get_glyph_dsc(&ra_font_ui14, &gs, 0xF053, 0) && lv_font_get_glyph_dsc(&ra_font_ui14, &gs, 0xF054, 0) &&
               lv_font_get_glyph_dsc(&ra_font_ui14, &gs, 0xF00C, 0);
-    st_check(st, missing == 0, "all ASCII + 15 book codepoints must be in all three fonts (%d missing)", missing);
+    st_check(st, missing == 0, "all ASCII + 15 book codepoints must be in all six fonts (%d missing)", missing);
     st_check(st, sym, "ui14 must carry LV_SYMBOL_LEFT/RIGHT/OK");
     st_check(st, !ra_font_covers(0x00EF) && !ra_font_covers(0x4E00), "codepoints outside the set must report uncovered");
     st_check(st, ra_font_body16.line_height >= 16 && ra_font_body16.line_height <= 22,
@@ -1992,9 +2017,10 @@ static void step_fonts(st_t *st, const app_opts_t *base)
     lv_obj_t *w1 = ui ? ra_ui_sentence_widget(ui, 1) : NULL;
     st_check(st, w0 != NULL && strcmp(lv_label_get_text(w0), S1n) == 0, "em dashes must reach the reader label unfolded");
     st_check(st, w1 != NULL && strcmp(lv_label_get_text(w1), S2n) == 0, "curly quotes, apostrophe and ellipsis must reach the label unfolded");
-    st_check(st, w0 != NULL && lv_obj_get_style_text_font(w0, LV_PART_MAIN) == &ra_font_body16, "reader sentences use ra_font_body16");
+    st_check(st, w0 != NULL && lv_obj_get_style_text_font(w0, LV_PART_MAIN) == ra_font_body &&
+                 ra_font_body == &ra_font_vibes14, "reader sentences use ra_font_body (Vibes Mono 14 by default)");
     st_check(st, ui != NULL && ra_ui_layout_overflow_px(ui) == 0, "typography page must not overflow (%d px)", ui ? ra_ui_layout_overflow_px(ui) : -1);
-    st_check(st, app_loaded(app)->max_page_used_px <= RA_UI_PAGE_BUDGET, "paginated with Inter 16 metrics within the page budget (%d/%d)",
+    st_check(st, app_loaded(app)->max_page_used_px <= RA_UI_PAGE_BUDGET, "paginated with Vibes Mono 14 metrics within the page budget (%d/%d)",
              app_loaded(app)->max_page_used_px, RA_UI_PAGE_BUDGET);
     lv_obj_t *play = ui ? ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) : NULL;
     do_click(st, play, "typography play");
@@ -2038,10 +2064,10 @@ static void step_fonts(st_t *st, const app_opts_t *base)
     app = app_create(&ao, err, sizeof(err));
     if(!st_check(st, app != NULL, "typography library failed: %s", err)) return;
     lv_timer_handler();
-    lv_obj_t *tl = ft_find_label_font(lv_screen_active(), "The Keeper\xE2\x80\x99s Lantern", &ra_font_head20);
-    st_check(st, tl != NULL, "Library hero title must keep the curly apostrophe, set in ra_font_head20");
+    lv_obj_t *tl = ft_find_label_font(lv_screen_active(), "The Keeper\xE2\x80\x99s Lantern", &ra_font_vibes20b);
+    st_check(st, tl != NULL, "Library hero title must keep the curly apostrophe, set in ra_font_head (Vibes Mono Bold 20)");
     ra_library_t *lib = (ra_library_t *)app_library(app);
-    st_check(st, lib != NULL && ra_library_overflow_px(lib) == 0, "Library must not overflow with Inter metrics");
+    st_check(st, lib != NULL && ra_library_overflow_px(lib) == 0, "Library must not overflow with Vibes Mono metrics");
     st_shot(st, app, "30_fonts_library_typography");
     app_destroy(app);
 
@@ -2065,13 +2091,14 @@ static void step_fonts(st_t *st, const app_opts_t *base)
     for(int i = 0; i < 2; i++) {
         lv_obj_t *row = app_library_row(app, i);
         if(row == NULL) { st_check(st, 0, "typography library row %d missing", i); continue; }
-        if(lib_row_label(row, LongT) != NULL) check_row_title(st, row, LongT, "Another Author", 2);
-        else check_row_title(st, row, "The Keeper\xE2\x80\x99s Lantern", "ReadAlong Fixture Authors", 1);
+        if(lib_row_label_prefix(row, LongT, 16) != NULL) check_row_title(st, row, LongT, "Another Author", 2);
+        else check_row_title(st, row, "The Keeper\xE2\x80\x99s Lantern", "ReadAlong Fixture Authors",
+                             ra_font_family_get() == RA_FONT_INTER ? 1 : 2);
     }
     st_check(st, lib != NULL && ra_library_overflow_px(lib) == 0, "two-row Library must not overflow");
     st_shot(st, app, "31_fonts_library_rows_wrap");
 
-    st_step_end(st, id, fb, app, "fonts: Inter body16/ui14/head20, %d glyphs checked per font; typography unfolded in reader, Contents, Library",
+    st_step_end(st, id, fb, app, "fonts: Inter body16/ui14/head20 + Vibes Mono 14/14/20b, %d glyphs checked per font; typography unfolded in reader, Contents, Library",
                 (int)(0x7F - 0x20 + sizeof(book_cps) / sizeof(book_cps[0])));
     app_destroy(app);
 }
@@ -2765,9 +2792,20 @@ static void step_swipes(st_t *st, const app_opts_t *base)
                  "status strip must span the full width and be >= 48 px tall");
         st_check(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) == strip && ra_ui_button(ui, RA_UI_BTN_FOLLOW) == strip,
                  "Play/Pause and Follow must be the one strip");
-        st_check(st, strstr(ra_ui_position_text(ui), "Ch 1 \xC2\xB7 ") == ra_ui_position_text(ui) &&
+        /* Inter fits "Ch 1 · p/n"; Vibes Mono uses the compact "Ch1·p/n". */
+        const char *want_ch = ra_font_family_get() == RA_FONT_INTER ? "Ch 1 \xC2\xB7 " : "Ch1\xC2\xB7";
+        st_check(st, strstr(ra_ui_position_text(ui), want_ch) == ra_ui_position_text(ui) &&
                      strstr(ra_ui_position_text(ui), "/") != NULL,
-                 "top bar must read 'Ch 1 \xC2\xB7 p/n' (is '%s')", ra_ui_position_text(ui));
+                 "top bar must read '%sp/n' (is '%s')", want_ch, ra_ui_position_text(ui));
+        lv_obj_t *mb = ra_ui_position_text(ui) ? ft_find_label(ra_ui_root(ui), ra_ui_position_text(ui)) : NULL;
+        lv_obj_t *lb = ra_ui_button(ui, RA_UI_BTN_LIBRARY);
+        if(mb != NULL && lb != NULL) {
+            lv_area_t ma, la;
+            lv_obj_update_layout(mb);
+            lv_obj_get_coords(mb, &ma);
+            lv_obj_get_coords(lv_obj_get_child(lb, 0), &la);
+            st_check(st, ma.x1 - la.x2 >= 10, "top bar: Library and Ch text keep >= 10 px apart (gap %d)", (int)(ma.x1 - la.x2));
+        }
         st_check(st, strstr(ra_ui_strip_text(ui), "Paused") != NULL && strstr(ra_ui_strip_text(ui), "left") != NULL,
                  "paused strip reads '\xE2\x96\xB6 Paused \xC2\xB7 m:ss left' (is '%s')", ra_ui_strip_text(ui));
     }
@@ -2940,6 +2978,18 @@ static void step_swipes(st_t *st, const app_opts_t *base)
         lv_obj_t *back[2] = { ra_ui_button(ui, RA_UI_BTN_SETTINGS_DONE), t[0] };
         const char *bn[2] = { "Settings Back", "Light" };
         sw_check_targets(st, back, bn, 2, 2);
+        /* All 15 segments, Theme and Font sharing the first line (F8). */
+        lv_obj_t *all[15];
+        const char *an[15] = { "Light", "Dark", "1/2x", "1x", "2x", "Off", "15", "30", "60", "Fig on", "Fig off",
+                               "Motion full", "Motion reduced", "Font Vibes", "Font Inter" };
+        for(int i = 0; i < 15; i++) all[i] = ra_ui_button(ui, RA_UI_BTN_SET_LIGHT + i);
+        sw_check_targets(st, all, an, 15, 15);
+        for(int i = 0; i < 15; i++) {
+            lv_area_t a;
+            if(all[i] == NULL) continue;
+            lv_obj_get_coords(all[i], &a);
+            st_check(st, a.x1 >= 0 && a.x2 < RA_UI_W && a.y2 < RA_UI_H, "%s must lie on screen", an[i]);
+        }
     }
     const char *cfg = app_settings_path(app);
     do_click(st, ra_ui_button(ui, RA_UI_BTN_SET_SPEED_2X), "speed 2x");
@@ -3462,6 +3512,225 @@ static void step_edge_press(st_t *st, const app_opts_t *base)
                 RA_EDGE_MAX_STEPS, RA_EDGE_REGION_W, RA_EDGE_REGION_H, RA_EDGE_TILE_MS);
 }
 
+/* ======================================================================== *
+ *  Phase M: F8 Vibes Mono (default family, Inter fallback, Font setting)    *
+ * ======================================================================== */
+
+/* Objects in the subtree whose local text_font is one of fonts[0..n). */
+static int f8_count_fonts(lv_obj_t *obj, const lv_font_t *const *fonts, int n)
+{
+    if(obj == NULL) return 0;
+    int hits = 0;
+    lv_style_value_t v;
+    if(lv_obj_get_local_style_prop(obj, LV_STYLE_TEXT_FONT, &v, 0) == LV_STYLE_RES_FOUND)
+        for(int i = 0; i < n; i++) if(v.ptr == fonts[i]) hits++;
+    uint32_t c = lv_obj_get_child_count(obj);
+    for(uint32_t i = 0; i < c; i++) hits += f8_count_fonts(lv_obj_get_child(obj, (int32_t)i), fonts, n);
+    return hits;
+}
+
+static void step_vibes(st_t *st, const app_opts_t *base)
+{
+    const char *id = "23";
+    int fb = st_step_begin(st, id, "F8 Vibes Mono (default family, Inter fallback glyphs, Font setting persisted, live switch repaginates; Library/reader/Contents/Settings light and dark)");
+    static const lv_font_t *const vibes[3] = { &ra_font_vibes14, &ra_font_vibes_ui14, &ra_font_vibes20b };
+    static const lv_font_t *const inter[3] = { &ra_font_body16, &ra_font_ui14, &ra_font_head20 };
+
+    /* 1. Fonts: monospaced, own glyphs first, Inter for the rest. */
+    lv_font_glyph_dsc_t g;
+    st_check(st, ra_font_family_get() == RA_FONT_VIBES && ra_font_body == &ra_font_vibes14 &&
+                 ra_font_ui == &ra_font_vibes_ui14 && ra_font_head == &ra_font_vibes20b, "Vibes Mono is the default family");
+    st_check(st, lv_font_get_glyph_width(&ra_font_vibes14, 'i', 0) == lv_font_get_glyph_width(&ra_font_vibes14, 'M', 0) &&
+                 lv_font_get_glyph_width(&ra_font_vibes14, 0x2014, 0) == lv_font_get_glyph_width(&ra_font_vibes14, 'M', 0),
+             "Vibes Mono 14 is monospaced (i, M, em dash all %d px)", (int)lv_font_get_glyph_width(&ra_font_vibes14, 'M', 0));
+    st_check(st, ra_font_vibes14.line_height >= 14 && ra_font_vibes14.line_height <= 20, "Vibes 14 line height sane (%d)",
+             (int)ra_font_vibes14.line_height);
+    st_check(st, lv_font_get_glyph_dsc(&ra_font_vibes14, &g, 0x2014, 0) && g.resolved_font == &ra_font_vibes14,
+             "Vibes 14 draws the em dash itself");
+    st_check(st, lv_font_get_glyph_dsc(&ra_font_vibes14, &g, 0x2010, 0) && g.resolved_font == &ra_font_ui14,
+             "U+2010 (not in Vibes) falls back to Inter 14");
+    st_check(st, lv_font_get_glyph_dsc(&ra_font_vibes_ui14, &g, 0xF04B, 0) && g.resolved_font == &ra_font_ui14 &&
+                 lv_font_get_glyph_dsc(&ra_font_vibes_ui14, &g, 0xF04C, 0) && g.resolved_font == &ra_font_ui14 &&
+                 lv_font_get_glyph_dsc(&ra_font_vibes_ui14, &g, 0xF053, 0) && g.resolved_font == &ra_font_ui14,
+             "LV_SYMBOL play/pause/left come from Inter 14 through the fallback");
+    st_check(st, lv_font_get_glyph_dsc(&ra_font_vibes20b, &g, 0x2032, 0) && g.resolved_font == &ra_font_head20,
+             "Vibes Bold 20 falls back to Inter SemiBold 20 (prime)");
+
+    /* 2. settings.cfg: font=inter is written only for the non-default choice. */
+    {
+        ra_settings_t s;
+        char buf[192];
+        ra_settings_parse("theme=dark\nfont=inter\n", 22, &s);
+        st_check(st, s.font == RA_FONT_INTER && s.theme == RA_THEME_DARK, "font=inter parses");
+        ra_settings_write(&s, buf, (int)sizeof(buf));
+        st_check(st, strstr(buf, "font=inter\n") != NULL, "font=inter is written back (%s)", buf);
+        ra_settings_defaults(&s);
+        ra_settings_write(&s, buf, (int)sizeof(buf));
+        st_check(st, strstr(buf, "font=") == NULL && s.font == RA_FONT_VIBES, "the default (Vibes) writes no font line");
+        ra_settings_parse("font=comic\n", 11, &s);
+        st_check(st, s.font == RA_FONT_VIBES, "an unknown font value keeps the default");
+    }
+
+    char booksdir[1500], statedir[1400], settings[1600], err[512];
+    snprintf(booksdir, sizeof(booksdir), "%s/library/books", st->sandbox);
+    snprintf(statedir, sizeof(statedir), "%s/f8-state", st->sandbox);
+    snprintf(settings, sizeof(settings), "%s/settings.cfg", statedir);
+    st_rm_rf_sandbox(statedir);
+    mkdir(statedir, 0755);
+    ra_theme_set(RA_THEME_LIGHT);
+    app_opts_t ao = *base;
+    ao.package_dir = NULL;
+    ao.library_dir = booksdir;
+    ao.state_dir = statedir;
+    ao.state_path = NULL;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.theme = APP_THEME_FILE;
+    ao.headless = st->o->use_window ? 0 : 1;
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "F8 library app failed: %s", err)) return;
+    lv_timer_handler();
+    ra_library_t *lib = (ra_library_t *)app_library(app);
+    lv_obj_t *lh = ft_find_label_font(lv_screen_active(), "Library", &ra_font_vibes20b);
+    st_check(st, lh != NULL, "Library header set in Vibes Mono Bold 20");
+    if(lh != NULL) {
+        lv_point_t tsz;
+        lv_text_get_size(&tsz, "Library", &ra_font_vibes20b, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        st_check(st, tsz.x <= lv_obj_get_width(lh), "\"Library\" fits its label on one line (%d <= %d px)", (int)tsz.x,
+                 (int)lv_obj_get_width(lh));
+    }
+    st_check(st, lib != NULL && ra_library_overflow_px(lib) == 0, "Vibes Library must not overflow (%d)", lib ? ra_library_overflow_px(lib) : -1);
+    st_check(st, f8_count_fonts(lv_screen_active(), inter, 3) == 0, "no Library widget keeps an Inter font");
+    st_shot(st, app, "59_f8_library_light");
+
+    /* 3. Reader, Contents, Settings in Vibes (light). */
+    sw_open_book(st, app);
+    ra_ui_t *ui = ui_of(app);
+    const ra_chapter_t *ch = ch_of(app);
+    if(!st_check(st, ui != NULL && ch != NULL, "F8 book must open")) { app_destroy(app); return; }
+    lv_obj_t *w0 = ra_ui_sentence_widget(ui, 0);
+    st_check(st, w0 != NULL && lv_obj_get_style_text_font(w0, LV_PART_MAIN) == &ra_font_vibes14, "reader sentences use Vibes Mono 14");
+    st_check(st, ra_ui_layout_overflow_px(ui) == 0, "Vibes reader page must not overflow (%d)", ra_ui_layout_overflow_px(ui));
+    st_check(st, f8_count_fonts(ra_ui_root(ui), inter, 3) == 0, "no reader widget keeps an Inter font");
+    st_shot(st, app, "60_f8_reader_light");
+    open_drawer(st, app);
+    st_shot(st, app, "61_f8_contents_light");
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), "Contents Back");
+    ra_ui_set_settings_open(ui, 1);
+    lv_timer_handler();
+    lv_obj_t *fv = ra_ui_button(ui, RA_UI_BTN_SET_FONT_VIBES), *fi = ra_ui_button(ui, RA_UI_BTN_SET_FONT_INTER);
+    st_check(st, fv != NULL && fi != NULL && lv_obj_get_style_bg_color(fv, 0).red == lv_color_hex(ra_theme()->accent).red &&
+                 lv_obj_get_style_bg_color(fv, 0).blue == lv_color_hex(ra_theme()->accent).blue,
+             "Font: Vibes is the selected segment");
+    st_shot(st, app, "62_f8_settings_light");
+
+    /* 4. Inter: one restyle, one pagination, same text on screen, persisted. */
+    int pages_v = ch->page_count;
+    int page_v = app_state(app)->page;
+    int follow_v = app_state(app)->follow;
+    int active_v = app_state(app)->active_sentence;
+    do_click(st, fi, "Font Inter");
+    lv_timer_handler();
+    st_check(st, sw_file_has(settings, "font=inter\n"), "Font Inter persists (font=inter)");
+    st_check(st, ra_font_family_get() == RA_FONT_INTER && ra_ui_settings(ui)->font == RA_FONT_INTER, "Inter is the family");
+    st_check(st, f8_count_fonts(ra_ui_root(ui), vibes, 3) == 0, "no reader widget keeps a Vibes font after the switch (%d)",
+             f8_count_fonts(ra_ui_root(ui), vibes, 3));
+    int pages_i = ch->page_count;
+    const ra_state_t *s = app_state(app);
+    st_check(st, s->follow == follow_v, "the switch keeps follow (%d)", (int)s->follow);
+    st_check(st, ra_ui_highlighted_sentence(ui) == s->active_sentence, "the highlight survives the switch (%d, active %d)",
+             ra_ui_highlighted_sentence(ui), (int)s->active_sentence);
+    if(follow_v && active_v >= 0)
+        st_check(st, s->page == ra_chapter_page_for_sentence(ch, active_v), "the playhead sentence %d stays on screen (page %d)",
+                 active_v, (int)s->page + 1);
+    st_check(st, ra_ui_layout_overflow_px(ui) == 0, "Inter reader page must not overflow (%d)", ra_ui_layout_overflow_px(ui));
+    st_out(st, "  pages: Vibes 14 %d (on page %d), Inter 16 %d (on page %d)", pages_v, page_v + 1, pages_i, (int)s->page + 1);
+    st_shot(st, app, "63_f8_settings_inter_light");
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_SETTINGS_DONE), "Settings Back");
+    lv_obj_t *wi = ra_ui_sentence_widget(ui, 0);
+    st_check(st, wi != NULL && lv_obj_get_style_text_font(wi, LV_PART_MAIN) == &ra_font_body16, "reader sentences use Inter 16 after the switch");
+    st_shot(st, app, "64_f8_reader_inter_light");
+    advance_ms(st, app, 300);
+    ra_ui_reset_counters(ui);
+    advance_ms(st, app, 1000);
+    st_check(st, ra_ui_lv_set_count(ui) == 0, "S1: idle polls after a font switch do 0 LVGL sets (sets=%u)",
+             (unsigned)ra_ui_lv_set_count(ui));
+
+    /* 5. Back to Vibes: the default leaves no line, the pages come back. */
+    ra_ui_set_settings_open(ui, 1);
+    do_click(st, fv, "Font Vibes");
+    lv_timer_handler();
+    st_check(st, !sw_file_has(settings, "font=") && ra_font_family_get() == RA_FONT_VIBES, "Font Vibes is the default (no line)");
+    st_check(st, ch->page_count == pages_v, "Vibes pagination comes back (%d pages, was %d)", ch->page_count, pages_v);
+    st_check(st, f8_count_fonts(ra_ui_root(ui), inter, 3) == 0, "no reader widget keeps an Inter font after switching back");
+
+    /* 5b. While narrating: the playhead sentence stays shown and highlighted. */
+    ra_ui_set_settings_open(ui, 0);
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "F8 play");
+    advance_ms(st, app, 9000);
+    app_poll_now(app);
+    for(int k = 0; k < 2; k++) {
+        ra_ui_set_settings_open(ui, 1);
+        do_click(st, k == 0 ? fi : fv, k == 0 ? "Font Inter (playing)" : "Font Vibes (playing)");
+        ra_ui_set_settings_open(ui, 0);
+        advance_ms(st, app, 300);
+        app_poll_now(app);
+        s = app_state(app);
+        st_check(st, s->playing && s->active_sentence >= 0 && ra_ui_highlighted_sentence(ui) == s->active_sentence &&
+                     s->page == ra_chapter_page_for_sentence(ch, s->active_sentence),
+                 "playing switch %d: sentence %d highlighted on its page (hi %d, page %d)", k, (int)s->active_sentence,
+                 ra_ui_highlighted_sentence(ui), (int)s->page + 1);
+    }
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "F8 pause");
+    advance_ms(st, app, 100);
+    ra_ui_set_settings_open(ui, 1);
+    lv_timer_handler();
+
+    /* 6. Dark: Settings, reader, Contents, Library. */
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_SET_DARK), "Dark");
+    lv_timer_handler();
+    st_shot(st, app, "65_f8_settings_dark");
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_SETTINGS_DONE), "Settings Back");
+    st_shot(st, app, "66_f8_reader_dark");
+    open_drawer(st, app);
+    st_shot(st, app, "67_f8_contents_dark");
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), "Contents Back");
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_LIBRARY), "Library");
+    lv_timer_handler();
+    lib = (ra_library_t *)app_library(app);
+    st_check(st, app_library_in_library(app) == 1, "Library button returns to the Library");
+    st_check(st, lib != NULL && ra_library_overflow_px(lib) == 0, "dark Vibes Library must not overflow");
+    st_shot(st, app, "68_f8_library_dark");
+    app_destroy(app);
+
+    /* 7. Relaunch with font=inter: the Library starts in Inter. */
+    st_write_text(settings, "font=inter\n");
+    app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "F8 relaunch failed: %s", err)) return;
+    lv_timer_handler();
+    lib = (ra_library_t *)app_library(app);
+    st_check(st, ra_font_family_get() == RA_FONT_INTER, "settings.cfg font=inter is read at launch");
+    st_check(st, ft_find_label_font(lv_screen_active(), "Library", &ra_font_head20) != NULL, "Library header set in Inter SemiBold 20");
+    st_check(st, f8_count_fonts(lv_screen_active(), vibes, 3) == 0, "no Library widget keeps a Vibes font");
+    st_check(st, lib != NULL && ra_library_overflow_px(lib) == 0, "Inter Library must not overflow");
+    st_shot(st, app, "69_f8_library_inter_relaunch");
+    /* The Library follows a family change on its next refresh (host switch). */
+    ra_font_family_set(RA_FONT_VIBES);
+    ra_library_refresh(lib);
+    lv_timer_handler();
+    st_check(st, ft_find_label_font(lv_screen_active(), "Library", &ra_font_vibes20b) != NULL &&
+                 f8_count_fonts(lv_screen_active(), inter, 3) == 0, "Library restyles to Vibes on refresh");
+    st_check(st, ra_library_apply_fonts(lib) == 0, "a second Library font apply is a no-op");
+
+    st_step_end(st, id, fb, app, "F8: Vibes Mono 14/20b default with Inter fallback; Font setting persisted; switch %d -> %d pages and back; 0 idle sets",
+                pages_v, pages_i);
+    app_destroy(app);
+    remove(settings);
+    ra_font_family_set(RA_FONT_VIBES);
+    ra_theme_set(RA_THEME_LIGHT);
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -3580,6 +3849,9 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* ---------------- Phase L: F7 edge press ---------------- */
     step_edge_press(&st, &base);
+
+    /* ---------------- Phase M: F8 Vibes Mono ---------------- */
+    step_vibes(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);

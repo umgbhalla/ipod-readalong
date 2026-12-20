@@ -195,6 +195,7 @@ void ra_settings_defaults(ra_settings_t *s)
     s->speed = RA_SPEED_1X;
     s->sleep_min = 0;
     s->reduce_motion = 0;
+    s->font = RA_FONT_VIBES;
     s->key_y[RA_EDGE_KEY_VOLUP] = RA_EDGE_Y_VOLUP;
     s->key_y[RA_EDGE_KEY_PLAY] = RA_EDGE_Y_PLAY;
     s->key_y[RA_EDGE_KEY_VOLDOWN] = RA_EDGE_Y_VOLDOWN;
@@ -264,6 +265,10 @@ void ra_settings_parse(const char *buf, int len, ra_settings_t *s)
             if(word_eq(v, vn, "reduce")) s->reduce_motion = 1;
             else if(word_eq(v, vn, "full")) s->reduce_motion = 0;
         }
+        else if(word_eq(buf + ls, ke - ls, "font")) {
+            if(word_eq(v, vn, "inter")) s->font = RA_FONT_INTER;
+            else if(word_eq(v, vn, "vibes")) s->font = RA_FONT_VIBES;
+        }
         else {
             for(int k = 0; k < RA_EDGE_KEYS; k++) {
                 if(!word_eq(buf + ls, ke - ls, s_key_y_names[k])) continue;
@@ -297,6 +302,7 @@ int ra_settings_write(const ra_settings_t *s, char *buf, int cap)
     else if(s->sleep_min == 30) o = put_str(buf, cap, o, "sleep=30\n");
     else if(s->sleep_min == 60) o = put_str(buf, cap, o, "sleep=60\n");
     if(s->reduce_motion) o = put_str(buf, cap, o, "motion=reduce\n");
+    if(s->font == RA_FONT_INTER) o = put_str(buf, cap, o, "font=inter\n");
     /* Calibrated key positions survive every rewrite of the file. */
     static const int defaults[RA_EDGE_KEYS] = { RA_EDGE_Y_VOLUP, RA_EDGE_Y_PLAY, RA_EDGE_Y_VOLDOWN };
     for(int k = 0; k < RA_EDGE_KEYS; k++) {

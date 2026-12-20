@@ -52,6 +52,10 @@ typedef struct {
 
 /* At most nine rows intersect the viewport. Keep one spare at
  * each end. The number of live LVGL objects is independent of book size. */
+/* Top bar: Library | 8 | Contents ("Ch N · p/n") | 8 | gear 44. */
+#define MENU_BTN_X  94
+#define MENU_BTN_W  (RA_UI_W - 44 - RA_UI_TARGET_GAP - MENU_BTN_X)
+#define MENU_TEXT_W (MENU_BTN_W - 12)  /* 2 px right padding + a visible 10 px from Library */
 #define CHAPTER_ROW_H 48
 #define CHAPTER_ROWS 11
 
@@ -109,16 +113,19 @@ struct ra_ui {
     int strip_follow;           /* strip currently offers Follow */
     lv_obj_t *menu_btn;         /* top bar "Ch N · p/n" (opens Contents) */
     lv_obj_t *menu_label;
+    char menu_full[32];         /* last full "Ch N · p/n" measured */
+    char menu_text[32];         /* what fits the button in the current font */
     lv_obj_t *gear_btn;         /* top bar Settings */
 
     /* Settings panel */
     lv_obj_t *settings;
     lv_obj_t *settings_title;
     lv_obj_t *settings_done;
-    lv_obj_t *seg[RA_UI_BTN_SET_MOTION_REDUCED - RA_UI_BTN_SET_LIGHT + 1];
-    lv_obj_t *seg_label[RA_UI_BTN_SET_MOTION_REDUCED - RA_UI_BTN_SET_LIGHT + 1];
+    lv_obj_t *seg[RA_UI_BTN_SET_FONT_INTER - RA_UI_BTN_SET_LIGHT + 1];
+    lv_obj_t *seg_label[RA_UI_BTN_SET_FONT_INTER - RA_UI_BTN_SET_LIGHT + 1];
     int settings_open;
     ra_settings_t set;
+    int fam;                    /* font family the tree was built with (F8) */
 
     /* F7 key echo beside the physical keys */
     ra_edge_t *edge;
@@ -363,7 +370,7 @@ static void build_header(ra_ui_t *ui)
 {
     /* Legacy chapter heading widget kept (hidden): the persistent top bar
      * now carries "Ch N of M" on the right. */
-    ui->chapter_label = mk_label(ui->root, 0, 0, 1, 1, "", &ra_font_ui14,
+    ui->chapter_label = mk_label(ui->root, 0, 0, 1, 1, "", ra_font_ui,
                                  COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
     lv_obj_add_flag(ui->chapter_label, LV_OBJ_FLAG_HIDDEN);
 }
@@ -405,9 +412,9 @@ static void build_progress(ra_ui_t *ui)
     int y = RA_UI_HEADER_H + RA_UI_TARGET_GAP;
     int h = RA_UI_STRIP_Y - RA_UI_TARGET_GAP - y;
     ui->prev_btn = mk_text_button(ui->root, 0, y, RA_UI_MARGIN_W, h, "", COL_INK_SOFT,
-                                  &ra_font_ui14, LV_TEXT_ALIGN_CENTER, &ui->prev_label);
+                                  ra_font_ui, LV_TEXT_ALIGN_CENTER, &ui->prev_label);
     ui->next_btn = mk_text_button(ui->root, RA_UI_W - RA_UI_MARGIN_W, y, RA_UI_MARGIN_W, h, "",
-                                  COL_INK_SOFT, &ra_font_ui14, LV_TEXT_ALIGN_CENTER, &ui->next_label);
+                                  COL_INK_SOFT, ra_font_ui, LV_TEXT_ALIGN_CENTER, &ui->next_label);
     bubble(ui->prev_btn);
     bubble(ui->next_btn);
     wire_button(ui, ui->prev_btn, RA_UI_BTN_PAGE_PREV);
@@ -418,11 +425,11 @@ static void build_progress(ra_ui_t *ui)
 static void build_actions(ra_ui_t *ui)
 {
     /* Legacy notice/status labels: kept hidden for host introspection APIs. */
-    ui->demo_label = mk_label(ui->root, 0, 0, 1, 1, "", &ra_font_ui14,
+    ui->demo_label = mk_label(ui->root, 0, 0, 1, 1, "", ra_font_ui,
                               COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
     lv_obj_add_flag(ui->demo_label, LV_OBJ_FLAG_HIDDEN);
 
-    ui->status_label = mk_label(ui->root, 0, 0, 200, 18, "", &ra_font_ui14,
+    ui->status_label = mk_label(ui->root, 0, 0, 200, 18, "", ra_font_ui,
                                 COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
     lv_obj_add_flag(ui->status_label, LV_OBJ_FLAG_HIDDEN);
 }
@@ -440,32 +447,34 @@ static void build_chrome(ra_ui_t *ui)
     ui->chrome_top = mk_box(ui->root, 0, 0, RA_UI_W, RA_UI_HEADER_H, COL_PAPER, LV_OPA_COVER, 0);
     bubble(ui->chrome_top);
 
-    ui->chrome_library_btn = mk_text_button(ui->chrome_top, 0, 0, 80, RA_UI_HEADER_H,
+    /* 86 + 8 + 94 + 8 + 44 = 240; "‹ Library" fits both families (Vibes
+     * Mono: 9 px cells) with 4 px of left padding. */
+    ui->chrome_library_btn = mk_text_button(ui->chrome_top, 0, 0, MENU_BTN_X - RA_UI_TARGET_GAP, RA_UI_HEADER_H,
                                             LV_SYMBOL_LEFT " Library", COL_ACCENT,
-                                            &ra_font_ui14, LV_TEXT_ALIGN_LEFT,
+                                            ra_font_ui, LV_TEXT_ALIGN_LEFT,
                                             &ui->chrome_library_label);
-    lv_obj_set_style_pad_left(ui->chrome_library_btn, 12, 0);
+    lv_obj_set_style_pad_left(ui->chrome_library_btn, 4, 0);
     bubble(ui->chrome_library_btn);
     wire_button(ui, ui->chrome_library_btn, RA_UI_BTN_LIBRARY);
 
-    ui->book_label = mk_label(ui->chrome_top, 0, 0, 1, 1, "", &ra_font_ui14,
+    ui->book_label = mk_label(ui->chrome_top, 0, 0, 1, 1, "", ra_font_ui,
                               COL_INK, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
     lv_obj_add_flag(ui->book_label, LV_OBJ_FLAG_HIDDEN);
 
     ui->badge = mk_box(ui->chrome_top, 0, 0, 1, 1, COL_BADGE, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(ui->badge, LV_OBJ_FLAG_HIDDEN);
-    ui->badge_label = mk_label(ui->badge, 0, 0, 1, 1, "", &ra_font_ui14,
+    ui->badge_label = mk_label(ui->badge, 0, 0, 1, 1, "", ra_font_ui,
                                COL_BADGE_INK, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
 
-    ui->menu_btn = mk_text_button(ui->chrome_top, 88, 0, 100, RA_UI_HEADER_H,
-                                  "Contents", COL_ACCENT, &ra_font_ui14,
+    ui->menu_btn = mk_text_button(ui->chrome_top, MENU_BTN_X, 0, MENU_BTN_W, RA_UI_HEADER_H,
+                                  "Contents", COL_ACCENT, ra_font_ui,
                                   LV_TEXT_ALIGN_RIGHT, &ui->menu_label);
     lv_obj_set_style_pad_right(ui->menu_btn, 2, 0);
     bubble(ui->menu_btn);
     wire_button(ui, ui->menu_btn, RA_UI_BTN_DRAWER_TOGGLE);
 
     ui->gear_btn = mk_text_button(ui->chrome_top, RA_UI_W - 44, 0, 44, RA_UI_HEADER_H,
-                                  LV_SYMBOL_SETTINGS, COL_ACCENT, &ra_font_ui14,
+                                  LV_SYMBOL_SETTINGS, COL_ACCENT, ra_font_ui,
                                   LV_TEXT_ALIGN_CENTER, NULL);
     bubble(ui->gear_btn);
     wire_button(ui, ui->gear_btn, RA_UI_BTN_SETTINGS);
@@ -475,7 +484,7 @@ static void build_chrome(ra_ui_t *ui)
                                COL_PAPER, LV_OPA_COVER, 0);
     bubble(ui->chrome_bottom);
     ui->strip_btn = mk_text_button(ui->chrome_bottom, 0, 0, RA_UI_W, RA_UI_STRIP_H,
-                                   "Paused", COL_ACCENT, &ra_font_ui14,
+                                   "Paused", COL_ACCENT, ra_font_ui,
                                    LV_TEXT_ALIGN_CENTER, &ui->strip_label);
     lv_obj_set_style_border_side(ui->strip_btn, LV_BORDER_SIDE_TOP, 0);
     lv_obj_set_style_border_width(ui->strip_btn, 1, 0);
@@ -494,11 +503,11 @@ static void build_chrome(ra_ui_t *ui)
 
     /* Legacy controls kept only as hidden test hooks (never drawn/clickable). */
     ui->rewind_btn = mk_text_button(ui->root, 0, 0, 1, 1, "", COL_ACCENT,
-                                    &ra_font_ui14, LV_TEXT_ALIGN_LEFT, &ui->rewind_label);
+                                    ra_font_ui, LV_TEXT_ALIGN_LEFT, &ui->rewind_label);
     lv_obj_add_flag(ui->rewind_btn, LV_OBJ_FLAG_HIDDEN);
     wire_button(ui, ui->rewind_btn, RA_UI_BTN_REWIND15);
     ui->save_btn = mk_text_button(ui->root, 0, 0, 1, 1, "", COL_ACCENT,
-                                  &ra_font_ui14, LV_TEXT_ALIGN_LEFT, &ui->save_label);
+                                  ra_font_ui, LV_TEXT_ALIGN_LEFT, &ui->save_label);
     lv_obj_add_flag(ui->save_btn, LV_OBJ_FLAG_HIDDEN);
     wire_button(ui, ui->save_btn, RA_UI_BTN_BOOKMARK);
 
@@ -514,12 +523,12 @@ static void build_drawer(ra_ui_t *ui)
     ui->drawer = mk_box(ui->root, 0, 0, RA_UI_W, RA_UI_H, COL_PAPER, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(ui->drawer, 0, 0);
 
-    ui->drawer_title = mk_label(ui->drawer, 16, 12, 120, 20, "Contents", &ra_font_body16,
+    ui->drawer_title = mk_label(ui->drawer, 16, 12, 120, 20, "Contents", ra_font_body,
                                 COL_INK, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
 
     ui->done_btn = mk_text_button(ui->drawer, 140, 0, 100, RA_UI_HEADER_H,
                                   LV_SYMBOL_LEFT " Back", COL_ACCENT,
-                                  &ra_font_ui14, LV_TEXT_ALIGN_RIGHT, &ui->done_label);
+                                  ra_font_ui, LV_TEXT_ALIGN_RIGHT, &ui->done_label);
     wire_button(ui, ui->done_btn, RA_UI_BTN_DRAWER_DONE);
 
     ui->drawer_handle = NULL;
@@ -570,7 +579,7 @@ static void build_drawer(ra_ui_t *ui)
         lv_obj_remove_style_all(l);
         lv_obj_set_width(l, RA_UI_W - 32);
         lv_obj_set_height(l, 20);
-        lv_obj_set_style_text_font(l, &ra_font_body16, 0);
+        lv_obj_set_style_text_font(l, ra_font_body, 0);
         lv_obj_set_style_text_color(l, COL_PAPER_HEX(COL_INK), 0);
         lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
         lv_label_set_text(l, text);
@@ -591,45 +600,50 @@ static void build_drawer(ra_ui_t *ui)
 static void build_settings(ra_ui_t *ui)
 {
     ui->settings = mk_box(ui->root, 0, 0, RA_UI_W, RA_UI_H, COL_PAPER, LV_OPA_COVER, 0);
-    ui->settings_title = mk_label(ui->settings, 16, 12, 120, 20, "Settings", &ra_font_body16,
+    ui->settings_title = mk_label(ui->settings, 16, 12, 120, 20, "Settings", ra_font_body,
                                   COL_INK, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
     ui->settings_done = mk_text_button(ui->settings, 140, 0, 100, RA_UI_HEADER_H,
-                                       LV_SYMBOL_LEFT " Back", COL_ACCENT, &ra_font_ui14,
+                                       LV_SYMBOL_LEFT " Back", COL_ACCENT, ra_font_ui,
                                        LV_TEXT_ALIGN_RIGHT, NULL);
     wire_button(ui, ui->settings_done, RA_UI_BTN_SETTINGS_DONE);
 
+    /* half: 0 full width, 1 left half, 2 right half of the same line. */
     static const struct {
         const char *title;
-        int first, count;
+        int first, count, half;
         const char *names[4];
-    } rows[5] = {
-        { "Theme",               RA_UI_BTN_SET_LIGHT,       2, { "Light", "Dark" } },
-        { "Speed",               RA_UI_BTN_SET_SPEED_HALF,  3, { "\xC2\xBD\xC3\x97", "1\xC3\x97", "2\xC3\x97" } },
-        { "Sleep timer (min)",   RA_UI_BTN_SET_SLEEP_OFF,   4, { "Off", "15", "30", "60" } },
-        { "Figures",             RA_UI_BTN_SET_FIG_ON,      2, { "On", "Off" } },
-        { "Key echo motion",     RA_UI_BTN_SET_MOTION_FULL, 2, { "Full", "Reduced" } },
+    } rows[6] = {
+        { "Theme",               RA_UI_BTN_SET_LIGHT,       2, 1, { "Light", "Dark" } },
+        { "Font",                RA_UI_BTN_SET_FONT_VIBES,  2, 2, { "Vibes", "Inter" } },
+        { "Speed",               RA_UI_BTN_SET_SPEED_HALF,  3, 0, { "\xC2\xBD\xC3\x97", "1\xC3\x97", "2\xC3\x97" } },
+        { "Sleep timer (min)",   RA_UI_BTN_SET_SLEEP_OFF,   4, 0, { "Off", "15", "30", "60" } },
+        { "Figures",             RA_UI_BTN_SET_FIG_ON,      2, 0, { "On", "Off" } },
+        { "Key echo motion",     RA_UI_BTN_SET_MOTION_FULL, 2, 0, { "Full", "Reduced" } },
     };
-    /* Five rows of 44 px segments, 8 px between a row and the next title. */
+    /* Five lines of 44 px segments (Theme and Font share the first), 8 px
+     * between a line and the next title; halves are 8 px apart. */
     int y = RA_UI_HEADER_H + 4;
-    const int x0 = 16, span = RA_UI_W - 32, seg_h = 44;
-    for(int r = 0; r < 5; r++) {
-        mk_label(ui->settings, x0, y, span, 18, rows[r].title, &ra_font_ui14, COL_INK_SOFT,
+    const int span = RA_UI_W - 32, seg_h = 44;
+    const int half_w = (span - RA_UI_TARGET_GAP) / 2;
+    for(int r = 0; r < 6; r++) {
+        int x0 = rows[r].half == 2 ? 16 + half_w + RA_UI_TARGET_GAP : 16;
+        int row_w = rows[r].half ? half_w : span;
+        mk_label(ui->settings, x0, y, row_w, 18, rows[r].title, ra_font_ui, COL_INK_SOFT,
                  LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
-        y += 20;
         int n = rows[r].count;
-        int w = (span - RA_UI_TARGET_GAP * (n - 1)) / n;
+        int w = (row_w - RA_UI_TARGET_GAP * (n - 1)) / n;
         for(int k = 0; k < n; k++) {
             int id = rows[r].first + k;
             int x = x0 + k * (w + RA_UI_TARGET_GAP);
             lv_obj_t *lab = NULL;
-            lv_obj_t *b = mk_button(ui->settings, x, y, w, seg_h, COL_ROW_CURRENT, LV_OPA_COVER,
+            lv_obj_t *b = mk_button(ui->settings, x, y + 20, w, seg_h, COL_ROW_CURRENT, LV_OPA_COVER,
                                     COL_ROW_CURRENT, 0, COL_PAPER_HOVER, 8, rows[r].names[k],
-                                    COL_INK, &ra_font_ui14, &lab);
+                                    COL_INK, ra_font_ui, &lab);
             ui->seg[id - RA_UI_BTN_SET_LIGHT] = b;
             ui->seg_label[id - RA_UI_BTN_SET_LIGHT] = lab;
             wire_button(ui, b, id);
         }
-        y += seg_h + 8;
+        if(rows[r].half != 1) y += 20 + seg_h + 8;
     }
     lv_obj_add_flag(ui->settings, LV_OBJ_FLAG_HIDDEN);
     ui->settings_open = 0;
@@ -652,6 +666,8 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     ui->pal = ra_theme();
     ra_settings_defaults(&ui->set);
     ui->set.theme = ra_theme_get();
+    ui->set.font = ra_font_family_get();
+    ui->fam = ra_font_family_get();
 
     /* Paint the parent with paper too so the window edge matches. */
     lv_obj_set_style_bg_color(parent, COL_PAPER_HEX(COL_PAPER), 0);
@@ -709,7 +725,7 @@ void ra_ui_destroy(ra_ui_t *ui)
 static int sentence_item_height(const char *text, int paragraph_start)
 {
     lv_point_t sz;
-    lv_text_get_size(&sz, text ? text : "", &ra_font_body16, 0,
+    lv_text_get_size(&sz, text ? text : "", ra_font_body, 0,
                      RA_UI_TEXT_LINE_SPACE, RA_UI_SENT_TEXT_W, LV_TEXT_FLAG_NONE);
     return (int)sz.y + 2 * RA_UI_SENT_PAD_V + (paragraph_start ? RA_UI_PARA_EXTRA : 0);
 }
@@ -829,7 +845,7 @@ static void apply_highlight(ra_ui_t *ui)
 static void rebuild_page(ra_ui_t *ui)
 {
     ra_chapter_t *ch = ui->chapter;
-    const lv_font_t *body = &ra_font_body16;
+    const lv_font_t *body = ra_font_body;   /* current family (F8) */
 
     int old_count = ui->label_count;
     ui->label_count = 0;
@@ -841,7 +857,7 @@ static void rebuild_page(ra_ui_t *ui)
         lv_obj_clean(ui->text_area);
         ui->label_capacity = 0;
         lv_obj_t *l = mk_label(ui->text_area, 0, 0, RA_UI_TEXT_COL_W, 24,
-                               "This chapter has no text.", &ra_font_body16,
+                               "This chapter has no text.", ra_font_body,
                                COL_INK_SOFT, LV_LABEL_LONG_MODE_WRAP, LV_TEXT_ALIGN_LEFT);
         (void)l;
         ui->built_serial = ui->chapter_serial;
@@ -978,6 +994,38 @@ int ra_ui_apply_theme(ra_ui_t *ui)
     return writes;
 }
 
+int ra_ui_apply_fonts(ra_ui_t *ui)
+{
+    if(ui == NULL || ui->root == NULL) return 0;
+    int to = ra_font_family_get();
+    if(ui->fam == to) return 0;
+    int writes = ra_font_family_restyle(ui->root, ui->fam);
+    ui->fam = to;
+    ui->menu_full[0] = '\0';      /* re-measure the top bar text */
+    ui->set.font = to;
+
+    ra_chapter_t *ch = ui->chapter;
+    if(ch != NULL && ui->texts != NULL && ui->st.chapter == ch) {
+        /* Anchor: the playhead sentence while following, else the first
+         * sentence of the page on screen. */
+        int follow = ui->st.follow;
+        int anchor = -1;
+        if(follow && ui->st.active_sentence >= 0) anchor = ui->st.active_sentence;
+        for(int i = 0; anchor < 0 && i < ch->sentence_count; i++)
+            if((int)ch->sentence_page[i] == (int)ui->st.page) anchor = i;
+        if(ra_ui_paginate(ch, ui->texts, ui->para_start, NULL) == 0) {
+            int p = anchor >= 0 ? ra_chapter_page_for_sentence(ch, anchor) : 0;
+            if(p < 0) p = 0;
+            ui->st.page = (int16_t)p;
+            ui->st.follow = (uint8_t)follow;
+        }
+        ui->built_serial = -1;   /* the page widgets are rebuilt with the new font */
+        ui->built_page = -1;
+    }
+    ra_ui_refresh(ui);
+    return writes;
+}
+
 uint32_t ra_ui_theme_apply_count(const ra_ui_t *ui)
 {
     return ui ? ui->stat_theme_applies : 0;
@@ -1049,6 +1097,8 @@ static int seg_selected(const ra_ui_t *ui, int id)
         case RA_UI_BTN_SET_FIG_OFF:    return s->figures_on == 0;
         case RA_UI_BTN_SET_MOTION_FULL:    return s->reduce_motion == 0;
         case RA_UI_BTN_SET_MOTION_REDUCED: return s->reduce_motion != 0;
+        case RA_UI_BTN_SET_FONT_VIBES: return s->font != RA_FONT_INTER;
+        case RA_UI_BTN_SET_FONT_INTER: return s->font == RA_FONT_INTER;
         default:                       return 0;
     }
 }
@@ -1056,7 +1106,7 @@ static int seg_selected(const ra_ui_t *ui, int id)
 static void refresh_settings(ra_ui_t *ui)
 {
     if(ui->settings == NULL || !ui->settings_open) return;
-    for(int id = RA_UI_BTN_SET_LIGHT; id <= RA_UI_BTN_SET_MOTION_REDUCED; id++) {
+    for(int id = RA_UI_BTN_SET_LIGHT; id <= RA_UI_BTN_SET_FONT_INTER; id++) {
         int on = seg_selected(ui, id);
         ui_set_bg_color(ui, ui->seg[id - RA_UI_BTN_SET_LIGHT], on ? COL_ACCENT : COL_ROW_CURRENT);
         ui_set_text_color(ui, ui->seg_label[id - RA_UI_BTN_SET_LIGHT], on ? COL_PAPER : COL_INK);
@@ -1069,6 +1119,7 @@ void ra_ui_refresh(ra_ui_t *ui)
     ui->stat_refreshes++;
     /* One pointer compare per poll; the recolour itself runs once per switch. */
     if(ui->pal != ra_theme()) ra_ui_apply_theme(ui);
+    if(ui->fam != ra_font_family_get()) ra_ui_apply_fonts(ui);
 
     ra_chapter_t *ch = ui->chapter;
     if(ch == NULL || ui->st.chapter == NULL) {
@@ -1195,7 +1246,20 @@ void ra_ui_refresh(ra_ui_t *ui)
     int total = ui->cbs.chapter_count ? ui->cbs.chapter_count(ui->cbs.ctx) : ui->chapter_btn_count;
     if(cur >= 0 && total > 0) lv_snprintf(buf, sizeof(buf), "Ch %d \xC2\xB7 %d/%d", cur + 1, page + 1, pages);
     else lv_snprintf(buf, sizeof(buf), "%d/%d", page + 1, pages);
-    ui_set_text(ui, ui->menu_label, buf);
+    if(lv_strcmp(buf, ui->menu_full) != 0) {
+        /* Measured only when the text changes: a wide (monospace) font that
+         * cannot fit "Ch 12 · 10/12" gets "Ch12·10/12", then "10/12". */
+        lv_strlcpy(ui->menu_full, buf, sizeof(ui->menu_full));
+        lv_point_t sz;
+        lv_text_get_size(&sz, buf, ra_font_ui, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if(sz.x > MENU_TEXT_W && cur >= 0 && total > 0) {
+            lv_snprintf(buf, sizeof(buf), "Ch%d\xC2\xB7%d/%d", cur + 1, page + 1, pages);
+            lv_text_get_size(&sz, buf, ra_font_ui, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        }
+        if(sz.x > MENU_TEXT_W) lv_snprintf(buf, sizeof(buf), "%d/%d", page + 1, pages);
+        lv_strlcpy(ui->menu_text, buf, sizeof(ui->menu_text));
+    }
+    ui_set_text(ui, ui->menu_label, ui->menu_text);
 
     refresh_settings(ui);
 
@@ -1600,6 +1664,13 @@ void ra_ui_choose_setting(ra_ui_t *ui, int what, int value)
             if(s->reduce_motion == value) return;
             s->reduce_motion = value;
             break;
+        case RA_UI_SET_FONT:
+            value = value == RA_FONT_INTER ? RA_FONT_INTER : RA_FONT_VIBES;
+            if(s->font == value && ra_font_family_get() == value) return;
+            s->font = value;
+            ra_font_family_set(value);
+            ra_ui_apply_fonts(ui);       /* one restyle + one pagination */
+            break;
         default:
             return;
     }
@@ -1623,6 +1694,8 @@ static void on_settings_button(ra_ui_t *ui, int id)
         case RA_UI_BTN_SET_FIG_OFF:    ra_ui_choose_setting(ui, RA_UI_SET_FIGURES, 0); break;
         case RA_UI_BTN_SET_MOTION_FULL:    ra_ui_choose_setting(ui, RA_UI_SET_MOTION, 0); break;
         case RA_UI_BTN_SET_MOTION_REDUCED: ra_ui_choose_setting(ui, RA_UI_SET_MOTION, 1); break;
+        case RA_UI_BTN_SET_FONT_VIBES: ra_ui_choose_setting(ui, RA_UI_SET_FONT, RA_FONT_VIBES); break;
+        case RA_UI_BTN_SET_FONT_INTER: ra_ui_choose_setting(ui, RA_UI_SET_FONT, RA_FONT_INTER); break;
         default: break;
     }
 }
@@ -1831,7 +1904,7 @@ static void btn_event_cb(lv_event_t *e)
             ra_ui_on_bookmark(ui);
             break;
         default:
-            if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_MOTION_REDUCED) on_settings_button(ui, id);
+            if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_FONT_INTER) on_settings_button(ui, id);
             break;
     }
 }

@@ -210,7 +210,7 @@ ra_edge_t *ra_edge_create(lv_obj_t *parent, const int key_y[RA_EDGE_KEYS])
     lv_obj_set_style_radius(e->tile, 6, 0);
     e->tile_label = lv_label_create(e->tile);
     lv_obj_remove_style_all(e->tile_label);
-    lv_obj_set_style_text_font(e->tile_label, &ra_font_ui14, 0);
+    lv_obj_set_style_text_font(e->tile_label, ra_font_ui, 0);
     lv_obj_set_style_text_color(e->tile_label, lv_color_hex(e->pal->paper), 0);
     lv_label_set_text(e->tile_label, "");
     lv_obj_align(e->tile_label, LV_ALIGN_CENTER, TILE_HIDE_X / 2, 0);
