@@ -49,6 +49,11 @@ typedef struct {
     int figure;     /* F2 marker row: never highlighted, opens the viewer */
 } page_label_t;
 
+/* At most nine rows intersect the viewport. Keep one spare at
+ * each end. The number of live LVGL objects is independent of book size. */
+#define CHAPTER_ROW_H 48
+#define CHAPTER_ROWS 11
+
 struct ra_ui {
     ra_ui_callbacks_t cbs;
 
@@ -116,8 +121,8 @@ struct ra_ui {
     lv_obj_t *rewind_label;
     lv_obj_t *chapters_label;
     lv_obj_t *chapter_list;
-    lv_obj_t *chapter_btn[RA_UI_MAX_CHAPTER_BUTTONS];
-    lv_obj_t *chapter_btn_label[RA_UI_MAX_CHAPTER_BUTTONS];
+    lv_obj_t *chapter_btn_label[CHAPTER_ROWS];
+    int chapter_first;
     int chapter_btn_count;
     lv_obj_t *save_btn;
     lv_obj_t *save_label;
@@ -151,8 +156,8 @@ struct ra_ui {
     uint32_t stat_theme_applies; /* real recolours (theme switches) */
     uint32_t stat_theme_writes;
 
-    btn_ctx_t btn_ctx[RA_UI_BTN_COUNT];
-    lv_obj_t *buttons[RA_UI_BTN_COUNT];
+    btn_ctx_t btn_ctx[RA_UI_BTN_CHAPTER_BASE + CHAPTER_ROWS];
+    lv_obj_t *buttons[RA_UI_BTN_CHAPTER_BASE + CHAPTER_ROWS];
 };
 
 /* ---- Small helpers ------------------------------------------------------- */
@@ -298,6 +303,10 @@ static lv_obj_t *mk_text_button(lv_obj_t *parent, int x, int y, int w, int h,
 static lv_obj_t *find_button(ra_ui_t *ui, int id)
 {
     if(id < 0 || id >= RA_UI_BTN_COUNT) return NULL;
+    if(id >= RA_UI_BTN_CHAPTER_BASE) {
+        int slot = RA_UI_BTN_CHAPTER_BASE + (id - RA_UI_BTN_CHAPTER_BASE) % CHAPTER_ROWS;
+        return ui->btn_ctx[slot].id == id ? ui->buttons[slot] : NULL;
+    }
     return ui->buttons[id];
 }
 
@@ -449,6 +458,8 @@ static void build_chrome(ra_ui_t *ui)
     ui->chrome_open = 1;
 }
 
+static void chapter_scroll_cb(lv_event_t *e);
+
 static void build_drawer(ra_ui_t *ui)
 {
     /* Full-screen Contents (the old bottom drawer is gone). One column of
@@ -477,15 +488,14 @@ static void build_drawer(ra_ui_t *ui)
     lv_obj_set_style_pad_right(ui->chapter_list, 0, 0);
     lv_obj_set_style_pad_top(ui->chapter_list, 0, 0);
     lv_obj_set_style_pad_bottom(ui->chapter_list, 8, 0);
-    lv_obj_set_flex_flow(ui->chapter_list, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(ui->chapter_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START,
-                          LV_FLEX_ALIGN_START);
-
     int n = ui->cbs.chapter_count ? ui->cbs.chapter_count(ui->cbs.ctx) : 0;
     if(n < 0) n = 0;
     if(n > RA_UI_MAX_CHAPTER_BUTTONS) n = RA_UI_MAX_CHAPTER_BUTTONS;
     ui->chapter_btn_count = n;
-    for(int i = 0; i < n; i++) {
+    /* Keep the scroll extent constant as the visible buttons move. */
+    if(n > CHAPTER_ROWS)
+        mk_box(ui->chapter_list, 0, n * CHAPTER_ROW_H - 1, 1, 1, COL_PAPER, LV_OPA_TRANSP, 0);
+    for(int i = 0; i < n && i < CHAPTER_ROWS; i++) {
         char text[RA_TITLE_CAP];
         const char *t = (ui->cbs.chapter_title) ? ui->cbs.chapter_title(ui->cbs.ctx, i) : NULL;
         lv_strlcpy(text, t ? t : "Untitled chapter", sizeof(text));
@@ -493,7 +503,8 @@ static void build_drawer(ra_ui_t *ui)
         lv_obj_t *row = lv_button_create(ui->chapter_list);
         lv_obj_remove_style_all(row);
         strip_scroll(row);
-        lv_obj_set_size(row, RA_UI_W, 48);
+        lv_obj_set_y(row, i * CHAPTER_ROW_H);
+        lv_obj_set_size(row, RA_UI_W, CHAPTER_ROW_H);
         lv_obj_set_style_radius(row, 0, 0);
         lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
         lv_obj_set_style_bg_color(row, COL_PAPER_HEX(COL_PAPER_HOVER), LV_STATE_PRESSED);
@@ -516,11 +527,11 @@ static void build_drawer(ra_ui_t *ui)
         lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
         lv_label_set_text(l, text);
 
-        ui->chapter_btn[i] = row;
         ui->chapter_btn_label[i] = l;
-        ui->buttons[RA_UI_BTN_CHAPTER_BASE + i] = row;
         wire_button(ui, row, RA_UI_BTN_CHAPTER_BASE + i);
     }
+    if(n > CHAPTER_ROWS)
+        lv_obj_add_event_cb(ui->chapter_list, chapter_scroll_cb, LV_EVENT_SCROLL, ui);
 
     lv_obj_add_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
     ui->drawer_open = 0;
@@ -835,6 +846,41 @@ static int wrong_audio(const ra_ui_t *ui)
     return ui->st.chapter != NULL && ui->st.has_audio && !ui->st.audio_ok;
 }
 
+/* Every real chapter has one slot modulo CHAPTER_ROWS. A one-row
+ * scroll rebinds only the button that just left the viewport. */
+static void display_chapters(ra_ui_t *ui, int cur)
+{
+    int n = ui->chapter_btn_count;
+    int slots = n < CHAPTER_ROWS ? n : CHAPTER_ROWS;
+    int first = clamp_i32(lv_obj_get_scroll_y(ui->chapter_list) / CHAPTER_ROW_H - 1,
+                          0, n - slots);
+    ui->chapter_first = first;
+    for(int i = first; i < first + slots; i++) {
+        int slot = i % CHAPTER_ROWS;
+        lv_obj_t *row = ui->buttons[RA_UI_BTN_CHAPTER_BASE + slot];
+        lv_obj_t *lab = ui->chapter_btn_label[slot];
+        btn_ctx_t *ctx = &ui->btn_ctx[RA_UI_BTN_CHAPTER_BASE + slot];
+        int id = RA_UI_BTN_CHAPTER_BASE + i;
+        if(ctx->id != id) {
+            ctx->id = id;
+            lv_obj_set_y(row, i * CHAPTER_ROW_H);
+            const char *t = ui->cbs.chapter_title ? ui->cbs.chapter_title(ui->cbs.ctx, i) : NULL;
+            lv_label_set_text(lab, t ? t : "Untitled chapter");
+        }
+        ui_set_bg_color(ui, row, COL_ROW_CURRENT);
+        ui_set_bg_opa(ui, row, i == cur ? LV_OPA_COVER : LV_OPA_TRANSP);
+        ui_set_text_color(ui, lab, i == cur ? COL_ACCENT : COL_INK);
+    }
+}
+
+static void chapter_scroll_cb(lv_event_t *e)
+{
+    ra_ui_t *ui = lv_event_get_user_data(e);
+    int first = clamp_i32(lv_obj_get_scroll_y(ui->chapter_list) / CHAPTER_ROW_H - 1,
+                          0, ui->chapter_btn_count - CHAPTER_ROWS);
+    if(first != ui->chapter_first) display_chapters(ui, ui->scrolled_cur);
+}
+
 void ra_ui_refresh(ra_ui_t *ui)
 {
     if(ui == NULL) return;
@@ -958,24 +1004,22 @@ void ra_ui_refresh(ra_ui_t *ui)
     ui_set_hidden(ui, ui->demo_label, 1);
     ui_set_hidden(ui, ui->badge, 1);
 
-    /* Contents list: current chapter in accent text with a subtle row tint,
-     * no borders or separator lines. */
-    for(int i = 0; i < ui->chapter_btn_count; i++) {
-        lv_obj_t *row = ui->chapter_btn[i];
-        lv_obj_t *lab = ui->chapter_btn_label[i];
-        int is_cur = (i == cur);
-        ui_set_bg_color(ui, row, COL_ROW_CURRENT);
-        ui_set_bg_opa(ui, row, is_cur ? LV_OPA_COVER : LV_OPA_TRANSP);
-        ui_set_text_color(ui, lab, is_cur ? COL_ACCENT : COL_INK);
-    }
-
-    /* Scroll the current row into view once per drawer opening (or when the
-     * current chapter changes while open), not on every 10 Hz poll, so the
-     * list does not fight a user's own scroll. */
-    if(ui->drawer_open && cur >= 0 && cur < ui->chapter_btn_count && ui->cbs.current_chapter &&
-       ui->scrolled_cur != cur) {
-        lv_obj_scroll_to_view(ui->chapter_btn[cur], LV_ANIM_OFF);
+    if(ui->drawer_open && cur != ui->scrolled_cur) {
         ui->scrolled_cur = cur;
+        /* A chapter crossing must not move a button under a finger. */
+        int busy = lv_obj_is_scrolling(ui->chapter_list);
+        for(int i = 0; !busy && i < CHAPTER_ROWS && i < ui->chapter_btn_count; ++i)
+            busy = lv_obj_has_state(ui->buttons[RA_UI_BTN_CHAPTER_BASE + i], LV_STATE_PRESSED);
+        if(!busy && cur >= 0 && cur < ui->chapter_btn_count) {
+            lv_obj_update_layout(ui->chapter_list);
+            int y = lv_obj_get_scroll_y(ui->chapter_list);
+            int height = lv_obj_get_height(ui->chapter_list);
+            int top = cur * CHAPTER_ROW_H;
+            if(top < y || top + CHAPTER_ROW_H > y + height)
+                lv_obj_scroll_to_y(ui->chapter_list, top - (height - CHAPTER_ROW_H) / 2,
+                                   LV_ANIM_OFF);
+        }
+        display_chapters(ui, cur);
     }
 }
 

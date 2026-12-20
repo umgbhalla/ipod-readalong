@@ -133,7 +133,11 @@ lvgl-only: $(LVLIB)
 run: $(BIN)
 	$(BIN) --package "$(PKG)"
 
-selftest: $(BIN)
+$(BUILD)/test-contents: $(OBJ)/test_contents.o $(CORE_OBJS) $(UI_OBJS) $(LVLIB)
+	$(CC) $^ -lm -o $@
+
+selftest: $(BIN) $(BUILD)/test-contents
+	$(BUILD)/test-contents
 	@mkdir -p "$(SANDBOX)" "$(MOCK_DIR)/evidence/raw"
 	$(BIN) --selftest --package "$(PKG)" --figures-package "$(FIGPKG)" --evidence-dir "$(MOCK_DIR)/evidence/raw" --sandbox "$(SANDBOX)"
 

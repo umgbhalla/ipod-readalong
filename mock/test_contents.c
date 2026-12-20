@@ -1,0 +1,102 @@
+/* Exercise real LVGL layout, scrolling and clicks without an SDL window. */
+#include "ra_ui.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static int count, current, selected;
+static ra_chapter_t chapter;
+static const char *lines[] = { "A light on the point." };
+
+static int chapter_count(void *ctx) { (void)ctx; return count; }
+static int current_chapter(void *ctx) { (void)ctx; return current; }
+static void choose(void *ctx, int i) { (void)ctx; selected = i; }
+static const char *title(void *ctx, int i)
+{
+    (void)ctx;
+    static char text[32];
+    assert(i >= 0 && i < count);
+    snprintf(text, sizeof text, "Chapter %d", i + 1);
+    return text;
+}
+
+static void check_book(int n)
+{
+    count = n;
+    current = 0;
+    ra_ui_callbacks_t callbacks = {
+        .chapter_count = chapter_count, .current_chapter = current_chapter,
+        .chapter_title = title, .switch_chapter = choose
+    };
+    ra_ui_open_opts_t opts = {
+        .book_title = "Book", .chapter_id = "ch1", .audio_id = "main",
+        .playing = 1, .start_following = 1
+    };
+    ra_ui_t *ui = ra_ui_create(lv_screen_active(), &callbacks);
+    assert(ui && ra_ui_chapter_button_count(ui) == count);
+    ra_ui_open_chapter(ui, &chapter, lines, NULL, &opts);
+    ra_ui_set_drawer_open(ui, 1);
+    lv_obj_t *list = lv_obj_get_parent(ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE));
+    lv_obj_update_layout(list);
+    unsigned children = lv_obj_get_child_count(list);
+    assert(children <= 12);
+    if(count == RA_MAX_CHAPTERS) {
+        lv_obj_t *held = ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE);
+        assert(ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE + count - 1) == NULL);
+        lv_obj_add_state(held, LV_STATE_PRESSED);
+        current = count - 1;
+        ra_ui_refresh(ui);
+        lv_obj_update_layout(list);
+        assert(lv_obj_get_scroll_y(list) == 0);
+        assert(ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE) == held);
+        lv_obj_remove_state(held, LV_STATE_PRESSED);
+        current = 0;
+        ra_ui_refresh(ui);
+    }
+    for(int pass = 0; pass < 3; ++pass) {
+        for(int k = 0; k < count; ++k) {
+            int i = pass == 0 ? k : pass == 1 ? count - 1 - k : (k % 2 ? count - 1 - k/2 : k/2);
+            lv_obj_scroll_to_y(list, 48 * i, LV_ANIM_OFF);
+            lv_obj_update_layout(list);
+            assert(lv_obj_get_child_count(list) == children);
+            lv_obj_t *row = ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE + i);
+            assert(row && lv_obj_is_visible(row));
+            assert(lv_obj_get_y(row) == 48 * i);
+            assert(!strcmp(lv_label_get_text(lv_obj_get_child(row, 0)), title(NULL, i)));
+            if(i != current) {
+                selected = -1;
+                lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
+                assert(selected == i);
+            }
+        }
+    }
+    ra_ui_set_drawer_open(ui, 0);
+    current = count - 1;
+    ra_ui_set_drawer_open(ui, 1);
+    lv_obj_update_layout(list);
+    lv_obj_t *row = ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE + current);
+    assert(row && lv_obj_is_visible(row));
+    lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
+    assert(!ra_ui_drawer_open(ui));
+    ra_ui_destroy(ui);
+}
+
+int main(void)
+{
+    lv_init();
+    lv_display_t *display = lv_display_create(RA_UI_W, RA_UI_H);
+    assert(display);
+    assert(ra_chapter_init(&chapter, "ch1", "Title", "main", 1000, 0, 1000) == 0);
+    assert(ra_chapter_add_sentence(&chapter, lines[0]) == 0);
+    assert(ra_chapter_add_cue(&chapter, chapter.text_id[0], 0, 1000, RA_CUE_TEXT) == 0);
+    assert(ra_chapter_finish(&chapter) == 0);
+    check_book(1);
+    check_book(11);
+    check_book(12);
+    check_book(128);
+    check_book(2);
+    lv_display_delete(display);
+    lv_deinit();
+    puts("Contents passed at 1, 11, 12, 128 and 2 chapters");
+    return 0;
+}

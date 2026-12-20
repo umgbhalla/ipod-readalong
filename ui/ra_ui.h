@@ -44,7 +44,7 @@ extern "C" {
 #define RA_UI_TEXT_LINE_SPACE   3
 #define RA_UI_PAGE_ZONE_W       16
 
-#define RA_UI_MAX_CHAPTER_BUTTONS 32
+#define RA_UI_MAX_CHAPTER_BUTTONS RA_MAX_CHAPTERS
 
 typedef struct {
     void *ctx;
@@ -165,6 +165,7 @@ void ra_ui_refresh(ra_ui_t *ui);
 
 /* ---- Introspection (selftest, logging, screenshots) --------------------- */
 const ra_state_t *ra_ui_state(const ra_ui_t *ui);
+/* Offscreen chapter rows outside the reusable window return NULL. */
 lv_obj_t *ra_ui_button(ra_ui_t *ui, int button_id);
 /* Widget for sentence `sentence` if it is on the currently built page. */
 lv_obj_t *ra_ui_sentence_widget(ra_ui_t *ui, int sentence);
