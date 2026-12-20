@@ -1484,16 +1484,13 @@ static int save_settings(void)
     return n;
 }
 
-/* Narration speed to the audio engine (codex: ra_refill_set_speed, 50/100/200
- * percent; until RA_REFILL_HAS_SPEED exists the choice is saved only). */
+/* The setting is in permille. The engine takes 50, 100 or 200 percent. */
 static void apply_speed(void)
 {
-#ifdef RA_REFILL_HAS_SPEED
     if (s_audio_active) {
         int ok = ra_refill_set_speed((unsigned)(ra_speed_permille(s_speed) / 10));
         hb_trace_log("RASPEED", (uint32_t)ra_speed_permille(s_speed), (uint32_t)ok);
     }
-#endif
 }
 
 static void lib_set_theme(void *ctx, int theme)

@@ -54,8 +54,19 @@ holds whole sentences. Pages are worked out when the chapter loads.
 | `Ch N · p/n` | Contents. Pick a chapter to jump there |
 | `‹ Library`, or swipe right from the left edge | Save and go back to the Library. Narration keeps playing; the Library shows a "Now reading" row that returns to the book |
 | Swipe up from the bottom edge | Contents, full screen (Book ▸ Chapter ▸ page) |
-| Swipe down from the top edge, or the gear | Settings, full screen: Light/Dark, speed ½× 1× 2×, sleep timer off/15/30/60 min (pauses after that much uninterrupted playback; the strip then reads `▶ Paused · Sleep timer` for 2 s and its tap plays), figures on/off, key echo motion Full/Reduced. All saved in `settings.cfg` (`theme=`, `figures=off`, `speed=0.5|2`, `sleep=15|30|60`, `motion=reduce`). **Speed is not wired on the device yet:** the mock clock follows it, but `app/readalong.c` only calls `ra_refill_set_speed()` under `RA_REFILL_HAS_SPEED`, which the engine does not define, so on the iPod ½× and 2× are saved and shown selected while playback stays at 1× (TODO codex: speed in `ra_refill`) |
+| Swipe down from the top edge, or tap the gear | Open Settings. Choose Light or Dark, Vibes Mono or Inter, speed 0.5x, 1x or 2x, sleep timer off, 15, 30 or 60 minutes, figures on or off, and Full or Reduced key echo motion. Choices persist in `settings.cfg`. |
 | Tap a `[Figure N]` row | Open the figure viewer. Audio keeps playing |
+
+The sleep timer counts uninterrupted playback. When it pauses, the strip
+shows `▶ Paused · Sleep timer` for two seconds. Tap the strip to resume.
+The settings file stores non-default choices such as `font=inter`,
+`speed=0.5` or `speed=2`, `sleep=15`, `sleep=30` or `sleep=60`,
+`figures=off` and `motion=reduce`.
+
+For F6, Classic 2012 is an optional third theme alongside Light and Dark.
+Choose the theme in Settings. Keep it across launches and apply it to
+the Library, Reader, Settings, Contents, figure viewer and key feedback.
+The current build offers Light and Dark.
 
 Physical Play/Pause belongs to ReadAlong while a book is open or narrating: 1 click plays or pauses, 2 clicks go to the next narrated sentence, 3 clicks go back a sentence (or restart the current one if more than 2 s in). Each press is echoed at the left screen edge beside the physical key (F7, docs/ux/edge-press): the edge dents in like glass pushed by the key (bezel colour: near-black on the light theme, white on the dark), a ▶ ❚❚ » « tile (– when the action is unavailable) sits in the dent for 600 ms, then the edge springs back; at most 6 small redraws per press and nothing while idle. With Reduce motion on, or when less than two blocks of audio are queued, the dent is replaced by a static 2 px tick under the same tile. While a book is paused a small static tab marks the Play/Pause key. The key centres default to y 40 / 115 / 189 (Vol+, Play/Pause, Vol−, `ui/ra_edge.h`) and a device calibration can override them with `key_y_volup=`, `key_y_play=`, `key_y_voldown=` in `settings.cfg`. Everywhere else, Play/Pause, Home, volume and sleep behave as stock; volume always uses the stock overlay.
 
@@ -85,22 +96,35 @@ same word. The highlight follows the real audio position, never a timer.
 Narration carries on into the next chapter. At the end of the book it stops.
 If the audio doesn't match the text, the reader shows `Wrong audio` and won't play.
 
+The ARM engine supports 0.5x, 1x and 2x for standard 22050 Hz mono
+packages. A selection made while paused applies when playback starts.
+During playback, already queued speech finishes at the old speed. The
+highlight follows the rate that has reached the mixer. Changing speed
+does not restart the voice. Other audio formats support 1x only.
+
 ## Matching
 
 The Mac packer (`tools/duet_pack.py`) aligns the narration with the EPUB. Each
 cue is `text` (one sentence), `unmatched` or `gap`. A sentence read twice gets
 two cues; tapping it seeks to the first.
 
-| Book | Narrated sentences |
-| --- | ---: |
-| Thinking in Systems | 3,104 / 3,354 |
-| The Art of Doing Science and Engineering | 4,485 / 5,217 |
+| Book | Original Duet export | With reviewed intervals |
+| --- | ---: | ---: |
+| Thinking in Systems | 3,104 / 3,354 | 3,129 / 3,354 |
+| The Art of Doing Science and Engineering | 4,485 / 5,217 | 4,516 / 5,217 |
 
-## Status
+[G6](research/G6.md) records the listening evidence. Keep silent passages
+readable without a timed highlight. Use sentence highlighting. The word
+timestamps are too inconsistent for a moving word highlight.
 
-- Done: Library, Reader, pagination, follow, tap-to-seek, Contents, per-book resume,
-  physical Play/Pause in the Reader.
-- Broken: playback is choppy on the device. Likely cause: `ra_ui_refresh` redraws
-  the bars about 10 times a second even when nothing changed.
-- Not checked on the device: screen-off and wake, chapter-to-chapter playback.
-- Not built: paging across chapters, an end-of-book screen.
+## Verification status
+
+- The operator reported smooth narration, page changes, a tap seek,
+  single presses, sleep and wake on 4b43e8a. The trace from that build
+  still failed the stricter reserve check. See [G2](research/G2.md).
+- On the merged Settings and font build, [G8](research/G8.md) checks
+  all three speeds in NanoEmu. [G7](research/G7.md) covers both complete
+  books with a simulated mixer and actual LVGL layout.
+- The current build still needs a physical chapter crossing, a long heap
+  trace, a listen at all three speeds and a P2 multi-click test. Retain
+  the requirement for continuous playback during these checks.
