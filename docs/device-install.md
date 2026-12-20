@@ -11,67 +11,102 @@ and `Library/resident.hbapp` was not modified.
 | Serial / model | `DCYJLP7PF0GP`, `xD477`, iPod Nano 7th Gen, visibleBuildID `1.1.2` |
 | Firmware | RetailOS 1.1.2 / 39A10023 (already running NanoApps) |
 | Resident | `Library/resident.hbapp`, 58,420 bytes, SHA-256 `c79da258…fb2091`, HRL1, HBVR ABI 2 / firmware `0x00010102` / version `0x6b2678bd` |
-| Existing apps before install | AirPods, Calculator, Notes (foldered `.nanoapp`, no `AllApps.pack`) |
-| Free space | 12 GB before install; 11 GB after |
+| Existing apps | AirPods, Calculator, Notes |
+| Free space | 11 GiB free after installing both books |
 
-The device resident is **newer** than the emulator's published resident
-(`0x6b2678bd` vs `0x6b1bb1c1`) but uses the same ABI 2 / firmware tag.
+The device resident is newer than the emulator's published resident
+(`0x6b2678bd` vs `0x6b1bb1c1`) in logging format only; app loading/ABI are
+compatible (verified by the trace below).
 
 ## Backup
 
-Everything touched (plus existing apps, Data, Library and iTunes databases) was
-copied before modification to:
+Everything touched before the first install (plus existing apps, Data, Library
+and iTunes databases) is in:
 
 ```
 /Users/zeus/hub/ipod-readalong/private/ipod-backup-20261220-190337/
   Apps/  Data/  Library/  iTunesCDB  iTunesDB  iTunes Library.itlp/  resident.sha256
 ```
 
+The local packages and source media stay under `private/` (git-ignored).
+
 ## Installed (additive only)
 
-1. `Apps/ReadAlong.nanoapp/`
+1. `Apps/ReadAlong.nanoapp/` — current build with multi-book Library,
+   real EPUB covers, and the in-app minimp3 → RetailOS SFX PCM audio engine:
    - `manifest.napp` 916 B
    - `icon.bin` 50,208 B
-   - `app.hbapp` 260,008 B, SHA-256 `7fb0cd98…96ac` (current build with the
-     iOS-style reading mode and on-demand chrome)
-2. `Data/ReadAlong/` — the leaf-duet parity package for **Thinking in Systems**
-   - `manifest.json`: 15 chapters, audio `main`, 23,187,631 ms
-   - `chapters/ch01..ch15.txt` + `.cues` (all copied files verified byte-identical
-     to `private/thinking-in-systems/package`)
-   - `audio/Thinking in Systems A Primer.mp3` (354 MB)
-   - `alignment-report.json` (leaf-duet lane counts and skipped duplicates)
-   - no `.mock_clock` file: the real device must not use the emulator demo clock
+   - `app.hbapp` 300,956 B, SHA-256 `02e65822…14bc99`, HRL1 entry `0xadd0`,
+     image 293,980 B, span 1,333,188 B, 1,738 relocations
+2. `Data/ReadAlong/books/thinking-in-systems/` — leaf-duet package rebuilt
+   with segmented stream + cover:
+   - 15 chapters, **3,104 / 3,354 sentences narrated**, 3,147 cue rows
+   - `audio/seg/s0000..s0693.mp3` (694 files, ~138.5 MB, 22050 Hz mono
+     48 kbps CBR MP3 segments, 1280 frames/segment, 4 preroll frames)
+   - `images/cover.bin` (120×168 RGB565LE), `images/cover_thumb.bin` (52×72)
+   - no original 354 MB MP3 in the package; the original remains at volume root
+3. `Data/ReadAlong/books/art-of-doing-science/` — second local book:
+   - 32 chapters, **4,485 / 5,217 sentences narrated**, 4,506 cue rows
+   - `audio/seg/s0000..s1390.mp3` (1,391 files, ~279.8 MB)
+   - `images/cover.bin`, `images/cover_thumb.bin` (from EPUB `cover.jpeg`)
+4. `Data/ReadAlong/state/` — created for per-book listening progress files
+   (`<book-id>.pos`). No `.mock_clock` file: real device uses the audio engine.
 
-The same MP3 also already existed at the volume root before this install.
+The old single-book root layout (`Data/ReadAlong/manifest.json`, `chapters/`,
+`audio/`) was removed after both book folders were verified; the same content
+is preserved under `private/thinking-in-systems/package*`.
 
-## What to expect when launching ReadAlong on the nano
+## Hardware launch + audio trace (2026-12-20)
 
-- The app is listed through NanoApps; tap its Home icon (if the icon does not
-  appear yet, restart the iPod once so the resident re-registers `/Apps`).
-- It opens the leaf-duet-backed book, showing chapter 1 (Dedication) / first
-  sentence; chapter list exposes all 15 chapters (up to 20 buttons).
-- **Audio is not yet linked to the stock backend.** The published NanoApps SDK
-  does not expose verified track identity, authoritative position or seek, so
-  the stock backend reports unsupported and the reader stays reader-only. The
-  quiet footer says `Reader only - audio not linked`; Follow/tap-to-seek are
-  disabled. Tap the top/bottom margin to reveal on-demand chrome.
-- The MP3 is present on the device and in the package, but it was not added to
-  the stock Music library by this install (`iTunesCDB` does not list "Thinking
-  in Systems"; the stock library still has the user's existing synced tracks).
-  Adding it through the normal iOpenPod sync is a separate media-library step.
+To test without touching the screen, a temporary `/Data/ReadAlong/.autoopen`
+(index 1 = *Thinking in Systems*) and `/Apps/.autolaunch` were used, then
+removed. Trace excerpt: `evidence/device/trace-20261220-launch-audio.txt`.
 
-## Remaining work for full read-along on this unit
+Verified from the device trace ring:
 
-1. Verify the Phase 0 integration points on hardware (identity, position,
-   seek, screen-off playback, physical button single-toggle) per
-   `docs/phase0-audio-backend.md`.
-2. Add the audiobook to the stock Music library so the stock player can play
-   it while ReadAlong is open.
-3. Update the stock backend with the verified calls; if seek is unavailable,
-   ship one-way follow mode. Until then the reader remains text-only on device.
+- `LAUNCH 0x1009d54e` → `RLARENA 0x0a76c6e0 0x001457d4` (1,333,204 B arena)
+  → `RLDONE ... 0x6ca` → `APPLAZY 3` (loaded and ran; no HEAVYNO/APPLAZY
+  failure, no panic/reboot).
+- `RAAUTO 1 2` → found 2 books; opened *Thinking in Systems*:
+  `RAOPEN 1 0`, audio `RAOPEN 694 887654` (694 segments, 887,654 frames),
+  `RAAUD 0 887654`.
+- `RAPLAY 1 1` → `RASTART 0 0` → `RAHWPOS 0 7056` (the voice+0x48 hardware
+  position counter read back successfully on the first block) → `RAPOS`
+  advancing from `0x280` (640 ms) through `0x49c0` (18,880 ms) while playing.
+- No `RAERR`, `RAHWERR`, `RAEND` or fault entries in the captured window; the
+  app later exited cleanly when USB reconnection returned to Home.
+
+The trace proves the app launches on the real newer resident, the multi-book
+scanner finds both packages, minimp3 decodes the segmented stream, the SFX
+voice chain plays, and hardware-derived position advances. Audible quality,
+seek/pause responsiveness, chapter transitions, screen-off and headphone
+routing still need the user's ears / a second interactive pass.
+
+## What to expect when using ReadAlong on the nano
+
+- Launch shows the **Library** with real covers for both books. Tap a book to
+  open the reader (paused at its saved position; a new book opens with the
+  on-demand chrome visible so Play is right there). Tap **Play** in the bottom
+  toolbar; tap a sentence to seek; tap the top strip to reveal **‹ Library**,
+  MOCK badge (hidden on real audio) and **Contents**.
+- Each book has its own progress file under `Data/ReadAlong/state/`.
+- Physical Play/Pause and volume remain with RetailOS (stock player); the
+  in-app audio engine is controlled by the app's Play/Pause and does not
+  register a second hardware handler.
+
+## Remaining work
+
+1. Interactive hardware pass: listen for correct playback speed/audio quality,
+   test tap-to-seek, pause/resume, chapter switching, Library return/reopen,
+   screen-off behavior, headphone/Bluetooth routing and volume.
+2. Optional: stock-player backend (Codex research found candidate `TPodMediaPlayer`
+   slots for elapsed/seek/identity) if native system transport/screen-off is
+   preferred after probing; not used by this build.
+3. EPUB figures inside the reader are still text-only (covers are rendered in
+   the Library).
 
 ## Rollback
 
 Delete `/Volumes/IPOD/Apps/ReadAlong.nanoapp` and `/Volumes/IPOD/Data/ReadAlong`.
-The backup folder above can restore anything copied. Eject with `diskutil eject
-/Volumes/IPOD` before disconnecting.
+The backup folder above can restore anything copied. Eject with `diskutil
+eject /Volumes/IPOD` before disconnecting.
