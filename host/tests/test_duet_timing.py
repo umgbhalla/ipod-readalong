@@ -1,0 +1,172 @@
+"""A missed sentence needs both unique context and reviewed boundaries."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import duet_pack
+
+
+class DuetTimingTests(unittest.TestCase):
+    first = "Early birds return through the valley."
+    mid = "Sail home."
+    last = "Mountain winds bend the trees again."
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.audio, self.epub = self.root / "voice.mp3", self.root / "test.epub"
+        self.audio.write_bytes(b"audio hash test")
+        self.epub.write_bytes(b"epub hash test")
+        self.text = f"{self.first} {self.mid} {self.last}"
+        self.duet = {
+            "sections": [{"name": "One", "p": 0, "t": 0}],
+            "paragraphs": [{"text": self.text, "section": 0}],
+            "epub": str(self.epub), "duration": 8,
+            "cues": [
+                {"t": 0, "end": 4, "text": f"{self.first} {self.mid}",
+                 "p": 0, "word": 3, "kind": "match"},
+                {"t": 4, "end": 8, "text": self.last, "p": 0, "word": 10, "kind": "match"},
+            ],
+        }
+
+        self.target = duet_pack.hp.make_text_id("ch01", self.mid)
+
+    def pack(self, reviewed=None):
+        src, out = self.root / "book.json", self.root / "package"
+        src.write_text(json.dumps(self.duet))
+        args = ["--duet-json", str(src), "--audio", str(self.audio), "--book-id", "sample",
+                "--no-stream", "--no-audio-copy", "--no-cover", "--out", str(out)]
+        if reviewed is not None:
+            path = self.root / "times.json"
+            path.write_text(json.dumps(reviewed) if not isinstance(reviewed, str) else reviewed)
+            args += ["--reviewed-times", str(path)]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            duet_pack.main(args)
+        report = json.loads((out / "alignment-report.json").read_text())
+        rows = [r.split("\t") for r in (out / "chapters/ch01.cues").read_text().splitlines()]
+        self.assertEqual(report["summary"]["sentences"], 3)
+        return report["timing_evidence"], rows
+
+    def reviewed(self):
+        audit, _ = self.pack()
+        return dict(**audit["sources"], intervals=[
+            {"tid": self.target, "start_ms": 2800, "end_ms": 3700}
+        ])
+
+    def test_no_automatic_recovery(self):
+        audit, rows = self.pack()
+        self.assertEqual(audit["original_missing"], 1)
+        self.assertEqual(audit["candidates"], [
+            dict(tid=self.target, start_ms=0, end_ms=4000, join_ms=4000)
+        ])
+        self.assertFalse(audit["recovered"])
+        self.assertEqual(len(rows), 2)
+
+    def test_review_can_shorten_neighbours(self):
+        _, original = self.pack()
+        review = self.reviewed()
+        audit, rows = self.pack(review)
+        self.assertEqual(rows[1], [self.target, "2800", "3700", "text"])
+        self.assertEqual(rows[0][2], "2800")
+        self.assertEqual(rows[2], original[1])
+        self.assertEqual(audit["recovered"], review["intervals"])
+        # A checked word straddles the boundary of two matched captions.
+        review["intervals"][0]["end_ms"] = 4210
+        audit, rows = self.pack(review)
+        self.assertEqual(rows[2][1], "4210")
+
+    def test_no_timing_for_skipped_text_or_unmatched_audio(self):
+        self.duet["cues"][0]["text"] = self.first
+        audit, rows = self.pack()
+        self.assertEqual(audit["omitted_ids"], 1)
+        self.assertFalse(audit["recovered"])
+        self.assertEqual(len(rows), 2)
+        with self.assertRaises(SystemExit):
+            self.pack(self.reviewed())
+        self.duet["cues"][0].update(p=None, kind="audio", text=f"{self.first} {self.mid}")
+        audit, rows = self.pack()
+        self.assertFalse(audit["recovered"])
+        self.assertEqual(rows[0][-1], "unmatched")
+        with self.assertRaises(SystemExit):
+            self.pack(self.reviewed())
+
+    def test_no_merging_across_real_gap(self):
+        self.duet["cues"][0]["t"] = 1
+        self.duet["cues"].insert(0, {**self.duet["cues"][0], "t": 0, "end": 0.5})
+        _, rows = self.pack()
+        self.assertEqual((rows[0][2], rows[1][1]), ("500", "1000"))
+
+    def test_bad_review_cannot_erase_existing_package(self):
+        for field in ("duet_sha256", "audio_sha256", "epub_sha256"):
+            for wrong in (None, "a"*64):
+                with self.subTest(field=field, wrong=wrong):
+                    review = self.reviewed()
+                    sentinel = self.root / "package" / "previous"
+                    sentinel.write_text("keep")
+                    if wrong:
+                        review[field] = wrong
+                    else:
+                        del review[field]
+                    with self.assertRaises(SystemExit):
+                        self.pack(review)
+                    self.assertEqual(sentinel.read_text(), "keep")
+
+    def test_malformed_and_out_of_range_intervals(self):
+        for changes in (dict(tid="other"), dict(tid=True), dict(start_ms=True),
+                        dict(start_ms=-1), dict(start_ms=80), dict(end_ms=7990),
+                        dict(end_ms=2840), dict(end_ms=2800), dict(end_ms=3020.5),
+                        dict(start_ms=4100, end_ms=4600), dict(extra=1)):
+            with self.subTest(changes=changes):
+                review = self.reviewed()
+                review["intervals"][0].update(changes)
+                with self.assertRaises(SystemExit):
+                    self.pack(review)
+        for value in (None, "a", {}, [None]):
+            with self.assertRaises(SystemExit):
+                self.pack(dict(self.reviewed(), intervals=value))
+        review = self.reviewed()
+        review["intervals"] *= 2
+        with self.assertRaises(SystemExit):
+            self.pack(review)
+        duplicate = json.dumps(self.reviewed()).replace('"tid":', '"tid":"wrong", "tid":')
+        with self.assertRaises(SystemExit):
+            self.pack(duplicate)
+
+    def test_ambiguous_or_unconfirmed_join(self):
+        for kind in ("repeated", "disjoint", "near", "unmatched", "not-local"):
+            with self.subTest(kind=kind):
+                original = self.duet
+                self.duet = json.loads(json.dumps(original))
+                first, last = self.duet["cues"]
+                if kind == "repeated":
+                    self.duet["paragraphs"][0]["text"] += " " + self.text
+                elif kind == "disjoint":
+                    last["t"] = 4.01
+                elif kind == "near":
+                    first["kind"] = "near"
+                elif kind == "unmatched":
+                    last.update(p=None, kind="audio")
+                else:
+                    first["text"] = first["text"].replace("home", "elsewhere")
+                with self.assertRaises(SystemExit):
+                    self.pack(self.reviewed())
+                self.duet = original
+
+    def test_review_uses_final_chapter_id_after_empty_section(self):
+        for cue in self.duet["cues"]:
+            cue["p"] = 1
+        self.duet["sections"][0].update(p=1)
+        self.duet["sections"].insert(0, {"name": "Zero", "p": 0, "t": 0})
+        self.duet["paragraphs"][0]["section"] = 1
+        self.duet["paragraphs"].insert(0, {"text": "Skip.", "section": 0})
+        self.duet["cues"].insert(0, dict(t=0, end=0, text="Skip.", p=0, word=0, kind="match"))
+        audit, rows = self.pack(self.reviewed())
+        self.assertEqual(audit["candidates"][0]["tid"], self.target)
+        self.assertEqual(rows[1][0], self.target)

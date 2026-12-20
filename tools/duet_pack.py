@@ -18,6 +18,8 @@ This converter turns that parity index into the device format:
   * audio-only cues (p is None) become `unmatched` rows; moved/approximate cues
     stay text cues and are counted separately in alignment-report.json
   * no timings are invented: unmatched/near/audio classification is preserved
+  * --reviewed-times can insert a checked interval between text neighbours
+    at a unique caption join (see docs/research/G6.md)
 
 The Mac is used only to run this once during sync. The device reads the
 resulting manifest.json + chapters/*.txt + chapters/*.cues with no Mac, no
@@ -44,7 +46,9 @@ import readalong_pack as hp  # noqa: E402
 import stream_prep  # noqa: E402
 import cover_prep  # noqa: E402
 
-TOKEN = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
+import duet_timing  # noqa: E402
+
+TOKEN = duet_timing.TOKEN
 
 
 def sha256_file(path: Path) -> str:
@@ -79,6 +83,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--duet-json", default=str(Path.home() / ".local/share/leaf-duet/book.json"))
     ap.add_argument("--audio", required=True)
+    ap.add_argument("--reviewed-times", type=Path,
+                    help="source-bound JSON intervals checked against the recording")
     ap.add_argument("--epub", default=None)
     ap.add_argument("--out", required=True)
     ap.add_argument("--book-id", required=True)
@@ -102,7 +108,8 @@ def main(argv=None):
     ap.add_argument("--max-chapters", type=int, default=32)
     args = ap.parse_args(argv)
 
-    duet = json.loads(Path(args.duet_json).read_text(encoding="utf-8"))
+    source = Path(args.duet_json).read_bytes()
+    duet = json.loads(source)
     sections = duet["sections"]
     paragraphs = duet["paragraphs"]
     cues = duet["cues"]
@@ -112,10 +119,23 @@ def main(argv=None):
         raise SystemExit(f"audio not found: {audio}")
     if audio.suffix.lower() in (".m4p", ".aax", ".aa"):
         raise SystemExit("DRM-protected audio is not accepted")
+    if not args.epub:
+        args.epub = duet.get("epub")
+    if not args.epub or not Path(args.epub).is_file():
+        raise SystemExit("source EPUB required for package validation (use --epub)")
+    audio_sha = sha256_file(audio)
+    epub_sha = sha256_file(Path(args.epub))
+    hashes = dict(audio_sha256=audio_sha, epub_sha256=epub_sha,
+                  duet_sha256=hashlib.sha256(source).hexdigest())
+    reviewed = {}
+    if args.reviewed_times:
+        try:
+            reviewed = duet_timing.read_review(args.reviewed_times, hashes)
+        except (OSError, ValueError) as exc:
+            ap.error(f"invalid --reviewed-times: {exc}")
     out = Path(args.out)
-    if out.exists():
-        shutil.rmtree(out)
-    (out / "chapters").mkdir(parents=True)
+    if args.reviewed_times and out.resolve() in args.reviewed_times.resolve().parents:
+        ap.error("keep --reviewed-times outside the package being replaced")
 
     book_id = re.sub(r"[^a-z0-9]+", "-", args.book_id.lower()).strip("-")
     title = args.title or re.sub(r"\s*\(\d{4}\)\s*$", "", duet.get("title", book_id))
@@ -162,8 +182,8 @@ def main(argv=None):
                             "words": len(TOKEN.findall(par["text"]))}
             if out_sent:
                 out_paras.append(out_sent)
-        (out / f"chapters/{cid}.txt").write_text("\n\n".join("\n".join(p) for p in out_paras) + "\n", encoding="utf-8")
         chapters.append({
+            "text": "\n\n".join("\n".join(p) for p in out_paras) + "\n",
             "order": order + 1, "section": si, "cid": cid, "title": sections[si]["name"],
             "source": sections[si].get("src", ""), "t": float(sections[si]["t"]),
             "sentences": unique_sentences, "rows": [], "kind_counts": {},
@@ -189,7 +209,7 @@ def main(argv=None):
                     break
             target = (info["ci"], chosen["tid"])
         key = ("T", target[0], target[1]) if target else ("U", None, None)
-        if ordered and ordered[-1]["key"] == key:
+        if ordered and ordered[-1]["key"] == key and st <= ordered[-1]["end"]:
             ordered[-1]["end"] = max(ordered[-1]["end"], en)
             ordered[-1]["src_end"] = en
         else:
@@ -231,24 +251,36 @@ def main(argv=None):
             ch["rows"].append(r)
         # first chapter includes the publisher intro audio-only run (already ci=0)
         # chapters without rows are dropped below
-    chapters = [ch for ch in chapters if ch["rows"]]
-    # if dropping chapters shifted ci references, reassign by ordered position
-    kept_old = {ch["section"] for ch in chapters}
-    # every narrated section had cues, but keep code robust if one did not
+    # Use the same IDs for review and output if an empty section was dropped.
+    nonempty = [i for i, ch in enumerate(chapters) if ch["rows"]]
+    if len(nonempty) != len(chapters):
+        new_index = {old: i for i, old in enumerate(nonempty)}
+        chapters = [chapters[i] for i in nonempty]
+        para_info = {p: info for p, info in para_info.items() if info["ci"] in new_index}
+        for info in para_info.values():
+            info["ci"] = new_index[info["ci"]]
+            info["cid"] = hp.chapter_id_for(info["ci"] + 1)
+            for sentence in info["sentences"]:
+                sentence["tid"] = info["cid"] + "-" + sentence["tid"].split("-", 1)[1]
+        for i, ch in enumerate(chapters):
+            ch["cid"] = hp.chapter_id_for(i + 1)
+            for row in ch["rows"]:
+                row["ci"] = i
+                if row["kind"] == "text":
+                    row["text_id"] = ch["cid"] + "-" + row["text_id"].split("-", 1)[1]
+    try:
+        evidence = duet_timing.scan(paragraphs, para_info, cues, chapters, reviewed)
+    except ValueError as exc:
+        ap.error(f"invalid --reviewed-times: {exc}")
+    evidence["sources"] = hashes
+    # Reject a stale or invalid review before replacing a working package.
+    if out.exists():
+        shutil.rmtree(out)
+    (out / "chapters").mkdir(parents=True)
     final_chapters, manifest_chapters = [], []
     for order, ch in enumerate(chapters):
-        cid = f"ch{order + 1:02d}"
-        old_cid = ch["cid"]
-        if cid != old_cid:
-            # remap text ids and files (rare: empty narrated section dropped)
-            for p, info in para_info.items():
-                if info["cid"] == old_cid:
-                    info["cid"] = cid
-                    info["sentences"] = [{"tid": cid + s["tid"][len(old_cid):], "start": s["start"], "end": s["end"]} for s in info["sentences"]]
-            for r in ch["rows"]:
-                if r["kind"] == "text":
-                    r["text_id"] = cid + r["text_id"][len(old_cid):]
-            (out / f"chapters/{old_cid}.txt").rename(out / f"chapters/{cid}.txt")
+        cid = ch["cid"]
+        (out / f"chapters/{cid}.txt").write_text(ch["text"], encoding="utf-8")
         rows = ch["rows"]
         with open(out / f"chapters/{cid}.cues", "w", encoding="utf-8", newline="\n") as f:
             for r in rows:
@@ -263,7 +295,6 @@ def main(argv=None):
         })
         final_chapters.append({**ch, "cid": cid, "rows": rows, "narrated": narrated})
 
-    audio_sha = sha256_file(audio)
     stream_meta = None
     if args.stream:
         stream_meta = stream_prep.prepare(
@@ -274,16 +305,15 @@ def main(argv=None):
     elif args.copy_audio:
         (out / "audio").mkdir(parents=True, exist_ok=True)
         shutil.copyfile(audio, out / audio_rel)
-    epub_sha = sha256_file(Path(args.epub)) if args.epub and Path(args.epub).is_file() else None
     audio_entry = {"id": args.audio_id, "sha256": audio_sha, "duration_ms": duration_ms}
     if stream_meta is not None:
         audio_entry["original_file"] = audio_name
         audio_entry["stream"] = stream_meta
-    else:
+    elif args.copy_audio:
         audio_entry["file"] = audio_rel
     book_entry = {"id": book_id, "title": title, "author": author, "language": args.language}
     cover_meta = None
-    if args.cover and args.epub and Path(args.epub).is_file():
+    if args.cover:
         try:
             cover_meta = cover_prep.prepare_cover(Path(args.epub), out)
             book_entry["cover"] = cover_meta
@@ -296,8 +326,7 @@ def main(argv=None):
         "chapters": manifest_chapters,
         "source": {"audio_sha256": audio_sha, "alignment": "leaf-duet"},
     }
-    if epub_sha:
-        manifest["source"]["epub_sha256"] = epub_sha
+    manifest["source"]["epub_sha256"] = epub_sha
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     # validation + report
@@ -311,6 +340,7 @@ def main(argv=None):
         "stream": stream_meta,
         "cover": cover_meta,
         "duet_stats": duet.get("stats", {}),
+        "timing_evidence": evidence,
         "summary": {
             "leaf_duet_cues": len(cues), "merged_rows": len(all_rows),
             "text_rows": sum(1 for r in all_rows if r["kind"] == "text"),
