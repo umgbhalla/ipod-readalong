@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Pack a ReadAlong v1 book from leaf-duet's parity index instead of a new STT pass.
+
+leaf-duet (`/Users/zeus/hub/leaf-duet/align.py`) already aligns the exact EPUB and
+audiobook into `~/.local/share/leaf-duet/book.json`:
+
+  sections[]   EPUB spine sections, each with a narrated start time `t` when read
+  paragraphs[] printed paragraphs with page labels / figure links
+  cues[]       8,261 ordered, non-overlapping timed captions; each has t/end (s),
+               text, and an anchor `(p, word)` with kind match|near|aside|audio
+
+This converter turns that parity index into the device format:
+
+  * each narrated section becomes a chapter; paragraphs become sentence lines
+  * a cue's anchor word selects the sentence containing it (the same anchor
+    leaf-duet highlights); consecutive cues for the same sentence merge into
+    one cue row
+  * audio-only cues (p is None) become `unmatched` rows; moved/approximate cues
+    stay text cues and are counted separately in alignment-report.json
+  * no timings are invented: unmatched/near/audio classification is preserved
+
+The Mac is used only to run this once during sync. The device reads the
+resulting manifest.json + chapters/*.txt + chapters/*.cues with no Mac, no
+leaf-duet and no whisper dependency at runtime.
+
+Usage:
+  duet_pack.py --duet-json ~/.local/share/leaf-duet/book.json --audio AUDIO.mp3 \
+      --out PACKAGE_DIR --book-id thinking-in-systems \
+      [--title ...] [--author ...] [--epub EPUB] [--copy-audio | --no-audio-copy]
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "host"))
+import readalong_pack as hp  # noqa: E402
+
+TOKEN = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def split_with_words(text: str):
+    """Return [(sentence, start_word, end_word_exclusive, total_words)] for a paragraph."""
+    sentences = [s for s in hp.split_sentences(text) if s.strip()]
+    counts = [len(TOKEN.findall(s)) for s in sentences]
+    total = len(TOKEN.findall(text))
+    if sum(counts) != total:
+        # The sentence splitter and leaf-duet tokenizer disagreed (rare markup edge);
+        # fall back to one sentence so no word index can point at a wrong sentence.
+        return [(hp.clean_text(text), 0, max(1, total), max(1, total))]
+    out, pos = [], 0
+    for s, n in zip(sentences, counts):
+        if n == 0:
+            continue
+        out.append((s, pos, pos + n, total))
+        pos += n
+    if not out:
+        out = [(hp.clean_text(text), 0, max(1, total), max(1, total))]
+    return out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--duet-json", default=str(Path.home() / ".local/share/leaf-duet/book.json"))
+    ap.add_argument("--audio", required=True)
+    ap.add_argument("--epub", default=None)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--book-id", required=True)
+    ap.add_argument("--title", default=None)
+    ap.add_argument("--author", default=None)
+    ap.add_argument("--language", default="en")
+    ap.add_argument("--audio-id", default="main")
+    ap.add_argument("--audio-file-name", default=None)
+    ap.add_argument("--copy-audio", dest="copy_audio", action="store_true", default=True)
+    ap.add_argument("--no-audio-copy", dest="copy_audio", action="store_false")
+    ap.add_argument("--max-chapters", type=int, default=32)
+    args = ap.parse_args(argv)
+
+    duet = json.loads(Path(args.duet_json).read_text(encoding="utf-8"))
+    sections = duet["sections"]
+    paragraphs = duet["paragraphs"]
+    cues = duet["cues"]
+    duration_ms = int(round(float(duet["duration"]) * 1000))
+    audio = Path(args.audio)
+    if not audio.is_file():
+        raise SystemExit(f"audio not found: {audio}")
+    if audio.suffix.lower() in (".m4p", ".aax", ".aa"):
+        raise SystemExit("DRM-protected audio is not accepted")
+    out = Path(args.out)
+    if out.exists():
+        shutil.rmtree(out)
+    (out / "chapters").mkdir(parents=True)
+
+    book_id = re.sub(r"[^a-z0-9]+", "-", args.book_id.lower()).strip("-")
+    title = args.title or re.sub(r"\s*\(\d{4}\)\s*$", "", duet.get("title", book_id))
+    author = args.author or "Unknown"
+    audio_name = args.audio_file_name or audio.name
+    audio_rel = f"audio/{audio_name}"
+
+    # candidate narrated sections (leaf-duet sets `t` only for sections read aloud)
+    per_section = {}
+    for c in cues:
+        if c.get("p") is not None:
+            si = paragraphs[c["p"]]["section"]
+            per_section.setdefault(si, []).append(c)
+    narrated_sections = [i for i, s in enumerate(sections) if "t" in s and per_section.get(i)]
+    if len(narrated_sections) > args.max_chapters:
+        raise SystemExit(f"{len(narrated_sections)} narrated sections exceeds max chapters {args.max_chapters}")
+
+    chapters = []
+    para_info = {}   # global paragraph index -> {ci, cid, sentences:[{tid,start,end}], words}
+    duplicate_skipped = []
+    for order, si in enumerate(narrated_sections):
+        cid = f"ch{order + 1:02d}"
+        p_start = sections[si]["p"]
+        p_end = sections[si + 1]["p"] if si + 1 < len(sections) else len(paragraphs)
+        seen = {}
+        unique_sentences = []
+        out_paras = []
+        for p in range(p_start, p_end):
+            par = paragraphs[p]
+            pieces = split_with_words(par["text"])
+            info_sentences, out_sent = [], []
+            for sentence, w0, w1, total in pieces:
+                norm = hp.normalize_text(sentence)
+                if norm in seen:
+                    tid = seen[norm]
+                    duplicate_skipped.append({"chapter": cid, "paragraph": p, "text": sentence})
+                else:
+                    tid = hp.make_text_id(cid, sentence)
+                    seen[norm] = tid
+                    unique_sentences.append(sentence)
+                    out_sent.append(sentence)
+                info_sentences.append({"tid": tid, "start": w0, "end": w1})
+            para_info[p] = {"ci": order, "cid": cid, "sentences": info_sentences,
+                            "words": len(TOKEN.findall(par["text"]))}
+            if out_sent:
+                out_paras.append(out_sent)
+        (out / f"chapters/{cid}.txt").write_text("\n\n".join("\n".join(p) for p in out_paras) + "\n", encoding="utf-8")
+        chapters.append({
+            "order": order + 1, "section": si, "cid": cid, "title": sections[si]["name"],
+            "source": sections[si].get("src", ""), "t": float(sections[si]["t"]),
+            "sentences": unique_sentences, "rows": [], "kind_counts": {},
+        })
+
+    # Build ordered highlight rows by walking leaf-duet cues.
+    ordered = []
+    for c in cues:
+        st = int(round(float(c["t"]) * 1000))
+        en = int(round(float(c["end"]) * 1000))
+        if en <= st:
+            continue
+        p, word = c.get("p"), c.get("word")
+        target = None
+        if p is not None and word is not None and p in para_info:
+            info = para_info[p]
+            sents = info["sentences"]
+            w = max(0, min(int(word), max(0, info["words"]) - 1))
+            chosen = sents[-1]
+            for s in sents:
+                if s["start"] <= w < s["end"]:
+                    chosen = s
+                    break
+            target = (info["ci"], chosen["tid"])
+        key = ("T", target[0], target[1]) if target else ("U", None, None)
+        if ordered and ordered[-1]["key"] == key:
+            ordered[-1]["end"] = max(ordered[-1]["end"], en)
+            ordered[-1]["src_end"] = en
+        else:
+            ordered.append({"key": key, "ci": target[0] if target else None,
+                            "text_id": target[1] if target else "-",
+                            "kind": "text" if target else "unmatched",
+                            "start": st, "end": en, "dkind": c.get("kind", "match")})
+    # assign audio-only runs to the preceding text chapter (or the next/first)
+    last_ci = None
+    for r in ordered:
+        if r["ci"] is not None:
+            last_ci = r["ci"]
+        else:
+            r["ci"] = last_ci
+    next_ci = None
+    for r in reversed(ordered):
+        if r["ci"] is not None:
+            next_ci = r["ci"]
+        else:
+            r["ci"] = next_ci if next_ci is not None else 0
+    for r in ordered:
+        # if still None (no text cues at all)
+        if r["ci"] is None:
+            r["ci"] = 0
+
+    # regroup rows per chapter; because leaf-duet anchors stay section-ordered,
+    # sorted rows never cross chapter ranges. Report if that ever changes.
+    for ci, ch in enumerate(chapters):
+        rows = [r for r in ordered if r["ci"] == ci]
+        rows.sort(key=lambda r: (r["start"], r["end"]))
+        last_end = -1
+        for r in rows:
+            if r["start"] < last_end:
+                # Cannot overlap in package format; clamp to previous end (no timing invented).
+                r["start"] = last_end
+            if r["end"] <= r["start"]:
+                continue
+            last_end = r["end"]
+            ch["rows"].append(r)
+        # first chapter includes the publisher intro audio-only run (already ci=0)
+        # chapters without rows are dropped below
+    chapters = [ch for ch in chapters if ch["rows"]]
+    # if dropping chapters shifted ci references, reassign by ordered position
+    kept_old = {ch["section"] for ch in chapters}
+    # every narrated section had cues, but keep code robust if one did not
+    final_chapters, manifest_chapters = [], []
+    for order, ch in enumerate(chapters):
+        cid = f"ch{order + 1:02d}"
+        old_cid = ch["cid"]
+        if cid != old_cid:
+            # remap text ids and files (rare: empty narrated section dropped)
+            for p, info in para_info.items():
+                if info["cid"] == old_cid:
+                    info["cid"] = cid
+                    info["sentences"] = [{"tid": cid + s["tid"][len(old_cid):], "start": s["start"], "end": s["end"]} for s in info["sentences"]]
+            for r in ch["rows"]:
+                if r["kind"] == "text":
+                    r["text_id"] = cid + r["text_id"][len(old_cid):]
+            (out / f"chapters/{old_cid}.txt").rename(out / f"chapters/{cid}.txt")
+        rows = ch["rows"]
+        with open(out / f"chapters/{cid}.cues", "w", encoding="utf-8", newline="\n") as f:
+            for r in rows:
+                f.write(f"{r['text_id']}\t{r['start']}\t{r['end']}\t{r['kind']}\n")
+        narrated = len({r["text_id"] for r in rows if r["kind"] == "text"})
+        manifest_chapters.append({
+            "id": cid, "order": order + 1, "title": ch["title"],
+            "text": f"chapters/{cid}.txt", "cues": f"chapters/{cid}.cues",
+            "audio_id": args.audio_id,
+            "start_ms": min(r["start"] for r in rows), "end_ms": max(r["end"] for r in rows),
+            "sentences": len(ch["sentences"]), "narrated_sentences": narrated,
+        })
+        final_chapters.append({**ch, "cid": cid, "rows": rows, "narrated": narrated})
+
+    audio_sha = sha256_file(audio)
+    if args.copy_audio:
+        (out / "audio").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(audio, out / audio_rel)
+    epub_sha = sha256_file(Path(args.epub)) if args.epub and Path(args.epub).is_file() else None
+    manifest = {
+        "format": hp.PACKAGE_FORMAT, "version": hp.PACKAGE_VERSION,
+        "book": {"id": book_id, "title": title, "author": author, "language": args.language},
+        "audio": {"files": [{"id": args.audio_id, "file": audio_rel, "sha256": audio_sha, "duration_ms": duration_ms}]},
+        "chapters": manifest_chapters,
+        "source": {"audio_sha256": audio_sha, "alignment": "leaf-duet"},
+    }
+    if epub_sha:
+        manifest["source"]["epub_sha256"] = epub_sha
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    # validation + report
+    hp.validate_package(str(out))
+    all_rows = [r for ch in final_chapters for r in ch["rows"]]
+    kind_counts = {}
+    for r in all_rows:
+        kind_counts[r["dkind"]] = kind_counts.get(r["dkind"], 0) + 1
+    report = {
+        "version": 1, "book_id": book_id, "source": "leaf-duet",
+        "duet_stats": duet.get("stats", {}),
+        "summary": {
+            "leaf_duet_cues": len(cues), "merged_rows": len(all_rows),
+            "text_rows": sum(1 for r in all_rows if r["kind"] == "text"),
+            "unmatched_rows": sum(1 for r in all_rows if r["kind"] == "unmatched"),
+            "chapters": len(final_chapters),
+            "sentences": sum(c["sentences"] and len(c["sentences"]) for c in final_chapters),
+            "narrated_sentences": sum(c["narrated"] for c in final_chapters),
+            "leaf_duet_kind_counts": kind_counts,
+            "duplicate_sentences_skipped": len(duplicate_skipped),
+        },
+        "chapters": [{
+            "id": c["cid"], "title": c["title"], "source": c["source"],
+            "start_ms": m["start_ms"], "end_ms": m["end_ms"],
+            "sentences": m["sentences"], "narrated_sentences": m["narrated_sentences"],
+            "rows": len(c["rows"]),
+            "kind_counts": {k: sum(1 for r in c["rows"] if r["dkind"] == k) for k in sorted({r["dkind"] for r in c["rows"]})},
+        } for c, m in zip(final_chapters, manifest_chapters)],
+        "duplicate_sentences_skipped": duplicate_skipped,
+    }
+    (out / "alignment-report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"packed from leaf-duet: {book_id} -> {out}")
+    print(f"  {len(final_chapters)} chapters, {report['summary']['narrated_sentences']}/{report['summary']['sentences']} sentences narrated, "
+          f"{len(cues)} leaf-duet cues -> {len(all_rows)} rows ({report['summary']['text_rows']} text, {report['summary']['unmatched_rows']} unmatched)")
+    print("  lane counts:", kind_counts)
+    for c, m in zip(final_chapters, manifest_chapters):
+        print(f"  {c['cid']} {c['title'][:48]:48} {m['start_ms']:>9}..{m['end_ms']:<9} ms  {m['narrated_sentences']:4}/{m['sentences']:<4} sentences  rows={len(c['rows'])}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except hp.PackError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        sys.exit(2)

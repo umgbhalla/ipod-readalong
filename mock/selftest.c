@@ -1246,6 +1246,59 @@ static void ensure_dir(const char *path)
     }
 }
 
+/* ======================================================================== *
+ *  Phase F: on-demand iOS-style chrome (hidden in reading mode)             *
+ * ======================================================================== */
+
+static void step_on_demand_chrome(st_t *st, const app_opts_t *base)
+{
+    const char *id = "16";
+    int fb = st_step_begin(st, id, "on-demand chrome (reading mode hides chrome; tap top strip reveals; Done hides; no seek)");
+
+    app_opts_t ao = *base;
+    ao.fresh = 1;
+    ao.wrong_audio = 0;
+    ao.start_playing = 0;
+    ao.state_path = st->path_c;
+    ao.headless = st->o->use_window ? 0 : 1;
+
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "chrome test app failed: %s", err)) {
+        st_out(st, "  %s FAIL | seek: none | (no app)", id);
+        return;
+    }
+    ra_ui_t *ui = ui_of(app);
+    lv_timer_handler();
+
+    st_check(st, ra_ui_chrome_open(ui) == 0, "reading mode must start with chrome hidden");
+    lv_obj_t *strip = ra_ui_chrome_strip(ui);
+    lv_obj_t *done = ra_ui_chrome_done(ui);
+    st_check(st, strip != NULL && done != NULL, "chrome strip and Done widgets must exist");
+    st_check(st, ra_ui_layout_overflow_px(ui) == 0, "reading-mode text must fit (overflow=%d px)", ra_ui_layout_overflow_px(ui));
+
+    if(strip != NULL) {
+        st_check(st, do_click(st, strip, "top chrome strip") == 0, "tap on top strip failed");
+        lv_timer_handler();
+    }
+    st_check(st, ra_ui_chrome_open(ui) == 1, "tapping the top strip must reveal on-demand chrome");
+    st_shot(st, app, "16_on_demand_chrome_visible");
+
+    if(done != NULL) {
+        st_check(st, do_click(st, done, "chrome Done") == 0, "tap on chrome Done failed");
+        lv_timer_handler();
+    }
+    st_check(st, ra_ui_chrome_open(ui) == 0, "Done must dismiss chrome back to reading mode");
+    st_check(st, ra_ui_highlighted_sentence(ui) == app_state(app)->active_sentence,
+             "chrome toggle must not disturb the highlighted sentence");
+    st_check(st, mock_backend_seek_count(app_backend(app)) == 0, "showing/hiding chrome must not seek");
+    st_shot(st, app, "17_back_to_reading_mode");
+
+    st_step_end(st, id, fb, app, "seek: none; chrome hidden -> revealed via top strip -> dismissed via Done; highlight untouched");
+    app_destroy(app);
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -1343,6 +1396,9 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* ---------------- Phase E: state validation ---------------- */
     step_state_rejected(&st, &base);
+
+    /* ---------------- Phase F: on-demand chrome ---------------- */
+    step_on_demand_chrome(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);

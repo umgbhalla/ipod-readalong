@@ -2919,8 +2919,9 @@ def validate_package(pkg_dir: str) -> dict:
             if kind == "text":
                 if tid not in sent_ids:
                     raise PackError("%s: unknown text ID %r (not a sentence ID of chapter %r)" % (rctx, tid, cid))
-                if tid in seen_text_ids:
-                    raise PackError("%s: duplicate text cue for sentence ID %r" % (rctx, tid))
+                # The same sentence may be narrated again later (moved/repeated
+                # passages from leaf-duet). Rows still may not overlap in time; the
+                # first cue is the sentence's tap-to-seek target in the engine.
                 seen_text_ids.add(tid)
             else:
                 if tid != "-":

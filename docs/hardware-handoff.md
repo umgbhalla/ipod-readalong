@@ -1,8 +1,14 @@
-# Real iPod nano 7 handoff (not performed)
+# Real iPod nano 7 handoff and Phase 0 plan
 
-> **Status: no physical iPod was connected, written, flashed or tested.**
-> This document is the plan for when you explicitly say to proceed on the
-> real device. It does not authorize any write by itself.
+> **Status (2026-12-20): the reader app and the leaf-duet book package are
+> installed on the connected blue nano 7 (`DCYJLP7PF0GP`). No firmware or
+> `Library/resident.hbapp` was modified, and the existing `Apps/` were kept.
+> The installation record and pre-install backup path are in
+> `docs/device-install.md`. The Phase 0 stock-audio probe below has NOT been
+> run, so the device app is still reader-only (follow/seek unsupported).**
+>
+> The procedure below is kept as the record of what was done and as the plan
+> for the Phase 0 probe. It does not authorize any further write by itself.
 
 ## What is already known about the target
 
@@ -55,11 +61,15 @@ reader with follow disabled and the Mac mock remains the demonstration path.
    or replace other apps. Eject and let Home refresh. If the icon does not
    appear, restart the iPod once.
 5. **Copy a ReadAlong package.** Put the package folder contents
-   (`manifest.json`, `chapters/*.txt`, `chapters/*.cues`) into
+   (`manifest.json`, `chapters/*.txt`, `chapters/*.cues` and `audio/`) into
    `Data/ReadAlong/` on the iPod. For DRM-free books, copy the audio into the
    stock Music library with your normal sync tool/NanoSync and make sure the
    stock player can play it. Do **not** create `.mock_clock` on hardware: that
    file enables a silent demo clock that is only for the emulator/mock.
+   *Actual install:* package copied from
+   `private/thinking-in-systems/package` (15 chapters, installed audio at
+   `Data/ReadAlong/audio/Thinking in Systems A Primer.mp3`); the MP3 has
+   **not** yet been added to the stock Music library (`iTunesCDB`).
 6. **Eject safely and test.** Open ReadAlong. Confirm text renders, chapters
    switch, bookmarks persist across relaunch, and the app says follow is
    unavailable until Phase 0 is verified.

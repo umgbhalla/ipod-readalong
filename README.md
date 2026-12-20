@@ -15,12 +15,12 @@ iPod was connected, written or reflashed).
 | Target revisions | RetailOS 1.1.2 / 39A10023, NanoApps `e81e15083f7d…`, resident HBVR `0x6b1bb1c1`, runtime ABI 2, firmware tag `0x00010102` | `docs/phase0-audio-backend.md` §1 |
 | Phase 0 stock audio API | **No** documented/verified track ID, authoritative elapsed position, duration or arbitrary seek. `hb_media_state()` calls a bool helper and cannot truthfully report paused vs stopped. Full 37-opcode task table mapped; candidate internal getters are unverified. | `docs/phase0-audio-backend.md` §2 |
 | Phase 0 hardware probe | **NOT RUN** — no nano connected. Five-check probe procedure and blocker decision tree written. | `docs/phase0-audio-backend.md` §3–4 |
-| Core engine | **868 checks pass** (cue boundaries, gaps, backwards seeks, wrong audio, end of chapter, resume, browse/Follow, tap, rewind, re-anchor, idempotence) | `make -C core test` |
+| Core engine | **890 checks pass** (cue boundaries, gaps, backwards seeks, wrong audio, end of chapter, resume, browse/Follow, tap, rewind, re-anchor, idempotence, repeated-sentence cues for moved passages) | `make -C core test` |
 | Host packer | **54 tests pass**; EPUB extraction, words/whisper/Storyteller/SRT alignment, SMIL overlays, pack, validate (missing files, wrong edition/SHA, bad/overlapping/backwards cues), deterministic repack | `python3 -m unittest discover -s host/tests -v` |
 | Redistributable fixture | "The Lantern Keeper" (CC0, two chapters, synthesized narration, valid EPUB3 Media Overlays, word + Storyteller timings, deliberate unmatched narration + unmatched EPUB sentence) | `fixture/src/`, `fixture/dist/the-lantern-keeper/` |
-| macOS mock reader | LVGL 9 + SDL2, 240 × 432, 15-step scripted selftest **PASS (221 checks, 0 failures)** | `mock/`, `evidence/mock/selftest.log`, `evidence/mock/mock-flow-sheet.png` |
-| NanoApps app | Builds to `dist/ReadAlong.zip` (287,464-byte `.hbapp`, HRL1 entry `0x3808`); launches and renders in NanoEmu with fixture package | `app/`, `evidence/emulator/readalong-emulator.png` |
-| Real book (local only) | "Thinking in Systems" packed under `private/thinking-in-systems/package`: 14 chapters, **2,599 / 3,328 sentences narrated**, 729 unmatched EPUB sentences + 702 unmatched narration spans flagged, validates. Kept out of Git. | `docs/real-book.md` |
+| macOS mock reader | LVGL 9 + SDL2, 240 × 432, **iOS-style reading surface with on-demand chrome**, 16-step scripted selftest **PASS (231 checks, 0 failures)** | `mock/`, `evidence/mock/selftest.log`, `evidence/mock/mock-flow-sheet.png` |
+| NanoApps app | Builds to `dist/ReadAlong.zip` (260,008-byte `.hbapp`, HRL1 entry `0x3ce0`); launches and renders in NanoEmu; installed on the connected real iPod on 2026-12-20 | `app/`, `evidence/emulator/readalong-emulator.png`, `docs/device-install.md` |
+| Real book (local only) | "Thinking in Systems" packed from **leaf-duet's parity index** under `private/thinking-in-systems/package`: 15 chapters, **3,104 / 3,354 sentences narrated (92.5%)**, 8,261 leaf-duet cues merged into 3,147 rows (27 unmatched), validates; installed at `/Data/ReadAlong` on the iPod. Kept out of Git. | `docs/real-book.md`, `tools/duet_pack.py` |
 
 ## Architecture
 
@@ -41,7 +41,9 @@ ReadAlong v1 package: manifest.json + chapters/*.txt + chapters/*.cues + audio
 - **Package format:** `docs/package-format.md` (v1). Each chapter text line is
   one sentence; stable text IDs are `<chapter>-<fnv1a32(normalized text)>`; cue
   tables are sorted, non-overlapping TSV rows of kind `text`, `unmatched` or
-  `gap`. Gaps clear the highlight; no timing is invented for unmatched text.
+  `gap`; a sentence may have several non-overlapping `text` rows when a moved
+  passage is narrated again (first cue = tap-to-seek). Gaps clear the highlight;
+  no timing is invented for unmatched text.
 - **Audio backend boundary:** `core/readalong_player.h`. The engine never uses a
   wall clock. A backend either returns an authoritative media snapshot
   (`audio_id`, `position_ms`, `playing`) or reports `RA_PLAYER_UNSUPPORTED`.
@@ -90,13 +92,17 @@ make -C mock selftest PKG="$PWD/fixture/dist/the-lantern-keeper"
 ./mock/build/readalong-mock --package "$PWD/fixture/dist/the-lantern-keeper" --fresh
 ```
 
-Controls: tap a sentence = seek to its narration; left/right edge arrows or
-drag = browse pages without seeking; **Follow** = jump back to the playhead;
-**Menu** = drawer with Pause/Play, Rewind 15s, chapter list, Save listening
-position. State persists in `$TMPDIR/readalong-mock-<bookid>.pos`; use `--fresh`
-to ignore it, `--wrong-audio` to see wrong-track handling. The media clock is
-explicitly **MOCK** (not device readback). See `mock/README.md` for build notes
-and selftest flags.
+The default screen is clean reading mode (chapter heading, paged body, warm
+marker highlight, hairline progress, quiet footer, no permanent toolbar). Tap
+the top or bottom margin strip to reveal iOS-style on-demand chrome (Chapters,
+MOCK badge, Done; bottom `-15s` / `Play|Pause` / `Bookmark`); it auto-hides
+after 3 s while playing. Tap a sentence = seek to its narration; faint
+left/right edge zones (or drag) = browse pages without seeking; **Follow**
+floats above the page only while browsing; **Chapters** opens the sheet with
+chapter list, transport and Save position. State persists in
+`$TMPDIR/readalong-mock-<bookid>.pos`; `--fresh` ignores it, `--wrong-audio`
+shows the wrong-track state. The media clock is explicitly **MOCK** (not device
+readback). See `mock/README.md` for build notes and selftest flags.
 
 ### 4. Build the NanoApps `.nanoapp`
 
@@ -152,7 +158,7 @@ ui/                    shared LVGL reader UI (ra_ui.[ch])
 app/                   NanoApps LVGL app (readalong.c, Info.plist, Makefile, build script)
 mock/                  macOS LVGL+SDL2 mock frontend, mock backend, selftest
 host/                  Mac packer + 54 unit tests
-tools/                 whisper transcript cleanup + strictly in-order aligner
+tools/                 duet_pack.py (leaf-duet parity -> package), whisper fallback helpers
 fixture/               CC0 fixture generator, sources, built package
 emulator-bootstrap/    emulator-only NanoApps bring-up + staging scripts
 docs/                  Phase 0 report, emulator notes, package format, real book, hardware handoff
@@ -169,10 +175,12 @@ private/               local real book/transcripts — git-ignored, never commit
   volume/Home, headphone routing or seek accuracy. The 500 ms sentence-start
   target is verified only on the synthetic fixture in the mock, not on hardware
   and not on the real audiobook.
-- **Real-book timing quality:** `ggml-base` whisper + in-order fuzzy matching
-  leaves 729/3,328 sentences without cues and 702 unmatched narration spans;
-  short merged sentences can be off by more than 500 ms. Details and exact
-  commands: `docs/real-book.md`.
+- **Real-book timing quality:** the package is built from leaf-duet's parity
+  index (8,261 cues: 7,962 direct, 179 moved, 77 approximate, 43 audio-only),
+  which is far stronger than the earlier whisper-only attempt. 250 of 3,354
+  sentences still have no text cue, and sentence highlighting uses leaf-duet's
+  cue anchor word, so it is coarser than leaf-duet's word-level emphasis.
+  Details and exact commands: `docs/real-book.md`.
 - NanoEmu in-app input/timers do not advance under the bring-up bootstrap (see
   above); emulator output is launch/rendering evidence only.
 - Cover art, word-level highlighting, sleep timers and TTS are intentionally

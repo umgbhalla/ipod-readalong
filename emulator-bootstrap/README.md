@@ -93,8 +93,8 @@ Already-tested evidence from this environment:
 - Official NanoApps disk release: `Library/resident.hbapp` 49,188 bytes, HBVR
   ABI 2, firmware `0x00010102`, version `0x6b1bb1c1` (build
   `e81e15083f7df77bf5779026d08d4b351f7cf5f1`).
-- ReadAlong `.hbapp` (current build): 287,464 bytes, HRL1 image 282,440 bytes,
-  span 1,156,996 bytes, entry offset `0x3814`, 1,247 ABS32 relocations.
+- ReadAlong `.hbapp` (current build): 260,008 bytes, HRL1 image 254,996 bytes,
+  span 1,129,540 bytes, entry offset `0x3ce0`, 1,247 ABS32 relocations.
 - Blob metadata (`build_blob.py`): base `0x09F00000`, entry offset `0x390`,
   image 2,764 bytes, span 12,092 bytes, 33 relocations.
 

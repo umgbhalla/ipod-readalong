@@ -1,112 +1,126 @@
-# Packing the real book (local only, never committed)
+# Real book sync: built from leaf-duet parity (local only)
 
-The supplied local test book is **Thinking in Systems: A Primer** by Donella
-H. Meadows (EPUB + a single 354 MB MP3, 6h 26m 27.7s). It stays in
-`~/Downloads` and the generated package/transcripts stay under `private/`
-(git-ignored). None of this is redistributed in Git.
+The local test book is **Thinking in Systems: A Primer** by Donella H. Meadows
+(EPUB + one 354 MB MP3, 6h 26m 27.7s). It is not redistributed; the package and
+transcripts live under `private/` (git-ignored). The copy currently installed
+on the connected iPod is `/Data/ReadAlong` (15 chapters, 3,147 cue rows).
 
-## Why a transcript is needed
+## Mac is only the sync/pack step
 
-The folder contains only the EPUB and the MP3. The MP3's ID3v2.3 tag block is
-2,187 bytes and holds only `TPE1` (artist), `TSSE` (encoder) and `TIT2` (title);
-`ffprobe -show_chapters` reports zero chapters. The EPUB has the text, but no
-audio timestamps or Media Overlays. Text alone cannot tell us *when* a
-sentence is spoken, so timings were produced locally with speech-to-text and
-fuzzy in-order alignment. If you have a separate captions/timings export for
-this audiobook, it can be passed to `host/readalong_pack.py` instead
-(`words`, `whisper`, `storyteller` or `srt`).
+The iPod does not talk to a Mac, whisper, or leaf-duet at runtime. It reads only
+`manifest.json`, one chapter text file and one cue table from `/Data/ReadAlong`.
+The Mac step below is a one-time conversion, just like preparing an iTunes sync.
 
-## Reproduce locally
+## Source of truth: leaf-duet, not a new STT pass
+
+`/Users/zeus/hub/leaf-duet` already built a parity index for this exact EPUB and
+MP3 at `~/.local/share/leaf-duet/book.json` (see its `README.md`):
+
+- 1,590 printed paragraphs with page labels/section mapping
+- 24 spine sections; 15 are narrated and carry start times `t`
+- **8,261** ordered, non-overlapping timed cues from raw ASR captions:
+  - 7,962 direct matches (`match`)
+  - 179 moved passages (`aside`, boxes/lists read out of printed order)
+  - 77 approximate matches (`near`)
+  - 43 audio-only cues (`audio`, no printed anchor)
+
+The MP3 has no embedded captions/chapters (only artist/encoder/title ID3 tags and
+zero chapters), so a parity index is required. leaf-duet's two-pass matcher
+(unique 4-word phrase chain + gap/cluster recovery) is far stronger than the
+first-pass in-order whisper alignment used earlier in this project. We reuse it
+instead of running STT again.
+
+## Convert leaf-duet -> ReadAlong package
+
+`tools/duet_pack.py` uses leaf-duet's EPUB extraction, paragraph text and anchor
+`(p, word)`:
+
+- narrated sections become chapters `ch01..ch15`; paragraphs become sentence lines
+- a cue's anchor word selects the sentence containing that word (same anchor
+  leaf-duet highlights)
+- consecutive cues anchored to the same sentence merge into one highlight row
+- audio-only cues become `unmatched` rows; `aside`/`near` stay text cues and keep
+  their original classification in `alignment-report.json`
+- repeated narration of the same sentence is allowed as multiple non-overlapping
+  `text` rows (the first cue is tap-to-seek; later repeats highlight again)
+- identical normalized sentences within a chapter are included once (21 skipped;
+  recorded in the report)
+
+Reproduce (uses the existing local leaf-duet index; no transcription):
 
 ```sh
 cd /Users/zeus/hub/ipod-readalong
 BOOK="$HOME/Downloads/Thinking in Systems_ A Primer - Donella H. Meadows"
-EPUB="$BOOK/Donella H. Meadows - Thinking in Systems_ A Primer (2008)-Chelsea Green Publishing (2008).epub"
 AUDIO="$BOOK/Thinking in Systems A Primer.mp3"
-mkdir -p private/thinking-in-systems
+EPUB="$BOOK/Donella H. Meadows - Thinking in Systems_ A Primer (2008)-Chelsea Green Publishing (2008).epub"
 
-# 1. 16 kHz mono PCM for whisper.cpp (~708 MB, local only)
-ffmpeg -v error -y -i "$AUDIO" -ar 16000 -ac 1 -c:a pcm_s16le \
-  private/thinking-in-systems/narration-16k.wav
-
-# 2. Word-level transcript with whisper.cpp (ggml-base, 8 threads; 6m28s here)
-whisper-cli -m "$HOME/.whisper-models/ggml-base.bin" \
-  -f private/thinking-in-systems/narration-16k.wav \
-  -ojf -of private/thinking-in-systems/whisper -t 8 -pp -ml 1 \
-  > private/thinking-in-systems/whisper.log 2>&1
-
-# 3. Clean whisper's zero-length / overlapping token chunks into non-overlapping
-#    sentence-ish narration windows (3,323 windows, 0.53 s .. 6h26m27.4s)
-python3 tools/whisper_windows.py private/thinking-in-systems/whisper.json \
-  private/thinking-in-systems/whisper-windows.json
-
-# 4. Strictly in-order alignment against the EPUB (threshold 0.60, window 70).
-#    Host extraction + IDs; skipped narration becomes unmatched spans.
-python3 tools/align_inorder.py --epub "$EPUB" \
-  --transcript private/thinking-in-systems/whisper-windows.json \
-  --duration-ms 23187631 --threshold 0.60 --window 70 \
-  --out private/thinking-in-systems/inorder-alignment.json
-
-# 5. Pack (chapter-map sets the real chapter titles and skips unnarrated
-#    front/back matter; --dedupe-sentences skips 19 repeated lines).
-python3 host/readalong_pack.py pack --epub "$EPUB" --audio "$AUDIO" \
-  --alignment private/thinking-in-systems/inorder-alignment.json \
-  --chapter-map private/thinking-in-systems/chapter-map.json \
+python3 tools/duet_pack.py \
+  --duet-json "$HOME/.local/share/leaf-duet/book.json" \
+  --audio "$AUDIO" --epub "$EPUB" \
   --out private/thinking-in-systems/package \
   --book-id thinking-in-systems --title "Thinking in Systems: A Primer" \
-  --author "Donella H. Meadows" --duration-ms 23187631 \
-  --alignment-source whisper --copy-audio --dedupe-sentences
+  --author "Donella H. Meadows" --copy-audio
 
 python3 host/readalong_pack.py validate private/thinking-in-systems/package
+python3 host/readalong_pack.py inspect private/thinking-in-systems/package
 ```
 
-### `chapter-map.json` used for this book
+## Result (`private/thinking-in-systems/package`)
 
-`private/thinking-in-systems/chapter-map.json` maps every spine XHTML source to
-either a clean display title or `{"skip": true}`. Kept chapters and titles:
+- 15 chapters, **3,104 / 3,354 unique sentences narrated (92.5%)**
+- 8,261 leaf-duet cues -> **3,147 package rows**: 3,120 text rows (includes 71
+  repeated-sentence highlights), 27 unmatched audio-only rows
+- lane counts after merge: `match` 3,022, `aside` 72, `near` 26, `audio` 27
+- `duplicate_sentences_skipped`: 21; 250 sentences have no text cue (unmatched
+  portions of boxes/figure text/captions, etc.) and are listed in
+  `alignment-report.json` rather than given invented timings
+- cue/chapter ranges verified non-overlapping within the 23,187,631 ms audio
+- audio copied at `audio/Thinking in Systems A Primer.mp3` (355 MB package)
 
-| Chapter id | Source | Title | Cues (text/total) | Range (ms) |
-| --- | --- | --- | ---: | --- |
-| ch04 | dedication.xhtml | Dedication | 1 / 3 | 530 .. 25,520 |
-| ch07 | notefromtheeditor.xhtml | A Note from the Editor | 41 / 44 | 205,600 .. 591,670 |
-| ch08 | epigraph.xhtml | Epigraph | 3 / 4 | 591,670 .. 619,980 |
-| ch09 | introduction.xhtml | Introduction: The System Lens | 130 / 150 | 619,980 .. 1,606,480 |
-| ch10 | part1.xhtml | Part One: System Structure and Behavior | 1 / 1 | 1,606,480 .. 1,608,640 |
-| ch11 | chapter1.xhtml | One: The Basics | 289 / 397 | 1,610,880 .. 4,313,440 |
-| ch12 | chapter2.xhtml | Two: A Brief Visit to the Systems Zoo | 376 / 468 | 4,317,920 .. 7,701,270 |
-| ch13 | part2.xhtml | Part Two: Systems and Us | 1 / 2 | 7,701,270 .. 7,701,810 |
-| ch14 | chapter3.xhtml | Three: Why Systems Work So Well | 166 / 211 | 7,701,810 .. 9,285,600 |
-| ch15 | chapter4.xhtml | Four: Why Systems Surprise Us | 407 / 493 | 9,285,600 .. 12,674,170 |
-| ch16 | chapter5.xhtml | Five: System Traps … and Opportunities | 456 / 642 | 12,674,170 .. 17,140,080 |
-| ch17 | part3.xhtml | Part Three: Creating Change—in Systems and in Our Philosophy | 1 / 1 | 17,140,080 .. 17,143,530 |
-| ch18 | chapter6.xhtml | Six: Leverage Points—Places to Intervene in a System | 379 / 451 | 17,143,530 .. 20,308,960 |
-| ch19 | chapter7.xhtml | Seven: Living in a World of Systems | 348 / 434 | 20,308,960 .. 23,187,440 |
+Chapter ranges (ms):
 
-Skipped (no usable narration or non-body matter): adcard, title, copyright,
-contents, noteaboutauthor, appendix, notes, bibliography, acknowledgments,
-abouttheauthor. Two map keys (`cover.xhtml`, `backad.xhtml`) match no
-narratable spine item and produce harmless warnings.
+| id | title | start | end | narrated/sentences |
+| --- | --- | ---: | ---: | ---: |
+| ch01 | Dedication | 0 | 25,860 | 1/3 |
+| ch02 | A Note From The Author | 25,860 | 201,000 | 19/19 |
+| ch03 | A Note From The Editor | 201,000 | 591,000 | 44/44 |
+| ch04 | Epigraph | 591,000 | 621,400 | 5/5 |
+| ch05 | Introduction: The System Lens | 621,400 | 1,605,980 | 139/147 |
+| ch06 | System Structure and Behavior | 1,605,980 | 1,613,570 | 1/2 |
+| ch07 | The Basics | 1,613,570 | 4,313,360 | 381/441 |
+| ch08 | A Brief Visit to the Systems Zoo | 4,317,920 | 7,694,080 | 444/535 |
+| ch09 | Systems and Us | 7,696,880 | 7,700,480 | 1/2 |
+| ch10 | Why Systems Work So Well | 7,700,480 | 9,287,360 | 198/207 |
+| ch11 | Why Systems Surprise Us | 9,287,360 | 12,675,000 | 479/526 |
+| ch12 | System Traps … and Opportunities | 12,675,000 | 17,139,240 | 586/599 |
+| ch13 | Creating Change—in Systems and in Our Philosophy | 17,139,240 | 17,144,240 | 2/2 |
+| ch14 | Leverage Points— Places to Intervene in a System | 17,144,240 | 20,308,600 | 407/418 |
+| ch15 | Living in a World of Systems | 20,308,600 | 23,187,120 | 397/404 |
 
-## Actual result and honesty about accuracy
+## Accuracy and honesty
 
-- **Package:** `private/thinking-in-systems/package` (~355 MB including the
-  copied MP3), validates with 14 chapters, **2,599 / 3,328 sentences narrated**
-  (78.1%), 3,301 cue rows, **729 EPUB sentences unmatched** and **702
-  unmatched narration spans** flagged in `alignment-report.json`.
-- **Cue times are alignment estimates**, not publisher-supplied timestamps.
-  The transcript model is `ggml-base`; sentence windows can contain more than
-  one short sentence, and 729 sentences are deliberately left without a cue
-  rather than forced. Expected sentence-start error is often a few hundred ms
-  in clear prose, but can be > 1 s around merged short sentences, skipped
-  boxes/lists, or transcription errors.
-- **Not 500 ms-qualified on this real book.** The required ≤500 ms sentence
-  start target is tested on the controlled fixture (exact cue spans from the
-  fixture generator); no hardware audio test has been run for either.
-- **DP alignment caveat:** `host/readalong_pack.py align` (global DP) matched
-  2,843 / 4,054 sentences on raw whisper windows but produced overlapping
-  chapter ranges (e.g. chapter 1 and 2 both reaching ~7.7M ms) for this
-  single-file audiobook. The real package therefore uses
-  `tools/align_inorder.py`, which is strictly sequential and yields
-  non-overlapping chapter ranges.
-- The real package was verified with `host/readalong_pack.py validate` and
-  `inspect`. It was not copied to a physical iPod.
+- Timings come from leaf-duet's parity index, which is an estimate built from
+  ASR captions plus fuzzy matching. leaf-duet itself notes that a wrong
+  transcript or repeated quotation can still mislead the matcher.
+- Our sentence highlight uses the sentence containing leaf-duet's cue anchor
+  word; it is sentence-level, not leaf-duet's word-level emphasis. Expect the
+  highlight to change at cue boundaries and be coarse around merged short
+  sentences, boxes and figure captions.
+- The 500 ms sentence-start target is verified only on the synthetic fixture in
+  the macOS mock; it has not been measured on hardware.
+- No hardware audio-sync test has been run; the device app's stock backend still
+  reports track identity/position/seek unsupported until Phase 0 is verified.
+
+## Earlier whisper fallback (kept for reference, not used for the installed package)
+
+Before finding leaf-duet, this project ran `whisper-cli` + `tools/align_inorder.py`:
+
+```sh
+ffmpeg -i "$AUDIO" -ar 16000 -ac 1 -c:a pcm_s16le private/thinking-in-systems/narration-16k.wav
+whisper-cli -m ~/.whisper-models/ggml-base.bin -f .../narration-16k.wav -ojf -of .../whisper -t 8 -pp -ml 1
+python3 tools/whisper_windows.py .../whisper.json .../whisper-windows.json
+python3 tools/align_inorder.py --epub "$EPUB" --transcript .../whisper-windows.json --duration-ms 23187631 --out .../inorder-alignment.json
+```
+
+That path matched only 2,599/3,328 sentences and had coarser timing; it is
+superseded by the leaf-duet conversion above.

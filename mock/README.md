@@ -13,7 +13,7 @@ mock/                   macOS host (this directory)
   app.h, app.c          controller: manifest/chapter, poll timer, persistence, screenshots
   mock_backend.h/.c     MOCK ra_player_t (in-memory clock, wrong-audio hook, optional afplay)
   ra_package.h/.c       manifest.json JSON reader, chapter text/cues loader, state file
-  selftest.h/.c         scripted 15-step synthetic-click driver
+  selftest.h/.c         scripted 16-step synthetic-click driver
   lv_conf.h             LVGL config derived from NanoApps sdk/lv_conf.h (changes marked MOCK:)
   Makefile              builds mock/build/readalong-mock (clang + LVGL + SDL2)
   tools/make_test_package.py  optional original test package generator
@@ -131,6 +131,33 @@ SDL_VIDEODRIVER=dummy ./mock/build/readalong-mock \
 | `--sandbox DIR` | with `--selftest`: where the scripted phase state files live |
 | `--help` | usage |
 
+### Reading mode and on-demand chrome
+
+The default screen is a clean iOS-style reading page: warm paper, chapter
+heading as page typography, paged body text in Montserrat 20, the active
+sentence marked by a soft warm tint (`#EBDABA`, ink text) instead of a heavy
+brick block, a 2 px hairline progress rule, tiny `page x / y`, and a quiet
+disclosure/notice/warning line (`Demo - mock audio`, `Wrong audio - follow
+off`, `Not narrated`, etc.). There is no permanent app bar, transport row or
+Menu pill.
+
+Tap the **top or bottom page margin** (transparent strips outside the text
+column) to reveal the on-demand chrome:
+
+- top bar: **Chapters** (opens the chapter/transport sheet), centered **MOCK**
+  badge, **Done**
+- bottom toolbar: **-15s**, **Play/Pause** accent pill, **Bookmark**
+- **Done**, tapping outside or a sentence tap dismisses chrome; it also
+  auto-hides after 3 s while playing and the sheet is closed (it stays visible
+  while paused or while the sheet is open)
+- the chapter heading is hidden while the top bar overlays it, so its first
+  line is never clipped
+
+The **Follow** pill floats above the page only while browsing with valid
+audio; it is not permanent. The Claude design consult recommended the palette,
+single-tap sentence seek, gutter reveal, 3 s auto-hide, and avoiding web-like
+cards/permanent chrome; the paged flex-column implementation is unchanged.
+
 ### Controls (pointer/touch only — no physical buttons)
 
 The mock is driven entirely with the mouse (LVGL maps the SDL pointer to touch).
@@ -232,7 +259,7 @@ cd /Users/zeus/hub/ipod-readalong
 Result on the repository fixture (full log in `evidence/selftest.log`):
 
 ```
-[selftest] RESULT: PASS (221 checks, 0 failures, 15 steps)
+[selftest] RESULT: PASS (231 checks, 0 failures, 16 steps)
 ```
 
 Steps and the checks performed (each step logs requested vs actual seek, media
@@ -272,7 +299,7 @@ em dash in a title, un-narrated sentence in ch02):
 python3 mock/tools/make_test_package.py --out "$TMPDIR/readalong-mock-pkg"
 ./mock/build/readalong-mock --selftest --package "$TMPDIR/readalong-mock-pkg" \
     --evidence-dir /tmp/ra-evidence --sandbox /tmp/ra-sandbox
-# RESULT: PASS (221 checks, 0 failures, 15 steps)
+# RESULT: PASS (231 checks, 0 failures, 16 steps)
 ```
 
 ---

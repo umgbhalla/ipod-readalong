@@ -252,9 +252,9 @@ int ra_chapter_add_cue(ra_chapter_t *ch, const char *text_id, uint32_t start_ms,
         if (sentence < 0) {
             return RA_ERR_UNKNOWN_ID;
         }
-        if (ch->sentence_cue[sentence] != -1) {
-            return RA_ERR_DUPLICATE;
-        }
+        /* A sentence may be narrated more than once (leaf-duet moved passages,
+         * repeated epigraphs). The first chronological cue stays the tap-to-seek
+         * target; later cues are valid and select the sentence again by clock. */
     } else {
         if (text_id != NULL && strcmp(text_id, "-") != 0) {
             return RA_ERR_ARG;
@@ -279,7 +279,7 @@ int ra_chapter_add_cue(ra_chapter_t *ch, const char *text_id, uint32_t start_ms,
     cue->kind = (uint8_t)kind;
     cue->reserved = 0;
     ch->cue_count = idx + 1;
-    if (sentence >= 0) {
+    if (sentence >= 0 && ch->sentence_cue[sentence] == -1) {
         ch->sentence_cue[sentence] = (int16_t)idx;
     }
     return idx;
@@ -332,10 +332,9 @@ int ra_chapter_finish(ra_chapter_t *ch)
             if (c->sentence < 0 || c->sentence >= ch->sentence_count) {
                 return RA_ERR_UNKNOWN_ID;
             }
-            if (mapping[c->sentence] != -1) {
-                return RA_ERR_DUPLICATE;
+            if (mapping[c->sentence] == -1) {
+                mapping[c->sentence] = (int16_t)i;   /* first cue = tap-to-seek target */
             }
-            mapping[c->sentence] = (int16_t)i;
         } else if (c->sentence != -1) {
             return RA_ERR_ARG;
         }

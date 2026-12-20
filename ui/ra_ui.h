@@ -42,7 +42,7 @@ extern "C" {
 #define RA_UI_TEXT_LINE_SPACE   4
 #define RA_UI_PAGE_ZONE_W       18
 
-#define RA_UI_MAX_CHAPTER_BUTTONS 12
+#define RA_UI_MAX_CHAPTER_BUTTONS 20
 
 typedef struct {
     void *ctx;
@@ -167,6 +167,15 @@ int ra_ui_chapter_button_count(const ra_ui_t *ui);
 
 /* Root container (240x432) so the host can snapshot it. */
 lv_obj_t *ra_ui_root(const ra_ui_t *ui);
+
+/* On-demand chrome (iOS-style top bar + bottom toolbar). Reading mode starts
+ * with chrome hidden; tapping the top/bottom hairline strip reveals it, Done
+ * hides it, and it auto-hides after 3 s while playing with the drawer closed.
+ * Exposed for tests and hosts that want to reset it on wake/relaunch. */
+void ra_ui_set_chrome_open(ra_ui_t *ui, int open);
+int ra_ui_chrome_open(const ra_ui_t *ui);
+lv_obj_t *ra_ui_chrome_strip(const ra_ui_t *ui);   /* tap target: toggles chrome */
+lv_obj_t *ra_ui_chrome_done(const ra_ui_t *ui);    /* Done in the top bar */
 
 #ifdef __cplusplus
 }

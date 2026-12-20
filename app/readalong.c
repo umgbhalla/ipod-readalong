@@ -743,10 +743,6 @@ HB_APP_ENTRY(payload_entry)
     o.start_following = s_be.mock ? 1 : 0;
     ra_ui_open_chapter(s_ui, &s_chapter, s_lines, s_para, &o);
     apply_backend_snapshot();
-    if (s_be.mock)
-        ra_ui_set_notice(s_ui, "Demo clock: no device audio sync");
-    else
-        ra_ui_set_notice(s_ui, "No follow: stock API has no track ID / media clock / seek");
 
     s_last_poll_ms = hb_time_uptime_ms();
     hb_lv_set_frame_cb(on_frame);

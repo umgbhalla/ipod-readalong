@@ -385,9 +385,7 @@ static void test_chapter_cues_and_finish(void)
     /* 3: text s1 [5000,6000) */
     CHECK(fix_cue(c, RA_CUE_TEXT, 1, 5000u, 6000u, 3) == 0);
     CHECK(c->sentence_cue[1] == 3);
-    /* Duplicate sentence cue rejected, then valid gap still accepted. */
-    CHECK(ra_chapter_add_cue(c, c->text_id[1], 6000u, 7000u, RA_CUE_TEXT) ==
-          RA_ERR_DUPLICATE);
+    /* Repeated sentence cues are covered separately in test_repeated_cues. */
     CHECK(c->cue_count == 4);
     CHECK(c->sentence_cue[1] == 3);
     /* 4: gap [6000,7000) */
@@ -1607,6 +1605,42 @@ static void test_state_clear(void)
     ra_state_init(NULL);
 }
 
+static void test_repeated_cues(void)
+{
+    static ra_chapter_t c;
+    ra_state_t st;
+    int32_t target = -1;
+
+    /* leaf-duet moved/repeated passages: the same sentence can be narrated again
+     * later. It must be accepted, select the sentence at the later cue, and keep
+     * the first chronological cue as the tap-to-seek target. */
+    CHECK(ra_chapter_init(&c, "rep", "Repeated", "main", 10000u, 0u, 10000u) == 0);
+    CHECK(ra_chapter_add_sentence(&c, "First repeated line.") == 0);
+    CHECK(ra_chapter_add_sentence(&c, "Second line.") == 1);
+    CHECK(ra_chapter_finish(&c) == 0);
+    CHECK(ra_chapter_add_cue(&c, c.text_id[0], 1000u, 2000u, RA_CUE_TEXT) == 0);
+    CHECK(ra_chapter_add_cue(&c, c.text_id[1], 2000u, 3000u, RA_CUE_TEXT) == 1);
+    CHECK(ra_chapter_add_cue(&c, c.text_id[0], 5000u, 6000u, RA_CUE_TEXT) == 2);
+    CHECK(ra_chapter_add_cue(&c, "-", 6000u, 6500u, RA_CUE_GAP) == 3);
+    CHECK(ra_chapter_add_cue(&c, c.text_id[0], 7000u, 8000u, RA_CUE_TEXT) == 4);
+    CHECK(ra_chapter_finish(&c) == 0);
+    CHECK(c.cue_count == 5);
+    CHECK(c.cues[0].sentence == 0 && c.cues[2].sentence == 0 && c.cues[4].sentence == 0);
+    CHECK(c.sentence_cue[0] == 0);   /* first chronological cue */
+    CHECK(ra_cue_at(&c, 5500) == 2);
+    CHECK(ra_cue_at(&c, 7500) == 4);
+
+    CHECK(ra_state_open_chapter(&st, &c, 5200, "main", 1, 1) == 0);
+    CHECK(st.active_cue == 2 && st.active_sentence == 0);
+    CHECK(st.page == 0);
+    CHECK(ra_state_tap_sentence(&st, 0, &target) == 1 && target == 1000);
+    /* fade through gap -> highlight clears; later repeat highlights again */
+    CHECK((ra_state_update(&st, "main", 6200, 1) & RA_CHANGE_HIGHLIGHT) != 0);
+    CHECK(st.active_cue == 3 && st.active_sentence == -1);
+    CHECK((ra_state_update(&st, "main", 7200, 1) & RA_CHANGE_HIGHLIGHT) != 0);
+    CHECK(st.active_cue == 4 && st.active_sentence == 0);
+}
+
 /* ---- Runner ------------------------------------------------------------- */
 
 typedef struct {
@@ -1631,7 +1665,8 @@ int main(void)
         {"rewind_15", test_rewind_15},
         {"position_and_active_text", test_position_and_active_text},
         {"idempotent_feed", test_idempotent_feed},
-        {"state_clear", test_state_clear}
+        {"state_clear", test_state_clear},
+        {"repeated_cues", test_repeated_cues}
     };
     size_t i;
 

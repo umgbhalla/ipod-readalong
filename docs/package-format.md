@@ -102,8 +102,10 @@ text_id<TAB>start_ms<TAB>end_ms<TAB>kind
 ```
 
 * `kind = text`: `text_id` is a sentence ID from the chapter text,
-  `0 <= start_ms < end_ms <= audio.duration_ms`. Each sentence ID appears at
-  most once.
+  `0 <= start_ms < end_ms <= audio.duration_ms`. A sentence may appear in more
+  than one non-overlapping `text` row: moved/repeated passages are narrated
+  again later, so later rows highlight the same sentence again by media clock.
+  The first chronological cue for a sentence is its tap-to-seek target.
 * `kind = unmatched`: `text_id` is `-`. Narration that has no matching text
   (narrator preamble, skipped paragraph, uncertain alignment). The engine
   clears the highlight for the whole range.
@@ -126,8 +128,8 @@ clear message:
 * chapter ranges outside audio duration, negative ranges or overlapping
   chapter ranges in the same audio file
 * cue rows with bad columns, unknown kind, `start_ms >= end_ms`, negative or
-  out-of-range timestamps, unknown text ID, duplicate sentence ID, or
-  overlapping rows (a row starting before the previous row's `end_ms`)
+  out-of-range timestamps, unknown text ID, or overlapping rows (a row starting
+  before the previous row's `end_ms`)
 * `sentences` / `narrated_sentences` counts that do not match the files
 
 `validate` exits 0 and prints a one-line summary for a valid package.
