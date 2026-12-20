@@ -20,6 +20,8 @@
 #include "ra_package.h"
 #include "ra_ui.h"
 #include "ra_library.h"
+#include "ra_setpanel.h"
+#include "ra_widgets.h"
 #include "ra_theme.h"
 #include "ra_fonts.h"
 #include "ra_figure.h"
@@ -30,6 +32,7 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -614,9 +617,9 @@ static void step_browse_ahead(st_t *st, app_t *app)
 
     s = app_state(app);
     st_check(st, s->page == page_before + dir, "page should move %d -> %d (got %d)", page_before + 1, page_before + dir + 1, (int)s->page + 1);
-    st_check(st, strstr(ra_ui_strip_text(ui), "Follow") != NULL && strchr(ra_ui_strip_text(ui), ':') != NULL &&
-             (strstr(ra_ui_strip_text(ui), "Playing") != NULL || strstr(ra_ui_strip_text(ui), "Paused") != NULL),
-             "browsing strip keeps state and time next to Follow (is '%s')", ra_ui_strip_text(ui));
+    st_check(st, ra_ui_strip_state(ui) == RA_UI_STRIP_BROWSING && strstr(ra_ui_strip_text(ui), "Now") != NULL &&
+             ra_ui_strip_follow(ui),
+             "browsing: strip B reads 'Now reading · p N' and returns to the narration (is '%s')", ra_ui_strip_text(ui));
     st_check(st, s->follow == 0, "browsing should clear follow");
     st_check(st, ra_ui_follow_enabled_ui(ui) == 0, "UI follow state should be off while browsing");
     st_check(st, ra_ui_built_page(ui) == s->page, "built page (%d) should equal browsed page (%d)", ra_ui_built_page(ui) + 1, (int)s->page + 1);
@@ -1071,7 +1074,9 @@ static void step_chapter_switch_unmatched(st_t *st, const app_opts_t *base)
     st_check(st, s->media_ms == exp_start, "engine media_ms (%d) should equal chapter start (%d)", (int)s->media_ms, (int)exp_start);
     st_check(st, s->follow == 1 && ra_ui_follow_enabled_ui(ui) == 1, "new chapter should open in follow mode");
     st_check(st, s->playing == 0, "paused state should carry across the chapter switch");
-    st_check(st, ra_ui_drawer_open(app_ui(app)) == 1, "drawer should stay open after selecting a chapter");
+    st_check(st, ra_ui_drawer_open(app_ui(app)) == 0, "Contents closes once the chosen chapter is ready");
+    st_check(st, ra_ui_strip_state(ui) == RA_UI_STRIP_BACK_TO && strstr(ra_ui_strip_text(ui), "Back to where I was") != NULL,
+             "after a Contents jump strip B offers 'Back to where I was' (is '%s')", ra_ui_strip_text(ui));
 
     int exp_active = sentence_at(ch, exp_start);
     int exp_page = exp_active >= 0 ? (int)ch->sentence_page[exp_active] : 0;
@@ -1439,7 +1444,7 @@ static void st_rm_rf_sandbox(const char *path)
 static lv_obj_t *lib_row_label(lv_obj_t *obj, const char *text)
 {
     if(obj == NULL) return NULL;
-    if(lv_obj_check_type(obj, &lv_label_class) && lv_obj_get_style_text_font(obj, LV_PART_MAIN) == ra_font_ui) {
+    if(lv_obj_check_type(obj, &lv_label_class)) {
         const char *t = lv_label_get_text(obj);
         if(t != NULL && strcmp(t, text) == 0) return obj;
     }
@@ -1456,7 +1461,7 @@ static lv_obj_t *lib_row_label(lv_obj_t *obj, const char *text)
 static lv_obj_t *lib_row_label_prefix(lv_obj_t *obj, const char *text, size_t n)
 {
     if(obj == NULL) return NULL;
-    if(lv_obj_check_type(obj, &lv_label_class) && lv_obj_get_style_text_font(obj, LV_PART_MAIN) == ra_font_ui) {
+    if(lv_obj_check_type(obj, &lv_label_class)) {
         const char *t = lv_label_get_text(obj);
         if(t != NULL && strncmp(t, text, n) == 0) return obj;
     }
@@ -1478,9 +1483,10 @@ static void check_row_title(st_t *st, lv_obj_t *row, const char *title, const ch
      * text may already carry LVGL's DOTS truncation, so match its start only. */
     lv_obj_t *tl = lib_row_label(row, title);
     if(tl == NULL) tl = lib_row_label_prefix(row, title, 12);
-    lv_obj_t *al = tl ? lv_obj_get_child(lv_obj_get_parent(tl), lv_obj_get_index(tl) + 1) : NULL;
+    /* The third line (author, or the resume snippet on the last-read book). */
+    lv_obj_t *al = tl ? lv_obj_get_child(lv_obj_get_parent(tl), lv_obj_get_index(tl) + 3) : NULL;
     const char *at = (al && lv_obj_check_type(al, &lv_label_class)) ? lv_label_get_text(al) : NULL;
-    int author_ok = at != NULL && strncmp(at, author, 8) == 0;
+    int author_ok = at != NULL && (strncmp(at, author, 8) == 0 || strncmp(at, "\xE2\x80\x9C", 3) == 0);
     if(tl == NULL) {
         for(uint32_t i = 0; i < lv_obj_get_child_count(row); i++) {
             lv_obj_t *c = lv_obj_get_child(row, (int32_t)i);
@@ -1489,19 +1495,16 @@ static void check_row_title(st_t *st, lv_obj_t *row, const char *title, const ch
     }
     if(!st_check(st, tl != NULL && author_ok, "row labels '%s' / '%s' must exist (author got '%s')", title, author, at ? at : "?")) return;
     lv_obj_update_layout(row);
-    int32_t lh = lv_font_get_line_height(ra_font_ui);
-    int32_t ty = lv_obj_get_y(tl), th = lv_obj_get_height(tl), ay = lv_obj_get_y(al);
-    lv_point_t sz = { 0, 0 };
-    lv_text_get_size(&sz, title, ra_font_ui, 0, 0, lv_obj_get_width(tl), LV_TEXT_FLAG_NONE);
-    int lines = (int)((sz.y + lh - 1) / lh);
-    if(lines > 2) lines = 2;   /* the row shows two lines at most */
-    st_check(st, lines == want_lines, "row title '%s' should wrap to %d line(s) at its width (got %d)", title, want_lines, lines);
-    if(want_lines == 1)
-        st_check(st, ty == 18 && th == lh, "one-line row title '%s' must sit at y=18 h=%d (got y=%d h=%d)", title, (int)lh, (int)ty, (int)th);
-    else
-        st_check(st, th >= 2 * lh, "two-line row title '%s' must be >= %d px tall (got %d)", title, (int)(2 * lh), (int)th);
-    st_check(st, ay == ty + th + 2, "row author '%s' must start at title y+h+2 = %d (got %d)", author, (int)(ty + th + 2), (int)ay);
-    st_check(st, ty + th + 22 + lh <= 84, "row meta must end above the progress bar (meta bottom %d)", (int)(ty + th + 22 + lh));
+    (void)want_lines;
+    /* Polish spec 10: title one line (dots) at r+8, meta r+30, third line
+     * r+50, progress line r+80, cover 44 x 62 at 16, r+12. */
+    int32_t ty = lv_obj_get_y(tl), ay = lv_obj_get_y(al);
+    st_check(st, ty == 8 && lv_obj_get_x(tl) == 72 && lv_obj_get_width(tl) == 132 &&
+             lv_label_get_long_mode(tl) == LV_LABEL_LONG_MODE_DOTS,
+             "row title '%s' is one line at 72..204, y r+8 (got x %d y %d w %d)", title, (int)lv_obj_get_x(tl), (int)ty,
+             (int)lv_obj_get_width(tl));
+    st_check(st, ay == 50, "row third line '%s' at y r+50 (got %d)", author, (int)ay);
+    st_check(st, lv_obj_get_height(row) == 88, "row pitch 88 (got %d)", (int)lv_obj_get_height(row));
 }
 
 static void step_library(st_t *st, const app_opts_t *base)
@@ -1651,9 +1654,13 @@ static int th_bg_is(lv_obj_t *o, uint32_t hex)
     return o != NULL && lv_color_eq(lv_obj_get_style_bg_color(o, LV_PART_MAIN), lv_color_hex(hex));
 }
 
+/* Text colour of a label, or the recolour of an icon (lv_image). */
 static int th_text_is(lv_obj_t *o, uint32_t hex)
 {
-    return o != NULL && lv_color_eq(lv_obj_get_style_text_color(o, LV_PART_MAIN), lv_color_hex(hex));
+    if(o == NULL) return 0;
+    if(lv_obj_check_type(o, &lv_image_class))
+        return lv_color_eq(lv_obj_get_style_image_recolor(o, LV_PART_MAIN), lv_color_hex(hex));
+    return lv_color_eq(lv_obj_get_style_text_color(o, LV_PART_MAIN), lv_color_hex(hex));
 }
 
 static const char *th_button_text(lv_obj_t *btn)
@@ -1672,29 +1679,52 @@ static int th_read_file(const char *path, char *buf, size_t cap)
     return (int)n;
 }
 
+/* Polish spec 3: every pair of the palette table at its threshold. */
+typedef struct { const char *what; size_t fg, bg; double min; } th_pair_t;
+#define PO(f) offsetof(ra_palette_t, f)
+static const th_pair_t th_pairs[] = {
+    { "ink on paper", PO(ink), PO(paper), 7.0 },
+    { "ink_body (book text) on paper", PO(ink_body), PO(paper), 7.0 },
+    { "ink_soft (secondary) on paper", PO(ink_soft), PO(paper), 4.5 },
+    { "ink_soft on surface", PO(ink_soft), PO(surface), 4.5 },
+    { "ink_faint (disabled) on paper", PO(ink_faint), PO(paper), 3.0 },
+    { "ink_faint on surface", PO(ink_faint), PO(surface), 3.0 },
+    { "line_strong (control border) on paper", PO(line_strong), PO(paper), 3.0 },
+    { "line_strong on surface", PO(line_strong), PO(surface), 3.0 },
+    { "accent on paper", PO(accent), PO(paper), 4.5 },
+    { "accent on surface", PO(accent), PO(surface), 4.5 },
+    { "on_accent on accent_fill", PO(on_accent), PO(accent_fill), 4.5 },
+    { "on_accent on accent_down", PO(on_accent), PO(accent_down), 4.5 },
+    { "mark_ink on mark_tint", PO(mark_ink), PO(mark_tint), 7.0 },
+    { "mark_bar on paper", PO(mark_bar), PO(paper), 3.0 },
+    { "mark_bar on mark_tint", PO(mark_bar), PO(mark_tint), 3.0 },
+    { "accent on track", PO(accent), PO(track), 3.0 },
+    { "warn on paper", PO(warn), PO(paper), 4.5 },
+    { "warn on surface", PO(warn), PO(surface), 4.5 },
+    { "toast_ink on toast_bg", PO(toast_ink), PO(toast_bg), 7.0 },
+    { "bezel on paper", PO(bezel), PO(paper), 7.0 },
+    { "check_ink on cream", PO(check_ink), PO(cream), 3.0 },
+};
+#undef PO
+
 static void th_palette_checks(st_t *st)
 {
     for(int t = 0; t < 2; t++) {
         const ra_palette_t *p = ra_theme_palette(t);
         const char *nm = ra_theme_name(t);
-        double body = th_ratio(p->ink_body, p->paper);
-        double ink = th_ratio(p->ink, p->paper);
-        double act = th_ratio(p->ink_active, p->hilite);
-        double mark = th_ratio(p->hilite, p->paper);
-        double acc = th_ratio(p->accent, p->paper);
-        double soft = th_ratio(p->ink_soft, p->paper);
-        double toast = th_ratio(p->toast_ink, p->toast_bg);
-        double check = th_ratio(p->check_ink, p->cream);
-        st_out(st, "    contrast %-5s body/paper %.2f ink/paper %.2f active/marker %.2f marker/paper %.2f accent %.2f soft %.2f toast %.2f check %.2f",
-               nm, body, ink, act, mark, acc, soft, toast, check);
-        st_check(st, body >= 7.0, "%s: body text on paper must be >= 7:1 (%.2f)", nm, body);
-        st_check(st, ink >= 7.0, "%s: ink on paper must be >= 7:1 (%.2f)", nm, ink);
-        st_check(st, act >= 7.0, "%s: active sentence text on the marker must be >= 7:1 (%.2f)", nm, act);
-        st_check(st, mark >= 3.0, "%s: highlight marker vs page must be >= 3:1 (%.2f)", nm, mark);
-        st_check(st, acc >= 4.5, "%s: accent controls on paper must be >= 4.5:1 (%.2f)", nm, acc);
-        st_check(st, soft >= 3.0, "%s: secondary text on paper must be >= 3:1 (%.2f)", nm, soft);
-        st_check(st, toast >= 7.0, "%s: notice text on its box must be >= 7:1 (%.2f)", nm, toast);
-        st_check(st, check >= 3.0, "%s: finished check on the cream badge disc must be >= 3:1 (%.2f)", nm, check);
+        const uint8_t *base = (const uint8_t *)p;
+        char line[1200];
+        int at = snprintf(line, sizeof(line), "    contrast %-5s", nm);
+        for(size_t k = 0; k < sizeof(th_pairs) / sizeof(th_pairs[0]); k++) {
+            uint32_t fg = *(const uint32_t *)(base + th_pairs[k].fg);
+            uint32_t bg = *(const uint32_t *)(base + th_pairs[k].bg);
+            double r = th_ratio(fg, bg);
+            if(at < (int)sizeof(line) - 16) at += snprintf(line + at, sizeof(line) - (size_t)at, " %.2f", r);
+            st_check(st, r >= th_pairs[k].min, "%s: %s must be >= %.1f:1 (%.2f)", nm, th_pairs[k].what,
+                     th_pairs[k].min, r);
+        }
+        st_out(st, "%s", line);
+        st_check(st, p->bezel == p->ink, "%s: bezel = ink", nm);
         /* The reader recolour maps fields by value: they must be unique. */
         const uint32_t *f = (const uint32_t *)p;
         int dup = 0;
@@ -1750,26 +1780,36 @@ static void step_theme(st_t *st, const app_opts_t *base)
     const ra_palette_t *L = ra_theme_palette(RA_THEME_LIGHT);
     const ra_palette_t *D = ra_theme_palette(RA_THEME_DARK);
     ra_library_t *lib = (ra_library_t *)app_library(app);
-    lv_obj_t *toggle = app_library_theme_button(app);
+    lv_obj_t *gear = app_library_settings_button(app);
 
     st_check(st, ra_theme_get() == RA_THEME_LIGHT, "no settings file must start light");
     st_check(st, strcmp(app_settings_path(app), settings) == 0, "settings path must be <state_dir>/settings.cfg (%s)", app_settings_path(app));
-    st_check(st, toggle != NULL, "Library header must show the theme toggle");
-    st_check(st, strcmp(th_button_text(toggle), "Dark") == 0, "light Library toggle must read 'Dark' (got '%s')", th_button_text(toggle));
-    st_check(st, toggle != NULL && lv_obj_get_width(toggle) >= 72 && lv_obj_get_height(toggle) >= 40,
-             "theme toggle must be a real tap target (>= 72x40)");
+    st_check(st, gear != NULL, "Library top bar must show the Settings gear");
+    st_check(st, gear != NULL && lv_obj_get_width(gear) >= 44 && lv_obj_get_height(gear) >= 44,
+             "the gear must be a 44 x 44 target");
     st_check(st, th_bg_is(ra_library_root(lib), L->paper), "light Library background");
     st_check(st, ra_library_overflow_px(lib) == 0, "light Library header/rows must not overflow (%d)", ra_library_overflow_px(lib));
     st_check(st, access(settings, F_OK) != 0, "settings file must not be written before a toggle");
     st_shot(st, app, "22_theme_library_light");
 
-    /* Tap "Dark". */
-    do_click(st, toggle, "theme toggle (Dark)");
+    /* Gear, then the Theme "Dark" segment, then Back. */
+    do_click(st, gear, "Library gear");
+    lv_timer_handler();
+    ra_setpanel_t *lset = app_library_setpanel(app);
+    st_check(st, lset != NULL && ra_setpanel_is_open(lset), "the gear must open Settings over the Library");
+    st_shot(st, app, "73_settings_library_light");
+    do_click(st, lset ? ra_setpanel_segment(lset, 1) : NULL, "Settings Theme Dark");
     lv_timer_handler();
     th_read_file(settings, buf, sizeof(buf));
     st_check(st, ra_theme_get() == RA_THEME_DARK, "tapping 'Dark' must switch the global theme");
-    st_check(st, strcmp(buf, "theme=dark\n") == 0, "settings.cfg must hold 'theme=dark' (got '%s')", buf);
-    st_check(st, strcmp(th_button_text(toggle), "Light") == 0, "dark Library toggle must read 'Light' (got '%s')", th_button_text(toggle));
+    st_check(st, strstr(buf, "theme=dark\n") != NULL, "settings.cfg must hold 'theme=dark' (got '%s')", buf);
+    st_check(st, lset && lv_obj_has_state(ra_setpanel_segment(lset, 1), LV_STATE_CHECKED) &&
+             !lv_obj_has_state(ra_setpanel_segment(lset, 0), LV_STATE_CHECKED), "Dark segment selected");
+    st_check(st, th_bg_is(ra_setpanel_root(lset), D->paper), "Settings over the Library restyles dark");
+    st_shot(st, app, "73_settings_library_dark");
+    do_click(st, lset ? ra_setpanel_back(lset) : NULL, "Settings Back");
+    lv_timer_handler();
+    st_check(st, lset && !ra_setpanel_is_open(lset), "Back closes Settings over the Library");
     st_check(st, th_bg_is(ra_library_root(lib), D->paper), "dark Library background");
     st_check(st, th_bg_is(lv_screen_active(), D->paper), "screen behind the Library must turn dark too");
     st_check(st, ra_library_overflow_px(lib) == 0, "dark Library must not overflow (%d)", ra_library_overflow_px(lib));
@@ -1797,9 +1837,9 @@ static void step_theme(st_t *st, const app_opts_t *base)
     int hi = ra_ui_highlighted_sentence(ui);
     lv_obj_t *hw = hi >= 0 ? ra_ui_sentence_widget(ui, hi) : NULL;
     st_check(st, hw != NULL, "a sentence must be highlighted while playing in dark");
-    st_check(st, th_bg_is(hw, D->hilite) && lv_obj_get_style_bg_opa(hw, LV_PART_MAIN) == LV_OPA_COVER,
-             "dark highlight must use the dark marker colour, fully opaque");
-    st_check(st, th_text_is(hw, D->ink_active), "dark active sentence text colour");
+    st_check(st, th_bg_is(hw, D->mark_tint) && lv_obj_get_style_bg_opa(hw, LV_PART_MAIN) == LV_OPA_COVER,
+             "dark highlight must use the dark mark tint, fully opaque");
+    st_check(st, th_text_is(hw, D->mark_ink), "dark active sentence text colour (mark_ink)");
     lv_obj_t *other = NULL;
     const ra_chapter_t *ch = ch_of(app);
     for(int s = 0; ch != NULL && s < ch->sentence_count && other == NULL; s++) {
@@ -1807,9 +1847,9 @@ static void step_theme(st_t *st, const app_opts_t *base)
     }
     st_check(st, th_text_is(other, D->ink_body), "dark inactive body text colour");
     lv_obj_t *strip = ra_ui_button(ui, RA_UI_BTN_STRIP);
-    lv_obj_t *strip_l = strip ? lv_obj_get_child(strip, 0) : NULL;
-    st_check(st, th_text_is(strip_l, ra_ui_state(ui)->playing ? D->accent : D->ink_soft),
-             "dark status strip colour (accent while playing)");
+    lv_obj_t *strip_l = strip ? lv_obj_get_child(strip, 1) : NULL;
+    st_check(st, ra_ui_strip_state(ui) == RA_UI_STRIP_FOLLOWING && th_text_is(strip_l, D->ink) &&
+             th_bg_is(strip, D->surface), "dark status strip: 'Playing' in ink on surface");
     st_check(st, th_text_is(lv_obj_get_child(ra_ui_chrome_library(ui), 0), D->accent), "dark '< Library' accent");
     st_check(st, ra_ui_layout_overflow_px(ui) == 0, "dark page must not overflow");
     st_shot(st, app, "24_theme_reader_dark");
@@ -1829,8 +1869,8 @@ static void step_theme(st_t *st, const app_opts_t *base)
     open_drawer(st, app);
     int cur = app_chapter_index(app);
     lv_obj_t *crow = ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE + (cur >= 0 ? cur : 0));
-    st_check(st, crow != NULL && th_bg_is(crow, D->row_current), "dark Contents current row tint");
-    st_check(st, crow != NULL && th_text_is(lv_obj_get_child(crow, 0), D->accent), "dark Contents current row text");
+    st_check(st, crow != NULL && th_bg_is(crow, D->mark_tint), "dark Contents current row tint");
+    st_check(st, crow != NULL && th_text_is(lv_obj_get_child(crow, RA_UI_CONTENTS_TITLE_CHILD), D->mark_ink), "dark Contents current row title in mark_ink");
     st_shot(st, app, "25_theme_contents_dark");
     do_click(st, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), "Contents Back");
     lv_timer_handler();
@@ -1846,7 +1886,7 @@ static void step_theme(st_t *st, const app_opts_t *base)
     st_check(st, th_bg_is(ra_ui_root(ui), L->paper), "live switch: light page background");
     hi = ra_ui_highlighted_sentence(ui);
     hw = hi >= 0 ? ra_ui_sentence_widget(ui, hi) : NULL;
-    st_check(st, th_bg_is(hw, L->hilite) && th_text_is(hw, L->ink_active), "live switch: light marker + active text");
+    st_check(st, th_bg_is(hw, L->mark_tint) && th_text_is(hw, L->mark_ink), "live switch: light tint + mark ink");
     advance_ms(st, app, 600);
     st_shot(st, app, "26_theme_reader_light");
     ra_theme_set(RA_THEME_DARK);
@@ -1867,14 +1907,18 @@ static void step_theme(st_t *st, const app_opts_t *base)
     if(!st_check(st, app != NULL, "theme relaunch failed: %s", err)) { ra_theme_set(RA_THEME_LIGHT); return; }
     lv_timer_handler();
     lib = (ra_library_t *)app_library(app);
-    toggle = app_library_theme_button(app);
+    gear = app_library_settings_button(app);
     st_check(st, ra_theme_get() == RA_THEME_DARK, "relaunch must restore the saved dark theme");
     st_check(st, th_bg_is(ra_library_root(lib), D->paper), "relaunched Library is dark from the first frame");
-    st_check(st, strcmp(th_button_text(toggle), "Light") == 0, "relaunched toggle reads 'Light'");
-    do_click(st, toggle, "theme toggle (Light)");
+    do_click(st, gear, "Library gear (dark)");
+    lset = app_library_setpanel(app);
+    st_check(st, lset && lv_obj_has_state(ra_setpanel_segment(lset, 1), LV_STATE_CHECKED),
+             "relaunched Settings shows Dark selected");
+    do_click(st, lset ? ra_setpanel_segment(lset, 0) : NULL, "Settings Theme Light");
+    do_click(st, lset ? ra_setpanel_back(lset) : NULL, "Settings Back");
     lv_timer_handler();
     th_read_file(settings, buf, sizeof(buf));
-    st_check(st, ra_theme_get() == RA_THEME_LIGHT && strcmp(buf, "theme=light\n") == 0,
+    st_check(st, ra_theme_get() == RA_THEME_LIGHT && strstr(buf, "theme=light\n") != NULL,
              "tapping 'Light' must switch back and save 'theme=light' (got '%s')", buf);
     st_check(st, th_bg_is(ra_library_root(lib), L->paper), "Library back to light");
 
@@ -2064,8 +2108,8 @@ static void step_fonts(st_t *st, const app_opts_t *base)
     app = app_create(&ao, err, sizeof(err));
     if(!st_check(st, app != NULL, "typography library failed: %s", err)) return;
     lv_timer_handler();
-    lv_obj_t *tl = ft_find_label_font(lv_screen_active(), "The Keeper\xE2\x80\x99s Lantern", &ra_font_vibes20b);
-    st_check(st, tl != NULL, "Library hero title must keep the curly apostrophe, set in ra_font_head (Vibes Mono Bold 20)");
+    lv_obj_t *tl = ft_find_label_font(lv_screen_active(), "The Keeper\xE2\x80\x99s", RA_W_FONT_ROW);
+    st_check(st, tl != NULL, "Library row title must keep the curly apostrophe, set in the row font (Inter 16)");
     ra_library_t *lib = (ra_library_t *)app_library(app);
     st_check(st, lib != NULL && ra_library_overflow_px(lib) == 0, "Library must not overflow with Vibes Mono metrics");
     st_shot(st, app, "30_fonts_library_typography");
@@ -2091,7 +2135,7 @@ static void step_fonts(st_t *st, const app_opts_t *base)
     for(int i = 0; i < 2; i++) {
         lv_obj_t *row = app_library_row(app, i);
         if(row == NULL) { st_check(st, 0, "typography library row %d missing", i); continue; }
-        if(lib_row_label_prefix(row, LongT, 16) != NULL) check_row_title(st, row, LongT, "Another Author", 2);
+        if(lib_row_label_prefix(row, LongT, 12) != NULL) check_row_title(st, row, LongT, "Another Author", 2);
         else check_row_title(st, row, "The Keeper\xE2\x80\x99s Lantern", "ReadAlong Fixture Authors",
                              ra_font_family_get() == RA_FONT_INTER ? 1 : 2);
     }
@@ -2195,6 +2239,14 @@ static void fg_back(st_t *st, app_t *app)
     advance_ms(st, app, 40);
 }
 
+/* Open Settings over the Library through its gear. */
+static ra_setpanel_t *fg_lib_settings(st_t *st, app_t *app)
+{
+    do_click(st, app_library_settings_button(app), "Library gear");
+    lv_timer_handler();
+    return app_library_setpanel(app);
+}
+
 static void step_figures(st_t *st, const app_opts_t *base)
 {
     const char *id = "20";
@@ -2234,14 +2286,17 @@ static void step_figures(st_t *st, const app_opts_t *base)
     if(!st_check(st, app != NULL, "figures library app failed: %s", err)) return;
     lv_timer_handler();
 
-    /* 1. Library bottom bar: one text column "Figures: On". */
-    lv_obj_t *figbtn = app_library_figures_button(app);
+    /* 1. Figures lives in Settings (Library gear): "On" selected. */
     ra_library_t *lib = (ra_library_t *)app_library(app);
-    st_check(st, figbtn != NULL, "Library must show the Figures setting");
-    st_check(st, strcmp(th_button_text(figbtn), "Figures: On") == 0, "setting must read 'Figures: On' (got '%s')", th_button_text(figbtn));
-    st_check(st, figbtn != NULL && lv_obj_get_width(figbtn) >= 72 && lv_obj_get_height(figbtn) >= 40,
-             "Figures setting must be a real tap target (>= 72x40)");
-    st_check(st, ra_library_overflow_px(lib) == 0, "Library with the bottom bar must not overflow (%d)", ra_library_overflow_px(lib));
+    ra_setpanel_t *fset = fg_lib_settings(st, app);
+    lv_obj_t *figbtn = app_library_figures_button(app);
+    st_check(st, fset != NULL && figbtn != NULL, "Library Settings must show the Figures setting");
+    st_check(st, figbtn && lv_obj_has_state(figbtn, LV_STATE_CHECKED), "Figures 'On' selected by default");
+    if(figbtn) lv_obj_update_layout(figbtn);
+    st_check(st, figbtn != NULL && lv_obj_get_width(figbtn) >= 44 && lv_obj_get_height(figbtn) >= 44,
+             "Figures segment must be a 44 px target");
+    if(fset) do_click(st, ra_setpanel_back(fset), "Settings Back");
+    st_check(st, ra_library_overflow_px(lib) == 0, "Library must not overflow (%d)", ra_library_overflow_px(lib));
     st_shot(st, app, "32_figures_library");
 
     /* 2. Reader: the marker is a paginated, tappable accent row. */
@@ -2259,8 +2314,9 @@ static void step_figures(st_t *st, const app_opts_t *base)
     lv_obj_t *mw = fg_show_sentence(st, app, ms);
     st_check(st, mw != NULL, "marker row must be on a page");
     st_check(st, th_text_is(mw, L->accent), "marker text must use the accent colour");
-    st_check(st, mw != NULL && lv_obj_get_style_border_width(mw, LV_PART_MAIN) == 2 &&
-             lv_obj_get_style_border_side(mw, LV_PART_MAIN) == LV_BORDER_SIDE_LEFT, "marker must carry a 2 px left rule (no pill)");
+    st_check(st, mw != NULL && lv_obj_get_child_count(mw) == 1 && lv_obj_check_type(lv_obj_get_child(mw, 0), &lv_image_class) &&
+             strncmp(lv_label_get_text(mw), "[Figure", 7) != 0,
+             "marker row: figure icon instead of the '[Figure N]' prefix");
     st_check(st, mw != NULL && lv_obj_get_width(mw) >= RA_UI_TEXT_COL_W && lv_obj_get_height(mw) >= 24, "marker must be a full-width tap target");
     st_check(st, ra_ui_layout_overflow_px(ui) == 0, "page with a marker must not overflow (%d)", ra_ui_layout_overflow_px(ui));
     /* Browsing to the marker page turns the strip into Follow; play with
@@ -2540,7 +2596,8 @@ static void step_figures(st_t *st, const app_opts_t *base)
     /* 11. Dark theme: viewer and marker take the dark palette. */
     app_show_library(app);
     lv_timer_handler();
-    do_click(st, app_library_theme_button(app), "theme Dark");
+    do_click(st, app_library_settings_button(app), "Library gear");
+    do_click(st, app_library_setpanel(app) ? ra_setpanel_segment(app_library_setpanel(app), 1) : NULL, "theme Dark");
     lv_timer_handler();
     do_click(st, app_library_row(app, 0), "reopen illustrated book");
     lv_timer_handler();
@@ -2560,16 +2617,18 @@ static void step_figures(st_t *st, const app_opts_t *base)
     fg_back(st, app);
     app_show_library(app);
     lv_timer_handler();
-    do_click(st, app_library_theme_button(app), "theme Light");
+    do_click(st, app_library_setpanel(app) ? ra_setpanel_segment(app_library_setpanel(app), 0) : NULL, "theme Light");
     lv_timer_handler();
 
     /* 12. Figures: Off is saved and leaves markers out of the next open. */
-    figbtn = app_library_figures_button(app);
-    do_click(st, figbtn, "Figures toggle");
+    fset = fg_lib_settings(st, app);
+    do_click(st, fset ? ra_setpanel_segment(fset, RA_UI_BTN_SET_FIG_OFF - RA_UI_BTN_SET_LIGHT) : NULL, "Figures Off");
     lv_timer_handler();
     th_read_file(settings, buf, sizeof(buf));
-    st_check(st, !app_figures_on(app) && strcmp(th_button_text(figbtn), "Figures: Off") == 0, "toggle reads 'Figures: Off'");
-    st_check(st, strcmp(buf, "theme=light\nfigures=off\n") == 0, "settings.cfg keeps theme and adds figures=off (got '%s')", buf);
+    st_check(st, !app_figures_on(app) && lv_obj_has_state(ra_setpanel_segment(fset, RA_UI_BTN_SET_FIG_OFF - RA_UI_BTN_SET_LIGHT),
+                                                          LV_STATE_CHECKED), "Figures 'Off' selected");
+    st_check(st, strstr(buf, "theme=light\n") && strstr(buf, "figures=off\n"), "settings.cfg keeps theme and adds figures=off (got '%s')", buf);
+    if(fset) do_click(st, ra_setpanel_back(fset), "Settings Back");
     do_click(st, app_library_row(app, 0), "open with figures off");
     lv_timer_handler();
     if(app_chapter_index(app) != 0) app_switch_chapter(app, 0);
@@ -2584,12 +2643,13 @@ static void step_figures(st_t *st, const app_opts_t *base)
     app = app_create(&ao, err, sizeof(err));
     if(!st_check(st, app != NULL, "figures relaunch failed: %s", err)) return;
     lv_timer_handler();
+    fset = fg_lib_settings(st, app);
     figbtn = app_library_figures_button(app);
-    st_check(st, !app_figures_on(app) && strcmp(th_button_text(figbtn), "Figures: Off") == 0, "relaunch keeps Figures: Off");
-    do_click(st, figbtn, "Figures toggle on");
+    st_check(st, !app_figures_on(app) && figbtn && !lv_obj_has_state(figbtn, LV_STATE_CHECKED), "relaunch keeps Figures: Off");
+    do_click(st, figbtn, "Figures on");
     lv_timer_handler();
     th_read_file(settings, buf, sizeof(buf));
-    st_check(st, app_figures_on(app) && strcmp(buf, "theme=light\n") == 0, "back on: settings.cfg is 'theme=light' again (got '%s')", buf);
+    st_check(st, app_figures_on(app) && strstr(buf, "figures=") == NULL, "back on: settings.cfg drops figures= (got '%s')", buf);
 
     st_step_end(st, id, fb, app, "figures: marker row, chunked on-demand load, detail swap, pinch/double tap/pan, heap guard, freed on Back, Figures setting persisted, dark viewer");
     app_destroy(app);
@@ -2758,8 +2818,11 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     st_check(st, ra_ui_swipe_classify(120, 200, -60, 4) == RA_UI_SWIPE_PAGE_NEXT, "classify: left in the page = next page");
     st_check(st, ra_ui_swipe_classify(120, 200, 60, -4) == RA_UI_SWIPE_PAGE_PREV, "classify: right in the page = previous page");
     st_check(st, ra_ui_swipe_classify(5, 200, 60, 0) == RA_UI_SWIPE_LIBRARY, "classify: right from the left edge = Library");
-    st_check(st, ra_ui_swipe_classify(19, 30, 60, 0) == RA_UI_SWIPE_LIBRARY, "classify: left edge is 20 px");
-    st_check(st, ra_ui_swipe_classify(20, 200, 60, 0) == RA_UI_SWIPE_PAGE_PREV, "classify: x=20 is the page, not the edge");
+    st_check(st, ra_ui_swipe_classify(15, 200, 60, 0) == RA_UI_SWIPE_LIBRARY, "classify: left edge is 16 px");
+    st_check(st, ra_ui_swipe_classify(16, 200, 60, 0) == RA_UI_SWIPE_PAGE_PREV, "classify: x=16 is the page, not the edge");
+    st_check(st, ra_ui_swipe_classify(5, 200, 59, 0) == RA_UI_SWIPE_PAGE_PREV,
+             "classify: an edge swipe shorter than 60 px is previous page");
+    st_check(st, ra_ui_swipe_classify(120, 200, -60, 70) == RA_UI_SWIPE_NONE, "classify: the dominant axis wins (down)");
     st_check(st, ra_ui_swipe_classify(120, RA_UI_H - 5, 0, -60) == RA_UI_SWIPE_CONTENTS, "classify: up from the bottom edge = Contents");
     st_check(st, ra_ui_swipe_classify(120, 5, 0, 60) == RA_UI_SWIPE_SETTINGS, "classify: down from the top edge = Settings");
     st_check(st, ra_ui_swipe_classify(120, 200, 0, -60) == RA_UI_SWIPE_NONE, "classify: vertical in the page does nothing");
@@ -2772,28 +2835,33 @@ static void step_swipes(st_t *st, const app_opts_t *base)
                           ra_ui_button(ui, RA_UI_BTN_PAGE_PREV), ra_ui_button(ui, RA_UI_BTN_PAGE_NEXT) };
         const char *nm[] = { "Library", "Ch/page", "Settings", "status strip", "prev margin", "next margin" };
         sw_check_targets(st, t, nm, 6, 4);
-        /* The tap-to-seek sentences are targets too: 8 px clear of both
-         * page-turn margins, so a tap near the seam is never ambiguous. */
+        /* The text column (24..216) is the one seek target; sentence rows
+         * are not clickable (7.3). The page margins sit beside it (rule 2
+         * exception). */
         int nsent = 0;
         for(int s = 0; s < ch->sentence_count; s++) {
             lv_obj_t *sl = ra_ui_sentence_widget(ui, s);
             if(sl == NULL || lv_obj_has_flag(sl, LV_OBJ_FLAG_HIDDEN)) continue;
-            lv_obj_update_layout(sl);
             nsent++;
-            for(int m = 4; m < 6; m++) {
-                int g = t[m] ? sw_gap(sl, t[m]) : 99;
-                st_check(st, g >= RA_UI_TARGET_GAP, "sentence %d and %s must be >= %d px apart (gap %d)", s, nm[m],
-                         RA_UI_TARGET_GAP, g);
-            }
+            st_check(st, !lv_obj_has_flag(sl, LV_OBJ_FLAG_CLICKABLE), "sentence %d row is not its own target", s);
         }
-        st_check(st, nsent > 0, "page shows sentence targets");
+        st_check(st, nsent > 0, "page shows sentences");
         lv_obj_t *strip = t[3];
-        st_check(st, strip && lv_obj_get_width(strip) == RA_UI_W && lv_obj_get_height(strip) >= 48,
-                 "status strip must span the full width and be >= 48 px tall");
-        st_check(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) == strip && ra_ui_button(ui, RA_UI_BTN_FOLLOW) == strip,
-                 "Play/Pause and Follow must be the one strip");
-        /* Inter fits "Ch 1 · p/n"; Vibes Mono uses the compact "Ch1·p/n". */
-        const char *want_ch = ra_font_family_get() == RA_FONT_INTER ? "Ch 1 \xC2\xB7 " : "Ch1\xC2\xB7";
+        lv_obj_t *sa = ra_ui_button(ui, RA_UI_BTN_STRIP_A);
+        lv_area_t aa, ba;
+        if(sa && strip) {
+            lv_obj_update_layout(strip);
+            lv_obj_get_coords(sa, &aa);
+            lv_obj_get_coords(strip, &ba);
+            st_check(st, aa.x1 == 0 && aa.x2 == 47 && aa.y1 == RA_UI_STRIP_Y && aa.y2 == RA_UI_H - 1,
+                     "strip A is 0..48 x 384..432 (got %d..%d x %d..%d)", (int)aa.x1, (int)aa.x2 + 1, (int)aa.y1, (int)aa.y2 + 1);
+            st_check(st, ba.x1 == 56 && ba.x2 == RA_UI_W - 1 && ba.y1 == RA_UI_STRIP_Y,
+                     "strip B is 56..240 x 384..432 (got %d..%d)", (int)ba.x1, (int)ba.x2 + 1);
+        }
+        st_check(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) == sa && ra_ui_button(ui, RA_UI_BTN_FOLLOW) == strip,
+                 "Play/Pause is strip A, Follow is strip B");
+        /* "Ch N · p/n", then "N · p/n", then "p/n" when it does not fit. */
+        const char *want_ch = "Ch 1 \xC2\xB7 ";
         st_check(st, strstr(ra_ui_position_text(ui), want_ch) == ra_ui_position_text(ui) &&
                      strstr(ra_ui_position_text(ui), "/") != NULL,
                  "top bar must read '%sp/n' (is '%s')", want_ch, ra_ui_position_text(ui));
@@ -2803,17 +2871,20 @@ static void step_swipes(st_t *st, const app_opts_t *base)
             lv_area_t ma, la;
             lv_obj_update_layout(mb);
             lv_obj_get_coords(mb, &ma);
-            lv_obj_get_coords(lv_obj_get_child(lb, 0), &la);
-            st_check(st, ma.x1 - la.x2 >= 10, "top bar: Library and Ch text keep >= 10 px apart (gap %d)", (int)(ma.x1 - la.x2));
+            lv_obj_get_coords(lb, &la);
+            st_check(st, ma.x1 - la.x2 >= 8, "top bar: Library and Contents keep >= 8 px apart (gap %d)", (int)(ma.x1 - la.x2));
         }
-        st_check(st, strstr(ra_ui_strip_text(ui), "Paused") != NULL && strstr(ra_ui_strip_text(ui), "left") != NULL,
-                 "paused strip reads '\xE2\x96\xB6 Paused \xC2\xB7 m:ss left' (is '%s')", ra_ui_strip_text(ui));
+        st_check(st, strstr(ra_ui_strip_text(ui), "Paused") != NULL && strstr(ra_ui_strip_text(ui), "left") != NULL &&
+                     ra_ui_strip_a_icon(ui) == RA_ICON_PLAY,
+                 "paused strip: A shows play, B reads 'Paused · m:ss left' (is '%s')", ra_ui_strip_text(ui));
     }
 
-    /* 2. Strip hitbox: its far corners both toggle play/pause. */
+    /* 2. Strip hitboxes: A's corner and B's far corner both toggle play/pause
+     * while following. */
     ptr_tap(app, 2, RA_UI_STRIP_Y + 2);
     advance_ms(st, app, 200);
-    st_check(st, app_state(app)->playing == 1, "tap at the strip's top-left corner must play");
+    st_check(st, app_state(app)->playing == 1, "tap at strip A's top-left corner must play");
+    st_check(st, ra_ui_strip_a_icon(ui) == RA_ICON_PAUSE, "playing: strip A shows pause");
     st_check(st, strstr(ra_ui_strip_text(ui), "Playing") != NULL, "playing strip reads 'Playing' (is '%s')", ra_ui_strip_text(ui));
     st_shot(st, app, "40_strip_playing");
     ptr_tap(app, RA_UI_W - 2, RA_UI_H - 2);
@@ -2835,10 +2906,10 @@ static void step_swipes(st_t *st, const app_opts_t *base)
              "fast swipe left must turn the page through LV_EVENT_GESTURE (gesture %u->%u, action %d)",
              (unsigned)ss0.by_gesture, (unsigned)ss.by_gesture, ss.last_action);
     st_check(st, ra_ui_built_page(ui) == page0 + 1, "fast swipe left: page %d -> %d", page0, ra_ui_built_page(ui));
-    st_check(st, ra_ui_strip_follow(ui), "browsing away turns the strip into Follow");
-    st_check(st, strstr(ra_ui_strip_text(ui), "Follow") != NULL && strstr(ra_ui_strip_text(ui), "Playing") != NULL &&
-             strchr(ra_ui_strip_text(ui), ':') != NULL,
-             "strip reads 'Playing m:ss · Follow ...' while browsing (is '%s')", ra_ui_strip_text(ui));
+    st_check(st, ra_ui_strip_follow(ui), "browsing away turns strip B into the way back");
+    st_check(st, ra_ui_strip_state(ui) == RA_UI_STRIP_BROWSING && strstr(ra_ui_strip_text(ui), "Now") != NULL &&
+             ra_ui_strip_a_icon(ui) == RA_ICON_PAUSE,
+             "browsing: B reads 'Now reading · p N', A still shows pause (is '%s')", ra_ui_strip_text(ui));
     st_shot(st, app, "41_swipe_next_follow_strip");
     SWIPE_SLOW(app, 60, 150, 120, 152);
     ra_ui_swipe_stats(ui, &ss);
@@ -2931,10 +3002,10 @@ static void step_swipes(st_t *st, const app_opts_t *base)
         }
     }
 
-    /* 5. Follow through the strip: the whole strip is the target. */
+    /* 5. Follow through strip B (its whole slot is the target). */
     SWIPE_FAST(app, 180, 150, 60, 150);
     if(ra_ui_strip_follow(ui)) {
-        ptr_tap(app, 10, RA_UI_H - 4);
+        ptr_tap(app, RA_UI_W - 4, RA_UI_H - 4);
         advance_ms(st, app, 100);
         st_check(st, app_state(app)->follow == 1 && !ra_ui_strip_follow(ui), "strip tap while browsing returns to the narration");
     }
@@ -3014,7 +3085,7 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     st_check(st, app_state(app)->playing == 0 && !mock_backend_playing(app_backend(app)), "the sleep timer pauses narration");
     st_check(st, strstr(ra_ui_notice_text(ui), "Paused") != NULL && strstr(ra_ui_notice_text(ui), "Sleep timer") != NULL &&
                  strstr(ra_ui_strip_text(ui), "Paused") != NULL,
-             "sleep timer pause: strip reads '\xE2\x96\xB6 Paused \xC2\xB7 Sleep timer' (is '%s')", ra_ui_strip_text(ui));
+             "sleep timer pause: strip B reads 'Sleep timer · Paused' (is '%s')", ra_ui_strip_text(ui));
     ra_ui_set_sleep_test_ms(ui, 0);
     ra_ui_set_settings_open(ui, 0);
     ptr_tap(app, 120, RA_UI_STRIP_Y + 24);
@@ -3065,8 +3136,9 @@ static void step_swipes(st_t *st, const app_opts_t *base)
         st_check(st, ui_of(app) == ui_before && mock_backend_playing(app_backend(app)) && lp1 - lp0 >= 900,
                  "narration keeps playing in the Library after the edge swipe (%d -> %d ms)", (int)lp0, (int)lp1);
         lv_obj_t *lroot = ra_library_root(app_library(app));
-        st_check(st, lroot != NULL && ft_find_label(lroot, "Now reading") != NULL,
-                 "the Library shows the narrating book as 'Now reading'");
+        st_check(st, lroot != NULL && ra_library_now_row(app_library(app)) != NULL &&
+                     ft_find_label(lroot, "Playing") != NULL,
+                 "the Library shows the Now reading row ('Ch N · Playing')");
         st_shot(st, app, "46_swipe_edge_library");
         sw_open_book(st, app);
         ui = ui_of(app);
@@ -3081,7 +3153,7 @@ static void step_swipes(st_t *st, const app_opts_t *base)
         st_shot(st, app, "47_back_from_library_playing");
     }
     if(ui != NULL) {
-        SWIPE_SLOW(app, 8, 220, 60, 222);
+        SWIPE_SLOW(app, 8, 220, 76, 222);
         st_check(st, app_library_in_library(app) == 1, "slow swipe right from the left edge returns to the Library (fallback)");
     }
 
@@ -3106,12 +3178,16 @@ static void ep_invalidate_cb(lv_event_t *e)
     if(!s_inv.on) return;
     const lv_area_t *a = lv_event_get_param(e);
     if(a == NULL) return;
+    /* LVGL's get_max_row() sends a 1 px wide probe from (0, 0) to the
+     * rounder while it splits a large redraw: not an invalidation. */
+    if(a->x1 == 0 && a->x2 == 0 && a->y1 == 0) return;
     s_inv.areas++;
     int w = lv_area_get_width(a), h = lv_area_get_height(a);
     if(w >= RA_UI_W && h >= RA_UI_H) s_inv.full++;
     /* The edge layer lives left of the page margin; the strip text and
      * the like (full width) are the play state, not the echo. */
     if(a->x2 >= RA_UI_MARGIN_W) return;
+    if(a->x1 >= RA_UI_MARK_BAR_X) return;   /* the current-mark bar (20..24) is the page, not the echo */
     s_inv.left_areas++;
     s_inv.left_px += (long)w * h;
     if(w > s_inv.left_max_w) s_inv.left_max_w = w;
@@ -3158,11 +3234,15 @@ static const char *ep_shot(st_t *st, app_t *app, const char *name)
     return path;
 }
 
+/* Name of the icon the tile shows ("play", "next_sentence", ...). */
 static const char *ep_tile_text(ra_edge_t *e)
 {
     lv_obj_t *t = ra_edge_tile(e);
-    lv_obj_t *l = t && lv_obj_get_child_count(t) ? lv_obj_get_child(t, 0) : NULL;
-    return l ? lv_label_get_text(l) : "";
+    lv_obj_t *im = t && lv_obj_get_child_count(t) ? lv_obj_get_child(t, 0) : NULL;
+    const void *src = im ? lv_image_get_src(im) : NULL;
+    for(int g = RA_EDGE_GLYPH_PLAY; src && g <= RA_EDGE_GLYPH_NA; g++)
+        if(src == (const void *)ra_icon(ra_edge_glyph_icon(g), 16)) return ra_edge_glyph_text(g);
+    return "";
 }
 
 /* Run one press through its frames, one evidence shot per frame. Returns the
@@ -3186,9 +3266,10 @@ static int ep_press_frames(st_t *st, app_t *app, int code, int low_lead, const c
     if(es.level == 4) {
         snprintf(name, sizeof(name), "%s_1_tick", prefix);
         const char *b = ep_shot(st, app, name);
-        st_check(st, ep_near(ep_pixel(b, 0, ky), p->bezel, 8) && ep_near(ep_pixel(b, 1, ky - 10), p->bezel, 8),
-                 "%s: static tick in the bezel colour at the key", prefix);
-        st_check(st, !ep_near(ep_pixel(b, 2, ky - 30), p->bezel, 40), "%s: the tick has no curve", prefix);
+        st_check(st, ep_near(ep_pixel(b, 0, ky - 30), p->bezel, 8) && ep_near(ep_pixel(b, 1, ky + 30), p->bezel, 8),
+                 "%s: static tick in the bezel colour around the key", prefix);
+        st_check(st, ep_near(ep_pixel(b, 2, ky - 40), p->bezel, 8) && !ep_near(ep_pixel(b, 4, ky - 30), p->bezel, 40),
+                 "%s: the tick is 3 px wide over the whole region, no curve", prefix);
     }
     else {
         st_check(st, es.level == 0 && es.glyph == RA_EDGE_GLYPH_NONE, "%s: contact frame is the half-depth dent (level %d)", prefix, es.level);
@@ -3196,7 +3277,8 @@ static int ep_press_frames(st_t *st, app_t *app, int code, int low_lead, const c
         const char *b = ep_shot(st, app, name);
         st_check(st, ep_near(ep_pixel(b, 0, ky), p->bezel, 8), "%s: contact dent at the key in the bezel colour (%06x vs %06x)",
                  prefix, (unsigned)ep_pixel(b, 0, ky), (unsigned)p->bezel);
-        st_check(st, ep_near(ep_pixel(b, 3, ky), p->paper, 8), "%s: contact dent is 2 px deep", prefix);
+        st_check(st, ep_near(ep_pixel(b, 4, ky), p->bezel, 24) && ep_near(ep_pixel(b, 7, ky), p->paper, 8),
+                 "%s: contact dent is 6 px deep", prefix);
         int s0 = s_inv.left_areas;
         advance_ms(st, app, ra_edge_preset(RA_EDGE_KEY_PLAY)->attack_ms / 2);
         ticks += s_inv.left_areas > s0;
@@ -3208,8 +3290,9 @@ static int ep_press_frames(st_t *st, app_t *app, int code, int low_lead, const c
         st_check(st, es.level == 1, "%s: hold frame is the full-depth dent", prefix);
         snprintf(name, sizeof(name), "%s_2_hold", prefix);
         const char *b = ep_shot(st, app, name);
-        st_check(st, ep_near(ep_pixel(b, 3, ky - 14), p->bezel, 24), "%s: full dent 4 px deep beside the tile", prefix);
-        st_check(st, ep_near(ep_pixel(b, 1, ky + 38), p->paper, 8), "%s: dent ends within its 72 px span", prefix);
+        st_check(st, ep_near(ep_pixel(b, 8, ky - 19), p->bezel, 24), "%s: full dent ~12 px deep beside the tile", prefix);
+        st_check(st, ep_near(ep_pixel(b, 1, ky + 50), p->paper, 8), "%s: dent ends within its 96 px span", prefix);
+        st_check(st, ep_near(ep_pixel(b, 1, ky), p->accent_fill, 8), "%s: the tile is accent_fill", prefix);
         lv_obj_update_layout(ra_edge_tile(e));
         lv_area_t ta;
         lv_obj_get_coords(ra_edge_tile(e), &ta);
@@ -3303,9 +3386,12 @@ static void step_edge_press(st_t *st, const app_opts_t *base)
     /* 0. The curve (edge.js), precomputed once, and the presets. */
     {
         const ra_edge_preset_t *pp = ra_edge_preset(RA_EDGE_KEY_PLAY), *pv = ra_edge_preset(RA_EDGE_KEY_VOLUP);
-        st_check(st, pp->depth == 4 && pp->span == 72 && pp->flat == 26 && pp->attack_ms == 88 && pp->release_ms == 145,
-                 "Play/Pause preset is measured fit scaled 4/72/26, 88/145 ms");
-        st_check(st, pv->depth == 3 && pv->span == 54 && pv->flat == 24, "volume preset is watch/side 3/54/24");
+        st_check(st, pp->depth == 12 && pp->span == 96 && pp->flat == 32 && pp->attack_ms == 88 && pp->release_ms == 145,
+                 "Play/Pause preset is 12/96/32, 88/145 ms (polish spec 12)");
+        st_check(st, pv->depth == 12 && pv->span == 96 && pv->flat == 32 && pv->attack_ms == 75,
+                 "volume preset is 12/96/32 with the side-key timing");
+        st_check(st, RA_EDGE_REGION_W == 14 && RA_EDGE_REGION_H == 96 && RA_EDGE_TILE_W == 20 && RA_EDGE_TICK_W == 3 &&
+                     RA_EDGE_TAB_W == 6 && RA_EDGE_TAB_H == 40, "edge sizes: region 14 x 96, tile 20 x 32, tick 3, tab 6 x 40");
         st_check(st, RA_EDGE_Y_VOLUP == 40 && RA_EDGE_Y_PLAY == 115 && RA_EDGE_Y_VOLDOWN == 189, "default key centres 40/115/189");
     }
 
@@ -3317,28 +3403,25 @@ static void step_edge_press(st_t *st, const app_opts_t *base)
     if(e == NULL) { app_destroy(app); return; }
     {
         int ok = 1, mono = 1;
-        for(int dy = -40; dy < 40; dy++) {
+        for(int dy = -48; dy < 48; dy++) {
             int c = ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, dy);
             int m = ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, -dy - 1);
             if(c != m) ok = 0;
-            if(dy >= 0 && dy < 39 && ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, dy + 1) > c) mono = 0;
+            if(dy >= 0 && dy < 47 && ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, dy + 1) > c) mono = 0;
         }
         st_check(st, ok, "the dent is symmetric about the key centre");
         st_check(st, mono, "the dent shoulders fall off monotonically");
-        st_check(st, ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 0) == 4 * 256 && ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 12) == 4 * 256,
-                 "the flat 26 px middle is at full 4 px depth");
-        int sh = ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 24);
-        st_check(st, sh > 0 && sh < 4 * 256, "the shoulder is a curve, not a step (%d/256 px at dy 24)", sh);
-        st_check(st, ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 36) == 0 && ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, -37) == 0,
-                 "the dent spans 72 px");
-        st_check(st, ra_edge_curve_q8(e, RA_EDGE_KEY_VOLUP, 0) == 3 * 256 && ra_edge_curve_q8(e, RA_EDGE_KEY_VOLUP, 27) == 0,
-                 "the volume dent is 3 px deep over 54 px");
-        static const uint32_t cps[5] = { 0xF04B, 0xF04C, 0x00BB, 0x00AB, 0x2013 };
-        for(int i = 0; i < 5; i++) {
-            lv_font_glyph_dsc_t g;
-            st_check(st, lv_font_get_glyph_dsc(&ra_font_ui14, &g, cps[i], 0), "ra_font_ui14 covers tile glyph U+%04X",
-                     (unsigned)cps[i]);
-        }
+        st_check(st, ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 0) == 12 * 256 && ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 15) == 12 * 256,
+                 "the flat 32 px middle is at full 12 px depth");
+        int sh = ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 32);
+        st_check(st, sh > 0 && sh < 12 * 256, "the shoulder is a curve, not a step (%d/256 px at dy 32)", sh);
+        st_check(st, ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 47) < 256 && ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 48) == 0,
+                 "the dent spans 96 px");
+        st_check(st, ra_edge_curve_q8(e, RA_EDGE_KEY_VOLUP, 0) == 12 * 256, "the volume dent shares the curve");
+        for(int g = RA_EDGE_GLYPH_PLAY; g <= RA_EDGE_GLYPH_NA; g++)
+            st_check(st, ra_edge_glyph_icon(g) >= 0 && ra_icon(ra_edge_glyph_icon(g), 16) != NULL &&
+                         ra_icon(ra_edge_glyph_icon(g), 16)->header.w == 16,
+                     "edge glyph %d is a 16 px icon (%s)", g, ra_edge_glyph_text(g));
     }
 
     /* 1. Paused: a static tab beside Play/Pause; nothing runs while idle. */
@@ -3349,8 +3432,10 @@ static void step_edge_press(st_t *st, const app_opts_t *base)
         lv_area_t a;
         lv_obj_update_layout(ra_edge_tab(e));
         lv_obj_get_coords(ra_edge_tab(e), &a);
-        st_check(st, a.x2 <= 2 && (a.y1 + a.y2 + 1) / 2 == RA_EDGE_Y_PLAY, "tab: 3 px at the left edge, centred on y %d (%d..%d)",
-                 RA_EDGE_Y_PLAY, (int)a.y1, (int)a.y2);
+        st_check(st, a.x2 == RA_EDGE_TAB_W - 1 && a.y2 - a.y1 + 1 == RA_EDGE_TAB_H && (a.y1 + a.y2 + 1) / 2 == RA_EDGE_Y_PLAY,
+                 "tab: 6 x 40 at the left edge, centred on y %d (x2 %d, %d..%d)", RA_EDGE_Y_PLAY, (int)a.x2, (int)a.y1, (int)a.y2);
+        st_check(st, lv_color_eq(lv_obj_get_style_bg_color(ra_edge_tab(e), LV_PART_MAIN), lv_color_hex(ra_theme()->accent_fill)),
+                 "the paused tab is accent_fill");
     }
     ra_ui_reset_counters(ui);
     ra_edge_stats_t es0, es1;
@@ -3366,7 +3451,7 @@ static void step_edge_press(st_t *st, const app_opts_t *base)
     ep_shot(st, app, "48_edge_paused_tab_light");
 
     /* 2. Light: Play click -> ▶ in the dent, five frames. */
-    int t_play = ep_press_frames(st, app, APP_KEY_TOGGLE, 0, "49_edge_play_light", LV_SYMBOL_PLAY, RA_UI_ECHO_PLAY);
+    int t_play = ep_press_frames(st, app, APP_KEY_TOGGLE, 0, "49_edge_play_light", "play", RA_UI_ECHO_PLAY);
     st_check(st, app_state(app)->playing == 1 && !ra_edge_tab_visible(e), "the click plays and the paused tab goes");
     st_check(st, t_play <= RA_EDGE_MAX_STEPS, "light press redraws the edge in %d frames (max %d)", t_play, RA_EDGE_MAX_STEPS);
     ra_edge_stats(e, &es0);
@@ -3378,25 +3463,25 @@ static void step_edge_press(st_t *st, const app_opts_t *base)
     ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
     lv_timer_handler();
     st_check(st, ra_theme_get() == RA_THEME_DARK, "dark theme for the dark goldens");
-    int t_pause = ep_press_frames(st, app, APP_KEY_TOGGLE, 0, "50_edge_pause_dark", LV_SYMBOL_PAUSE, RA_UI_ECHO_PAUSE);
+    int t_pause = ep_press_frames(st, app, APP_KEY_TOGGLE, 0, "50_edge_pause_dark", "pause", RA_UI_ECHO_PAUSE);
     st_check(st, app_state(app)->playing == 0 && ra_edge_tab_visible(e), "the click pauses and the tab returns");
     st_check(st, t_pause <= RA_EDGE_MAX_STEPS, "dark press redraws the edge in %d frames", t_pause);
     {
         lv_obj_t *tab = ra_edge_tab(e);
-        st_check(st, lv_color_eq(lv_obj_get_style_bg_color(tab, LV_PART_MAIN), lv_color_hex(ra_theme_palette(RA_THEME_DARK)->bezel)),
-                 "the tab takes the dark bezel colour");
+        st_check(st, lv_color_eq(lv_obj_get_style_bg_color(tab, LV_PART_MAIN), lv_color_hex(ra_theme_palette(RA_THEME_DARK)->accent_fill)),
+                 "the tab takes the dark accent_fill");
         const char *b = ep_shot(st, app, "51_edge_paused_tab_dark");
-        st_check(st, ep_near(ep_pixel(b, 1, RA_EDGE_Y_PLAY), ra_theme_palette(RA_THEME_DARK)->bezel, 8), "dark tab drawn at the key");
+        st_check(st, ep_near(ep_pixel(b, 1, RA_EDGE_Y_PLAY), ra_theme_palette(RA_THEME_DARK)->accent_fill, 8), "dark tab drawn at the key");
     }
 
     /* 4. Double and triple click: » next sentence, « back (dark, then light). */
     int32_t pos0 = mock_backend_position(app_backend(app));
-    ep_press_frames(st, app, APP_KEY_NEXT, 0, "52_edge_next_dark", "\xC2\xBB", RA_UI_ECHO_NEXT);
+    ep_press_frames(st, app, APP_KEY_NEXT, 0, "52_edge_next_dark", "next_sentence", RA_UI_ECHO_NEXT);
     int32_t pos1 = mock_backend_position(app_backend(app));
     st_check(st, pos1 > pos0, "two clicks move to the next sentence (%d -> %d ms)", (int)pos0, (int)pos1);
     ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_LIGHT);
     lv_timer_handler();
-    ep_press_frames(st, app, APP_KEY_BACK, 0, "53_edge_prev_light", "\xC2\xAB", RA_UI_ECHO_PREV);
+    ep_press_frames(st, app, APP_KEY_BACK, 0, "53_edge_prev_light", "prev_sentence", RA_UI_ECHO_PREV);
     st_check(st, mock_backend_position(app_backend(app)) < pos1, "three clicks go back a sentence");
 
     /* 5. A press during a running sequence restarts it within the budget. */
@@ -3411,7 +3496,7 @@ static void step_edge_press(st_t *st, const app_opts_t *base)
     /* 6. Low audio lead: static tick + tile, two steps, no motion. */
     {
         ra_edge_stats(e, &es0);
-        ep_press_frames(st, app, APP_KEY_TOGGLE, 1, "54_edge_lowlead_light", app_state(app)->playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY,
+        ep_press_frames(st, app, APP_KEY_TOGGLE, 1, "54_edge_lowlead_light", app_state(app)->playing ? "pause" : "play",
                         app_state(app)->playing ? RA_UI_ECHO_PAUSE : RA_UI_ECHO_PLAY);
         ra_edge_stats(e, &es1);
         st_check(st, es1.statics == es0.statics + 1 && es1.steps_last == 2, "low lead: static echo in 2 steps (%d)", es1.steps_last);
@@ -3444,13 +3529,13 @@ static void step_edge_press(st_t *st, const app_opts_t *base)
     advance_ms(st, app, 700);
     ra_ui_set_settings_open(ui, 0);
     ra_edge_stats(e, &es0);
-    ep_press_frames(st, app, APP_KEY_TOGGLE, 0, "56_edge_reduced_light", app_state(app)->playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY,
+    ep_press_frames(st, app, APP_KEY_TOGGLE, 0, "56_edge_reduced_light", app_state(app)->playing ? "pause" : "play",
                     app_state(app)->playing ? RA_UI_ECHO_PAUSE : RA_UI_ECHO_PLAY);
     ra_edge_stats(e, &es1);
     st_check(st, es1.statics == es0.statics + 1 && es1.steps_last == 2, "Reduce motion: static tick, 2 steps");
     ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
     lv_timer_handler();
-    ep_press_frames(st, app, APP_KEY_TOGGLE, 0, "57_edge_reduced_dark", app_state(app)->playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY,
+    ep_press_frames(st, app, APP_KEY_TOGGLE, 0, "57_edge_reduced_dark", app_state(app)->playing ? "pause" : "play",
                     app_state(app)->playing ? RA_UI_ECHO_PAUSE : RA_UI_ECHO_PLAY);
     ra_ui_choose_setting(ui, RA_UI_SET_MOTION, 0);
     ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_LIGHT);
@@ -3533,13 +3618,17 @@ static void step_vibes(st_t *st, const app_opts_t *base)
 {
     const char *id = "23";
     int fb = st_step_begin(st, id, "F8 Vibes Mono (default family, Inter fallback glyphs, Font setting persisted, live switch repaginates; Library/reader/Contents/Settings light and dark)");
-    static const lv_font_t *const vibes[3] = { &ra_font_vibes14, &ra_font_vibes_ui14, &ra_font_vibes20b };
-    static const lv_font_t *const inter[3] = { &ra_font_body16, &ra_font_ui14, &ra_font_head20 };
+    /* Only the book text and the screen titles follow the family (polish
+     * spec 4): chrome is Inter 14/16 in both, so the checks look at the
+     * title font (the sentence font is checked on its own). */
+    static const lv_font_t *const vibes[1] = { &ra_font_vibes20b };
+    static const lv_font_t *const inter[1] = { &ra_font_head20 };
 
     /* 1. Fonts: monospaced, own glyphs first, Inter for the rest. */
     lv_font_glyph_dsc_t g;
     st_check(st, ra_font_family_get() == RA_FONT_VIBES && ra_font_body == &ra_font_vibes14 &&
-                 ra_font_ui == &ra_font_vibes_ui14 && ra_font_head == &ra_font_vibes20b, "Vibes Mono is the default family");
+                 ra_font_ui == &ra_font_ui14 && ra_font_head == &ra_font_vibes20b,
+             "Vibes Mono is the default family (book text and titles; chrome stays Inter 14)");
     st_check(st, lv_font_get_glyph_width(&ra_font_vibes14, 'i', 0) == lv_font_get_glyph_width(&ra_font_vibes14, 'M', 0) &&
                  lv_font_get_glyph_width(&ra_font_vibes14, 0x2014, 0) == lv_font_get_glyph_width(&ra_font_vibes14, 'M', 0),
              "Vibes Mono 14 is monospaced (i, M, em dash all %d px)", (int)lv_font_get_glyph_width(&ra_font_vibes14, 'M', 0));
@@ -3601,7 +3690,7 @@ static void step_vibes(st_t *st, const app_opts_t *base)
                  (int)lv_obj_get_width(lh));
     }
     st_check(st, lib != NULL && ra_library_overflow_px(lib) == 0, "Vibes Library must not overflow (%d)", lib ? ra_library_overflow_px(lib) : -1);
-    st_check(st, f8_count_fonts(lv_screen_active(), inter, 3) == 0, "no Library widget keeps an Inter font");
+    st_check(st, f8_count_fonts(lv_screen_active(), inter, 1) == 0, "no Library widget keeps an Inter font");
     st_shot(st, app, "59_f8_library_light");
 
     /* 3. Reader, Contents, Settings in Vibes (light). */
@@ -3612,7 +3701,7 @@ static void step_vibes(st_t *st, const app_opts_t *base)
     lv_obj_t *w0 = ra_ui_sentence_widget(ui, 0);
     st_check(st, w0 != NULL && lv_obj_get_style_text_font(w0, LV_PART_MAIN) == &ra_font_vibes14, "reader sentences use Vibes Mono 14");
     st_check(st, ra_ui_layout_overflow_px(ui) == 0, "Vibes reader page must not overflow (%d)", ra_ui_layout_overflow_px(ui));
-    st_check(st, f8_count_fonts(ra_ui_root(ui), inter, 3) == 0, "no reader widget keeps an Inter font");
+    st_check(st, f8_count_fonts(ra_ui_root(ui), inter, 1) == 0, "no reader widget keeps an Inter font");
     st_shot(st, app, "60_f8_reader_light");
     open_drawer(st, app);
     st_shot(st, app, "61_f8_contents_light");
@@ -3620,8 +3709,7 @@ static void step_vibes(st_t *st, const app_opts_t *base)
     ra_ui_set_settings_open(ui, 1);
     lv_timer_handler();
     lv_obj_t *fv = ra_ui_button(ui, RA_UI_BTN_SET_FONT_VIBES), *fi = ra_ui_button(ui, RA_UI_BTN_SET_FONT_INTER);
-    st_check(st, fv != NULL && fi != NULL && lv_obj_get_style_bg_color(fv, 0).red == lv_color_hex(ra_theme()->accent).red &&
-                 lv_obj_get_style_bg_color(fv, 0).blue == lv_color_hex(ra_theme()->accent).blue,
+    st_check(st, fv != NULL && fi != NULL && lv_obj_has_state(fv, LV_STATE_CHECKED) && !lv_obj_has_state(fi, LV_STATE_CHECKED),
              "Font: Vibes is the selected segment");
     st_shot(st, app, "62_f8_settings_light");
 
@@ -3634,8 +3722,8 @@ static void step_vibes(st_t *st, const app_opts_t *base)
     lv_timer_handler();
     st_check(st, sw_file_has(settings, "font=inter\n"), "Font Inter persists (font=inter)");
     st_check(st, ra_font_family_get() == RA_FONT_INTER && ra_ui_settings(ui)->font == RA_FONT_INTER, "Inter is the family");
-    st_check(st, f8_count_fonts(ra_ui_root(ui), vibes, 3) == 0, "no reader widget keeps a Vibes font after the switch (%d)",
-             f8_count_fonts(ra_ui_root(ui), vibes, 3));
+    st_check(st, f8_count_fonts(ra_ui_root(ui), vibes, 1) == 0, "no reader widget keeps a Vibes font after the switch (%d)",
+             f8_count_fonts(ra_ui_root(ui), vibes, 1));
     int pages_i = ch->page_count;
     const ra_state_t *s = app_state(app);
     st_check(st, s->follow == follow_v, "the switch keeps follow (%d)", (int)s->follow);
@@ -3663,7 +3751,7 @@ static void step_vibes(st_t *st, const app_opts_t *base)
     lv_timer_handler();
     st_check(st, !sw_file_has(settings, "font=") && ra_font_family_get() == RA_FONT_VIBES, "Font Vibes is the default (no line)");
     st_check(st, ch->page_count == pages_v, "Vibes pagination comes back (%d pages, was %d)", ch->page_count, pages_v);
-    st_check(st, f8_count_fonts(ra_ui_root(ui), inter, 3) == 0, "no reader widget keeps an Inter font after switching back");
+    st_check(st, f8_count_fonts(ra_ui_root(ui), inter, 1) == 0, "no reader widget keeps an Inter font after switching back");
 
     /* 5b. While narrating: the playhead sentence stays shown and highlighted. */
     ra_ui_set_settings_open(ui, 0);
@@ -3712,7 +3800,7 @@ static void step_vibes(st_t *st, const app_opts_t *base)
     lib = (ra_library_t *)app_library(app);
     st_check(st, ra_font_family_get() == RA_FONT_INTER, "settings.cfg font=inter is read at launch");
     st_check(st, ft_find_label_font(lv_screen_active(), "Library", &ra_font_head20) != NULL, "Library header set in Inter SemiBold 20");
-    st_check(st, f8_count_fonts(lv_screen_active(), vibes, 3) == 0, "no Library widget keeps a Vibes font");
+    st_check(st, f8_count_fonts(lv_screen_active(), vibes, 1) == 0, "no Library widget keeps a Vibes font");
     st_check(st, lib != NULL && ra_library_overflow_px(lib) == 0, "Inter Library must not overflow");
     st_shot(st, app, "69_f8_library_inter_relaunch");
     /* The Library follows a family change on its next refresh (host switch). */
@@ -3720,7 +3808,7 @@ static void step_vibes(st_t *st, const app_opts_t *base)
     ra_library_refresh(lib);
     lv_timer_handler();
     st_check(st, ft_find_label_font(lv_screen_active(), "Library", &ra_font_vibes20b) != NULL &&
-                 f8_count_fonts(lv_screen_active(), inter, 3) == 0, "Library restyles to Vibes on refresh");
+                 f8_count_fonts(lv_screen_active(), inter, 1) == 0, "Library restyles to Vibes on refresh");
     st_check(st, ra_library_apply_fonts(lib) == 0, "a second Library font apply is a no-op");
 
     st_step_end(st, id, fb, app, "F8: Vibes Mono 14/20b default with Inter fallback; Font setting persisted; switch %d -> %d pages and back; 0 idle sets",

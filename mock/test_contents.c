@@ -58,13 +58,13 @@ static void check_book(int n)
     for(int pass = 0; pass < 3; ++pass) {
         for(int k = 0; k < count; ++k) {
             int i = pass == 0 ? k : pass == 1 ? count - 1 - k : (k % 2 ? count - 1 - k/2 : k/2);
-            lv_obj_scroll_to_y(list, 48 * i, LV_ANIM_OFF);
+            lv_obj_scroll_to_y(list, RA_UI_CONTENTS_ROW_H * i, LV_ANIM_OFF);
             lv_obj_update_layout(list);
             assert(lv_obj_get_child_count(list) == children);
             lv_obj_t *row = ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE + i);
             assert(row && lv_obj_is_visible(row));
-            assert(lv_obj_get_y(row) == 48 * i);
-            assert(!strcmp(lv_label_get_text(lv_obj_get_child(row, 0)), title(NULL, i)));
+            assert(lv_obj_get_y(row) == RA_UI_CONTENTS_ROW_H * i);
+            assert(!strcmp(lv_label_get_text(lv_obj_get_child(row, RA_UI_CONTENTS_TITLE_CHILD)), title(NULL, i)));
             if(i != current) {
                 selected = -1;
                 lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
@@ -140,18 +140,18 @@ static void check_pages(void)
     lv_obj_add_state(first, LV_STATE_PRESSED);
     ra_ui_update(ui, "main", 2100, 1);
     assert(row_deleted == 1 && taps == 20);
-    /* A marker uses a separate pressed style and action, even at the same index. */
+    /* A marker row (figure icon) has its own action, even at the same index. */
     const uint8_t markers[] = {0, 3, 0, 0, 0};
     opts.figure_slot = markers;
     ra_ui_open_chapter(ui, &chapter, text, para, &opts);
     second = ra_ui_sentence_widget(ui, 1);
-    assert(second && lv_obj_get_style_border_width(second, 0) == 2);
+    assert(second && lv_obj_get_child_count(second) == 1);   /* the figure icon */
     lv_obj_send_event(second, LV_EVENT_CLICKED, NULL);
     assert(figures == 1 && taps == 20);
     opts.figure_slot = NULL;
     ra_ui_open_chapter(ui, &chapter, text, para, &opts);
     second = ra_ui_sentence_widget(ui, 1);
-    assert(second && !lv_obj_get_style_border_width(second, 0));
+    assert(second && lv_obj_get_child_count(second) == 0);
     lv_obj_send_event(second, LV_EVENT_CLICKED, NULL);
     assert(figures == 1 && taps == 21 && tapped_ms == 1000);
     ra_ui_destroy(ui);
