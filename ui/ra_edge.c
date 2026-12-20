@@ -6,24 +6,28 @@
  */
 #include "ra_edge.h"
 #include "ra_theme.h"
-#include "ra_fonts.h"
+#include "ra_icons.h"
 
 /* Frames per key: four depths of the curve and the static tick. */
 #define LV_HALF    0     /* contact: 50 % depth */
 #define LV_FULL    1     /* hold: full depth */
 #define LV_UP      2     /* release up: 60 % */
 #define LV_REST    3     /* rest up: 25 % */
-#define LV_TICK    4     /* Reduce motion / low lead: static 2 px tick */
+#define LV_TICK    4     /* Reduce motion / low lead: static 3 px tick */
 #define LEVELS     5
 static const uint16_t s_level_q8[4] = { 128, 256, 154, 64 };
 
 #define FRAME_PX   (RA_EDGE_REGION_W * RA_EDGE_REGION_H)
+#define TILE_ICON_X 2    /* icon 16 centred at x 2..18 of the visible tile */
 #define TILE_HIDE_X 8    /* the tile starts left of the glass: square left edge */
 
+/* One curve for all keys (polish spec 12): 12 px deep at hold over the
+ * 96 px region, 32 px flat (the tile height). The timings keep the measured
+ * Play/Pause and side-key feel. The frames are built once and shared. */
 static const ra_edge_preset_t s_presets[RA_EDGE_KEYS] = {
-    { 3, 54, 24, 75, 130 },     /* Vol+  : Watch / side */
-    { 4, 72, 26, 88, 145 },     /* Play  : Phone / measured fit, scaled */
-    { 3, 54, 24, 75, 130 },     /* Vol-  : Watch / side */
+    { 12, 96, 32, 75, 130 },    /* Vol+  */
+    { 12, 96, 32, 88, 145 },    /* Play  */
+    { 12, 96, 32, 75, 130 },    /* Vol-  */
 };
 static const int s_default_y[RA_EDGE_KEYS] = { RA_EDGE_Y_VOLUP, RA_EDGE_Y_PLAY, RA_EDGE_Y_VOLDOWN };
 
@@ -41,7 +45,7 @@ struct ra_edge {
     uint16_t curve[RA_EDGE_KEYS][RA_EDGE_REGION_H]; /* full depth per row, 1/256 px */
     int key_y[RA_EDGE_KEYS];
     lv_obj_t *tile;
-    lv_obj_t *tile_label;
+    lv_obj_t *tile_label;  /* the tile's 16 px icon */
     lv_obj_t *tab;
     lv_timer_t *timer;
     const ra_palette_t *pal;
@@ -64,19 +68,26 @@ const ra_edge_preset_t *ra_edge_preset(int key)
     return &s_presets[key];
 }
 
-const char *ra_edge_glyph_text(int glyph)
+int ra_edge_glyph_icon(int glyph)
 {
     switch(glyph) {
-        case RA_EDGE_GLYPH_PLAY:  return LV_SYMBOL_PLAY;
-        case RA_EDGE_GLYPH_PAUSE: return LV_SYMBOL_PAUSE;
-        case RA_EDGE_GLYPH_NEXT:  return "\xC2\xBB";        /* » */
-        case RA_EDGE_GLYPH_PREV:  return "\xC2\xAB";        /* « */
-        case RA_EDGE_GLYPH_NA:    return "\xE2\x80\x93";    /* – */
-        default:                  return "";
+        case RA_EDGE_GLYPH_PLAY:  return RA_ICON_PLAY;
+        case RA_EDGE_GLYPH_PAUSE: return RA_ICON_PAUSE;
+        case RA_EDGE_GLYPH_NEXT:  return RA_ICON_NEXT_SENTENCE;
+        case RA_EDGE_GLYPH_PREV:  return RA_ICON_PREV_SENTENCE;
+        case RA_EDGE_GLYPH_NA:    return RA_ICON_UNAVAILABLE;
+        default:                  return -1;
     }
 }
 
+const char *ra_edge_glyph_text(int glyph)
+{
+    int id = ra_edge_glyph_icon(glyph);
+    return id < 0 ? "" : ra_icon_name(id);
+}
+
 static uint32_t bezel_of(const ra_palette_t *p) { return p->bezel; }
+static uint32_t tile_of(const ra_palette_t *p) { return p->accent_fill; }
 
 /* ---- Curve (docs/ux/edge-press/edge.js), once at create ------------------- */
 /* The frames depend on the preset only; a key position just moves them. */
@@ -123,7 +134,8 @@ static void build_frames(ra_edge_t *e, int key)
             if(l == LV_TICK) {
                 int32_t dy = r * 256 + 128 - RA_EDGE_REGION_H * 128;
                 if(dy < 0) dy = -dy;
-                w = dy <= (int32_t)p->flat * 128 ? RA_EDGE_TICK_W * 256 : 0;
+                (void)dy;
+                w = RA_EDGE_TICK_W * 256;          /* the whole 96 px region */
             }
             else {
                 w = ((int32_t)e->curve[key][r] * s_level_q8[l]) >> 8;
@@ -165,6 +177,7 @@ static void place_tile(ra_edge_t *e, int key)
     const ra_edge_preset_t *p = &s_presets[key];
     lv_obj_set_pos(e->tile, -TILE_HIDE_X, e->key_y[key] - p->flat / 2);
     lv_obj_set_size(e->tile, TILE_HIDE_X + RA_EDGE_TILE_W, p->flat);
+    (void)p;
 }
 
 ra_edge_t *ra_edge_create(lv_obj_t *parent, const int key_y[RA_EDGE_KEYS])
@@ -172,7 +185,7 @@ ra_edge_t *ra_edge_create(lv_obj_t *parent, const int key_y[RA_EDGE_KEYS])
     if(parent == NULL) return NULL;
     ra_edge_t *e = lv_malloc_zeroed(sizeof(*e));
     if(e == NULL) return NULL;
-    e->px = lv_malloc_zeroed(RA_EDGE_KEYS * LEVELS * FRAME_PX);
+    e->px = lv_malloc_zeroed(LEVELS * FRAME_PX);   /* one shared set, ~6.7 KB */
     if(e->px == NULL) {
         lv_free(e);
         return NULL;
@@ -186,10 +199,10 @@ ra_edge_t *ra_edge_create(lv_obj_t *parent, const int key_y[RA_EDGE_KEYS])
     e->tab = lv_obj_create(parent);
     lv_obj_remove_style_all(e->tab);
     plain(e->tab);
-    lv_obj_set_style_bg_color(e->tab, lv_color_hex(ink), 0);
+    lv_obj_set_style_bg_color(e->tab, lv_color_hex(tile_of(e->pal)), 0);
     lv_obj_set_style_bg_opa(e->tab, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(e->tab, 2, 0);
-    lv_obj_set_size(e->tab, 5, 24);
+    lv_obj_set_size(e->tab, RA_EDGE_TAB_W + 2, RA_EDGE_TAB_H);   /* 2 px left of the glass */
 
     for(int k = 0; k < RA_EDGE_KEYS; k++) {
         e->key_y[k] = s_default_y[k];
@@ -205,17 +218,22 @@ ra_edge_t *ra_edge_create(lv_obj_t *parent, const int key_y[RA_EDGE_KEYS])
     e->tile = lv_obj_create(parent);
     lv_obj_remove_style_all(e->tile);
     plain(e->tile);
-    lv_obj_set_style_bg_color(e->tile, lv_color_hex(ink), 0);
+    lv_obj_set_style_bg_color(e->tile, lv_color_hex(tile_of(e->pal)), 0);
     lv_obj_set_style_bg_opa(e->tile, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(e->tile, 6, 0);
-    e->tile_label = lv_label_create(e->tile);
+    lv_obj_set_style_radius(e->tile, 4, 0);   /* left corners sit off the glass */
+    e->tile_label = lv_image_create(e->tile);
     lv_obj_remove_style_all(e->tile_label);
-    lv_obj_set_style_text_font(e->tile_label, ra_font_ui, 0);
-    lv_obj_set_style_text_color(e->tile_label, lv_color_hex(e->pal->paper), 0);
-    lv_label_set_text(e->tile_label, "");
-    lv_obj_align(e->tile_label, LV_ALIGN_CENTER, TILE_HIDE_X / 2, 0);
+    lv_obj_remove_flag(e->tile_label, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_image_recolor(e->tile_label, lv_color_hex(e->pal->on_accent), 0);
+    lv_obj_set_style_image_recolor_opa(e->tile_label, LV_OPA_COVER, 0);
+    lv_obj_set_size(e->tile_label, 16, 16);
+    lv_obj_set_pos(e->tile_label, TILE_HIDE_X + TILE_ICON_X, (s_presets[RA_EDGE_KEY_PLAY].flat - 16) / 2);
 
-    for(int k = 0; k < RA_EDGE_KEYS; k++) build_frames(e, k);
+    build_frames(e, 0);
+    for(int k = 1; k < RA_EDGE_KEYS; k++) {         /* same preset: share the pixels */
+        lv_memcpy(e->curve[k], e->curve[0], sizeof(e->curve[0]));
+        for(int l = 0; l < LEVELS; l++) e->dsc[k][l] = e->dsc[0][l];
+    }
     for(int k = 0; k < RA_EDGE_KEYS; k++) e->key_y[k] = -1;   /* place everything below */
     ra_edge_set_key_y(e, key_y);
 
@@ -248,7 +266,7 @@ int ra_edge_set_key_y(ra_edge_t *e, const int key_y[RA_EDGE_KEYS])
         lv_obj_set_pos(e->dent[k], 0, y - RA_EDGE_REGION_H / 2);
         moved = 1;
     }
-    lv_obj_set_pos(e->tab, -2, e->key_y[RA_EDGE_KEY_PLAY] - 12);
+    lv_obj_set_pos(e->tab, -2, e->key_y[RA_EDGE_KEY_PLAY] - RA_EDGE_TAB_H / 2);
     if(e->key >= 0) place_tile(e, e->key);
     return moved;
 }
@@ -292,7 +310,8 @@ static void show_tile(ra_edge_t *e, int key, int glyph)
     }
     else {
         place_tile(e, key);
-        lv_label_set_text(e->tile_label, ra_edge_glyph_text(glyph));
+        const lv_image_dsc_t *d = ra_icon(ra_edge_glyph_icon(glyph), 16);
+        if(lv_image_get_src(e->tile_label) != (const void *)d) lv_image_set_src(e->tile_label, d);
         lv_obj_remove_flag(e->tile, LV_OBJ_FLAG_HIDDEN);
         e->tile_shown = 1;
     }
@@ -457,9 +476,9 @@ int ra_edge_apply_theme(ra_edge_t *e)
     e->pal = ra_theme();
     lv_color_t ink = lv_color_hex(bezel_of(e->pal));
     for(int k = 0; k < RA_EDGE_KEYS; k++) lv_obj_set_style_image_recolor(e->dent[k], ink, 0);
-    lv_obj_set_style_bg_color(e->tab, ink, 0);
-    lv_obj_set_style_bg_color(e->tile, ink, 0);
-    lv_obj_set_style_text_color(e->tile_label, lv_color_hex(e->pal->paper), 0);
+    lv_obj_set_style_bg_color(e->tab, lv_color_hex(tile_of(e->pal)), 0);
+    lv_obj_set_style_bg_color(e->tile, lv_color_hex(tile_of(e->pal)), 0);
+    lv_obj_set_style_image_recolor(e->tile_label, lv_color_hex(e->pal->on_accent), 0);
     return RA_EDGE_KEYS + 3;
 }
 

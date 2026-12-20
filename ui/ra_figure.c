@@ -7,6 +7,8 @@
 #include "ra_figure.h"
 #include "ra_theme.h"
 #include "ra_fonts.h"
+#include "ra_icons.h"
+#include "ra_widgets.h"
 
 /* LVGL 9 exports this from misc/cache/instance/lv_image_cache.h, which lvgl.h
  * does not pull in; declare it here so the build needs no private include. */
@@ -18,7 +20,9 @@ struct ra_figure {
     ra_figure_cbs_t cbs;
     lv_obj_t *root;
     lv_obj_t *back_btn, *back_label;
-    lv_obj_t *fit_btn, *fit_label;
+    lv_obj_t *fit_btn, *fit_label;     /* fit_label: the fit icon */
+    lv_obj_t *title, *title_icon, *msg_icon;
+    char title_text[24];
     lv_obj_t *body;
     lv_obj_t *img;
     lv_obj_t *msg;
@@ -108,50 +112,28 @@ static lv_obj_t *mk_box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t b
     return o;
 }
 
-/* Text-only bar control, same look as the reader bars (ra_ui.c). */
-static lv_obj_t *mk_text_button(lv_obj_t *parent, int x, int y, int w, int h, const char *text,
-                                uint32_t fg, lv_text_align_t align, lv_obj_t **out_label)
+/* Icon control state: accent and clickable, or ink_faint and not clickable
+ * (a disabled control has no pressed state). */
+static void set_enabled(lv_obj_t *btn, lv_obj_t *icon, int on)
 {
     const ra_palette_t *p = ra_theme();
-    lv_obj_t *b = lv_button_create(parent);
-    lv_obj_remove_style_all(b);
-    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_pos(b, x, y);
-    lv_obj_set_size(b, w, h);
-    lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_color(b, HEX(p->paper_hover), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
-    lv_obj_set_style_pad_all(b, 0, 0);
-    if(align == LV_TEXT_ALIGN_LEFT) lv_obj_set_style_pad_left(b, 16, 0);
-    else lv_obj_set_style_pad_right(b, 16, 0);
-    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(b, align == LV_TEXT_ALIGN_LEFT ? LV_FLEX_ALIGN_START : LV_FLEX_ALIGN_END,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_t *l = lv_label_create(b);
-    lv_obj_remove_style_all(l);
-    lv_obj_set_style_text_font(l, ra_font_ui, 0);
-    lv_obj_set_style_text_color(l, HEX(fg), 0);
-    lv_label_set_text(l, text);
-    if(out_label) *out_label = l;
-    return b;
-}
-
-static void set_ink(lv_obj_t *label, uint32_t hex)
-{
+    lv_color_t c = HEX(on ? p->accent : p->ink_faint);
     lv_style_value_t v;
-    lv_color_t c = HEX(hex);
-    if(lv_obj_get_local_style_prop(label, LV_STYLE_TEXT_COLOR, &v, 0) == LV_STYLE_RES_FOUND &&
-       lv_color_eq(v.color, c)) return;
-    lv_obj_set_style_text_color(label, c, 0);
+    if(!(lv_obj_get_local_style_prop(icon, LV_STYLE_IMAGE_RECOLOR, &v, 0) == LV_STYLE_RES_FOUND &&
+         lv_color_eq(v.color, c)))
+        lv_obj_set_style_image_recolor(icon, c, 0);
+    if(on) lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+    else lv_obj_remove_flag(btn, LV_OBJ_FLAG_CLICKABLE);
 }
 
 static void update_controls(ra_figure_t *f)
 {
     const ra_palette_t *p = ra_theme();
     int have = f->dsc != NULL;
-    set_ink(f->fit_label, (have && f->zoom > f->fit) ? p->accent : p->ink_faint);
-    set_ink(f->out_label, (have && f->zoom > f->fit) ? p->accent : p->ink_faint);
-    set_ink(f->in_label, (have && f->zoom < f->max && !f->view_refused) ? p->accent : p->ink_faint);
+    (void)p;
+    set_enabled(f->fit_btn, f->fit_label, have && f->zoom > f->fit);
+    set_enabled(f->out_btn, f->out_label, have && f->zoom > f->fit);
+    set_enabled(f->in_btn, f->in_label, have && f->zoom < f->max && !f->view_refused);
 }
 
 static int view_w(const ra_figure_t *f) { return f->disp_w < RA_FIG_BODY_W ? f->disp_w : RA_FIG_BODY_W; }
@@ -353,12 +335,6 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     f->root = mk_box(parent, 0, 0, RA_FIG_W, RA_FIG_H, p->paper);
     lv_obj_add_flag(f->root, LV_OBJ_FLAG_CLICKABLE);   /* swallow taps meant for the reader */
 
-    f->back_btn = mk_text_button(f->root, 0, 0, 120, RA_FIG_BAR_H, LV_SYMBOL_LEFT " Back", p->accent,
-                                 LV_TEXT_ALIGN_LEFT, &f->back_label);
-    f->fit_btn = mk_text_button(f->root, 120, 0, 120, RA_FIG_BAR_H, "Fit", p->ink_faint,
-                                LV_TEXT_ALIGN_RIGHT, &f->fit_label);
-    lv_obj_add_event_cb(f->back_btn, back_cb, LV_EVENT_CLICKED, f);
-    lv_obj_add_event_cb(f->fit_btn, fit_cb, LV_EVENT_CLICKED, f);
 
     f->body = mk_box(f->root, 0, RA_FIG_BODY_Y, RA_FIG_BODY_W, RA_FIG_BODY_H, p->paper);
     lv_obj_add_flag(f->body, LV_OBJ_FLAG_CLICKABLE);
@@ -369,12 +345,14 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     lv_obj_add_event_cb(f->body, body_input_cb, LV_EVENT_RELEASED, f);
     lv_obj_add_event_cb(f->body, body_input_cb, LV_EVENT_PRESS_LOST, f);
 
+    f->msg_icon = ra_w_icon(f->body, (RA_FIG_BODY_W - 20) / 2, 0, RA_ICON_WARNING, 20, p->warn);
+    lv_obj_add_flag(f->msg_icon, LV_OBJ_FLAG_HIDDEN);
     f->msg = lv_label_create(f->body);
     lv_obj_remove_style_all(f->msg);
     /* Height follows the wrapped text (two lines of Inter 14 for the longer
      * notes); ra_figure_set_message() re-aligns it after each change. */
     lv_obj_set_size(f->msg, RA_FIG_BODY_W - 32, LV_SIZE_CONTENT);
-    lv_obj_set_style_text_font(f->msg, ra_font_ui, 0);
+    lv_obj_set_style_text_font(f->msg, RA_W_FONT_UI, 0);
     lv_obj_set_style_text_color(f->msg, HEX(p->ink_soft), 0);
     lv_obj_set_style_text_align(f->msg, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(f->msg, LV_LABEL_LONG_MODE_WRAP);
@@ -383,13 +361,36 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     lv_obj_set_style_pad_ver(f->msg, 4, 0);
     lv_obj_add_flag(f->msg, LV_OBJ_FLAG_EVENT_BUBBLE);
 
-    lv_obj_t *bottom = mk_box(f->root, 0, RA_FIG_BOTTOM_Y, RA_FIG_W, RA_FIG_H - RA_FIG_BOTTOM_Y, p->paper);
-    f->out_btn = mk_text_button(bottom, 0, 0, 120, RA_FIG_H - RA_FIG_BOTTOM_Y, "Zoom out", p->ink_faint,
-                                LV_TEXT_ALIGN_LEFT, &f->out_label);
-    f->in_btn = mk_text_button(bottom, 120, 0, 120, RA_FIG_H - RA_FIG_BOTTOM_Y, "Zoom in", p->ink_faint,
-                               LV_TEXT_ALIGN_RIGHT, &f->in_label);
+    /* Bottom bar 388..432 (surface, rule): Zoom out 0..116, Zoom in 124..240,
+     * 24 px icons; ink_faint and not clickable at Fit / at 4x. */
+    lv_obj_t *bottom = mk_box(f->root, 0, RA_FIG_BOTTOM_Y, RA_FIG_W, RA_FIG_H - RA_FIG_BOTTOM_Y, p->surface);
+    ra_w_rule(bottom, 0, 0, RA_FIG_W);
+    int bh = RA_FIG_H - RA_FIG_BOTTOM_Y;
+    f->out_btn = ra_w_icon_button(bottom, 0, 0, 116, bh, RA_ICON_ZOOM_OUT, 24, p->accent, &f->out_label);
+    f->in_btn = ra_w_icon_button(bottom, 124, 0, 116, bh, RA_ICON_ZOOM_IN, 24, p->accent, &f->in_label);
     lv_obj_add_event_cb(f->out_btn, zoom_out_cb, LV_EVENT_CLICKED, f);
     lv_obj_add_event_cb(f->in_btn, zoom_in_cb, LV_EVENT_CLICKED, f);
+
+    /* Top bar: drawn 0..36 (the body keeps the packed 240 x 352 size), the
+     * Back (0..80) and Fit (196..240) hitboxes are 44 tall and sit above the
+     * body's top 8 px. Title "Figure N" centred in 88..188, with now_reading
+     * while narration plays. */
+    lv_obj_t *bar = mk_box(f->root, 0, 0, RA_FIG_W, RA_FIG_BAR_H, p->surface);
+    ra_w_rule(bar, 0, RA_FIG_BAR_H - 1, RA_FIG_W);
+    int lh = lv_font_get_line_height(RA_W_FONT_UI);
+    f->title = ra_w_label(f->root, 88, (RA_FIG_BAR_H - lh) / 2, 100, lh, "", RA_W_FONT_UI, p->ink,
+                          LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
+    f->title_icon = ra_w_icon(f->root, 172, (RA_FIG_BAR_H - 16) / 2, RA_ICON_NOW_READING, 16, p->accent);
+    lv_obj_add_flag(f->title_icon, LV_OBJ_FLAG_HIDDEN);
+    f->back_btn = ra_w_back_button(f->root, "Back", &f->back_label);
+    lv_obj_set_height(f->back_btn, RA_W_BAR_H);
+    lv_obj_t *bi = lv_obj_get_child(f->back_btn, 0);
+    lv_obj_set_y(bi, (RA_FIG_BAR_H - 20) / 2);
+    lv_obj_set_y(f->back_label, (RA_FIG_BAR_H - lh) / 2);
+    f->fit_btn = ra_w_icon_button(f->root, 196, 0, 44, RA_W_BAR_H, RA_ICON_FIT, 24, p->accent, &f->fit_label);
+    lv_obj_set_y(f->fit_label, (RA_FIG_BAR_H - 24) / 2);
+    lv_obj_add_event_cb(f->back_btn, back_cb, LV_EVENT_CLICKED, f);
+    lv_obj_add_event_cb(f->fit_btn, fit_cb, LV_EVENT_CLICKED, f);
 
     ra_figure_set_message(f, "Loading figure\xE2\x80\xA6");
     update_controls(f);
@@ -414,12 +415,25 @@ void ra_figure_set_message(ra_figure_t *f, const char *msg)
      * foot of the body on paper. The label is LV_SIZE_CONTENT high, so a
      * wrapped second line grows it instead of being clipped. */
     if(f->dsc != NULL) lv_obj_align(f->msg, LV_ALIGN_BOTTOM_MID, 0, -4);
-    else lv_obj_align(f->msg, LV_ALIGN_CENTER, 0, 0);
+    else lv_obj_align(f->msg, LV_ALIGN_CENTER, 0, 12);
+    /* Problems carry the warning icon (rule 6); "Loading figure…" does not. */
+    int warn = 0;
+    for(const char *s = f->msg_text; *s && !warn; s++)
+        if((s[0] == 'm' && s[1] == 'e' && s[2] == 'm') || (s[0] == 'C' && s[1] == 'o' && s[2] == 'u')) warn = 1;
+    const ra_palette_t *p = ra_theme();
+    lv_obj_set_style_text_color(f->msg, HEX(warn ? p->warn : p->ink_soft), 0);
     if(f->msg_text[0]) {
         lv_obj_remove_flag(f->msg, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_to_index(f->msg, -1);
     }
     else lv_obj_add_flag(f->msg, LV_OBJ_FLAG_HIDDEN);
+    if(warn && f->msg_text[0] && f->dsc == NULL) {
+        lv_obj_update_layout(f->msg);
+        lv_obj_set_y(f->msg_icon, lv_obj_get_y(f->msg) - 24);
+        lv_obj_remove_flag(f->msg_icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_to_index(f->msg_icon, -1);
+    }
+    else lv_obj_add_flag(f->msg_icon, LV_OBJ_FLAG_HIDDEN);
 }
 
 void ra_figure_set_image(ra_figure_t *f, const lv_image_dsc_t *dsc)
@@ -458,6 +472,20 @@ void ra_figure_set_image(ra_figure_t *f, const lv_image_dsc_t *dsc)
     }
     else update_controls(f);
     fig_status(f, keep ? "figure detail" : "figure shown");
+}
+
+void ra_figure_set_title(ra_figure_t *f, const char *title, int playing)
+{
+    if(f == NULL) return;
+    if(title && lv_strcmp(title, f->title_text) != 0) {
+        lv_strlcpy(f->title_text, title, sizeof(f->title_text));
+        lv_label_set_text(f->title, f->title_text);
+    }
+    int hidden = lv_obj_has_flag(f->title_icon, LV_OBJ_FLAG_HIDDEN) ? 1 : 0;
+    if(hidden != (playing ? 0 : 1)) {
+        if(playing) lv_obj_remove_flag(f->title_icon, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(f->title_icon, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 int ra_figure_zoom(const ra_figure_t *f) { return f ? f->zoom : 0; }

@@ -49,30 +49,35 @@ extern "C" {
 #define RA_EDGE_Y_MAX       431
 
 /* Region and budgets. */
-#define RA_EDGE_REGION_W    6
-#define RA_EDGE_REGION_H    80
+#define RA_EDGE_REGION_W    14
+#define RA_EDGE_REGION_H    96
 #define RA_EDGE_MAX_STEPS   6
 #define RA_EDGE_TILE_MS     600
-#define RA_EDGE_TICK_W      2
-#define RA_EDGE_TILE_W      18     /* visible width from the screen edge */
+#define RA_EDGE_TICK_W      3
+#define RA_EDGE_TILE_W      20     /* visible width from the screen edge; 32 tall */
+#define RA_EDGE_TAB_W       6      /* paused tab 6 x 40 in accent_fill */
+#define RA_EDGE_TAB_H       40
 
 /* Presets from docs/ux/edge-press/presets.json, scaled for 240 px. */
 typedef struct {
     uint8_t depth, span, flat;
     uint16_t attack_ms, release_ms;
 } ra_edge_preset_t;
-/* Play/Pause: "Phone / measured fit" scaled to 4 / 72 / 26, 88 / 145 ms.
- * Volume: "Watch / side" 3 / 54 / 24, 75 / 130 ms. */
+/* Polish spec 12: one curve, 12 px deep at hold over 96 px, 32 px flat
+ * (= tile height); timings 88 / 145 ms (Play), 75 / 130 ms (volume). */
 const ra_edge_preset_t *ra_edge_preset(int key);
 
 /* Glyph shown in the tile. */
 #define RA_EDGE_GLYPH_NONE  0
-#define RA_EDGE_GLYPH_PLAY  1   /* ▶  narration starts */
-#define RA_EDGE_GLYPH_PAUSE 2   /* ❚❚ narration pauses */
-#define RA_EDGE_GLYPH_NEXT  3   /* »  next sentence */
-#define RA_EDGE_GLYPH_PREV  4   /* «  previous sentence / restart */
-#define RA_EDGE_GLYPH_NA    5   /* –  claimed but unavailable */
+#define RA_EDGE_GLYPH_PLAY  1   /* play icon: narration starts */
+#define RA_EDGE_GLYPH_PAUSE 2   /* pause icon: narration pauses */
+#define RA_EDGE_GLYPH_NEXT  3   /* next_sentence icon */
+#define RA_EDGE_GLYPH_PREV  4   /* prev_sentence icon: previous sentence / restart */
+#define RA_EDGE_GLYPH_NA    5   /* unavailable icon: claimed but unavailable */
 /* UTF-8 text of a glyph (ra_font_ui covers all of them, via the Inter fallback for Vibes). */
+/* Icon (RA_ICON_*) shown in the tile for a glyph, -1 for NONE; the text form
+ * is the icon's name ("play", "next_sentence", ...) for traces and tests. */
+int ra_edge_glyph_icon(int glyph);
 const char *ra_edge_glyph_text(int glyph);
 
 /* Press flags. */
@@ -81,7 +86,8 @@ const char *ra_edge_glyph_text(int glyph);
 typedef struct ra_edge ra_edge_t;
 
 /* Build the hidden widgets under parent (the reader root). key_y may be NULL
- * for the defaults. Colours come from ra_theme()->bezel / ->paper. */
+ * for the defaults. Colours: dent and tick ra_theme()->bezel (= ink); tile
+ * and paused tab ->accent_fill with a 16 px icon in ->on_accent. */
 ra_edge_t *ra_edge_create(lv_obj_t *parent, const int key_y[RA_EDGE_KEYS]);
 void ra_edge_destroy(ra_edge_t *e);
 

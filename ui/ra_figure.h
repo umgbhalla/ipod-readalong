@@ -86,6 +86,9 @@ void ra_figure_destroy(ra_figure_t *f);
 
 /* Show a centred message instead of the image ("Loading figure…",
  * "Not enough memory for this figure", ...). NULL/"" clears it. */
+/* Title "Figure N" centred in the top bar; playing shows the now_reading
+ * icon beside it (one flag write when the play state changes). */
+void ra_figure_set_title(ra_figure_t *f, const char *title, int playing);
 void ra_figure_set_message(ra_figure_t *f, const char *msg);
 /* Show (or swap to) pixels. dsc may be the base or the detail copy; the
  * viewer keeps the current zoom and scroll. The descriptor must stay valid
