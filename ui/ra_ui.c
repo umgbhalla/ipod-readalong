@@ -23,6 +23,7 @@
 #include "ra_theme.h"
 #include "ra_fonts.h"
 #include "ra_edge.h"
+#include "src/misc/lv_text_private.h"   /* same line breaks as lv_text_get_size */
 #define COL_PAPER         (ra_theme()->paper)
 #define COL_PAPER_HOVER   (ra_theme()->paper_hover)
 #define COL_ROW_CURRENT   (ra_theme()->row_current)
@@ -722,43 +723,69 @@ void ra_ui_destroy(ra_ui_t *ui)
 
 /* ---- Pagination using real LVGL text metrics ----------------------------- */
 
-static int sentence_item_height(const char *text, int paragraph_start)
+static int item_padding(int para)
 {
-    lv_point_t sz;
-    lv_text_get_size(&sz, text ? text : "", ra_font_body, 0,
-                     RA_UI_TEXT_LINE_SPACE, RA_UI_SENT_TEXT_W, LV_TEXT_FLAG_NONE);
-    return (int)sz.y + 2 * RA_UI_SENT_PAD_V + (paragraph_start ? RA_UI_PARA_EXTRA : 0);
+    return 2 * RA_UI_SENT_PAD_V + (para ? RA_UI_PARA_EXTRA : 0);
+}
+
+static int lines_per_page(int para)
+{
+    int pitch = lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE;
+    return (RA_UI_PAGE_BUDGET - item_padding(para) + RA_UI_TEXT_LINE_SPACE) / pitch;
 }
 
 int ra_ui_paginate(ra_chapter_t *ch, const char *const *texts,
                    const uint8_t *para_start, int *out_max_used_px)
 {
-    uint16_t first[RA_MAX_PAGES];
-    int pages = 0;
-    int used = 0;
-    int max_used = 0;
-
+    uint16_t starts[RA_MAX_SENTENCES];
+    int page = 0, used = 0, max_used = 0;
+    int pitch = lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE;
     if(out_max_used_px) *out_max_used_px = 0;
-    if(ch == NULL || texts == NULL || ch->sentence_count <= 0) return RA_ERR_ARG;
+    if(!ch || !texts || ch->sentence_count <= 0 || ch->sentence_count > RA_MAX_SENTENCES)
+        return RA_ERR_ARG;
 
-    first[pages++] = 0;
     for(int i = 0; i < ch->sentence_count; i++) {
-        int para = (para_start != NULL && para_start[i]) ? 1 : 0;
-        int item_h = sentence_item_height(texts[i], para);
-        int need = (used == 0 ? 0 : RA_UI_SENT_GAP) + item_h;
-
-        if(used > 0 && used + need > RA_UI_PAGE_BUDGET) {
-            if(pages >= RA_MAX_PAGES) return RA_ERR_FULL;
-            if(used > max_used) max_used = used;
-            first[pages++] = (uint16_t)i;
+        int para = para_start && para_start[i];
+        lv_point_t sz;
+        lv_text_get_size(&sz, texts[i] ? texts[i] : "", ra_font_body, 0,
+                         RA_UI_TEXT_LINE_SPACE, RA_UI_SENT_TEXT_W, LV_TEXT_FLAG_NONE);
+        int height = sz.y + item_padding(para);
+        if(used && used + RA_UI_SENT_GAP + height > RA_UI_PAGE_BUDGET) {
+            page++;
             used = 0;
-            need = item_h;
         }
-        used += need;
+        if(page >= INT16_MAX) return RA_ERR_FULL;
+        starts[i] = (uint16_t)page;
+        if(height > RA_UI_PAGE_BUDGET) {
+            /* Each part stands alone. Preserve the sentence, its cue and
+             * the first page as the follow/seek anchor. */
+            int rows = (sz.y + RA_UI_TEXT_LINE_SPACE) / pitch;
+            int fit = lines_per_page(para);
+            if(fit < 1) return RA_ERR_FULL;
+            page += (rows + fit - 1) / fit;
+            height = fit * pitch - RA_UI_TEXT_LINE_SPACE + item_padding(para);
+        }
+        else {
+            used += (used ? RA_UI_SENT_GAP : 0) + height;
+            height = used;
+        }
+        if(height > max_used) max_used = height;
     }
-    if(used > max_used) max_used = used;
+    int count = page + (used != 0);
+    if(count > INT16_MAX) return RA_ERR_FULL;
+    lv_memcpy(ch->sentence_page, starts, ch->sentence_count * sizeof starts[0]);
+    ch->page_count = count;
     if(out_max_used_px) *out_max_used_px = max_used;
-    return ra_chapter_set_pages(ch, first, pages);
+    return 0;
+}
+
+int ra_ui_first_sentence_on_page(const ra_chapter_t *ch, int page)
+{
+    if(!ch || page < 0 || page >= ch->page_count) return -1;
+    int i = 0;
+    while(i < ch->sentence_count && ch->sentence_page[i] < page) i++;
+    if(i < ch->sentence_count && ch->sentence_page[i] == page) return i;
+    return i - 1;  /* a continuation of the previous start */
 }
 
 /* ---- Change-only LVGL setters (S1) --------------------------------------- *
@@ -842,6 +869,35 @@ static void apply_highlight(ra_ui_t *ui)
     ui->highlighted = shown;
 }
 
+/* Ask the same LVGL line breaker for byte offsets only on tall items.
+ * The label owns its slice. Never insert a terminator in chapter storage. */
+static void set_page_text(ra_ui_t *ui, lv_obj_t *label, int sentence, int page)
+{
+    const ra_chapter_t *ch = ui->chapter;
+    const char *text = ui->texts[sentence];
+    int start = ch->sentence_page[sentence];
+    int next = sentence + 1 < ch->sentence_count ? ch->sentence_page[sentence + 1] : ch->page_count;
+    if(next <= start + 1 || !text) {
+        ui_set_text(ui, label, text);
+        return;
+    }
+
+    lv_text_attributes_t attrs;
+    lv_text_attributes_init(&attrs);
+    attrs.max_width = RA_UI_SENT_TEXT_W;
+    attrs.line_space = RA_UI_TEXT_LINE_SPACE;
+    int fit = lines_per_page(ui->para_start && ui->para_start[sentence]);
+    int skip = (page - start) * fit;
+    const char *first = text;
+    for(int i = 0; i < skip && *first; i++)
+        first += lv_text_get_next_line(first, LV_TEXT_LEN_MAX, ra_font_body, NULL, &attrs);
+    const char *end = first;
+    for(int i = 0; i < fit && *end; i++)
+        end += lv_text_get_next_line(end, LV_TEXT_LEN_MAX, ra_font_body, NULL, &attrs);
+    lv_label_set_text_fmt(label, "%.*s", (int)(end - first), first);
+    ui->stat_lv_sets++;
+}
+
 static void rebuild_page(ra_ui_t *ui)
 {
     ra_chapter_t *ch = ui->chapter;
@@ -866,17 +922,10 @@ static void rebuild_page(ra_ui_t *ui)
 
     int pages = ch->page_count > 0 ? ch->page_count : 1;
     int page = clamp_i32((int)ui->st.page, 0, pages - 1);
-    int first = -1, last = -1;
-    for(int s = 0; s < ch->sentence_count; s++) {
-        if((int)ch->sentence_page[s] == page) {
-            if(first < 0) first = s;
-            last = s + 1;
-        }
-        else if(first >= 0) {
-            break;
-        }
-    }
-    if(first < 0) first = last = 0;
+    int first = ra_ui_first_sentence_on_page(ch, page);
+    if(first < 0) return;
+    int last = first + 1;
+    while(last < ch->sentence_count && ch->sentence_page[last] == page) last++;
 
     /* Keep styled rows across page turns. Never retarget a held finger
      * or reuse a marker as body text. An empty chapter has a placeholder. */
@@ -910,14 +959,14 @@ static void rebuild_page(ra_ui_t *ui)
             int top = RA_UI_SENT_PAD_V + (para ? RA_UI_PARA_EXTRA : 0);
             if(lv_obj_get_style_pad_top(l, LV_PART_MAIN) != top)
                 lv_obj_set_style_pad_top(l, top, 0);
-            ui_set_text(ui, l, ui->texts[s]);
+            set_page_text(ui, l, s, page);
             ui_set_hidden(ui, l, 0);
             continue;
         }
         lv_obj_t *l = lv_label_create(ui->text_area);
         lv_obj_remove_style_all(l);
         strip_scroll(l);
-        lv_label_set_text(l, ui->texts[s]);
+        set_page_text(ui, l, s, page);
         lv_obj_set_width(l, RA_UI_TEXT_COL_W);
         lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
         lv_obj_set_style_text_font(l, body, 0);
@@ -1011,8 +1060,7 @@ int ra_ui_apply_fonts(ra_ui_t *ui)
         int follow = ui->st.follow;
         int anchor = -1;
         if(follow && ui->st.active_sentence >= 0) anchor = ui->st.active_sentence;
-        for(int i = 0; anchor < 0 && i < ch->sentence_count; i++)
-            if((int)ch->sentence_page[i] == (int)ui->st.page) anchor = i;
+        if(anchor < 0) anchor = ra_ui_first_sentence_on_page(ch, ui->st.page);
         if(ra_ui_paginate(ch, ui->texts, ui->para_start, NULL) == 0) {
             int p = anchor >= 0 ? ra_chapter_page_for_sentence(ch, anchor) : 0;
             if(p < 0) p = 0;

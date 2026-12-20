@@ -1,6 +1,7 @@
 /* Exercise real LVGL layout, scrolling and clicks without an SDL window. */
 #include "ra_ui.h"
 #include "ra_theme.h"
+#include "ra_fonts.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -156,6 +157,65 @@ static void check_pages(void)
     ra_ui_destroy(ui);
 }
 
+static void check_continuations(int family)
+{
+    ra_font_family_set(family);
+    char tall[4096] = "", solid[1201];
+    for(int i = 0; i < 25; i++) strcat(tall, "Café lights — a 50% chance of rain, then sun. ");
+    memset(solid, 'W', sizeof solid - 1);
+    solid[sizeof solid - 1] = 0;
+    const char *text[] = {"Before.", tall, solid, "After."};
+    const uint8_t para[] = {0, 1, 0, 1};
+    assert(!ra_chapter_init(&chapter, "ch1", "Title", "main", 4000, 0, 4000));
+    for(int i = 0; i < 4; i++) {
+        assert(ra_chapter_add_sentence(&chapter, text[i]) == i);
+        assert(ra_chapter_add_cue(&chapter, chapter.text_id[i], i*1000, (i+1)*1000, RA_CUE_TEXT) == i);
+    }
+    assert(!ra_chapter_finish(&chapter));
+    int used = 0;
+    assert(!ra_ui_paginate(&chapter, text, para, &used) && used <= RA_UI_PAGE_BUDGET);
+    ra_ui_callbacks_t cb = {.seek = seek};
+    ra_ui_open_opts_t opts = {
+        .book_title = "Book", .chapter_id = "ch1", .audio_id = "main",
+        .playing = 1, .start_following = 1
+    };
+    ra_ui_t *ui = ra_ui_create(lv_screen_active(), &cb);
+    ra_ui_open_chapter(ui, &chapter, text, para, &opts);
+    for(int s = 1; s <= 2; s++) {
+        ra_ui_update(ui, "main", s*1000+100, 1);
+        ra_ui_follow(ui);
+        int start = chapter.sentence_page[s], end = chapter.sentence_page[s + 1];
+        assert(end - start >= 3 && ra_ui_built_page(ui) == start);
+        const char *cursor = text[s];
+        for(int page = start; page < end; page++) {
+            if(page != start) ra_ui_browse(ui, 1);
+            assert(ra_ui_built_page(ui) == page && ra_ui_sentence_widget_count(ui) == 1);
+            assert(ra_ui_first_sentence_on_page(&chapter, page) == s);
+            assert(ra_ui_highlighted_sentence(ui) == s && !ra_ui_layout_overflow_px(ui));
+            lv_obj_t *row = ra_ui_sentence_widget(ui, s);
+            assert(row && lv_obj_is_visible(row));
+            const char *fragment = lv_label_get_text(row);
+            assert(*fragment && !strncmp(cursor, fragment, strlen(fragment)));
+            cursor += strlen(fragment);
+        }
+        assert(!*cursor);
+        int before = taps;
+        lv_obj_send_event(ra_ui_sentence_widget(ui, s), LV_EVENT_CLICKED, NULL);
+        assert(taps == before + 1 && tapped_ms == s*1000);
+        ra_ui_follow(ui);
+        assert(ra_ui_built_page(ui) == start);
+    }
+    ra_ui_update(ui, "main", 3200, 1);
+    assert(ra_ui_built_page(ui) == chapter.page_count - 1);
+    assert(!strcmp(lv_label_get_text(ra_ui_sentence_widget(ui, 3)), text[3]));
+    ra_ui_browse(ui, -1);
+    assert(ra_ui_sentence_widget(ui, 2) && !ra_ui_layout_overflow_px(ui));
+    ra_font_family_set(family == RA_FONT_VIBES ? RA_FONT_INTER : RA_FONT_VIBES);
+    ra_ui_refresh(ui);
+    assert(ra_ui_sentence_widget(ui, 2) && !ra_ui_layout_overflow_px(ui));
+    ra_ui_destroy(ui);
+}
+
 int main(void)
 {
     lv_init();
@@ -171,9 +231,12 @@ int main(void)
     check_book(128);
     check_book(2);
     check_pages();
+    check_continuations(RA_FONT_VIBES);
+    check_continuations(RA_FONT_INTER);
     lv_display_delete(display);
     lv_deinit();
     puts("Contents passed at 1, 11, 12, 128 and 2 chapters");
     puts("Reader rows passed page, theme, tap, held press and marker changes");
+    puts("Oversized sentences passed both fonts, exact text, highlight, seek and reflow");
     return 0;
 }

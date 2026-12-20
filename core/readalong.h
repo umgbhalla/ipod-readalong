@@ -18,7 +18,8 @@ extern "C" {
 
 #define RA_MAX_SENTENCES       768
 #define RA_MAX_CUES           1536
-/* A narrow layout can put every sentence on its own page. */
+/* ra_chapter_set_pages accepts one distinct start per sentence. The UI
+ * can also display continuation pages between those starts. */
 #define RA_MAX_PAGES           RA_MAX_SENTENCES
 #define RA_MAX_CHAPTERS        128
 #define RA_CHAPTER_ID_CAP       16
@@ -54,7 +55,7 @@ typedef struct {
     int page_count;
     char text_id[RA_MAX_SENTENCES][RA_TEXT_ID_CAP];
     int16_t sentence_cue[RA_MAX_SENTENCES];   /* cue index or -1 */
-    uint16_t sentence_page[RA_MAX_SENTENCES];  /* display page or 0xffff */
+    uint16_t sentence_page[RA_MAX_SENTENCES];  /* first display page or 0xffff */
     ra_cue_t cues[RA_MAX_CUES];
 } ra_chapter_t;
 

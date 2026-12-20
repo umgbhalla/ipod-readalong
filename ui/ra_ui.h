@@ -178,10 +178,13 @@ void ra_ui_destroy(ra_ui_t *ui);
 
 /* Paginate a finished chapter using real LVGL text metrics (ra_font_body, the current family).
  * texts[i] is sentence i; para_start[i] (may be NULL) marks a paragraph start.
- * Calls ra_chapter_set_pages(). Returns 0 or a negative core error code.
+ * Each sentence maps to its first page. Returns 0 or a negative core error code.
  * *out_max_used_px (optional) receives the tallest page content height. */
 int ra_ui_paginate(ra_chapter_t *ch, const char *const *texts,
                    const uint8_t *para_start, int *out_max_used_px);
+
+/* Includes continuation pages of a tall sentence. Returns -1 for an invalid page. */
+int ra_ui_first_sentence_on_page(const ra_chapter_t *ch, int page);
 
 /* Bind a chapter to the UI, open the session state at media_ms/audio_id, and
  * render it. `texts` and `para_start` are borrowed (must outlive the chapter

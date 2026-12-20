@@ -40,8 +40,11 @@ A figure shows in the text as its own row, `[Figure N] caption`, in the accent
 colour with a thin rule on its left. It is laid out like any other line and is
 never highlighted.
 
-During audio-only passages the highlight clears and the page stays put. A page
-holds whole sentences. Pages are worked out when the chapter loads.
+During audio-only passages the highlight clears and the page stays put.
+Pages are worked out when the chapter loads. Keep each sentence together
+when it fits. For a sentence taller than a page, turn the page to read
+the next complete lines. Each part shares one highlight and tap target.
+Follow returns to the first part because the cue times the whole sentence.
 
 ## Controls
 
