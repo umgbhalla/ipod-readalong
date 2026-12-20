@@ -5,22 +5,22 @@
  * I/O, no libc printf/malloc. The host owns the book list and all persistence
  * and supplies a small callback table; the widget renders:
  *
- *   0 books   empty state (outlined book + "No books yet")
- *   1 book    hero layout (large cover + title/author/meta/progress + hint;
- *             tapping the cover or title area opens the book)
- *   2+ books  scrollable list of 88 px rows with covers
+ *   0 books   empty state ("No books", where to copy them)
+ *   1+ books  always rows (pitch 88): cover 44 x 62, title, meta, resume
+ *             snippet or author, 2 px progress line, chevron
+ *
+ * Layout (docs/ux/polish-spec.md section 10):
+ *   y   0..44  top bar: "Library" (title font) at x 16; gear 196..240 when
+ *              the host gives open_settings (Theme and Figures live there)
+ *   y  44..102 "Now reading" row while a book is loaded mid-book (tint, bar,
+ *              now_reading icon, "Ch 3 · Playing"); tap returns to the Reader
+ *   then       book rows, finger scroll only (no momentum, no elastic)
+ *   376..424   transient toast (2 s), not a target
  *
  * Covers are generated deterministically from book_id (palette colour, spine,
- * cream monogram/rule). When the optional book_cover callback returns a real
- * image descriptor it is shown instead, for rows and for the hero cover.
- *
- * Layout (240x432, warm paper palette shared with ui/ra_ui.c):
- *   y   0..55  header: "Library" (ra_font_head ink) on the left; on the
- *              right the "Dark"/"Light" theme toggle when the host gives a
- *              set_theme callback, else the "N books" count
- *   y  60..60  hairline
- *   y  61..431 scrollable list (rows, hero or empty state)
- *   bottom     transient notice overlay (2 s)
+ * cream monogram/rule) unless book_cover returns a real 44 x 62 RGB565 image.
+ * Marquee: one-shot, the last-read row's title only, on Library entry or a
+ * 400 ms hold, never while narration plays.
  *
  * Portability: this file is copied into the NanoApps app directory by
  * app/build_nanoapp.sh alongside ra_ui.c/ra_ui.h. Only lvgl.h + stdint.h.
@@ -73,43 +73,39 @@ typedef struct {
      * ASCII punctuation). */
     const char *(*book_meta)(void *ctx, int i);
 
-    /* Optional real cover artwork (e.g. from the EPUB). The host owns the
-     * descriptor and pixel buffer for the lifetime of the widget; the
-     * callback may return a different descriptor on any refresh(), and NULL
-     * falls back to the generated colour/monogram cover.
-     *   hero == 0: 52x72  RGB565 lv_image_dsc_t thumbnail for list rows.
-     *   hero == 1: 120x168 RGB565 lv_image_dsc_t cover for the hero layout
-     *              (replaces the generated cover artwork; title, author,
-     *              meta, progress and tap target stay). */
+    /* Optional real cover (44 x 62 RGB565 lv_image_dsc_t; hero is always 0
+     * now). The host owns the descriptor; NULL falls back to the generated
+     * cover. */
     const lv_image_dsc_t *(*book_cover)(void *ctx, int i, int hero);
 
-    /* Tap on a row, on the hero cover, or anywhere on the hero title area.
-     * For BROKEN books the widget shows a 2 s notice instead of calling
-     * open_book. */
+    /* Optional resume snippet of book i (the start of the sentence it was
+     * left at, saved with the position): shown in curly quotes as the row's
+     * third line on the last-read book (book_last_read). NULL / "" shows the
+     * author. */
+    const char *(*book_snippet)(void *ctx, int i);
+    /* Optional index of the last-read book (-1 none). */
+    int (*book_last_read)(void *ctx);
+
+    /* Optional "Now reading" row: returns the loaded book's index while a
+     * book is loaded and narration is playing or paused mid-book, else -1.
+     * *chapter is its 0-based chapter, *playing its play state. */
+    int (*now_reading)(void *ctx, int *chapter, int *playing);
+    /* Tap on the Now reading row: back to the Reader without reloading. */
+    void (*resume_reader)(void *ctx);
+
+    /* Tap on a row. For BROKEN books the widget shows a 2 s notice instead of
+     * calling open_book. A press that travelled 10 px or more never opens. */
     void (*open_book)(void *ctx, int i);
 
-    /* Optional long-press (~LVGL long_press_time). May be NULL. */
+    /* Optional long-press (400 ms): the row also runs its one-shot marquee. */
     void (*long_press_book)(void *ctx, int i);
 
     /* Optional trace/log hook. May be NULL. */
     void (*status)(void *ctx, const char *text);
 
-    /* Optional global theme toggle (ui/ra_theme.h). When set, the header
-     * shows a "Dark" / "Light" text button as its second column (the book
-     * count leaves the header). A tap sets the theme with ra_theme_set(),
-     * restyles the Library once, then calls this so the host can persist the
-     * choice and restyle any other live screen (ra_ui_apply_theme). theme is
-     * RA_THEME_LIGHT or RA_THEME_DARK. NULL: no toggle, count stays. */
-    void (*set_theme)(void *ctx, int theme);
-
-    /* Optional global "Figures" setting (F2). When set_figures is non-NULL a
-     * bottom bar (y 388..432) shows one text button, "Figures: On" or
-     * "Figures: Off", and the list ends above it. figures_on reads the current
-     * value (NULL: on). A tap flips it, relabels, then calls set_figures so the
-     * host can persist it; the reader applies it on the next book/chapter
-     * open (markers and images are skipped when off). */
-    int (*figures_on)(void *ctx);
-    void (*set_figures)(void *ctx, int on);
+    /* Optional gear in the top bar: open the Settings panel (ra_setpanel.h)
+     * over the Library. NULL: no gear. */
+    void (*open_settings)(void *ctx);
 } ra_library_cbs_t;
 
 typedef struct ra_library ra_library_t;
@@ -122,9 +118,9 @@ ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs);
 /* Delete the timer and the whole widget tree, then free the instance. */
 void ra_library_destroy(ra_library_t *ui);
 
-/* Re-read the callbacks and update header, body mode, rows and hero in place.
- * Safe to call at any time; widgets are only recreated when the layout mode
- * (empty / hero / rows) changes or the book count shrinks/grows. */
+/* Re-read the callbacks and update the Now reading row and the book rows in
+ * place. Safe to call at any time; widgets are only created or deleted when
+ * the body mode (empty / rows) or the book count changes. */
 void ra_library_refresh(ra_library_t *ui);
 
 /* Show (visible != 0) or hide the root. Entering from hidden resets the list
@@ -134,23 +130,20 @@ void ra_library_show(ra_library_t *ui, int visible);
 /* Root container (240x432). */
 lv_obj_t *ra_library_root(const ra_library_t *ui);
 
-/* Tappable entry `i` for selftest synthetic clicks (LV_EVENT_CLICKED):
- * in rows mode the row button, in hero mode the tappable hero cover (tapping
- * the title area below it does the same through the hero background). Both
- * open the book. NULL when out of range. */
+/* Row of book i (selftest synthetic clicks). NULL when out of range. */
 lv_obj_t *ra_library_row(const ra_library_t *ui, int i);
+/* The Now reading row (NULL while hidden). */
+lv_obj_t *ra_library_now_row(const ra_library_t *ui);
 
-/* Number of book entries currently rendered: 0 (empty), 1 (hero) or the
- * number of rows (2..RA_LIB_MAX_BOOKS). */
+/* Number of book rows rendered (0 for the empty state). */
 int ra_library_row_count(const ra_library_t *ui);
 
-/* >0 if any row child extends outside its 88 px row, if a header label
- * leaves the 60 px header band, or (empty/hero) if body content leaves the
- * screen. Scrollable content below the fold is not counted as overflow. */
+/* >0 if any row child extends outside its row, if a top bar child leaves
+ * the 44 px bar, or the empty state leaves the screen. */
 int ra_library_overflow_px(const ra_library_t *ui);
 
-/* Restyle the whole Library from the current ra_theme(), once: header and
- * toast are recoloured, the body (rows / hero / empty state) is rebuilt.
+/* Restyle the whole Library from the current ra_theme(), once: top bar and
+ * toast are recoloured, the body (rows / empty state) is rebuilt.
  * Returns 1 if it restyled, 0 if the widget already used that palette.
  * ra_library_refresh() also calls it when the theme changed. */
 int ra_library_apply_theme(ra_library_t *ui);
@@ -159,25 +152,16 @@ int ra_library_apply_theme(ra_library_t *ui);
  * restyled. ra_library_refresh() also calls it when the family changed. */
 int ra_library_apply_fonts(ra_library_t *ui);
 
-/* Header theme toggle ("Dark" / "Light"); NULL without a set_theme cb. */
-lv_obj_t *ra_library_theme_button(const ra_library_t *ui);
+/* Top bar gear (opens Settings); NULL without an open_settings cb. */
+lv_obj_t *ra_library_settings_button(const ra_library_t *ui);
+/* 1 while a row title runs its one-shot marquee. */
+int ra_library_marquee_running(const ra_library_t *ui);
 
-/* Bottom-bar "Figures: On/Off" button; NULL without a set_figures cb. */
-lv_obj_t *ra_library_figures_button(const ra_library_t *ui);
-
-/* Transient notice near the bottom of the Library (dark tinted box, cream
- * text) that hides itself after ~2 s of LVGL time. NULL or "" clears it. */
+/* Transient toast 16..224 x 376..424 (toast_bg, toast_ink) that hides
+ * itself after ~2 s of LVGL time. NULL or "" clears it. */
 void ra_library_set_notice(ra_library_t *ui, const char *msg);
 
 /* ---- Extra helpers (selftest / screenshots) ----------------------------- */
-
-/* Hero cover container (tap opens, long-press opens the sheet; holds either
- * the generated cover artwork or the real cover image). NULL outside hero
- * (1 book) mode. ra_library_hero_button() is kept for existing callers and
- * returns the same tappable hero cover, since the filled primary button was
- * removed in favour of the cover/title-area tap target. */
-lv_obj_t *ra_library_hero_cover(const ra_library_t *ui);
-lv_obj_t *ra_library_hero_button(const ra_library_t *ui);
 
 /* Last notice text set ("" when none). */
 const char *ra_library_notice_text(const ra_library_t *ui);
