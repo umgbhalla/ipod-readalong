@@ -9,6 +9,16 @@ APP = HERE.parents[1] / "app"
 
 
 class OutputTests(unittest.TestCase):
+    def test_media_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = pathlib.Path(tmp) / "keys"
+            subprocess.run([
+                "cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                "-I", str(APP), "-I", str(HERE / "output"),
+                str(HERE / "output/keys.c"), "-o", str(exe),
+            ], check=True)
+            subprocess.run([str(exe)], check=True, timeout=5)
+
     def test_chain(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = pathlib.Path(tmp) / "chain"

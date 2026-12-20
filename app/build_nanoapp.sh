@@ -9,7 +9,7 @@ TARGET="$NANOAPPS/apps/readalong"
 [ -f "$NANOAPPS/start" ] || { echo "NanoApps checkout not found: $NANOAPPS" >&2; exit 1; }
 [ -f "$REPO/ui/ra_ui.c" ] || { echo "shared UI missing: $REPO/ui/ra_ui.c" >&2; exit 1; }
 mkdir -p "$TARGET"
-cp "$HERE/readalong.c" "$HERE/Info.plist" "$HERE/Makefile" "$TARGET/"
+cp "$HERE/readalong.c" "$HERE/ra_keys.h" "$HERE/Info.plist" "$HERE/Makefile" "$TARGET/"
 cp "$HERE/ra_audio.c" "$HERE/ra_audio.h" "$HERE/ra_audio_out.c" "$HERE/ra_audio_out.h" "$TARGET/"
 cp "$HERE/minimp3_impl.c" "$REPO/third_party/minimp3.h" "$TARGET/"
 cp "$REPO/ui/ra_ui.c" "$REPO/ui/ra_ui.h" "$TARGET/"

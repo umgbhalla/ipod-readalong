@@ -20,6 +20,7 @@
 #include "hb_sdk.h"
 #include "hb_prefs.h"
 #include "hb_shared.h"
+#include "ra_keys.h"
 #include "lvgl/lvgl.h"
 #include <string.h>
 #include "readalong.h"
@@ -1062,40 +1063,19 @@ static void cb_exit_to_library(void *ctx);
 
 static void ra_media_claim(int on)
 {
-    if (hb_shared && hb_shared->ra_media.magic == HB_RA_MEDIA_MAGIC) {
-        if (on) {
-            s_ra_media_seq = hb_shared->ra_media.seq;
-            hb_shared->ra_media.action = 0;
-            hb_shared->ra_media.claim = 1;
-        } else {
-            hb_shared->ra_media.claim = 0;
-            hb_shared->ra_media.action = 0;
-        }
-    }
+    int present = ra_keys_claim(hb_shared, &s_ra_media_seq, on);
+    hb_trace_log("RAKEY", present ? (on ? 1u : 0u) : 2u, s_ra_media_seq);
 }
 
 static void on_frame(void)
 {
     uint32_t now = hb_time_uptime_ms();
 
-    /* The patched resident intercepts the global HandlePlayPause action while
-     * ReadAlong is foreground and posts a toggle here (no stock player start,
-     * no Now Playing cover). Older residents do not publish the mailbox. */
-    if (hb_shared && hb_shared->ra_media.magic == HB_RA_MEDIA_MAGIC) {
-        uint32_t seq = hb_shared->ra_media.seq;
-        if (seq != s_ra_media_seq) {
-            s_ra_media_seq = seq;
-            if (hb_shared->ra_media.action) {
-                hb_shared->ra_media.action = 0;
-                hb_trace_log("RAPHKAPP", seq, s_audio_active ? 1u : 0u);
-                if (s_audio_active) {
-                    ra_audio_state_t ma;
-                    memset(&ma, 0, sizeof ma);
-                    ra_audio_get_state(&ma);
-                    cb_set_playing(NULL, ma.playing ? 0 : 1);
-                }
-            }
-        }
+    if (s_audio_active && ra_keys_take(hb_shared, &s_ra_media_seq)) {
+        ra_audio_state_t ma;
+        ra_audio_get_state(&ma);
+        hb_trace_log("RAPHKAPP", s_ra_media_seq, ma.playing ? 0u : 1u);
+        cb_set_playing(NULL, !ma.playing);
     }
 
     if (s_be.mock) {
@@ -1137,7 +1117,6 @@ static void on_frame(void)
         save_position_file("auto");
     }
     if (a.ended && s_current_book >= 0 && s_current_book < s_book_count) {
-        hb_trace_log("RAEND", (uint32_t)a.pos_ms, (uint32_t)s_current_book);
         if (!s_books[s_current_book].finished) {
             s_books[s_current_book].finished = 1;
             s_books[s_current_book].progress = 1000;
