@@ -84,7 +84,8 @@ int main(int argc, char **argv)
     assert(atomic_load(&hits) == flushed);
     assert(ra_refill_seek(1234));
     ra_audio_state_t a;
-    ra_refill_get_state(&a);
+    /* A pump can hold the gate for one empty tick just after the seek. */
+    while (!ra_refill_get_state(&a)) sleep_us(1000);
     assert(!a.playing && a.pos_ms == 1234);
     ra_refill_close();
     assert(ra_refill_open("next", NULL));
@@ -92,7 +93,7 @@ int main(int argc, char **argv)
     assert(ra_refill_start_at(600));
     while (!atomic_load(&holding)) sleep_us(1000);
     ra_refill_frame();
-    ra_refill_get_state(&a);
+    assert(!ra_refill_get_state(&a));
     assert(a.playing && a.pos_ms == 600);
     assert(!ra_refill_shutdown());
     assert(!atomic_load(&detached));

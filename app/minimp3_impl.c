@@ -1,10 +1,11 @@
 /*
- * minimp3_impl.c — single implementation translation unit for minimp3 (CC0).
+ * minimp3_impl.c — minimp3 (CC0) implementation.
  *
  * ReadAlong is an MP3-only, freestanding, single-core app: no SIMD, Layer III
  * only. ra_audio.c includes minimp3.h in header mode for the types and
- * declarations; the implementation lives here so exactly one object defines
- * mp3dec_init / mp3dec_decode_frame (and its static scratch buffer).
+ * declarations. The ARM build also compiles this file with renamed symbols
+ * and VFP. The two entry points share the stream state, each with its own
+ * scratch buffer. The refill gate serializes both paths.
  */
 #define MINIMP3_IMPLEMENTATION
 #define MINIMP3_ONLY_MP3

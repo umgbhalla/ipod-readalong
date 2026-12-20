@@ -362,7 +362,7 @@ static int seg_validate(const uint8_t *p, uint32_t len, int k)
     return n >= want;
 }
 
-/* ---- persistent sequential reader (prefetch only) ------------------------
+/* ---- persistent sequential reader (prefetch and threaded sync reads) -----
  * Same OS file object calls as NanoApps sdk/hb_fs.c (hb_fs_read_chunked
  * proves FOBJ_READ continues sequentially on one open object), but on its own
  * static object + cache so hb_fs_read/hb_fs_write (autosave) never share it.
@@ -541,7 +541,14 @@ static int seg_ensure(int k, uint32_t sync_kind)
     char path[256];
     if (!build_seg_path(path, (int)sizeof path, k)) return 0;
     uint32_t t0 = us_now();
+#ifdef RA_REFILL_WORKER
+    /* Keep the worker away from the SDK's UI/autosave file object. */
+    int32_t got = rd_open(path) ? rd_read(s.seg_buf, SEG_BUF_CAP) : -1;
+    rd_close();
+    uint32_t n = got > 0 ? (uint32_t)got : 0;
+#else
     uint32_t n = hb_fs_read(path, s.seg_buf, SEG_BUF_CAP);
+#endif
     uint32_t dt = us_now() - t0;
     if (dt > s.perf.max_sync_read_us) s.perf.max_sync_read_us = dt;
     s.perf.seg_sync_reads++;
@@ -563,6 +570,47 @@ static int seg_rewind(int k, uint32_t sync_kind)
     return 1;
 }
 
+#ifdef RA_ARM_VFP
+int mp3dec_decode_frame_vfp(mp3dec_t *, const uint8_t *, int, mp3d_sample_t *,
+                            mp3dec_frame_info_t *);
+#endif
+
+static uint32_t decode_peak, decode_sum, decode_count, decode_vfp;
+
+static void report_decode(void)
+{
+    if (!decode_count) return;
+    RA_TRACE("RADECUS", decode_peak, decode_sum / decode_count);
+    RA_TRACE("RAMP3", decode_count, decode_vfp);
+    decode_peak = decode_sum = decode_count = decode_vfp = 0;
+}
+
+static int decode_pcm(mp3dec_t *dec, const uint8_t *data, int len,
+                      mp3d_sample_t *pcm, mp3dec_frame_info_t *info)
+{
+    uint32_t start = us_now();
+    int n;
+#ifdef RA_ARM_VFP
+    /* Check the firmware's lazy FP handler and both scheduler pointers
+     * before attaching either the draw task (seek) or the refill task. */
+    const volatile uint32_t *handler = (const volatile uint32_t *)0x0862d294u;
+    if (handler[0] == 0xe92d4070u && handler[3] == 0xe5900030u &&
+        handler[22] == 0x0890b950u && handler[24] == 0x0890b97cu &&
+        hb_fpu_attach_current_task(NULL) > 0) {
+        ++decode_vfp;
+        n = mp3dec_decode_frame_vfp(dec, data, len, pcm, info);
+    } else
+#endif
+    {
+        n = mp3dec_decode_frame(dec, data, len, pcm, info);
+    }
+    uint32_t dt = us_now() - start;
+    ++decode_count;
+    decode_sum += dt;
+    if (dt > decode_peak) decode_peak = dt;
+    return n;
+}
+
 /* Decode the next file frame of the loaded segment into s.pcm.
  * Returns  1: PCM ready (s.pcm_len samples/channel, s.pcm_pos = 0)
  *          0: frame consumed but no PCM (bit-reservoir priming on cold start)
@@ -571,7 +619,7 @@ static int seg_decode_frame(void)
 {
     if (!s.seg_buf || s.seg_len == 0 || s.seg_pos >= s.seg_len) return -1;
     mp3dec_frame_info_t fi;
-    int samples = mp3dec_decode_frame(&s.dec,
+    int samples = decode_pcm(&s.dec,
                                       (const uint8_t *)s.seg_buf + s.seg_pos,
                                       (int)(s.seg_len - s.seg_pos),
                                       s.pcm, &fi);
@@ -809,6 +857,7 @@ static void sync_playing_end(void)
     uint64_t f = s.base_frame + p.completed_frames;
     if (f > total) f = total;
     finish_playback(f, 1, 0);
+    report_decode();
     RA_TRACE("RAEND", (uint32_t)s.held_ms, (uint32_t)s.held_frame);
 }
 
@@ -912,6 +961,7 @@ int ra_audio_open(const char *book_root, const ra_stream_info_t *info)
     memset(&s, 0, sizeof s);
     s.seg_k = -1;
     s.pf_k = -1;
+    decode_peak = decode_sum = decode_count = decode_vfp = 0;
     s.perf.prefetch_enabled = RA_SEG_PREFETCH ? 1 : 0;
     s.perf.min_lead_ms = 0xffffffffu;
 
@@ -1148,6 +1198,7 @@ static void perf_account(uint32_t t0, uint32_t t1)
         RA_TRACE("RAPERF",
                      (clamp16(s.win_max_loop_us / 1000u) << 16) | clamp16(avg / 1000u),
                      (clamp16(s.win_max_tick_us / 100u) << 16) | clamp16(minl));
+        report_decode();
         s.perf.perf_traces++;
         s.perf_win_start_us = t0;
         s.win_max_loop_us = s.win_sum_loop_us = s.win_n = s.win_max_tick_us = 0;

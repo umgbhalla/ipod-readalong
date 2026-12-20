@@ -81,7 +81,7 @@ int  ra_audio_seek(int32_t ms);
 /* Fade/silence audio, release the voice chain and go idle; position held. */
 void ra_audio_stop(void);
 
-/* Call every UI frame. Pumps the output chain, decoder and end-of-stream. */
+/* Serialized by ra_refill. Pumps the output chain, decoder and end-of-stream. */
 void ra_audio_tick(void);
 
 /* Fill *out with the authoritative snapshot; safe to call every frame. */

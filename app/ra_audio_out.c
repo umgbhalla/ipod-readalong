@@ -33,6 +33,12 @@
 #include "ra_refill.h"
 #include <stddef.h>
 
+#ifndef RA_REFILL_WORKER
+#define ra_refill_ms hb_time_uptime_ms
+#elif !defined(RA_BUSY_WAIT_HOOK)
+#define RA_BUSY_WAIT_HOOK() ra_refill_yield()
+#endif
+
 /* ---- RetailOS SFX entry points (entrain / research §3) ------------------- */
 
 #ifndef SFX_CTOR_ADDR
@@ -201,6 +207,8 @@ static uint32_t g_underruns;      /* chain ran dry while playing, source not don
 static uint32_t g_starves;        /* starve recovery dropped the queue */
 static uint32_t g_catchup_slices; /* extra slices rendered by catch-up */
 static uint32_t g_tick_slices;    /* slices rendered by the last tick */
+static uint32_t g_prime_start_us;
+static bool g_prime_pending;
 
 /* ---- small helpers ------------------------------------------------------- */
 
@@ -453,7 +461,11 @@ static void enqueue(int idx)
     b->pending_quiet = false;
     b->hw_seen = false;
     g_q[g_qn++] = (uint8_t)idx;
-    if (g_qn == 1) g_head_enq_ms = hb_time_uptime_ms();
+    if (g_qn == 1) g_head_enq_ms = ra_refill_ms();
+    if (g_qn == 2 && g_prime_pending) {
+        RA_TRACE("RAPRIME", hb_time_uptime_us() - g_prime_start_us, block_ms() * 1000u);
+        g_prime_pending = false;
+    }
 }
 
 /* Start a fresh voice on a READY slot (first block, or after the chain ran
@@ -471,7 +483,7 @@ static bool play_slot(int idx)
     RA_SFX_PLAY(player, b->desc);
     learn_rate(b);
     enqueue(idx);
-    g_head_start_ms = hb_time_uptime_ms();
+    g_head_start_ms = ra_refill_ms();
     g_head_enq_ms = g_head_start_ms;
     return true;
 }
@@ -524,7 +536,7 @@ static void restart_head(uint32_t now)
 static void silence_now(void)
 {
     if (!g_qn) return;
-    uint32_t now = hb_time_uptime_ms();
+    uint32_t now = ra_refill_ms();
     uint32_t safety = ms_to_frames(SAFETY_MS);
     uint32_t fade = ms_to_frames(FADE_MS);
 
@@ -581,7 +593,7 @@ static void play_quiet_direct(void)
 static void arm_quiet(void)
 {
     if (!g_quiet.pcm) return;
-    uint32_t now = hb_time_uptime_ms();
+    uint32_t now = ra_refill_ms();
 
     if (g_quiet_armed) {
         if (desc_playing(&g_quiet)) { g_quiet_dead_since = 0; return; }
@@ -625,7 +637,8 @@ static void release_quiet(void)
  * at any FIFO index until the voice releases it. */
 static void drop_queue(void)
 {
-    uint32_t now = hb_time_uptime_ms();
+    g_prime_pending = false;
+    uint32_t now = ra_refill_ms();
     for (uint8_t i = 0; i < g_qn; i++) {
         slot_t *b = &g_slot[g_q[i]];
         desc_chain(b, (slot_t *)0);
@@ -723,6 +736,9 @@ static void retire_finished(uint32_t now)
 
 static int out_prepare_unload(void)
 {
+#ifdef RA_REFILL_WORKER
+    if (!ra_refill_shutdown()) return 0;
+#endif
     if (g_pre_unload) g_pre_unload();
 
     if (s_initialized) {
@@ -760,7 +776,7 @@ int ra_out_init(void)
         s_initialized = true;
         g_rate = 22050u;
         g_volume = 100;
-        g_last_tick_ms = hb_time_uptime_ms();
+        g_last_tick_ms = ra_refill_ms();
         g_last_tick_valid = 1;
     }
     if (hb_shared) hb_shared->prepare_unload = out_prepare_unload;
@@ -779,7 +795,7 @@ int ra_out_acquire(uint32_t sample_rate)
     g_rate = sample_rate;
     if (!buffers_ready()) return 0;
     g_free_pending = false;   /* reuse the buffers; draining slots stay parked */
-    g_last_tick_ms = hb_time_uptime_ms();
+    g_last_tick_ms = ra_refill_ms();
     g_last_tick_valid = 1;
     return 1;
 }
@@ -789,9 +805,9 @@ static int find_free_slot_wait(void)
     /* Normally a FREE slot exists immediately (3 slots, at most 1-2 parked as
      * DRAINING). If rapid seeks parked all of them, wait (bounded) for the
      * faded voices to release their descriptors. */
-    uint32_t start = hb_time_uptime_ms();
+    uint32_t start = ra_refill_ms();
     for (;;) {
-        uint32_t now = hb_time_uptime_ms();
+        uint32_t now = ra_refill_ms();
         reclaim_draining(now);
         for (int i = 0; i < SLOTS; i++)
             if (g_slot[i].state == SLOT_FREE && g_slot[i].pcm) return i;
@@ -820,7 +836,7 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
     g_active = true;
     g_finished = false;
     g_starved = false;
-    g_last_tick_ms = hb_time_uptime_ms();
+    g_last_tick_ms = ra_refill_ms();
     g_last_tick_valid = 1;
 
     for (int i = 0; i < SLOTS; i++) {
@@ -852,6 +868,9 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
         return 1;
     }
 
+    /* First play to the first NEXT link. A short final block needs no link. */
+    g_prime_start_us = hb_time_uptime_us();
+    g_prime_pending = !s_source_done;
     if (g_quiet_armed) {
         /* Hand over from the looping quiet block instead of starting a second
          * voice on top of it. If the handoff is ever missed, the tick's orphan
@@ -863,7 +882,7 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
         enqueue(idx);
         b->pending_quiet = true;
         g_quiet_armed = false;
-        g_head_start_ms = hb_time_uptime_ms();
+        g_head_start_ms = ra_refill_ms();
         g_head_enq_ms = g_head_start_ms;
     } else {
         release_quiet();   /* clear any stale quiet NEXT */
@@ -948,7 +967,7 @@ int ra_out_take_starved(uint64_t *completed_frames)
 void ra_out_tick(void)
 {
     if (!s_initialized) return;
-    uint32_t now = hb_time_uptime_ms();
+    uint32_t now = ra_refill_ms();
     uint32_t since = g_last_tick_valid ? (now - g_last_tick_ms) : 0u;
     g_last_tick_ms = now;
     g_tick_slices = 0;
@@ -1078,7 +1097,7 @@ void ra_out_get_pos(ra_out_pos_t *out)
     out->has_head = 0;
     if (!s_initialized) return;
 
-    retire_finished(hb_time_uptime_ms());
+    retire_finished(ra_refill_ms());
     out->completed_frames = g_frames_done;
     if (!g_qn) return;
     out->has_head = 1;
@@ -1107,7 +1126,7 @@ uint32_t ra_out_lead_frames(void)
         if (!head_hw_progress(h, &prog)) {
             /* Scheduling estimate only (never position): wall time since the
              * head was handed over, clamped to the block. */
-            prog = ms_to_frames(hb_time_uptime_ms() - g_head_start_ms);
+            prog = ms_to_frames(ra_refill_ms() - g_head_start_ms);
             if (prog > h->frames) prog = h->frames;
         }
     }

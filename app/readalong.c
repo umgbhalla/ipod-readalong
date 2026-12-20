@@ -29,7 +29,7 @@
 #include "readalong_player.h"
 #include "ra_ui.h"
 #include "ra_library.h"
-#include "ra_audio.h"
+#include "ra_refill.h"
 
 #define PKG_ROOT       "/Data/ReadAlong"
 #define BOOKS_DIR      PKG_ROOT "/books"
@@ -885,7 +885,7 @@ static void apply_backend_snapshot(void)
     if (s_audio_active) {
         ra_audio_state_t a;
         memset(&a, 0, sizeof a);
-        ra_audio_get_state(&a);
+        ra_refill_get_state(&a);
         const char *aid = (s_chapter_index >= 0 && s_chapter_index < s_pkg.chapter_count)
                           ? s_pkg.chapters[s_chapter_index].audio_id : NULL;
         ra_ui_update(s_ui, aid, a.pos_ms, a.playing);
@@ -903,7 +903,7 @@ static void cb_seek(void *ctx, int32_t target_ms)
         return;
     }
     if (s_audio_active) {
-        if (!ra_audio_seek(target_ms)) {
+        if (!ra_refill_seek(target_ms)) {
             ra_ui_set_notice(s_ui, "Seek unavailable");
             return;
         }
@@ -925,21 +925,21 @@ static void cb_set_playing(void *ctx, int playing)
     if (s_audio_active) {
         ra_audio_state_t a;
         memset(&a, 0, sizeof a);
-        ra_audio_get_state(&a);
+        ra_refill_get_state(&a);
         if (playing) {
             int32_t target = a.pos_ms;
             if (a.ended || (a.duration_ms > 0 && target >= a.duration_ms - 50)) {
                 target = (s_chapter_index >= 0 && s_chapter_index < s_pkg.chapter_count)
                          ? (int32_t)s_pkg.chapters[s_chapter_index].start_ms : 0;
             }
-            if (!ra_audio_start_at(target)) {
+            if (!ra_refill_start_at(target)) {
                 ra_ui_set_notice(s_ui, "Audio unavailable");
                 return;
             }
             reserve_chapter();
             apply_backend_snapshot();
         } else {
-            ra_audio_pause();
+            ra_refill_pause();
             apply_backend_snapshot();
             save_position_file("pause");
         }
@@ -989,12 +989,12 @@ static void cb_switch_chapter(void *ctx, int index)
         s_be.audio_id[k] = 0;
     } else if (s_audio_active) {
         /* A playing seek already starts the new run. Do it exactly once. */
-        if (!ra_audio_seek(start_ms)) {
+        if (!ra_refill_seek(start_ms)) {
             ra_ui_set_notice(s_ui, "Seek unavailable");
             return;
         }
         ra_audio_state_t after;
-        ra_audio_get_state(&after);
+        ra_refill_get_state(&after);
         playing = after.playing;
     }
     use_prepared_chapter();
@@ -1113,7 +1113,7 @@ static void on_frame(void)
 
     if (s_audio_active && ra_keys_take(hb_shared, &s_ra_media_seq)) {
         ra_audio_state_t ma;
-        ra_audio_get_state(&ma);
+        ra_refill_get_state(&ma);
         hb_trace_log("RAPHKAPP", s_ra_media_seq, ma.playing ? 0u : 1u);
         cb_set_playing(NULL, !ma.playing);
     }
@@ -1126,19 +1126,21 @@ static void on_frame(void)
         return;
     }
     if (!s_audio_active) return;
-    ra_audio_tick();
+    ra_refill_frame();
     if (s_preparing >= 0 && s_loading.phase != CH_FAILED && s_loading.phase != CH_READY)
         (void)prepare_chapter(s_preparing, 0);
     if (now - s_last_poll_ms < 100) return;
-    s_last_poll_ms = now;
     ra_audio_state_t a;
-    memset(&a, 0, sizeof a);
-    ra_audio_get_state(&a);
-
+    if (!ra_refill_get_state(&a)) return;
     uint32_t snapshot_ms = hb_time_uptime_ms();
+    s_last_poll_ms = snapshot_ms;
 
     follow_chapter(&a);
-    apply_backend_snapshot();
+    if (s_ui) {
+        const char *aid = (s_chapter_index >= 0 && s_chapter_index < s_pkg.chapter_count)
+                          ? s_pkg.chapters[s_chapter_index].audio_id : NULL;
+        ra_ui_update(s_ui, aid, a.pos_ms, a.playing);
+    }
     if (now - s_last_pos_trace_ms >= 1000u) {
         s_last_pos_trace_ms = now;
         if (a.playing) hb_trace_log("RATICK", snapshot_ms, (uint32_t)a.pos_ms);
@@ -1310,9 +1312,9 @@ static void cb_exit_to_library(void *ctx)
     if (s_audio_active) {
         ra_audio_state_t a;
         memset(&a, 0, sizeof a);
-        ra_audio_get_state(&a);
-        if (a.playing) ra_audio_pause();
-        ra_audio_close();
+        ra_refill_get_state(&a);
+        if (a.playing) ra_refill_pause();
+        ra_refill_close();
         s_audio_active = 0;
     }
     ra_media_claim(0);
@@ -1332,7 +1334,7 @@ static void open_book_index(int i)
         return;
     }
     /* stop any previous book audio */
-    if (s_audio_active) { ra_audio_pause(); ra_audio_close(); s_audio_active = 0; }
+    if (s_audio_active) { ra_refill_pause(); ra_refill_close(); s_audio_active = 0; }
     s_be.mock = 0;
     char root[96];
     if (!build_root_for(be->rel_dir, root, sizeof root)) return;
@@ -1393,10 +1395,10 @@ static void open_book_index(int i)
     } else {
         const audio_file_t *af = book_audio_file(m);
         if (af && af->stream.present) {
-            if (ra_audio_open(s_root, &af->stream)) {
+            if (ra_refill_open(s_root, &af->stream)) {
                 s_audio_active = 1;
                 ra_media_claim(1);   /* physical Play/Pause belongs to this book while the reader is open */
-                ra_audio_seek(start_pos);
+                ra_refill_seek(start_pos);
                 hb_trace_log("RAAUD", (uint32_t)start_pos, (uint32_t)af->stream.total_frames);
                 audio_id_present = 1;
                 playing = 0;   /* open paused; user taps Play */
@@ -1408,7 +1410,7 @@ static void open_book_index(int i)
     if (s_audio_active) {
         ra_audio_state_t a;
         memset(&a, 0, sizeof a);
-        ra_audio_get_state(&a);
+        ra_refill_get_state(&a);
         ra_ui_update(s_ui, m->audio_id, a.pos_ms, a.playing);
     }
     if (!has_saved && !s_be.mock) ra_ui_set_chrome_open(s_ui, 1);

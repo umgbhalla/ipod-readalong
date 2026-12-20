@@ -12,6 +12,7 @@ mkdir -p "$TARGET"
 cp "$HERE/readalong.c" "$HERE/ra_keys.h" "$HERE/Info.plist" "$HERE/Makefile" "$TARGET/"
 cp "$HERE/ra_chapter.c" "$HERE/ra_chapter.h" "$TARGET/"
 cp "$HERE/ra_audio.c" "$HERE/ra_audio.h" "$HERE/ra_audio_out.c" "$HERE/ra_audio_out.h" "$HERE/ra_refill.h" "$TARGET/"
+cp "$HERE/ra_refill.c" "$TARGET/"
 cp "$HERE/minimp3_impl.c" "$REPO/third_party/minimp3.h" "$TARGET/"
 cp "$REPO/ui/ra_ui.c" "$REPO/ui/ra_ui.h" "$TARGET/"
 cp "$REPO/ui/ra_library.c" "$REPO/ui/ra_library.h" "$TARGET/" 2>/dev/null || true

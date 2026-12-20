@@ -6,7 +6,7 @@ nano 7 (RetailOS 1.1.2, 39A10023) through the OS SFX voice engine:
 
 ```
 <book_root>/audio/seg/sNNNN.mp3   (CBR 22050 Hz mono, 48 kbps, ~200 KB)
-        │  start/seek: hb_fs_read the target segment into a 256 KB OS-heap buffer
+        │  start/seek: read the target segment into a 256 KB OS-heap buffer
         │  playing:    prefetch the NEXT segment into a 2nd buffer, ≤8 KB per tick
         ▼
 minimp3 (in-app decode, MP3-only, no SIMD)  ->  mono int16 PCM
@@ -22,6 +22,29 @@ RetailOS SFX voice chain: 3 × 7056-frame LPCM descriptors + 1 quiet block
 declaration mode. The header's only local change is the `static` scratch
 buffer in `mp3dec_decode_frame`.
 
+## Thread ownership
+
+The UI uses `ra_refill.h`. The default build starts one joinable RetailOS
+task with a 64 KiB stack after checking the firmware signatures and heap.
+That task calls `ra_audio_tick` independently of LVGL. A failed spawn
+selects the foreground pump and records RATHREAD 0. The UI can still use
+the player, but foreground pumping depends on timely frames.
+
+A single gate serializes the decoder, its file object and the queue.
+Controls wait for a tick to finish. A UI poll skips a busy engine and
+retries on the next frame. Only a fresh position gets a RATICK timestamp.
+The worker uses a separate clock accumulator and defers trace writes.
+On unload the app requests exit and waits for the OS return flag before
+detaching the task. A late exit or a held PCM slot returns busy so the
+resident can retry. See [G1](../docs/research/G1.md) and
+[U8](../docs/research/U8.md).
+
+On 39A10023 the build also includes an ARM-state VFPv3-D16 decoder.
+Before each synthesis the caller checks the lazy handler and attaches
+the current task through the SDK. A failed check uses the Thumb software
+decoder. `RA_ARM_VFP=0` omits the ARM variant. See
+[G8](../docs/research/G8.md) for the instruction and PCM comparison.
+
 ## Public API (`app/ra_audio.h`)
 
 `ra_stream_info_t` mirrors the manifest `audio.files[].stream` block.
@@ -36,7 +59,7 @@ duration_ms}`.
 | `ra_audio_pause()` | If playing: capture the real current position, fade/silence, drop queue, hold position in the paused state and arm the quiet loop (voice chain stays alive). Returns 1. |
 | `ra_audio_seek(ms)` | If playing: fade, decoder-seek to `ms`, continue playing. If paused/held/ended: only update the held position (`pos_ms == ms`). Returns 1, or 0 if a playing seek failed (audio stopped, position held at target). |
 | `ra_audio_stop()` | If playing: capture position, fade/silence, release the voice chain and go idle (`paused=1, ended=0`, position held). |
-| `ra_audio_tick()` | Call every UI frame: pumps output chain/decoder, handles end-of-stream and starve recovery. Safe to call when closed (finishes deferred buffer frees). |
+| `ra_audio_tick()` | The worker pumps output chain/decoder, handles end-of-stream and starve recovery. Safe to call when closed (finishes deferred buffer frees). |
 | `ra_audio_get_state(out)` | Authoritative snapshot; never extrapolates from wall clock. |
 
 State notes: `paused=1` means "held at `pos_ms`" — it is true after
@@ -129,7 +152,7 @@ start/seek. The tick now does bounded work only:
   same `FOBJ_OPEN/READY/READ/CLOSE` calls as NanoApps `sdk/hb_fs.c`
   (`hb_fs_read_chunked` proves that `FOBJ_READ` continues sequentially on
   one open object). It never shares `hb_fs`'s one-shot object, so the 5 s
-  autosave `hb_fs_write` cannot clobber it. Used only for prefetch.
+  autosave `hb_fs_write` cannot clobber it. Threaded builds also use it for the synchronous fallback.
 - **Per tick**: at most one OS call: the open, or one read of the adaptive
   chunk (8 KB, halved while a read takes > 6 ms, down to 1 KB, and grown back
   when reads are fast). None while the queued lead is < 320 ms or the output
@@ -238,7 +261,7 @@ Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
 
 - Block = **7056 stereo int16 frames** (28224 bytes) = 320 ms @ 22050 Hz
   (14112 output frames on a 44100 mixer). 3 slots + 1 quiet block
-  (4 × 28224 = 112,896 bytes, each block a separate `hb_os_alloc` with the
+  (4 × 28228 = 112,912 bytes including the mixer lookahead, each block a separate `hb_os_alloc` with the
   128 KiB largest-block margin; freed only when no descriptor's `+0x64` flag
   is set).
 - Each slot constructs one descriptor and reuses its OS helper. After all
@@ -249,8 +272,8 @@ Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
   byte length, stereo, 16-bit LPCM and the source rate. Leave duration +0x34
   zero. The mixer spends voice+0x48 on the exhaustion path. Writing a frame
   count there can insert a silence after each block. See [G1](../docs/research/G1.md).
-- Tick renders at most `CHUNK_FRAMES = 1764` frames (80 ms, four slices/block)
-  into one slot per frame; `build_now()` renders a whole block only inside
+- Each slice renders at most `CHUNK_FRAMES = 1764` frames (80 ms, four slices/block)
+  into one slot. `build_now()` renders a whole block only inside
   `ra_out_start()` (start/resume/seek). A pull returning 0 marks source-done;
   a partial block is still played with its true frame count.
 - Wall clock is used only for (a) the entrain `silence_now()` fade write
@@ -270,7 +293,7 @@ Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
   remaining loop (≤320 ms; ≤~640 ms if the write lands in the completion
   race). If no voice picks the head up (orphan), the tick releases quiet and
   restarts the head after 100 ms with a fade-in.
-- **Slot lifetime safety**: a dropped head that a fading voice may still hold
+- **Slot lifetime safety**: any dropped slot a fading voice may still hold
   (`desc+0x64` set, or `pending_quiet` behind the quiet loop) moves to
   `SLOT_DRAINING`; its buffer is never overwritten until the OS clears
   `desc+0x64` and a 30 ms grace has passed (`reclaim_draining()`). This avoids
@@ -313,6 +336,20 @@ if two completed blocks never produced a valid counter read.
 
 | Tag | v1 | v2 |
 |---|---|---|
+| `RATHREAD` | worker started (1/0) | handle |
+| `RAJOIN` | worker handle returned to OS | attempts before detach |
+| `RAWORK` | pump iterations per window | position ms |
+| `RABUSY` | elapsed us inside pump including preemption | window us |
+| `RALOST` | worker records dropped before UI drain | 0 |
+| `RADECUS` | peak synthesis us | mean synthesis us |
+| `RAMP3` | synthesis calls including preroll | calls using VFP |
+| `RAPRIME` | us to first NEXT link | first block duration us |
+| `RAHEAP` / `RAHFREE` | initial largest / free bytes | latest value |
+| `RAHEXT` | minimum largest block | maximum largest block |
+| `RAHSPAN` | active ms | last sample at active ms |
+| `RAUI` | maximum app frame us | mean app frame us |
+| `RACAD` | app frames | elapsed us |
+| `RADRAW` / `RAFLUSH` | full draw peak us / count | partial draw peak us / count |
 | `RAOPEN` | segment_count | total_frames (MP3 frames) |
 | `RASTART` / `RARESUM` | requested ms | target PCM frame |
 | `RASEEK` | requested ms | target PCM frame |
@@ -349,12 +386,12 @@ source-counter and descriptor-lifetime changes still need a physical run.
    cursor rely on wall-clock proximity to the real play cursor (as entrain).
    Verify responsiveness, clicks, and that `silence_now()` never cuts audible
    future audio.
-5. **CPU cost of decode**: minimp3 soft-float in Thumb mode; 7056 frames ≈ 13
+5. **CPU cost of decode**: minimp3 uses guarded ARM VFP or software. 7056 frames ≈ 13
    MP3 frames per 320 ms block, rendered in four 1764-frame slices per tick
    (3–4 MP3 frames/tick). Cold start / seek decodes ~13 + up to 8 frames plus
    200 KB disk read synchronously. Measure UI hitch and whether the tick rate
    keeps 3 slots fed; if not, raise `CHUNK_FRAMES` or lower `PRIME_FRAMES`.
-6. **Heap**: 262144 B segment buffer + 4 × 28224 B PCM buffers, each guarded
+6. **Heap**: 262144 B segment buffer + 4 × 28228 B PCM buffers, each guarded
    by `hb_os_heap_largest() >= bytes + 128 KiB`; `hb_os_alloc` is the nothrow
    allocator. Verify heap headroom alongside LVGL/resident on device and that
    `prepare_unload` frees buffers only after `desc+0x64` clears (resident may
@@ -362,8 +399,8 @@ source-counter and descriptor-lifetime changes still need a physical run.
 7. **Segment size**: 262144-byte buffer fits current ~201 KB segments
    (1280 MP3 frames @ 48 kbps). Bigger bitrates/segments would truncate reads
    and end playback early (handled gracefully, `RADEC`), not crash.
-8. **Sleep/wake, app switching, stock player**: the frame callback can stop
-   when another app is foregrounded; starve detection drops queued audio and
+8. **Sleep/wake, app switching, stock player**: check whether the OS
+   suspends the refill task. Starve detection drops queued audio and
    re-bases after a 2.88 s gap. Audio may continue or be cut during screen-off
    depending on OS behavior; the stock Music player mixes on the same DAC and
    cannot be cut by SFX voices. Verify on hardware.
@@ -371,8 +408,7 @@ source-counter and descriptor-lifetime changes still need a physical run.
    is lock-free (single 32-bit stores); the draining-slot grace and orphan
    restart are designed to recover, but verify seek/pause stress on hardware.
 10. **Prefetch reader (S2)**: the in-app `FOBJ_*` reader is copied from
-   NanoApps `hb_fs.c` and runs only on the host so far. It is not yet
-   verified that two OS file objects can be open at once (prefetch together
+   NanoApps `hb_fs.c` and has run in the guest. Verify on the device that two OS file objects can be open at once (prefetch together
    with the autosave write). Failures fall back to the synchronous read and
    show as `RASEG` kind 4. Heap use rises by 256 KB (`RASEG` kind 5 if it
    does not fit).

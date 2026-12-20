@@ -5,8 +5,8 @@
  * 7056-frame LPCM blocks + a 7056-frame quiet block, chained by descriptor
  * NEXT pointers, paused by fading in place and looping the quiet block.
  *
- * Not part of the public player API (see ra_audio.h). ra_audio.c is the only
- * intended caller; everything here runs on the main/UI thread.
+ * Internal to the audio engine. The refill task and UI controls take the
+ * same gate, including during a handoff to the unload hook.
  */
 #ifndef RA_AUDIO_OUT_H
 #define RA_AUDIO_OUT_H
@@ -56,7 +56,7 @@ void ra_out_stop(void);
 void ra_out_close(void);
 
 /* Pump the chain: reclaim slots, retire finished blocks, render one slice and
- * hand it to the OS. Call every UI frame (and while idle to finish frees). */
+ * hand it to the OS. Keep ticking while idle to finish deferred frees. */
 void ra_out_tick(void);
 
 /* Authoritative output position: completed block frames + in-block progress

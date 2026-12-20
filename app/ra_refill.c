@@ -86,6 +86,12 @@ static int stopping(void)
     return __atomic_load_n(&quitting, __ATOMIC_ACQUIRE);
 }
 
+void ra_refill_yield(void)
+{
+    /* Only a successful spawn proves the firmware sleep signature. */
+    if (thread) sleep_us(1000);
+}
+
 /* SDK hb_time_uptime_ms has mutable static state shared by UI users.
  * Only use its raw, stateless microsecond read on the engine side. */
 uint32_t ra_refill_ms(void)
@@ -248,13 +254,18 @@ int ra_refill_pause(void)
     return finish(ra_audio_pause());
 }
 
-void ra_refill_get_state(ra_audio_state_t *out)
+int ra_refill_get_state(ra_audio_state_t *out)
 {
+    int fresh = 0;
     if (enter()) {
-        if (!stopping()) ra_audio_get_state(&last);
+        if (!stopping()) {
+            ra_audio_get_state(&last);
+            fresh = 1;
+        }
         leave();
     }
     *out = last;
+    return fresh;
 }
 
 void ra_refill_frame(void)
