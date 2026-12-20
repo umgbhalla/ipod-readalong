@@ -68,6 +68,7 @@ static int read_text(const char *name, char *buf, int cap)
 
 #include "ra_manifest.h"
 #include "ra_ui.h"
+#include "ra_fonts.h"
 
 static chapter_view_t primary;
 static chapter_load_t load;
@@ -97,22 +98,69 @@ static int step(void)
     return rc;
 }
 
+/* Following one cue per sentence misses continuation and unspoken pages.
+ * Visit every page and reconstruct the original strings from visible rows. */
+static int check_pages(ra_ui_t *ui, chapter_view_t *v)
+{
+    ra_chapter_t *ch = &v->chapter;
+    const char *cursor[RA_MAX_SENTENCES];
+    for (int i = 0; i < ch->sentence_count; i++) cursor[i] = v->lines[i];
+    show_chapter(ui, v, ch->start_ms);
+    REQUIRE(ch->page_count > 0);
+    for (int page = 0; page < ch->page_count; ++page) {
+        if (ra_ui_built_page(ui) != page) ra_ui_browse(ui, page - ra_ui_built_page(ui));
+        int first = ra_ui_first_sentence_on_page(ch, page);
+        int end = first + ra_ui_sentence_widget_count(ui);
+        REQUIRE(first >= 0 && end > first && end <= ch->sentence_count);
+        REQUIRE(ra_ui_built_page(ui) == page && !ra_ui_layout_overflow_px(ui));
+        for (int i = first; i < end; ++i) {
+            lv_obj_t *label = ra_ui_sentence_widget(ui, i);
+            REQUIRE(label && lv_obj_is_visible(label));
+            const char *part = lv_label_get_text(label);
+            size_t bytes = strlen(part);
+            REQUIRE(bytes && !strncmp(cursor[i], part, bytes));
+            cursor[i] += bytes;
+        }
+    }
+    for (int i = 0; i < ch->sentence_count; ++i) REQUIRE(!*cursor[i]);
+    return ch->page_count;
+}
+
+static void visit_book(const ra_ui_callbacks_t *callbacks)
+{
+    chapter_view_t *views[] = {&primary, hb_os_alloc(sizeof primary)};
+    REQUIRE(views[1]);
+    puts("font,figures,chapters,pages");
+    for (int font = RA_FONT_VIBES; font <= RA_FONT_INTER; ++font) {
+        ra_font_family_set(font);
+        for (int figures = 0; figures <= 1; ++figures) {
+            current = 0;
+            ra_ui_t *ui = ra_ui_create(lv_screen_active(), callbacks);
+            REQUIRE(ui);
+            int pages = 0;
+            for (; current < book.chapter_count; ++current) {
+                chapter_view_t *v = views[current % 2];
+                chapter_begin(&load, v, &book.chapters[current]);
+                load.figures_on = figures;
+                while (load.phase != CH_READY) REQUIRE(step() >= 0);
+                pages += check_pages(ui, v);
+            }
+            printf("%d,%d,%d,%d\n", font, figures, book.chapter_count, pages);
+            ra_ui_destroy(ui);
+        }
+    }
+    hb_os_free(views[1]);
+}
+
 /* One continuous, standard mono stream. Simulated time charges S5 file
  * and decode costs. The UI uses LVGL metrics and real widgets, without
  * display flush or a wall-time cost for drawing. */
 int main(int argc, char **argv)
 {
-    REQUIRE(argc == 2 && (!strcmp(argv[1], "50") || !strcmp(argv[1], "100") ||
-                          !strcmp(argv[1], "200")));
-    unsigned speed = (unsigned)atoi(argv[1]);
+    REQUIRE(argc == 2);
     cfg_default();
     int n = read_text("manifest.json", manifest, sizeof manifest);
-    REQUIRE(n > 0 && ra_manifest_parse(&book, manifest, n) && book.file_count == 1);
-    const ra_stream_info_t *in = &book.files[0].stream;
-    REQUIRE(in->present && in->sample_rate == 22050 && in->channels == 1);
-    for (int i = 0; i < book.chapter_count; i++) {
-        REQUIRE(!strcmp(book.chapters[i].audio_id, book.files[0].id));
-    }
+    REQUIRE(n > 0 && ra_manifest_parse(&book, manifest, n));
 
     lv_init();
     lv_display_t *display = lv_display_create(RA_UI_W, RA_UI_H);
@@ -120,6 +168,20 @@ int main(int argc, char **argv)
     ra_ui_callbacks_t callbacks = {
         .chapter_count = chapter_count, .current_chapter = current_chapter, .chapter_title = chapter_title
     };
+    if (!strcmp(argv[1], "pages")) {
+        visit_book(&callbacks);
+        lv_display_delete(display);
+        lv_deinit();
+        return 0;
+    }
+    REQUIRE(!strcmp(argv[1], "50") || !strcmp(argv[1], "100") || !strcmp(argv[1], "200"));
+    unsigned speed = (unsigned)atoi(argv[1]);
+    REQUIRE(book.file_count == 1);
+    const ra_stream_info_t *in = &book.files[0].stream;
+    REQUIRE(in->present && in->sample_rate == 22050 && in->channels == 1);
+    for (int i = 0; i < book.chapter_count; i++) {
+        REQUIRE(!strcmp(book.chapters[i].audio_id, book.files[0].id));
+    }
     ra_ui_t *ui = ra_ui_create(lv_screen_active(), &callbacks);
     REQUIRE(ui);
     chapter_begin(&load, &primary, book.chapters);

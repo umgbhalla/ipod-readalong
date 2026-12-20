@@ -154,9 +154,12 @@ $(OBJ)/test_book.o: APP_CFLAGS := $(BOOK_FLAGS)
 $(BUILD)/test-book: $(OBJ)/test_book.o $(BOOK_OBJS) $(CORE_OBJS) $(UI_OBJS) $(LVLIB)
 	$(CC) $^ -lm -o $@
 
-.PHONY: book-soak
+.PHONY: book-soak book-pages
 book-soak: $(BUILD)/test-book
 	@cd "$(PKG)" && "$(BUILD)/test-book" "$(SPEED)"
+
+book-pages: $(BUILD)/test-book
+	@cd "$(PKG)" && "$(BUILD)/test-book" pages
 
 selftest: $(BIN) $(BUILD)/test-contents
 	$(BUILD)/test-contents
