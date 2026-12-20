@@ -1128,7 +1128,10 @@ int ra_ui_column_hit(const ra_ui_t *ui, int y)
         if(y < a.y1 - RA_UI_HIT_BAND || y > a.y2 + RA_UI_HIT_BAND) continue;
         int c = (a.y1 + a.y2) / 2;
         int d = y > c ? y - c : c - y;
-        if(y >= a.y1 && y <= a.y2) d = -1000 + d;   /* inside a box beats nearby */
+        /* A sentence shorter than 44 px owns its whole 8 px band, even over
+         * a neighbour's box; otherwise the box the finger is in wins. */
+        if(a.y2 - a.y1 + 1 < 44) d = -2000 + d;
+        else if(y >= a.y1 && y <= a.y2) d = -1000 + d;
         if(d < best_d) { best_d = d; best = pl->sentence; }
     }
     if(best >= 0) return best;
@@ -1730,6 +1733,7 @@ void ra_ui_mark_jump(ra_ui_t *ui, int chapter, int32_t ms)
         lv_timer_reset(ui->back_timer);
         lv_timer_resume(ui->back_timer);
     }
+    ra_ui_refresh(ui);
 }
 
 static void clear_back(ra_ui_t *ui)
