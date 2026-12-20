@@ -18,3 +18,14 @@ class OutputTests(unittest.TestCase):
                 str(HERE / "output/chain.c"), "-o", str(exe),
             ], check=True)
             subprocess.run([str(exe)], check=True, timeout=20)
+
+    def test_refill_thread(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = pathlib.Path(tmp) / "refill"
+            subprocess.run([
+                "cc", "-std=c11", "-pthread", "-O2", "-Wall", "-Wextra", "-Werror",
+                "-I", str(APP), "-I", str(HERE / "output"),
+                str(HERE / "output/refill.c"), "-o", str(exe),
+            ], check=True)
+            for args in ([], ["fail-spawn"]):
+                subprocess.run([str(exe), *args], check=True, timeout=5)

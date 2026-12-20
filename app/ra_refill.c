@@ -1,0 +1,247 @@
+/* RetailOS 39A10023 refill task. See docs/research/G1.md and U8.md. */
+#include "hb_sdk.h"
+#include "hb_heap.h"
+#include "hb_shared.h"
+#include "ra_refill.h"
+#include "ra_audio_out.h"
+#include <stddef.h>
+
+#define STACK_BYTES 65536u
+#define LOG_CAP 32u
+
+/* Only the scheduler and the task lifetime handshake cross the gate. */
+static uint32_t gate, quitting;
+static uint32_t thread;
+static ra_audio_state_t last; /* UI task only */
+static int in_pump;
+static struct { const char *tag; uint32_t a, b; } logbuf[LOG_CAP];
+static unsigned nlog, lost;
+
+#if defined(RA_REFILL_HOST)
+#include "refill_platform.h"
+#else
+typedef int (*create_fn)(uint32_t *, const uint32_t *, void *(*)(void *), void *);
+typedef int (*detach_fn)(uint32_t);
+typedef void (*sleep_fn)(uint32_t);
+
+static void sleep_us(uint32_t us)
+{
+    ((sleep_fn)0x084063afu)(us);
+}
+
+static int spawn(void *(*entry)(void *))
+{
+    /* Fail back to UI pumping on an unknown firmware or a low heap.
+     * Unlike the SDK WAV example the handle stays joinable, so it remains
+     * valid up to the explicit detach below. */
+    static const uint32_t attr[10] = {
+        0x50544841u, 0, 1, 0, STACK_BYTES, 0, 2, 1, 1, 0
+    };
+    if (!hb_shared || !hb_shared->prepare_unload ||
+        hb_os_heap_largest() < STACK_BYTES + 132u * 1024u) return 0;
+    static const struct { uint32_t addr, lo, hi; } code[] = {
+        {0x080226f8u, 0x41f0e92d, 0x46160005}, /* create */
+        {0x08022748u, 0xb5704923, 0x6802b398}, /* detach */
+        {0x084063aeu, 0x717af44f, 0x4288b510}, /* usleep */
+        {0x08024948u, 0x0224f8c4, 0x0124f04f}, /* join state */
+        {0x0802b6bau, 0x107ee9d4, 0xf8c44788}, /* call app */
+        {0x0802b70cu, 0x0230f884, 0xf3a74630}, /* OS exit flag */
+    };
+    for (unsigned i = 0; i < sizeof code / sizeof code[0]; ++i) {
+        const volatile uint16_t *p = (const volatile uint16_t *)(uintptr_t)code[i].addr;
+        if ((p[0] | ((uint32_t)p[1] << 16)) != code[i].lo ||
+            (p[2] | ((uint32_t)p[3] << 16)) != code[i].hi) return 0;
+    }
+    uint32_t handle = 0;
+    if (((create_fn)0x080226f9u)(&handle, attr, entry, NULL)) return 0;
+    thread = handle;
+    return 1;
+}
+
+static int returned(void)
+{
+    /* The firmware, not the app, publishes this after the entry returns.
+     * After detach the OS may free the handle immediately. */
+    if ((thread & 3u) || thread < 0x08000000u || thread > 0x0c000000u - 568u)
+        return 0;
+    if (*(volatile uint32_t *)(uintptr_t)thread != 0x50544852u ||
+        *(volatile uint8_t *)(uintptr_t)(thread + 0x230u) != 1) return 0;
+    return ((detach_fn)0x08022749u)(thread) == 0;
+}
+#endif
+
+static int enter(void)
+{
+    return !__atomic_exchange_n(&gate, 1, __ATOMIC_ACQUIRE);
+}
+
+static void leave(void)
+{
+    __atomic_store_n(&gate, 0, __ATOMIC_RELEASE);
+}
+
+static int stopping(void)
+{
+    return __atomic_load_n(&quitting, __ATOMIC_ACQUIRE);
+}
+
+/* SDK hb_time_uptime_ms has mutable static state shared by UI users.
+ * Only use its raw, stateless microsecond read on the engine side. */
+uint32_t ra_refill_ms(void)
+{
+    static uint32_t base, ms;
+    uint32_t delta_ms = (hb_time_uptime_us() - base) / 1000u;
+    base += delta_ms * 1000u;
+    ms += delta_ms;
+    return ms;
+}
+
+/* The SDK trace ring is single-writer. Defer worker breadcrumbs until a
+ * UI poll, even when the screen stays dark. Tags are string literals. */
+void ra_refill_log(const char *tag, uint32_t a, uint32_t b)
+{
+    if (!in_pump) { hb_trace_log(tag, a, b); return; }
+    if (nlog == LOG_CAP) { lost++; return; }
+    logbuf[nlog].tag = tag;
+    logbuf[nlog].a = a;
+    logbuf[nlog++].b = b;
+}
+
+static void drain(void)
+{
+    for (unsigned i = 0; i < nlog; ++i)
+        hb_trace_log(logbuf[i].tag, logbuf[i].a, logbuf[i].b);
+    if (lost) hb_trace_log("RALOST", lost, 0);
+    nlog = lost = 0;
+}
+
+static void *pump(void *arg)
+{
+    (void)arg;
+    uint32_t start = hb_time_uptime_us(), ticks = 0, busy = 0;
+    while (!stopping()) {
+        uint32_t delay = 10000;
+        if (enter()) {
+            uint32_t t = hb_time_uptime_us();
+            in_pump = 1;
+            ra_audio_tick();
+            ra_audio_state_t a;
+            ra_audio_get_state(&a);
+            ticks++;
+            uint32_t end = hb_time_uptime_us();
+            busy += end - t;
+            if (end - start >= 5000000u) {
+                if (a.playing) {
+                    ra_refill_log("RAWORK", ticks, (uint32_t)a.pos_ms);
+                    ra_refill_log("RABUSY", busy, end - start);
+                }
+                start = end;
+                ticks = busy = 0;
+            }
+            in_pump = 0;
+            delay = a.playing ? 20000u : 50000u;
+            leave();
+        }
+        sleep_us(delay);
+    }
+    return NULL;
+}
+
+/* Controls can wait for one refill. Yield the core while waiting. */
+static int control(void)
+{
+    while (!enter()) {
+        if (stopping()) return 0;
+        sleep_us(1000);
+    }
+    if (stopping()) { leave(); return 0; }
+    drain();
+    return 1;
+}
+
+static int finish(int result)
+{
+    ra_audio_get_state(&last);
+    leave();
+    return result;
+}
+
+int ra_refill_open(const char *root, const ra_stream_info_t *info)
+{
+    if (!control()) return 0;
+    int ok = ra_audio_open(root, info);
+    if (ok && !thread) {
+        int started = spawn(pump);
+        hb_trace_log("RATHREAD", started, thread);
+    }
+    return finish(ok);
+}
+
+void ra_refill_close(void)
+{
+    if (!control()) return;
+    ra_audio_close();
+    finish(1);
+}
+
+int ra_refill_start_at(int32_t ms)
+{
+    if (!control()) return 0;
+    return finish(ra_audio_start_at(ms));
+}
+
+int ra_refill_seek(int32_t ms)
+{
+    if (!control()) return 0;
+    return finish(ra_audio_seek(ms));
+}
+
+int ra_refill_pause(void)
+{
+    if (!control()) return 0;
+    return finish(ra_audio_pause());
+}
+
+void ra_refill_get_state(ra_audio_state_t *out)
+{
+    if (enter()) {
+        if (!stopping()) ra_audio_get_state(&last);
+        leave();
+    }
+    *out = last;
+}
+
+void ra_refill_frame(void)
+{
+    if (!enter()) return;
+    if (!stopping()) {
+        drain();
+        if (!thread) ra_audio_tick();
+    }
+    leave();
+}
+
+int ra_refill_shutdown(void)
+{
+    __atomic_store_n(&quitting, 1, __ATOMIC_RELEASE);
+    /* Serialize against open publishing the thread handle. New commands
+     * are excluded by quitting, including on a retry after APPBUSY. */
+    if (!enter()) return 0;
+    leave();
+    if (thread) {
+        /* A late exit is safe. APPBUSY keeps the image alive for retry. */
+        for (int i = 0; i < 60; ++i) {
+            if (returned()) {
+                hb_trace_log("RAJOIN", thread, i);
+                thread = 0;
+                break;
+            }
+            sleep_us(1000);
+        }
+        if (thread) return 0;
+    }
+    if (!enter()) return 0;
+    drain();
+    leave();
+    return 1;
+}

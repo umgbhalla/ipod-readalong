@@ -1,0 +1,90 @@
+/* Two real threads. No frames are pumped during the simulated UI stall. */
+#define _POSIX_C_SOURCE 200809L
+#define RA_REFILL_HOST
+#include "ra_refill.c"
+
+static ra_audio_state_t engine;
+static atomic_int holding, stall, hits;
+static int flushed;
+static uint32_t us;
+uint32_t hb_time_uptime_us(void) { return us; }
+void hb_trace_log(const char *tag, uint32_t a, uint32_t b)
+{
+    (void)a; (void)b;
+    assert(pthread_equal(pthread_self(), ui));
+    if (!strcmp(tag, "RATEST")) flushed++;
+}
+int ra_audio_open(const char *root, const ra_stream_info_t *info)
+{
+    (void)root; (void)info;
+    engine.audio_ok = 1;
+    return 1;
+}
+void ra_audio_tick(void)
+{
+    assert(pthread_equal(pthread_self(), ui) == fail_spawn);
+    if (!engine.playing) return;
+    atomic_store(&holding, 1);
+    while (atomic_load(&stall)) sleep_us(1000);
+    engine.pos_ms += 20;
+    ra_refill_log("RATEST", 1, 2);
+    atomic_fetch_add(&hits, 1);
+    atomic_store(&holding, 0);
+}
+int ra_audio_start_at(int32_t ms)
+{
+    engine.playing = 1;
+    engine.pos_ms = ms;
+    return 1;
+}
+int ra_audio_pause(void) { engine.playing = 0; return 1; }
+int ra_audio_seek(int32_t ms) { engine.pos_ms = ms; return 1; }
+void ra_audio_get_state(ra_audio_state_t *a) { *a = engine; }
+void ra_audio_close(void) { memset(&engine, 0, sizeof engine); }
+
+int main(int argc, char **argv)
+{
+    (void)argv;
+    fail_spawn = argc > 1;
+    ui = pthread_self();
+    us = UINT32_MAX - 500;
+    uint32_t prev = ra_refill_ms();
+    us += 3000;
+    assert(ra_refill_ms() - prev == 3);
+    assert(ra_refill_open("book", NULL));
+    assert(ra_refill_start_at(500));
+    if (fail_spawn) {
+        ra_refill_frame();
+        assert(atomic_load(&hits) == 1 && flushed == 1);
+        ra_refill_close();
+        assert(ra_refill_shutdown());
+        assert(!atomic_load(&detached));
+        return 0;
+    }
+    for (int i = 0; i < 1000 && atomic_load(&hits) < 8; ++i) sleep_us(1000);
+    assert(atomic_load(&hits) >= 8 && !flushed);
+    ra_refill_frame();
+    assert(ra_refill_pause());
+    assert(atomic_load(&hits) == flushed);
+    assert(ra_refill_seek(1234));
+    ra_audio_state_t a;
+    ra_refill_get_state(&a);
+    assert(!a.playing && a.pos_ms == 1234);
+    ra_refill_close();
+    assert(ra_refill_open("next", NULL));
+    atomic_store(&stall, 1);
+    assert(ra_refill_start_at(600));
+    while (!atomic_load(&holding)) sleep_us(1000);
+    ra_refill_frame();
+    ra_refill_get_state(&a);
+    assert(a.playing && a.pos_ms == 600);
+    assert(!ra_refill_shutdown());
+    assert(!atomic_load(&detached));
+    atomic_store(&stall, 0);
+    while (!atomic_load(&task_returned)) sleep_us(1000);
+    assert(ra_refill_shutdown());
+    assert(atomic_load(&detached) && atomic_load(&hits) == flushed);
+    assert(ra_refill_shutdown());
+    assert(!ra_refill_start_at(0));
+    return 0;
+}
