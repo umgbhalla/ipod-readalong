@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Check sampled ReadAlong refill margin or a long-session heap report."""
+import argparse
+from collections import defaultdict
+import json
+from pathlib import Path
+import sys
+
+if __package__:
+    from . import trace_check
+else:
+    import trace_check
+
+
+def records(entries):
+    data = defaultdict(list)
+    for tag, a, b in entries:
+        data[tag].append((a, b))
+    return data
+
+
+def budget(entries, steady_only=False):
+    data = records(entries)
+    errors = []
+    report = {"errors": errors}
+    required = ["RATICK", "RAPERF", "RASEG", "RADECUS", "RAMP3", "RABUSY",
+                "RAUI", "RADRAW", "RAFLUSH", "RATHREAD", "RAHWPOS"]
+    if not steady_only:
+        required.append("RAPRIME")
+    missing = [tag for tag in required if not data[tag]]
+    if missing:
+        errors.append("missing " + ", ".join(missing))
+        return report
+    timing = trace_check.grade(entries, require_perf=True, require_hwpos=True)
+    if timing["status"] != "pass":
+        errors.append("trace_check failed or has insufficient position data")
+    if any(a != 1 or not b for a, b in data["RATHREAD"]):
+        errors.append("refill worker unavailable")
+    for tag in ("RAERR", "RADEC", "RALOST", "RAHWERR", "RACHERR"):
+        if data[tag]:
+            errors.append(tag)
+    if any(a or b >> 16 for a, b in data["RAUND"]):
+        errors.append("output underrun or starvation")
+    if any(kind >> 24 not in (1, 2) for kind, _ in data["RASEG"]):
+        errors.append("prefetch failure, miss, or playback-time synchronous read")
+    chunks = [(v >> 16) for k, v in data["RASEG"] if k >> 24 == 2]
+    if not chunks:
+        errors.append("no completed segment prefetch")
+    if any(n == 65535 for n in chunks):
+        errors.append("saturated prefetch call field")
+    if any(not (a and b) for a, b in [data["RAFLUSH"][-1], data["RADRAW"][-1]]):
+        errors.append("both full and partial draws must be observed")
+    if any(a > b or not b for a, b in data["RABUSY"]):
+        errors.append("invalid worker occupancy window")
+    if any(not a or a < b for a, b in data["RADECUS"]):
+        errors.append("invalid synthesis sample")
+    if len(data["RADECUS"]) != len(data["RAMP3"]) or any(
+            not a or b > a for a, b in data["RAMP3"]):
+        errors.append("missing or inconsistent synthesis counts")
+    if any(not (a >> 16) or (a & 65535) > (a >> 16) for a, _ in data["RAPERF"]):
+        errors.append("invalid tick interval")
+    if any((a >> 16) == 65535 or (b >> 16) == 65535 for a, b in data["RAPERF"]):
+        errors.append("saturated tick or interval field")
+
+    # Packed maxima are rounded down. Charge the full next unit. Lead
+    # is already rounded down. Four slices make one block. Reserve another
+    # full or partial draw and one file call even if they overlapped work.
+    cycle = (1 + max(a >> 16 for a, _ in data["RAPERF"])) * 1000
+    tick = (1 + max(b >> 16 for _, b in data["RAPERF"])) * 100
+    lead = min(b & 65535 for _, b in data["RAPERF"]) * 1000
+    full, partial = map(max, zip(*data["RADRAW"]))
+    chunk = (max(chunks, default=0) + 1) * 100
+    service = 4 * cycle + tick
+    reserve = service + max(full, partial) + chunk
+    if lead <= reserve:
+        errors.append("sampled lead does not cover four ticks and the extra reserve")
+    busy, span = map(sum, zip(*data["RABUSY"]))
+    frames, vfp = map(sum, zip(*data["RAMP3"]))
+    report.update(min_lead_us=lead, max_interval_bound_us=cycle, max_tick_bound_us=tick,
+                  max_decode_us=max(a for a, _ in data["RADECUS"]),
+                  max_full_us=full, max_partial_us=partial, max_prefetch_call_bound_us=chunk,
+                  max_ui_us=max(a for a, _ in data["RAUI"]), service_bound_us=service,
+                  reserve_us=reserve, margin_us=lead-reserve, frames=frames, vfp_frames=vfp,
+                  worker_occupancy_pct=round(100*busy/span, 3) if span else None)
+    if data["RAPRIME"]:
+        slack = min(b-a for a, b in data["RAPRIME"])
+        report["startup_margin_us"] = slack
+        if slack <= 0 or any(not a for a, _ in data["RAPRIME"]):
+            errors.append("first link late")
+    return report
+
+
+def heap(entries):
+    sample = {}
+    for tag, a, b in entries:
+        if tag == "RAOPEN":
+            sample = {}
+        elif tag == "RAHEAP":
+            sample = {tag: (a, b)}
+        elif tag in ("RAHEXT", "RAHSPAN", "RAHFREE") and sample:
+            sample[tag] = (a, b)
+    if set(sample) != {"RAHEAP", "RAHEXT", "RAHSPAN", "RAHFREE"}:
+        return {"errors": ["missing complete heap report"]}
+    first, last = sample["RAHEAP"]
+    low, high = sample["RAHEXT"]
+    elapsed, sampled = sample["RAHSPAN"]
+    errors = []
+    if sampled < 7_210_000 or sampled > elapsed:
+        errors.append("less than two hours of valid measurements after warmup")
+    if not first or not first == low == high == last:
+        errors.append("largest free block did not stay flat")
+    if any(free < largest for free, largest in zip(sample["RAHFREE"], (first, last))):
+        errors.append("total free smaller than largest block")
+    return dict(errors=errors, elapsed_ms=elapsed, sampled_ms=sampled,
+                largest_first=first, largest_last=last, low=low, high=high,
+                total_first=sample["RAHFREE"][0], total_last=sample["RAHFREE"][1])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("trace", type=Path)
+    kind = parser.add_mutually_exclusive_group()
+    kind.add_argument("--steady-only", action="store_true", help="omit startup check for older traces")
+    kind.add_argument("--heap", action="store_true", help="grade the last rolling two-hour heap sample")
+    args = parser.parse_args()
+    try:
+        entries, header, skipped = trace_check.load(args.trace)
+    except (OSError, trace_check.TraceError) as exc:
+        parser.error(str(exc))
+    result = heap(entries) if args.heap else budget(entries, args.steady_only)
+    if skipped or (header and header.get("lost")):
+        result["errors"].append("unreadable or lost trace rows")
+    print(json.dumps(result, indent=2))
+    return int(bool(result["errors"]))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,62 @@
+"""Check the real fixed-clock run, then corrupt one signal at a time."""
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import audio_budget as ab
+
+
+def fixture(stem):
+    path = ROOT / "evidence/emulator/audio" / (stem + ".txt")
+    rows, _, skipped = ab.trace_check.load(path)
+    assert not skipped
+    return rows
+
+
+class BudgetTests(unittest.TestCase):
+    def test_guest(self):
+        r = ab.budget(fixture("refill"))
+        self.assertEqual([], r["errors"])
+        self.assertEqual((484000, 405365, 78635, 290788),
+                         (r["min_lead_us"], r["reserve_us"], r["margin_us"],
+                          r["startup_margin_us"]))
+        self.assertEqual((1868, 1868, 1061),
+                         (r["frames"], r["vfp_frames"], r["max_decode_us"]))
+
+    def test_repeated_storage_fault_would_exceed_reserve(self):
+        r = ab.budget(fixture("refill-fault"))
+        self.assertLess(r["margin_us"], 0)
+        self.assertEqual(425300, r["max_prefetch_call_bound_us"])
+
+    def test_prior_guest_has_no_first_link_time(self):
+        rows = fixture("chapter")
+        self.assertIn("missing RAPRIME", ab.budget(rows)["errors"])
+        self.assertEqual([], ab.budget(rows, steady_only=True)["errors"])
+
+    def test_fail_closed(self):
+        rows = fixture("refill")
+        for tag, a, b in [
+            ("RAPRIME", 320000, 320000), ("RAPERF", 0xffff0001, 0xffff0001),
+            ("RASEG", 3 << 24, 0), ("RASEG", 2 << 24, 0xffff0000),
+            ("RAUND", 0, 65536), ("RAUND", 1, 0), ("RADEC", 0, 2),
+            ("RATHREAD", 0, 0), ("RABUSY", 10, 0), ("RAMP3", 0, 1),
+            ("RACHERR", 1, 0), ("RALOST", 1, 0), ("RAHWERR", 0, 0),
+        ]:
+            with self.subTest(tag=tag, a=a):
+                self.assertTrue(ab.budget(rows + [(tag, a, b)])["errors"])
+        for tag in ("RAHWPOS", "RAFLUSH", "RADRAW", "RATICK", "RASEG", "RABUSY"):
+            with self.subTest(missing=tag):
+                self.assertTrue(ab.budget([r for r in rows if r[0] != tag])["errors"])
+
+    def test_heap_requires_long_complete_flat_series(self):
+        good = [("RAHEAP", 123, 123), ("RAHEXT", 123, 123),
+                ("RAHFREE", 234, 225), ("RAHSPAN", 7210001, 7210000)]
+        self.assertEqual([], ab.heap(good)["errors"])
+        for rows in (good[:-1], good + [("RAOPEN", 0, 0)],
+                     good + [("RAHEAP", 123, 123)], fixture("refill"),
+                     good + [("RAHEXT", 122, 123)], good + [("RAHFREE", 100, 123)],
+                     good + [("RAHSPAN", 7900000, 7209999)],
+                     good + [("RAHSPAN", 1, 7210000)]):
+            self.assertTrue(ab.heap(rows)["errors"])
