@@ -996,11 +996,24 @@ static void t_pause_resume(const pkg_t *pk)
 
     run_begin(&r, ms_to_frame(pk, tgt), 1);
     CHECK(ra_audio_start_at(tgt) == 1, "resume");
+    CHECK(ostats().queued == 2 && !ra_out_confirmed_lead(),
+          "two speech blocks must be staged behind silence, not yet counted as sounding");
     memset(&res, 0, sizeof res);
     drive(pk, &r, &d, 4000000u, &res);
     size_t cmp = 0, bad = run_content_check(pk, &r, 0, &cmp);
     CHECK(bad == 0 && cmp > 50000, "resumed run mismatches=%zu compared=%zu", bad, cmp);
     CHECK(res.pos_bad == 0, "resumed pos errors %u", res.pos_bad);
+    ra_out_stats_t resumed = ostats();
+    CHECK(resumed.links > 0 && !resumed.unknown_links, "after held seek: %u/%u unconfirmed links",
+          resumed.unknown_links, resumed.links);
+    CHECK(trace_count("RAPAIR", -1) == 1, "report the prepared pair separately");
+    int read_count = 0;
+    for (int i = 0; i < nT; ++i) {
+        if (T[i].t_us < r.start_us || strcmp(T[i].tag, "RAREAD")) continue;
+        ++read_count;
+        CHECK(T[i].v1 >= 320000u, "after held seek: read at %u us confirmed lead", T[i].v1);
+    }
+    CHECK(read_count > 0, "after held seek: next segment was not prefetched");
     printf("  resume at %d ms via quiet handoff: compared %zu, bad %zu, pos_bad %u\n", tgt, cmp, bad, res.pos_bad);
 
     /* pause + resume in place */
@@ -1020,12 +1033,12 @@ static void t_pause_resume(const pkg_t *pk)
     CHECK(res.pos_bad == 0, "in-place resume pos errors %u", res.pos_bad);
     ra_out_stats_t os = ostats();
     CHECK(os.underruns == r.und0, "pause/resume underruns %u", os.underruns - r.und0);
+    CHECK(os.links > 0 && !os.unknown_links, "in place: %u/%u unconfirmed links",
+          os.unknown_links, os.links);
     printf("  resume in place at %d ms: compared %zu, bad %zu\n", held, cmp, bad);
     ra_audio_close();
 }
 
-/* Distinguish RetailOS EOF on a chunk boundary from a real reader failure.
- * Failed prefetch must still fall back to a whole-segment read. */
 static const int16_t *speed_src;
 static size_t speed_left;
 
@@ -1150,6 +1163,8 @@ static void t_speed(const pkg_t *pk)
     ra_audio_close();
 }
 
+/* Distinguish RetailOS EOF on a chunk boundary from a real reader failure.
+ * Failed prefetch must still fall back to a whole-segment read. */
 static void t_fallback(const pkg_t *pk)
 {
 #if RA_SEG_PREFETCH

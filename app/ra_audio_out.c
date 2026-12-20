@@ -89,7 +89,7 @@
 
 /* 7056 frames @ 22050 Hz = 320 ms exactly; 44100 -> 160 ms, 48000 -> 147 ms. */
 #define BLOCK_FRAMES 7056u
-#define QUIET_FRAMES 7056u
+#define QUIET_FRAMES 882u    /* 40 ms at 22050 Hz, only while paused */
 #define SLOTS        3
 /* Complete a 320 ms block in two scheduled pulls, or one catch-up tick. */
 #define CHUNK_FRAMES (BLOCK_FRAMES / 2u)
@@ -923,7 +923,7 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
     /* At 2x one pull can use the whole tick budget. Prepare one extra
      * slice on a cold start so the first worker tick can publish NEXT.
      * Never wait for an additional slot or extend a playing seek. */
-    if ((flags & RA_OUT_PRIME_NEXT) && !replacing && !s_source_done) {
+    if ((flags & RA_OUT_PRIME_NEXT) && !replacing && !g_quiet_armed && !s_source_done) {
         for (int i = 0; i < SLOTS; ++i) {
             if (g_slot[i].state == SLOT_FREE && g_slot[i].pcm) {
                 build_step(&g_slot[i]);
@@ -944,8 +944,28 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
         slot_t *b = &g_slot[idx];
         if (g_fade_in) { fade_in_head(b); g_fade_in = false; }
         desc_build(b);
+        /* Prepare the first two blocks while the silence loop is still
+         * self-contained. Neither data descriptor is visible to the voice
+         * until the final quiet.NEXT write. No live link or estimated lead
+         * is involved here. A draining slot must never delay a resume. */
+        int second = -1;
+        if (!s_source_done) {
+            for (int i = 0; i < SLOTS; ++i) {
+                if (g_slot[i].state != SLOT_FREE || !g_slot[i].pcm) continue;
+                if (build_now(&g_slot[i])) {
+                    second = i;
+                    desc_build(&g_slot[i]);
+                    desc_chain(b, &g_slot[i]);
+                }
+                break;
+            }
+        }
         desc_chain(&g_quiet, b);
         enqueue(idx);
+        if (second >= 0) {
+            enqueue(second);
+            RA_TRACE("RAPAIR", b->frames, g_slot[second].frames);
+        }
         b->pending_quiet = true;
         g_quiet_armed = false;
         g_head_start_ms = ra_refill_ms();
@@ -1121,6 +1141,10 @@ void ra_out_tick(void)
         }
         if (ready >= 0) {
             if (g_qn) {
+                /* Keep the rendered successor READY until retire_finished
+                 * observes the voice on speech. The quiet loop may still
+                 * own the mixer. Never wait inside this tick. */
+                if (g_slot[g_q[0]].pending_quiet) break;
                 chain_slot(ready);
             } else {
                 release_quiet();

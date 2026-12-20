@@ -93,8 +93,8 @@ int  ra_out_voices_busy(void);
  * head's progress). Scheduling/diagnostics only, never position. */
 uint32_t ra_out_lead_frames(void);
 
-/* Conservative telemetry only. Return zero if no queued descriptor has
- * a verified live counter. Do not estimate playback from elapsed time. */
+/* Conservative prefetch and telemetry bound. Return zero if no queued
+ * descriptor has a verified live counter. Never infer it from elapsed time. */
 uint32_t ra_out_confirmed_lead(void);
 
 typedef struct {

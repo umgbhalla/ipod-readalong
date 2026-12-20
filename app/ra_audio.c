@@ -522,12 +522,17 @@ static int pf_step(void)
 static void pf_schedule(void)
 {
     if (!s.nxt_buf || !s.perf.prefetch_enabled) return;
+    if (s.pf_state != PF_IDLE && s.pf_state != PF_READING) return;
+    if (s.pf_state == PF_IDLE && (s.seg_k < 0 || s.seg_k + 1 >= s.info.segment_count)) return;
+    /* PCM waiting behind the quiet loop has no sounding head yet.
+     * Use the same verified counter for admission and the trace. */
+    uint32_t frames = ra_out_confirmed_lead();
+    if (frames < PF_LOW_WATER_FRAMES) return;
     if (s.pf_state == PF_IDLE) {
-        if (s.seg_k < 0 || s.seg_k + 1 >= s.info.segment_count) return;
         s.pf_min_lead = UINT32_MAX;
         s.pf_step_peak = 0;
-    } else if (s.pf_state != PF_READING) return;
-    uint32_t lead = lead_us(ra_out_confirmed_lead());
+    }
+    uint32_t lead = lead_us(frames);
     uint32_t t = us_now();
     if (!pf_step()) return;
     uint32_t dt = us_now() - t;
@@ -1381,8 +1386,7 @@ void ra_audio_tick(void)
     {
         ra_out_stats_t os;
         ra_out_get_stats(&os);
-        if (os.last_tick_slices <= 1u && us_now() - t0 < 12000u &&
-            ra_out_lead_frames() >= PF_LOW_WATER_FRAMES) pf_schedule();
+        if (os.last_tick_slices <= 1u && us_now() - t0 < 12000u) pf_schedule();
     }
 
     und_check(t0);

@@ -288,18 +288,19 @@ Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
 
 - `ra_out_pause()`: `silence_now()` fades the unread tail of the sounding head
   in place, `drop_queue()` unlinks all blocks, and `arm_quiet()` loops the
-  silent 7056-frame block on itself via `play()`. The quiet block is only
+  silent 882-frame block (40 ms at 22050 Hz) on itself via `play()`. The quiet block is only
   rebuilt/restarted when no voice holds its descriptor (with a 100 ms dead
   check to avoid two voices on one descriptor).
 - On a playing seek keep NEXT live while rendering the first new block
   into the unheld quiet buffer. Swap PCM pointers with a free slot. Clear
   this memory before the next pause. See G1 experiment 5.
-- `ra_out_start()` after pause: builds the first block, then chains it from
-  the quiet descriptor (`quiet.NEXT = head`) instead of starting a second
-  voice; `g_quiet_armed` is cleared. Handoff latency is the quiet block's
-  remaining loop (≤320 ms; ≤~640 ms if the write lands in the completion
-  race). If no voice picks the head up (orphan), the tick releases quiet and
-  restarts the head after 100 ms with a fade-in.
+- To resume, build a pair of speech blocks before writing `quiet.NEXT`.
+  Use a single block if ending or if a slot is still draining. Log the
+  prepared pair separately. While the quiet block is still playing, a
+  further block can be decoded but remains ready off the chain. Admit
+  prefetch only after a live counter confirms at least 7056 frames of
+  queued speech. If the quiet loop ends and no voice takes the new head,
+  the tick can restart it after the 100 ms orphan grace period.
 - **Slot lifetime safety**: any dropped slot a fading voice may still hold
   (`desc+0x64` set, or `pending_quiet` behind the quiet loop) moves to
   `SLOT_DRAINING`; its buffer is never overwritten until the OS clears
@@ -384,6 +385,7 @@ only the first replacement block.
 | `RADECUS` | peak synthesis us | mean synthesis us |
 | `RAMP3` | synthesis calls including preroll | calls using VFP |
 | `RAPRIME` | us to first NEXT link | first block duration us |
+| `RAPAIR` | first block frames prepared before releasing the quiet loop | second block frames, excluded from live RAFEED links |
 | `RAFEED` | minimum confirmed lead us just before NEXT | unconfirmed links in upper 16 bits, total in lower 16 bits |
 | `RAREAD` | minimum confirmed lead us before prefetch | peak whole prefetch step us including validation |
 | `RAHEAP` / `RAHFREE` | initial largest / free bytes | latest value |
