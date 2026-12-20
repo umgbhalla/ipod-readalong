@@ -1,0 +1,2 @@
+{"frames": 374282, "duration_ms": 8487.12, "completed": 26, "issues": [{"guest_ns": "27027720357", "frame": "360170", "event": "replace", "descriptor": "0x0947d060", "frames": "0"}]}
+rc=1

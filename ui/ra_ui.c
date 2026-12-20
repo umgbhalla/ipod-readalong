@@ -21,6 +21,7 @@
  * theme switch pick up the new palette; ra_ui_apply_theme() recolours the
  * widgets that already exist, once per switch. */
 #include "ra_theme.h"
+#include "ra_fonts.h"
 #define COL_PAPER         (ra_theme()->paper)
 #define COL_PAPER_HOVER   (ra_theme()->paper_hover)
 #define COL_ROW_CURRENT   (ra_theme()->row_current)
@@ -319,7 +320,7 @@ static void build_header(ra_ui_t *ui)
 {
     /* Legacy chapter heading widget kept (hidden): the persistent top bar
      * now carries "Ch N of M" on the right. */
-    ui->chapter_label = mk_label(ui->root, 0, 0, 1, 1, "", &lv_font_montserrat_14,
+    ui->chapter_label = mk_label(ui->root, 0, 0, 1, 1, "", &ra_font_ui14,
                                  COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
     lv_obj_add_flag(ui->chapter_label, LV_OBJ_FLAG_HIDDEN);
 }
@@ -354,38 +355,38 @@ static void build_progress(ra_ui_t *ui)
     ui->progress_bar = NULL;
 
     ui->prev_btn = mk_text_button(ui->root, 0, 344, 120, 42,
-                                  LV_SYMBOL_LEFT " Prev", COL_INK_SOFT, &lv_font_montserrat_14,
+                                  LV_SYMBOL_LEFT " Prev", COL_INK_SOFT, &ra_font_ui14,
                                   LV_TEXT_ALIGN_LEFT, &ui->prev_label);
     ui->next_btn = mk_text_button(ui->root, 120, 344, 120, 42,
-                                  "Next " LV_SYMBOL_RIGHT, COL_INK_SOFT, &lv_font_montserrat_14,
+                                  "Next " LV_SYMBOL_RIGHT, COL_INK_SOFT, &ra_font_ui14,
                                   LV_TEXT_ALIGN_RIGHT, &ui->next_label);
     wire_button(ui, ui->prev_btn, RA_UI_BTN_PAGE_PREV);
     wire_button(ui, ui->next_btn, RA_UI_BTN_PAGE_NEXT);
 
-    ui->page_label = mk_label(ui->root, 84, 356, 72, 18, "1 / 1", &lv_font_montserrat_14,
+    ui->page_label = mk_label(ui->root, 84, 356, 72, 18, "1 / 1", &ra_font_ui14,
                               COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
 }
 
 static void build_actions(ra_ui_t *ui)
 {
     /* Legacy notice/status labels: kept hidden for host introspection APIs. */
-    ui->demo_label = mk_label(ui->root, 0, 0, 1, 1, "", &lv_font_montserrat_14,
+    ui->demo_label = mk_label(ui->root, 0, 0, 1, 1, "", &ra_font_ui14,
                               COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
     lv_obj_add_flag(ui->demo_label, LV_OBJ_FLAG_HIDDEN);
 
-    ui->status_label = mk_label(ui->root, 0, 0, 200, 18, "", &lv_font_montserrat_14,
+    ui->status_label = mk_label(ui->root, 0, 0, 200, 18, "", &ra_font_ui14,
                                 COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
     lv_obj_add_flag(ui->status_label, LV_OBJ_FLAG_HIDDEN);
 
     /* Right bottom cell: plain text Follow affordance, visible only while
      * browsing with valid audio. No filled pill, no overlap with page arrows. */
     ui->follow_btn = mk_text_button(ui->root, 132, 388, 108, 44,
-                                    "Follow", COL_ACCENT, &lv_font_montserrat_14,
+                                    "Follow", COL_ACCENT, &ra_font_ui14,
                                     LV_TEXT_ALIGN_RIGHT, &ui->follow_label);
     wire_button(ui, ui->follow_btn, RA_UI_BTN_FOLLOW);
     lv_obj_add_flag(ui->follow_btn, LV_OBJ_FLAG_HIDDEN);
 
-    ui->meta_label = mk_label(ui->root, 108, 401, 116, 18, "", &lv_font_montserrat_14,
+    ui->meta_label = mk_label(ui->root, 108, 401, 116, 18, "", &ra_font_ui14,
                               COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_RIGHT);
 }
 
@@ -404,21 +405,21 @@ static void build_chrome(ra_ui_t *ui)
 
     ui->chrome_library_btn = mk_text_button(ui->chrome_top, 0, 0, 120, 36,
                                             LV_SYMBOL_LEFT " Library", COL_ACCENT,
-                                            &lv_font_montserrat_14, LV_TEXT_ALIGN_LEFT,
+                                            &ra_font_ui14, LV_TEXT_ALIGN_LEFT,
                                             &ui->chrome_library_label);
     wire_button(ui, ui->chrome_library_btn, RA_UI_BTN_LIBRARY);
 
-    ui->book_label = mk_label(ui->chrome_top, 0, 0, 1, 1, "", &lv_font_montserrat_14,
+    ui->book_label = mk_label(ui->chrome_top, 0, 0, 1, 1, "", &ra_font_ui14,
                               COL_INK, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
     lv_obj_add_flag(ui->book_label, LV_OBJ_FLAG_HIDDEN);
 
     ui->badge = mk_box(ui->chrome_top, 0, 0, 1, 1, COL_BADGE, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(ui->badge, LV_OBJ_FLAG_HIDDEN);
-    ui->badge_label = mk_label(ui->badge, 0, 0, 1, 1, "", &lv_font_montserrat_14,
+    ui->badge_label = mk_label(ui->badge, 0, 0, 1, 1, "", &ra_font_ui14,
                                COL_BADGE_INK, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
 
     ui->menu_btn = mk_text_button(ui->chrome_top, 120, 0, 120, 36,
-                                  "Contents", COL_ACCENT, &lv_font_montserrat_14,
+                                  "Contents", COL_ACCENT, &ra_font_ui14,
                                   LV_TEXT_ALIGN_RIGHT, &ui->menu_label);
     wire_button(ui, ui->menu_btn, RA_UI_BTN_DRAWER_TOGGLE);
 
@@ -429,17 +430,17 @@ static void build_chrome(ra_ui_t *ui)
     ui->chrome_bookmark_btn = NULL;
 
     ui->chrome_play_btn = mk_text_button(ui->chrome_bottom, 0, 0, 132, 44,
-                                         "Paused", COL_ACCENT, &lv_font_montserrat_14,
+                                         "Paused", COL_ACCENT, &ra_font_ui14,
                                          LV_TEXT_ALIGN_LEFT, &ui->chrome_play_label);
     wire_button(ui, ui->chrome_play_btn, RA_UI_BTN_PLAY_PAUSE);
 
     /* Legacy controls kept only as hidden test hooks (never drawn/clickable). */
     ui->rewind_btn = mk_text_button(ui->root, 0, 0, 1, 1, "", COL_ACCENT,
-                                    &lv_font_montserrat_14, LV_TEXT_ALIGN_LEFT, &ui->rewind_label);
+                                    &ra_font_ui14, LV_TEXT_ALIGN_LEFT, &ui->rewind_label);
     lv_obj_add_flag(ui->rewind_btn, LV_OBJ_FLAG_HIDDEN);
     wire_button(ui, ui->rewind_btn, RA_UI_BTN_REWIND15);
     ui->save_btn = mk_text_button(ui->root, 0, 0, 1, 1, "", COL_ACCENT,
-                                  &lv_font_montserrat_14, LV_TEXT_ALIGN_LEFT, &ui->save_label);
+                                  &ra_font_ui14, LV_TEXT_ALIGN_LEFT, &ui->save_label);
     lv_obj_add_flag(ui->save_btn, LV_OBJ_FLAG_HIDDEN);
     wire_button(ui, ui->save_btn, RA_UI_BTN_BOOKMARK);
 
@@ -453,12 +454,12 @@ static void build_drawer(ra_ui_t *ui)
     ui->drawer = mk_box(ui->root, 0, 0, RA_UI_W, RA_UI_H, COL_PAPER, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(ui->drawer, 0, 0);
 
-    ui->drawer_title = mk_label(ui->drawer, 16, 9, 120, 20, "Contents", &lv_font_montserrat_16,
+    ui->drawer_title = mk_label(ui->drawer, 16, 9, 120, 20, "Contents", &ra_font_body16,
                                 COL_INK, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
 
     ui->done_btn = mk_text_button(ui->drawer, 120, 0, 120, 36,
                                   LV_SYMBOL_LEFT " Back", COL_ACCENT,
-                                  &lv_font_montserrat_14, LV_TEXT_ALIGN_RIGHT, &ui->done_label);
+                                  &ra_font_ui14, LV_TEXT_ALIGN_RIGHT, &ui->done_label);
     wire_button(ui, ui->done_btn, RA_UI_BTN_DRAWER_DONE);
 
     ui->drawer_handle = NULL;
@@ -508,7 +509,7 @@ static void build_drawer(ra_ui_t *ui)
         lv_obj_remove_style_all(l);
         lv_obj_set_width(l, RA_UI_W - 32);
         lv_obj_set_height(l, 20);
-        lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_font(l, &ra_font_body16, 0);
         lv_obj_set_style_text_color(l, COL_PAPER_HEX(COL_INK), 0);
         lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
         lv_label_set_text(l, text);
@@ -585,7 +586,7 @@ void ra_ui_destroy(ra_ui_t *ui)
 static int sentence_item_height(const char *text, int paragraph_start)
 {
     lv_point_t sz;
-    lv_text_get_size(&sz, text ? text : "", &lv_font_montserrat_16, 0,
+    lv_text_get_size(&sz, text ? text : "", &ra_font_body16, 0,
                      RA_UI_TEXT_LINE_SPACE, RA_UI_SENT_TEXT_W, LV_TEXT_FLAG_NONE);
     return (int)sz.y + 2 * RA_UI_SENT_PAD_V + (paragraph_start ? RA_UI_PARA_EXTRA : 0);
 }
@@ -713,7 +714,7 @@ static void rebuild_page(ra_ui_t *ui)
 
     if(ch == NULL || ch->sentence_count <= 0 || ui->texts == NULL) {
         lv_obj_t *l = mk_label(ui->text_area, 0, 0, RA_UI_TEXT_COL_W, 24,
-                               "This chapter has no text.", &lv_font_montserrat_16,
+                               "This chapter has no text.", &ra_font_body16,
                                COL_INK_SOFT, LV_LABEL_LONG_MODE_WRAP, LV_TEXT_ALIGN_LEFT);
         (void)l;
         ui->built_serial = ui->chapter_serial;
@@ -742,7 +743,7 @@ static void rebuild_page(ra_ui_t *ui)
         lv_label_set_text(l, ui->texts[s]);
         lv_obj_set_width(l, RA_UI_TEXT_COL_W);
         lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
-        lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_font(l, &ra_font_body16, 0);
         lv_obj_set_style_text_color(l, COL_PAPER_HEX(COL_INK_BODY), 0);
         lv_obj_set_style_text_line_space(l, RA_UI_TEXT_LINE_SPACE, 0);
         lv_obj_set_style_pad_left(l, RA_UI_SENT_PAD_H, 0);

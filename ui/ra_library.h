@@ -15,7 +15,7 @@
  * image descriptor it is shown instead, for rows and for the hero cover.
  *
  * Layout (240x432, warm paper palette shared with ui/ra_ui.c):
- *   y   0..55  header: "Library" (montserrat_20 ink) on the left; on the
+ *   y   0..55  header: "Library" (ra_font_head20 ink) on the left; on the
  *              right the "Dark"/"Light" theme toggle when the host gives a
  *              set_theme callback, else the "N books" count
  *   y  60..60  hairline
@@ -68,8 +68,9 @@ typedef struct {
      * "New \xC2\xB7 6h 26m". NULL or "" derives a line from state/progress.
      * FINISHED and BROKEN rows always show the built-in labels; for BROKEN
      * a non-empty book_meta is used as the reason in the tap notice.
-     * U+00B7 middle dots and a few other typographic marks the built-in
-     * fonts lack are mapped to glyphs that exist (bullet, ASCII punctuation). */
+     * Characters the book fonts (ui/fonts) lack are mapped to glyphs that
+     * exist (U+00B7 middle dot is drawn as is; unknown marks fall back to
+     * ASCII punctuation). */
     const char *(*book_meta)(void *ctx, int i);
 
     /* Optional real cover artwork (e.g. from the EPUB). The host owns the

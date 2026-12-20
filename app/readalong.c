@@ -28,6 +28,7 @@
 #include "ra_ui.h"
 #include "ra_library.h"
 #include "ra_theme.h"
+#include "ra_fonts.h"
 #include "ra_audio.h"
 
 #define PKG_ROOT       "/Data/ReadAlong"
@@ -159,6 +160,19 @@ static int j_take(jcur_t *c, char ch)
     return 1;
 }
 
+static unsigned j_hex4(jcur_t *c)
+{
+    unsigned v = 0;
+    for (int i = 0; i < 4 && c->p < c->end; i++) {
+        unsigned char h = (unsigned char)*c->p++;
+        v <<= 4;
+        if (h >= '0' && h <= '9') v |= h - '0';
+        else if (h >= 'a' && h <= 'f') v |= h - 'a' + 10;
+        else if (h >= 'A' && h <= 'F') v |= h - 'A' + 10;
+    }
+    return v;
+}
+
 static int j_string(jcur_t *c, char *out, int cap)
 {
     if (!j_take(c, '"')) return 0;
@@ -180,17 +194,47 @@ static int j_string(jcur_t *c, char *out, int cap)
                 case 'r': ch = '\r'; break;
                 case 't': ch = '\t'; break;
                 case 'u': {
-                    /* Keep ASCII \uXXXX escapes; everything else becomes '?'. */
-                    unsigned v = 0;
-                    for (int i = 0; i < 4 && c->p < c->end; i++) {
-                        unsigned char h = (unsigned char)*c->p++;
-                        v <<= 4;
-                        if (h >= '0' && h <= '9') v |= h - '0';
-                        else if (h >= 'a' && h <= 'f') v |= h - 'a' + 10;
-                        else if (h >= 'A' && h <= 'F') v |= h - 'A' + 10;
+                    /* \uXXXX (and surrogate pairs) become UTF-8, so titles
+                     * written with ASCII escapes draw with the book fonts
+                     * like raw UTF-8 ones. A sequence that does not fit in
+                     * out is dropped whole, never cut. */
+                    unsigned v = j_hex4(c);
+                    if (v >= 0xD800 && v <= 0xDBFF && c->end - c->p >= 6 &&
+                        c->p[0] == '\\' && c->p[1] == 'u') {
+                        const char *save = c->p;
+                        c->p += 2;
+                        unsigned lo = j_hex4(c);
+                        if (lo >= 0xDC00 && lo <= 0xDFFF)
+                            v = 0x10000u + ((v - 0xD800u) << 10) + (lo - 0xDC00u);
+                        else {
+                            c->p = save;
+                            v = 0xFFFDu;
+                        }
                     }
-                    ch = v < 0x80 ? (unsigned char)v : '?';
-                    break;
+                    else if (v >= 0xD800 && v <= 0xDFFF) v = 0xFFFDu;
+                    unsigned char u8[4];
+                    int k;
+                    if (v < 0x80) { u8[0] = (unsigned char)v; k = 1; }
+                    else if (v < 0x800) {
+                        u8[0] = (unsigned char)(0xC0 | (v >> 6));
+                        u8[1] = (unsigned char)(0x80 | (v & 0x3F)); k = 2;
+                    }
+                    else if (v < 0x10000) {
+                        u8[0] = (unsigned char)(0xE0 | (v >> 12));
+                        u8[1] = (unsigned char)(0x80 | ((v >> 6) & 0x3F));
+                        u8[2] = (unsigned char)(0x80 | (v & 0x3F)); k = 3;
+                    }
+                    else {
+                        u8[0] = (unsigned char)(0xF0 | (v >> 18));
+                        u8[1] = (unsigned char)(0x80 | ((v >> 12) & 0x3F));
+                        u8[2] = (unsigned char)(0x80 | ((v >> 6) & 0x3F));
+                        u8[3] = (unsigned char)(0x80 | (v & 0x3F)); k = 4;
+                    }
+                    if (out && n + k <= cap - 1)
+                        for (int i = 0; i < k; i++) out[n + i] = (char)u8[i];
+                    else if (out && n < cap) cap = n + 1;   /* stop writing here */
+                    n += k;
+                    continue;
                 }
                 default: break;
             }
@@ -1282,6 +1326,20 @@ static void load_theme_setting(void)
     hb_trace_log("RATHEME", (uint32_t)theme, n);
 }
 
+/* F1: the book fonts are linked into the image (.rodata, no heap, no file
+ * I/O). One launch line proves the running build carries them:
+ * a = coverage bits (em dash, right quote, left double quote, ellipsis,
+ * multiply, e-acute), b = body line height | glyph-table size << 8. */
+static void trace_fonts(void)
+{
+    static const uint32_t probe[6] = { 0x2014, 0x2019, 0x201C, 0x2026, 0x00D7, 0x00E9 };
+    uint32_t bits = 0;
+    for (int i = 0; i < 6; i++)
+        if (ra_font_covers(probe[i])) bits |= 1u << i;
+    hb_trace_log("RAFONT", bits, (uint32_t)lv_font_get_line_height(&ra_font_body16) |
+                                 ((uint32_t)ra_font_covered_count() << 8));
+}
+
 /* Library toggle: the Library already switched the palette and restyled
  * itself. Persist (one tiny write, only on a tap) and restyle the hidden
  * reader once so it is ready when a book opens. Audio is stopped here:
@@ -1496,6 +1554,7 @@ HB_APP_ENTRY(payload_entry)
     hb_fs_mkdir(STATE_DIR);
 
     load_theme_setting();
+    trace_fonts();
     lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_bg_color(scr, lv_color_hex(ra_theme()->paper), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);

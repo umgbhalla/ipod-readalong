@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "ra_package.h"
+#include "ra_fonts.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -34,10 +35,10 @@ static void copy_cap(char *dst, size_t cap, const char *src)
     dst[n] = '\0';
 }
 
-/* The LVGL montserrat fonts in use only carry ASCII (plus U+00B0 and U+2022).
- * Core hashing always sees the original UTF-8 sentence; this helper produces a
- * display copy / title where common typographic punctuation is folded to its
- * ASCII equivalent so curly quotes, dashes and ellipses never render as tofu. */
+/* Core hashing always sees the original UTF-8 sentence; this helper produces a
+ * display copy / title. Codepoints the book fonts (ui/fonts, tools/font_prep.py)
+ * draw are kept; other typographic punctuation is folded to its ASCII
+ * equivalent and anything else becomes '?'. */
 static void display_sanitize(const char *in, char *out, size_t cap)
 {
     size_t n = 0;
@@ -62,6 +63,13 @@ static void display_sanitize(const char *in, char *out, size_t cap)
             cp = (cp << 6) | (unsigned)(p[i] & 0x3Fu);
         }
         if(!ok) { p++; continue; }
+        if(ra_font_covers(cp)) {                /* the book fonts draw it */
+            if(n + (size_t)len + 1 > cap) break;
+            memcpy(out + n, p, (size_t)len);
+            n += (size_t)len;
+            p += len;
+            continue;
+        }
         p += len;
         const char *rep = "?";
         switch(cp) {

@@ -301,7 +301,11 @@ def main(argv=None):
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     # validation + report
-    hp.validate_package(str(out))
+    summary = hp.validate_package(str(out))
+    glyphs = summary["glyphs"]
+    glyph_warn = hp.glyph_warning(glyphs)
+    if glyph_warn:
+        print(f"warning: {glyph_warn}", file=sys.stderr)
     all_rows = [r for ch in final_chapters for r in ch["rows"]]
     kind_counts = {}
     for r in all_rows:
@@ -329,6 +333,7 @@ def main(argv=None):
             "kind_counts": {k: sum(1 for r in c["rows"] if r["dkind"] == k) for k in sorted({r["dkind"] for r in c["rows"]})},
         } for c, m in zip(final_chapters, manifest_chapters)],
         "duplicate_sentences_skipped": duplicate_skipped,
+        "glyphs": glyphs,
     }
     (out / "alignment-report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"packed from leaf-duet: {book_id} -> {out}")

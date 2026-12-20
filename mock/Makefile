@@ -55,7 +55,7 @@ $(RENDER_STAMP):
 
 # ---- Flags -------------------------------------------------------------------
 COMMON_DEFS := -DLV_CONF_INCLUDE_SIMPLE -I$(MOCK_DIR) -I$(LVGL_DIR) -I$(LVGL_DIR)/include \
-               $(SDL_RENDER_DEFS) -I$(REPO_DIR)/core -I$(REPO_DIR)/ui -I$(MOCK_DIR) $(SDL_CFLAGS_RA)
+               $(SDL_RENDER_DEFS) -I$(REPO_DIR)/core -I$(REPO_DIR)/ui -I$(REPO_DIR)/ui/fonts -I$(MOCK_DIR) $(SDL_CFLAGS_RA)
 
 LV_CFLAGS   := -std=gnu99 -O2 -g $(COMMON_DEFS) -DLV_CONF_PATH='"$(MOCK_DIR)/lv_conf.h"'
 APP_CFLAGS  := -std=gnu99 -O2 -g -Wall -Wextra -Wno-unused-parameter $(COMMON_DEFS) \
@@ -75,7 +75,9 @@ HOST_SRCS := $(MOCK_DIR)/mock_backend.c $(MOCK_DIR)/ra_package.c $(MOCK_DIR)/app
              $(MOCK_DIR)/selftest.c $(MOCK_DIR)/main.c
 HOST_OBJS := $(patsubst $(MOCK_DIR)/%.c,$(OBJ)/%.o,$(HOST_SRCS))
 CORE_OBJS := $(OBJ)/core_readalong.o
-UI_OBJS   := $(OBJ)/ui_ra_ui.o $(OBJ)/ui_ra_library.o $(OBJ)/ui_ra_theme.o
+FONT_SRCS := $(sort $(wildcard $(REPO_DIR)/ui/fonts/*.c))
+FONT_OBJS := $(patsubst $(REPO_DIR)/ui/fonts/%.c,$(OBJ)/font_%.o,$(FONT_SRCS))
+UI_OBJS   := $(OBJ)/ui_ra_ui.o $(OBJ)/ui_ra_library.o $(OBJ)/ui_ra_theme.o $(FONT_OBJS)
 
 .PHONY: all clean run selftest lvgl-only print-config
 
@@ -114,6 +116,10 @@ $(OBJ)/ui_ra_library.o: $(REPO_DIR)/ui/ra_library.c $(REPO_DIR)/ui/ra_library.h 
 $(OBJ)/ui_ra_theme.o: $(REPO_DIR)/ui/ra_theme.c $(REPO_DIR)/ui/ra_theme.h $(MOCK_DIR)/lv_conf.h
 	@mkdir -p $(dir $@) $(DEPS)
 	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_theme.d -c $< -o $@
+
+$(OBJ)/font_%.o: $(REPO_DIR)/ui/fonts/%.c $(REPO_DIR)/ui/fonts/ra_fonts.h $(MOCK_DIR)/lv_conf.h
+	@mkdir -p $(dir $@) $(DEPS)
+	$(CC) $(APP_CFLAGS) -Wno-unused-const-variable -c $< -o $@
 
 lvgl-only: $(LVLIB)
 

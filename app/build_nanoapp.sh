@@ -15,6 +15,7 @@ cp "$HERE/minimp3_impl.c" "$REPO/third_party/minimp3.h" "$TARGET/"
 cp "$REPO/ui/ra_ui.c" "$REPO/ui/ra_ui.h" "$TARGET/"
 cp "$REPO/ui/ra_library.c" "$REPO/ui/ra_library.h" "$TARGET/" 2>/dev/null || true
 cp "$REPO/ui/ra_theme.c" "$REPO/ui/ra_theme.h" "$TARGET/"
+cp "$REPO"/ui/fonts/*.c "$REPO/ui/fonts/ra_fonts.h" "$TARGET/"
 cp "$REPO/core/readalong.c" "$TARGET/readalong_core.c"
 cp "$REPO/core/readalong.h" "$REPO/core/readalong_player.h" "$TARGET/"
 make -C "$TARGET" clean all
