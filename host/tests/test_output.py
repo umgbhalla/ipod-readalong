@@ -19,6 +19,17 @@ class OutputTests(unittest.TestCase):
             ], check=True)
             subprocess.run([str(exe)], check=True, timeout=5)
 
+    def test_sentence_gestures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = pathlib.Path(tmp) / "nav"
+            core = APP.parent / "core"
+            subprocess.run([
+                "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                "-I", APP, "-I", HERE / "output", "-I", core,
+                HERE / "output/nav.c", core / "readalong.c", "-o", exe,
+            ], check=True)
+            subprocess.run([exe], check=True, timeout=5)
+
     def test_chain(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = pathlib.Path(tmp) / "chain"
