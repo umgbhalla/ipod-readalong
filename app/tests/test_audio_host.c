@@ -62,6 +62,7 @@ typedef struct {
     int      fobj_rewind;     /* reader re-reads from offset 0 every call (bad semantics) */
     int      fobj_eof;        /* EOF status after a final whole chunk */
     int      fobj_truncate;   /* report EOF after just the first chunk */
+    int      stale_desc;      /* voice changed owner during a counter read */
 } cfg_t;
 
 static cfg_t cfg;
@@ -202,7 +203,7 @@ uint32_t host_voice_rd32(uint32_t h, uint32_t off)
     if (!v) return 0;
     if (off == 0x0c) return cfg.out_rate * v->step;
     if (off == 0x50) return (uint32_t)v->remain;
-    if (off == 0x78) return host_ptr32(v->desc);
+    if (off == 0x78) return cfg.stale_desc ? 0 : host_ptr32(v->desc);
     return 0;
 }
 
@@ -1039,6 +1040,55 @@ static void t_pause_resume(const pkg_t *pk)
     ra_audio_close();
 }
 
+/* The host runs all outstanding voices. A paused or replaced voice can
+ * continue reading its descriptor even after another voice has started. */
+static void t_old_voice(const pkg_t *pk)
+{
+    for (int action = 0; action < 4; ++action) {
+        sim_reset();
+        CHECK(ra_audio_open(pk->root, &pk->info) && ra_audio_start_at(4200), "old voice start");
+        sim_advance(25000);
+        ra_audio_tick();
+        voice_t *old = &V[0];
+        size_t before = old->rec_n;
+        CHECK(old->live && before > 0 && old->frames > old->pos + 4096, "old speech head");
+        int16_t original[2 * 7056];
+        memcpy(original, old->pcm, sizeof original);
+        if (action == 0) CHECK(ra_audio_pause(), "old voice pause");
+        if (action == 1) ra_audio_stop();
+        if (action == 2) CHECK(ra_audio_seek(5300), "old voice seek");
+        if (action == 3) {
+            cfg.stale_desc = 1;
+            CHECK(ra_audio_pause(), "pause with untrusted voice");
+            cfg.stale_desc = 0;
+        }
+        size_t after = old->rec_n;
+        size_t safe = after + (action == 3 ? 200 : 12) * cfg.out_rate / 1000;
+        CHECK(safe <= old->frames && !memcmp(original, old->pcm, 2 * safe * sizeof *original),
+              "action %d modified consumed PCM or the guard", action);
+        if (action != 3) {
+            int mismatch = 0;
+            size_t fade = 8 * cfg.out_rate / 1000;
+            for (size_t k = safe; k < old->frames; ++k) {
+                int gain = k < safe + fade ? 4096 - (int)((k - safe) * 4096 / fade) : 0;
+                for (int j = 0; j < 2; ++j)
+                    mismatch += old->pcm[2*k+j] != ((original[2*k+j] * gain) >> 12);
+            }
+            CHECK(!mismatch, "action %d fade or silence mismatches: %d", action, mismatch);
+        }
+        sim_advance(350000);
+        size_t last = 0;
+        for (size_t k = after; k < old->rec_n; ++k)
+            if (old->rec[k] != 0) last = k - after + 1;
+        printf("  old voice action %d: last nonzero at frame %zu after return\n", action, last);
+        CHECK(!old->live && old->rec_n >= after + 1024, "old voice drained independently");
+        if (action != 3)
+            CHECK(last <= cfg.out_rate / 40, "old voice %d still audible after 25 ms: %zu frames",
+                  action, last);
+        ra_audio_close();
+    }
+}
+
 static const int16_t *speed_src;
 static size_t speed_left;
 
@@ -1322,7 +1372,7 @@ int main(int argc, char **argv)
         return 0;
     }
     if (WANT("seek")) { t_seek(&big, "big"); t_seek(&small, "small"); t_slow_seek_end(&big); }
-    if (WANT("pause")) t_pause_resume(&big);
+    if (WANT("pause")) { t_pause_resume(&big); t_old_voice(&big); }
     if (WANT("speed")) { t_speed(&big); t_speed(&small); }
     if (WANT("fallback")) t_fallback(&big);
     if (WANT("traces")) t_traces(&big);

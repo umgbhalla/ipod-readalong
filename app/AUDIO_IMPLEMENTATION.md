@@ -280,9 +280,8 @@ Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
   `ra_out_start()` (start/resume/seek). A short pull marks source-done.
   A partial block plays immediately with its true frame count.
   RAPULL records block and slice sizes with the first hardware position.
-- Wall clock is used only for (a) the entrain `silence_now()` fade write
-  cursor (`elapsed since head handover + 250 ms safety`), (b) the 2.88 s
-  starve-gap detector, and diagnostics. Position never uses it.
+- Wall time supports stall detection, scheduling, diagnostics and a fallback
+  fade cursor. The reader position always comes from consumed frames.
 
 ### Pause / seek / stop / slot lifetime
 
@@ -291,6 +290,11 @@ Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
   silent 882-frame block (40 ms at 22050 Hz) on itself via `play()`. The quiet block is only
   rebuilt/restarted when no voice holds its descriptor (with a 100 ms dead
   check to avoid two voices on one descriptor).
+- For a verified counter, preserve 12 ms beyond the current cursor, fade
+  for up to 8 ms and zero the remaining samples. A missing or invalid
+  counter keeps the prior 250 ms guard measured from the estimated cursor.
+  In this case up to a full old block may remain audible. The 80 ms
+  fade-in of a new run is independent of this fade-out.
 - On a playing seek keep NEXT live while rendering the first new block
   into the unheld quiet buffer. Swap PCM pointers with a free slot. Clear
   this memory before the next pause. See G1 experiment 5.
@@ -316,10 +320,8 @@ Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
   player then re-seeks the decoder to the source sample mapped from the completed frames, zeroes
   the output's completed counter and re-bases, so content and position stay
   together instead of skipping pulled-ahead audio.
-- Sounds that sound while paused: the faded old head voice finishes silently
-  alongside the new quiet voice for up to one block; a released quiet voice
-  may finish its final loop alongside a freshly started voice for up to one
-  quiet block. Both are silence; they briefly use 2 voices.
+- The old head can finish beside the silent voice. Keep both descriptors
+  allocated through that interval even after their sample data is silent.
 
 ### Authoritative position
 

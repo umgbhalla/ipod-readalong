@@ -95,7 +95,9 @@
 #define CHUNK_FRAMES (BLOCK_FRAMES / 2u)
 
 #define FADE_MS   80u
-#define SAFETY_MS 250u
+#define FADE_GUARD_MS 12u   /* 528 mixer samples at 44100 Hz */
+#define FADE_OUT_MS    8u
+#define SAFETY_MS    250u   /* fallback for an unverified read cursor */
 
 /* Grace before an unheld draining slot may be reused (covers a stale voice
  * transition racing the tick). */
@@ -534,35 +536,32 @@ static void restart_head(uint32_t now)
     g_head_enq_ms = now;
 }
 
-/* Fade the sounding block to zero in place ahead of the play cursor and break
- * every chain link. The voice reads our buffer live, so rewriting the part it
- * has not reached yet takes effect within a fade. Wall clock is used ONLY to
- * find that write cursor, never for position. */
+static int head_hw_progress(slot_t *h, uint32_t *prog);
+
+/* The old voice may drain beside the new one. Unlink it and silence the
+ * unread tail just beyond the verified cursor. Use the old conservative
+ * time estimate only if the descriptor and counter cannot be matched. */
 static void silence_now(void)
 {
     if (!g_qn) return;
     uint32_t now = ra_refill_ms();
-    uint32_t safety = ms_to_frames(SAFETY_MS);
-    uint32_t fade = ms_to_frames(FADE_MS);
 
     for (uint8_t i = 0; i < g_qn; i++) {
         slot_t *b = &g_slot[g_q[i]];
         desc_chain(b, (slot_t *)0);
 
-        if (i > 0) {
-            /* Queued but not reached yet: zero outright. */
+        uint32_t progress = 0;
+        uint32_t from, fade;
+        if (head_hw_progress(b, &progress)) {
+            from = progress + ms_to_frames(FADE_GUARD_MS);
+            fade = ms_to_frames(FADE_OUT_MS);
+        } else if (i > 0 || (b->pending_quiet && !desc_playing(b))) {
+            /* Never fade in speech that has not started. */
             for (uint32_t k = 0; k < b->frames * 2u; k++) b->pcm[k] = 0;
             continue;
-        }
-
-        bool sounding = b->seen_playing || desc_playing(b);
-        uint32_t from;
-        if (sounding) {
-            from = ms_to_frames(now - g_head_start_ms) + safety;
-        } else if (b->pending_quiet) {
-            /* Still behind the quiet loop, not sounding yet: if the voice is
-             * about to pick it up it must hear silence. */
-            from = 0;
+        } else if (b->seen_playing || desc_playing(b)) {
+            from = ms_to_frames(now - g_head_start_ms) + ms_to_frames(SAFETY_MS);
+            fade = ms_to_frames(FADE_MS);
         } else {
             continue;
         }
@@ -831,8 +830,6 @@ static int find_free_slot_wait(void)
         RA_BUSY_WAIT_HOOK();
     }
 }
-
-static int head_hw_progress(slot_t *h, uint32_t *prog);
 
 static uint32_t sounding_us(void)
 {
