@@ -151,8 +151,8 @@ Montserrat 16 metrics; labels are checked to never overflow the text budget.
 
 Tap the **top page margin** (transparent strip) to reveal the on-demand chrome:
 
-- top bar: **‹ Library**, centered **MOCK** badge, **Contents**
-- bottom toolbar: **-15s**, **Play/Pause** accent pill, **Bookmark**
+- top bar: **‹ Library** (left) and **Contents** (right) — exactly two text actions, no center badge
+- bottom toolbar: **-15s** (left) and **Play/Pause** (right) — two plain accent-text actions, no filled pill; Bookmark/Save is inside Contents
 - tapping the strip again or a sentence tap dismisses chrome; it auto-hides
   after 3 s while playing and the sheet is closed (it stays visible while
   paused or while the sheet is open)

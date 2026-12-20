@@ -351,51 +351,45 @@ static void build_chrome(ra_ui_t *ui)
 
     ui->chrome_strip_bottom = NULL;   /* top strip alone toggles chrome; footer has page controls */
 
-    /* ---- Top nav bar (y 0..40): Library | MOCK | Contents ---------------- */
+    /* ---- Top nav bar: exactly two text columns ---------------------------- */
     ui->chrome_top = mk_box(ui->root, 0, 0, RA_UI_W, 40, COL_CHROME, LV_OPA_COVER, 0);
-    lv_obj_t *top_line = NULL;
-    (void)top_line;
 
-    ui->chrome_library_btn = mk_button(ui->chrome_top, 0, 3, 92, 34,
+    ui->chrome_library_btn = mk_button(ui->chrome_top, 0, 3, 120, 34,
                                       COL_CHROME, LV_OPA_TRANSP, COL_CHROME, 0, COL_PAPER_HOVER, 8,
                                       LV_SYMBOL_LEFT " Library", COL_ACCENT,
                                       &lv_font_montserrat_14, &ui->chrome_library_label);
     wire_button(ui, ui->chrome_library_btn, RA_UI_BTN_LIBRARY);
 
-    /* Book title lives in the reading surface / Contents sheet; the 240 px bar
-     * keeps only Library, an honest MOCK badge, and Contents. */
+    /* The 240 px bar has room for only two actions; the mock badge lives in
+     * the drawer/time readout instead of a third centre column. */
     ui->book_label = mk_label(ui->chrome_top, 0, 0, 1, 1, "", &lv_font_montserrat_14,
                               COL_INK, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
     lv_obj_add_flag(ui->book_label, LV_OBJ_FLAG_HIDDEN);
 
-    ui->badge = mk_box(ui->chrome_top, 98, 12, 44, 16, COL_BADGE, LV_OPA_COVER, 8);
-    ui->badge_label = mk_label(ui->badge, 0, 0, 44, 16, "MOCK", &lv_font_montserrat_14,
+    ui->badge = mk_box(ui->chrome_top, 0, 0, 1, 1, COL_BADGE, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(ui->badge, LV_OBJ_FLAG_HIDDEN);
+    ui->badge_label = mk_label(ui->badge, 0, 0, 1, 1, "", &lv_font_montserrat_14,
                                COL_BADGE_INK, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
 
-    ui->menu_btn = mk_button(ui->chrome_top, 148, 3, 90, 34,
+    ui->menu_btn = mk_button(ui->chrome_top, 120, 3, 120, 34,
                              COL_CHROME, LV_OPA_TRANSP, COL_CHROME, 0, COL_PAPER_HOVER, 8,
                              "Contents", COL_ACCENT, &lv_font_montserrat_14, &ui->menu_label);
     wire_button(ui, ui->menu_btn, RA_UI_BTN_DRAWER_TOGGLE);
 
-    /* ---- Bottom toolbar (y 386..432): -15s | Play/Pause | Bookmark -------- */
-    ui->chrome_bottom = mk_box(ui->root, 0, 386, RA_UI_W, RA_UI_H - 386, COL_CHROME, LV_OPA_COVER, 0);
-    lv_obj_t *bot_line = NULL;
-    (void)bot_line;
+    /* ---- Bottom toolbar: exactly two text columns, no filled pill --------- */
+    ui->chrome_bottom = mk_box(ui->root, 0, 392, RA_UI_W, RA_UI_H - 392, COL_CHROME, LV_OPA_COVER, 0);
 
-    ui->chrome_rewind_btn = mk_button(ui->chrome_bottom, 12, 8, 72, 32,
-                                      COL_CHROME, LV_OPA_TRANSP, COL_CHROME, 0, COL_PAPER_HOVER, 16,
-                                      "-15s", COL_INK, &lv_font_montserrat_14, &ui->rewind_label);
+    ui->chrome_rewind_btn = mk_button(ui->chrome_bottom, 0, 3, 120, 34,
+                                      COL_CHROME, LV_OPA_TRANSP, COL_CHROME, 0, COL_PAPER_HOVER, 8,
+                                      "-15s", COL_ACCENT, &lv_font_montserrat_14, &ui->rewind_label);
     wire_button(ui, ui->chrome_rewind_btn, RA_UI_BTN_REWIND15);
 
-    ui->chrome_play_btn = mk_button(ui->chrome_bottom, 92, 6, 56, 34,
-                                    COL_ACCENT, LV_OPA_COVER, COL_ACCENT, 0, COL_ACCENT_DARK, 17,
-                                    "Pause", COL_CREAM, &lv_font_montserrat_14, &ui->chrome_play_label);
+    ui->chrome_play_btn = mk_button(ui->chrome_bottom, 120, 3, 120, 34,
+                                    COL_CHROME, LV_OPA_TRANSP, COL_CHROME, 0, COL_PAPER_HOVER, 8,
+                                    "Pause", COL_ACCENT, &lv_font_montserrat_14, &ui->chrome_play_label);
     wire_button(ui, ui->chrome_play_btn, RA_UI_BTN_PLAY_PAUSE);
 
-    ui->chrome_bookmark_btn = mk_button(ui->chrome_bottom, 156, 8, 74, 32,
-                                        COL_CHROME, LV_OPA_TRANSP, COL_CHROME, 0, COL_PAPER_HOVER, 16,
-                                        "Bookmark", COL_ACCENT, &lv_font_montserrat_14, NULL);
-    wire_button(ui, ui->chrome_bookmark_btn, RA_UI_BTN_BOOKMARK);
+    ui->chrome_bookmark_btn = NULL;   /* bookmark/save lives in Contents */
 
     lv_obj_add_flag(ui->chrome_top, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(ui->chrome_bottom, LV_OBJ_FLAG_HIDDEN);
@@ -419,14 +413,14 @@ static void build_drawer(ra_ui_t *ui)
     wire_button(ui, ui->done_btn, RA_UI_BTN_DRAWER_DONE);
 
     /* Play/pause and rewind for the MOCK transport (no physical buttons). */
-    ui->play_btn = mk_button(ui->drawer, 16, 54, 100, 36,
-                             COL_ACCENT, LV_OPA_COVER, COL_ACCENT, 0, COL_ACCENT_DARK, 10,
-                             "Play", COL_CREAM, &lv_font_montserrat_14, &ui->play_label);
+    ui->play_btn = mk_button(ui->drawer, 0, 48, 120, 40,
+                             COL_DRAWER, LV_OPA_TRANSP, COL_DRAWER, 0, COL_PAPER_HOVER, 8,
+                             "Play", COL_ACCENT, &lv_font_montserrat_14, &ui->play_label);
     wire_button(ui, ui->play_btn, RA_UI_BTN_PLAY_PAUSE);
 
-    ui->rewind_btn = mk_button(ui->drawer, 124, 54, 100, 36,
-                               COL_CARD, LV_OPA_COVER, COL_HAIR, 1, COL_PAPER_HOVER, 10,
-                               "Rewind 15s", COL_INK, &lv_font_montserrat_14, &ui->rewind_label);
+    ui->rewind_btn = mk_button(ui->drawer, 120, 48, 120, 40,
+                               COL_DRAWER, LV_OPA_TRANSP, COL_DRAWER, 0, COL_PAPER_HOVER, 8,
+                               "Rewind 15s", COL_ACCENT, &lv_font_montserrat_14, &ui->rewind_label);
     wire_button(ui, ui->rewind_btn, RA_UI_BTN_REWIND15);
 
     ui->chapters_label = mk_label(ui->drawer, 16, 102, 208, 18, "Chapters",
@@ -485,9 +479,9 @@ static void build_drawer(ra_ui_t *ui)
         wire_button(ui, row, RA_UI_BTN_CHAPTER_BASE + i);
     }
 
-    ui->save_btn = mk_button(ui->drawer, 16, 208, 208, 34,
-                             COL_CARD, LV_OPA_COVER, COL_HAIR, 1, COL_PAPER_HOVER, 10,
-                             "Save listening position", COL_INK, &lv_font_montserrat_14,
+    ui->save_btn = mk_button(ui->drawer, 0, 206, 240, 36,
+                             COL_DRAWER, LV_OPA_TRANSP, COL_DRAWER, 0, COL_PAPER_HOVER, 8,
+                             "Save listening position", COL_ACCENT, &lv_font_montserrat_14,
                              &ui->save_label);
     wire_button(ui, ui->save_btn, RA_UI_BTN_BOOKMARK);
 
@@ -745,21 +739,7 @@ void ra_ui_refresh(ra_ui_t *ui)
     }
 
     /* Chrome top bar: honest MOCK/ERR badge only when relevant. */
-    if(wrong) {
-        lv_obj_remove_flag(ui->badge, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_style_bg_color(ui->badge, COL_PAPER_HEX(COL_ACCENT), 0);
-        lv_label_set_text(ui->badge_label, "ERR");
-        lv_obj_set_style_text_color(ui->badge_label, COL_PAPER_HEX(COL_CREAM), 0);
-    }
-    else if(ui->mock_badge) {
-        lv_obj_remove_flag(ui->badge, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_style_bg_color(ui->badge, COL_PAPER_HEX(COL_BADGE), 0);
-        lv_label_set_text(ui->badge_label, "MOCK");
-        lv_obj_set_style_text_color(ui->badge_label, COL_PAPER_HEX(COL_BADGE_INK), 0);
-    }
-    else {
-        lv_obj_add_flag(ui->badge, LV_OBJ_FLAG_HIDDEN);
-    }
+    lv_obj_add_flag(ui->badge, LV_OBJ_FLAG_HIDDEN);
 
     char buf[64];
     lv_snprintf(buf, sizeof(buf), "%d / %d", page + 1, pages);
@@ -1086,10 +1066,7 @@ void ra_ui_set_mock_badge(ra_ui_t *ui, int on)
 {
     if(ui == NULL) return;
     ui->mock_badge = on ? 1 : 0;
-    if(ui->badge) {
-        if(on) lv_obj_remove_flag(ui->badge, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(ui->badge, LV_OBJ_FLAG_HIDDEN);
-    }
+    if(ui->badge) lv_obj_add_flag(ui->badge, LV_OBJ_FLAG_HIDDEN);
 }
 
 lv_obj_t *ra_ui_chrome_strip(const ra_ui_t *ui)

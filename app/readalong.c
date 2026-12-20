@@ -90,6 +90,8 @@ static int s_reader_ready;
 static uint32_t s_last_poll_ms;
 static uint32_t s_last_autosave_ms;
 static uint32_t s_last_pos_trace_ms;
+static int s_play_btn_down;
+static uint32_t s_media_suppress_ms;
 
 typedef struct {
     int broken;
@@ -1061,6 +1063,40 @@ static void cb_exit_to_library(void *ctx);
 static void on_frame(void)
 {
     uint32_t now = hb_time_uptime_ms();
+
+    /* Physical Play/Pause: RetailOS handles the key first (it may start the
+     * stock player underneath us), so poll the edge ourselves, toggle the
+     * in-app audio, and immediately pause any stock playback it started. */
+    int play_down = hb_button_pressed(HB_BTN_PLAY_PAUSE) ? 1 : 0;
+    if (play_down && !s_play_btn_down) {
+        hb_trace_log("RABTN", 1, s_audio_active ? 1u : 0u);
+        if (s_audio_active) {
+            ra_audio_state_t a;
+            memset(&a, 0, sizeof a);
+            ra_audio_get_state(&a);
+            if (a.playing) {
+                ra_audio_pause();
+                save_position_file("pause");
+            } else {
+                int32_t target = a.pos_ms;
+                if (a.ended || (a.duration_ms > 0 && target >= a.duration_ms - 50)) {
+                    target = (s_chapter_index >= 0 && s_chapter_index < s_pkg.chapter_count)
+                             ? (int32_t)s_pkg.chapters[s_chapter_index].start_ms : 0;
+                }
+                ra_audio_start_at(target);
+            }
+            apply_backend_snapshot();
+        }
+    }
+    s_play_btn_down = play_down;
+    if (s_audio_active && now - s_media_suppress_ms >= 250u) {
+        s_media_suppress_ms = now;
+        if (hb_media_state() == 0) {
+            hb_media_set_paused(true);
+            hb_trace_log("RAMUTE", 1, 0);
+        }
+    }
+
     if (s_be.mock) {
         if (now - s_last_poll_ms < 100) return;
         s_last_poll_ms = now;

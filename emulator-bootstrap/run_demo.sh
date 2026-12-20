@@ -31,7 +31,10 @@ STAGE="$KIT/nanoapps-emu/Files"
 # snapshot (the NanoApps refresh timer fires mid-navigation and aborts). The
 # demo driver therefore opens Home, swipes to the ReadAlong icon (page 7 in
 # the official disk with our app added) and taps it.
-python3 "$HERE/stage_demo.py" --base-disk "$BASE_DISK" --app "$APP" --package "$PACKAGE" --out "$STAGE" --no-autolaunch
+STAGE_ARGS=(--base-disk "$BASE_DISK" --app "$APP" --package "$PACKAGE" --out "$STAGE" --no-autolaunch)
+if [ "${MOCK_CLOCK:-1}" = "0" ]; then STAGE_ARGS+=(--no-mock); fi
+if [ "${AUTOOPEN:-1}" = "0" ]; then STAGE_ARGS+=(--no-autoopen); fi
+python3 "$HERE/stage_demo.py" "${STAGE_ARGS[@]}"
 
 make -s -C "$HERE" >/dev/null
 python3 "$HERE/build_blob.py" --out-dir "$KIT/nanoapps-bootstrap"
@@ -41,7 +44,7 @@ LOG="$OUT/emulator-run.log"
 rm -f "$LOG"
 (
   cd "$KIT"
-  NANO7_FILES="$STAGE" NO_WEB=1 SCREEN="$SCREEN" HOST_AUDIO=0 NANO7_RTC=snapshot ICOUNT=off MS="$MS" \
+  NANO7_FILES="$STAGE" NO_WEB=1 SCREEN="$SCREEN" HOST_AUDIO="${HOST_AUDIO:-0}" PCM="${PCM:-}" NANO7_RTC=snapshot ICOUNT=off MS="$MS" \
     node boot-nanoapps-bootstrap.cjs "$QEMU" "$KIT/NanoInspector-39A10023-SDRAM-32MiB.bin" "$KIT/Firmware.MSE" "$KIT/bootrom-vrom.bin"
 ) > "$LOG" 2>&1 &
 PID=$!

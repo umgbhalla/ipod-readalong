@@ -12,6 +12,7 @@ ReadAlong after it registers apps. `.mock_clock` enables the clearly-labelled
 demo clock inside the app (emulator has no playable stock audio for this).
 """
 import argparse
+import json
 import shutil
 import zipfile
 from pathlib import Path
@@ -35,6 +36,7 @@ def main():
     ap.add_argument("--sbid", default="hb.readalong")
     ap.add_argument("--no-mock", action="store_true")
     ap.add_argument("--no-autolaunch", action="store_true")
+    ap.add_argument("--no-autoopen", action="store_true")
     args = ap.parse_args()
 
     if args.out.exists():
@@ -60,19 +62,29 @@ def main():
         if not (appdir / needed).is_file():
             raise SystemExit(f"app package missing {needed}: {appdir}")
 
-    pkg_dst = args.out / "Data/ReadAlong"
-    copy_tree(args.package, pkg_dst)
-    if not (pkg_dst / "manifest.json").is_file():
+    if not (args.package / "manifest.json").is_file():
         raise SystemExit(f"package has no manifest.json: {args.package}")
+    try:
+        m = json.loads((args.package / "manifest.json").read_text(encoding="utf-8"))
+        book_id = m["book"]["id"]
+    except Exception as exc:
+        raise SystemExit(f"bad manifest.json in {args.package}: {exc}")
+    lib_root = args.out / "Data/ReadAlong"
+    pkg_dst = lib_root / "books" / book_id
+    copy_tree(args.package, pkg_dst)
+    (lib_root / "state").mkdir(parents=True, exist_ok=True)
     if not args.no_mock:
-        (pkg_dst / ".mock_clock").write_text("emulator demo clock only\n")
+        (lib_root / ".mock_clock").write_text("emulator demo clock only\n")
+    if not args.no_autoopen:
+        (lib_root / ".autoopen").write_text("0")
     if not args.no_autolaunch:
         (apps / ".autolaunch").write_text(args.sbid + "\n")
     print(f"staged emulator disk: {args.out}")
     print(f"app: {appdir}")
     print(f"book package: {pkg_dst}")
     print("autolaunch:", "off" if args.no_autolaunch else args.sbid,
-          "| demo clock:", "off" if args.no_mock else "on")
+          "| demo clock:", "off" if args.no_mock else "on",
+          "| autoopen:", "off" if args.no_autoopen else "on")
 
 
 if __name__ == "__main__":
