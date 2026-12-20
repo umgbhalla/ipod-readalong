@@ -109,7 +109,16 @@ int main(void)
     ra_out_get_pos(&pos);
     assert(!pos.hw_pos_valid && !pos.in_block_frames);
     fprintf(stderr, "2h simulated, blocks=22500 queued=%d constructors=%u ", g_qn, ctors);
+    /* Advance without giving the producer a tick. A pause now races NEXT. */
+    assert(g_qn > 1);
+    slot_t *held = &g_slot[g_q[1]];
+    advance();
+    assert(live == held->desc);
+    assert(word(live, SFX_OFF_BUF_LEN) == BLOCK_FRAMES * 4u);
+    assert(!held->pcm[2 * BLOCK_FRAMES] && !held->pcm[2 * BLOCK_FRAMES + 1]);
     ra_out_pause();
+    assert(held->state == SLOT_DRAINING && held->frames == BLOCK_FRAMES);
+    assert(!g_quiet.pcm[2 * QUIET_FRAMES] && !g_quiet.pcm[2 * QUIET_FRAMES + 1]);
     assert(!shared.prepare_unload());
     advance();
     /* The paused head and the quiet voice can drain independently. */

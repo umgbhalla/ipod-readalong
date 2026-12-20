@@ -99,7 +99,9 @@
 #define ORPHAN_GRACE_MS 100u
 
 #define RESERVE_MARGIN (128u * 1024u)
-#define PCM_BLOCK_BYTES (BLOCK_FRAMES * 4u)  /* stereo int16 */
+/* 39A10023 interpolates with a final look-ahead word at 0x08632574.
+ * Keep it addressable, outside the advertised length (U3). */
+#define PCM_BLOCK_BYTES ((BLOCK_FRAMES + 1u) * 4u)
 
 /* Mixer output rate range accepted from voice+0x0c. */
 #define OUT_RATE_MIN 8000u
@@ -257,10 +259,9 @@ static void desc_build(slot_t *s)
         s->constructed = true;
     }
     *(volatile uint32_t *)(d + SFX_OFF_TAKEN) = 0;  /* source frames on take */
-    /* setSource writes the voice pointer here when a voice takes the
-     * descriptor; start from 0 so retire_finished() can tell "played while
-     * we were not looking" from "not picked up yet". */
+    /* The OS clears this pointer on completion. Only +0x40 survives. */
     *(volatile uint32_t *)(d + SFX_OFF_VOICE) = 0;
+    s->pcm[2u * s->frames] = s->pcm[2u * s->frames + 1u] = 0;
 
     *(volatile uint32_t *)(d + SFX_OFF_BUF_A)    = RA_PTR32(s->pcm);
     *(volatile uint32_t *)(d + SFX_OFF_BUF_B)    = RA_PTR32(s->pcm);
@@ -620,16 +621,15 @@ static void release_quiet(void)
     g_quiet_armed = false;
 }
 
-/* Drop every queued block. A head that a voice may still be reading (faded
- * silent) is parked in SLOT_DRAINING until the OS clears its flag; the other
- * queued blocks were never picked up and become FREE immediately. */
+/* The OS may have followed NEXT since our last tick. Park a live descriptor
+ * at any FIFO index until the voice releases it. */
 static void drop_queue(void)
 {
     uint32_t now = hb_time_uptime_ms();
     for (uint8_t i = 0; i < g_qn; i++) {
         slot_t *b = &g_slot[g_q[i]];
         desc_chain(b, (slot_t *)0);
-        if (i == 0 && (desc_playing(b) || b->pending_quiet)) {
+        if (desc_playing(b) || b->pending_quiet) {
             b->state = SLOT_DRAINING;
             b->drain_since = now;
             b->pending_quiet = false;
@@ -685,6 +685,9 @@ static void retire_finished(uint32_t now)
              * chain being taken can: then the head was consumed, retire it so
              * the orphan check never replays it. */
             if (!source_taken(h) && !later_block_taken()) break;
+            /* setSource writes +0x64 at 0x0862fdd8 before +0x40 at
+             * 0x086300b4. A new take between the two loads is still live. */
+            if (desc_playing(h)) break;
             h->seen_playing = true;
         }
 
