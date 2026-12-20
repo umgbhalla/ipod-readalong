@@ -1329,6 +1329,76 @@ static void t_traces(const pkg_t *pk)
     ra_audio_close();
 }
 
+/* Keep a partially played head while both mixer and pump are suspended.
+ * A held voice must continue uninterrupted. An untrusted head needs a
+ * clean decoder restart from the last sample the mixer confirmed. */
+static void t_frozen_recovery(const pkg_t *pk, int stale)
+{
+    static const unsigned rates[] = { 100, 50, 200, 100 };
+    for (unsigned k = 0; k < sizeof rates / sizeof *rates; ++k) {
+        sim_reset();
+        unsigned rate = rates[k];
+        int32_t ms = k == 3 ? pk->info.duration_ms - 450 : 4200;
+        CHECK(ra_audio_open(pk->root, &pk->info) && ra_audio_set_speed(rate), "frozen open");
+        run_t r;
+        run_begin(&r, ms_to_frame(pk, ms), 0);
+        r.percent = rate;
+        CHECK(ra_audio_start_at(ms), "frozen start");
+        sim_advance(41000);
+        /* Force a single slice to expose any unpublished partial buffer. */
+        cfg_t save = cfg;
+        cfg.dec_full_us = 4500;
+        ra_audio_tick();
+        cfg = save;
+        ra_out_pos_t p;
+        ra_out_get_pos(&p);
+        CHECK(p.hw_pos_valid && !p.completed_frames && p.in_block_frames,
+              "need a partially consumed first voice");
+        ra_audio_perf_t perf;
+        ra_audio_get_perf(&perf);
+        CHECK(!trace_count("RAUND", -1) && perf.starve_base == r.starve0 &&
+              perf.underrun_base == r.und0, "new open inherited an earlier gap");
+        CHECK(k != 3 || ostats().source_done, "tail must have fully decoded before stall");
+        uint64_t expected = ms_to_frame(pk, ms) + p.in_block_frames * rate / 100;
+        if (stale) {
+            run_begin(&r, expected, 0);
+            r.percent = rate;
+            cfg.stale_desc = 1;
+        }
+        g_mix_frozen = 1;
+        sim_advance(3500000);
+        ra_audio_tick();
+        g_mix_frozen = 0;
+        cfg.stale_desc = 0;
+        ra_audio_state_t st;
+        ra_audio_get_state(&st);
+        CHECK(st.playing && st.pos_ms == (int32_t)(expected * 1000 / cfg.out_rate),
+              "%u%% recovery at %d ms, expected %llu", rate, st.pos_ms,
+              (unsigned long long)(expected * 1000 / cfg.out_rate));
+        drive_t d = drive_default();
+        drive_res_t res = {0};
+        drive(pk, &r, &d, 1800000, &res);
+        CHECK(!res.pos_bad && !res.pos_nonmono, "recovery position error at %u%%", rate);
+        CHECK(ostats().starves == r.starve0 + 1 && g_plays == r.plays0 + 1,
+              "expected one starvation with %s voice", stale ? "replacement" : "original");
+        int reports = 0;
+        for (int i = 0; i < nT; ++i)
+            if (!strcmp(T[i].tag, "RAUND") && (T[i].v2 >> 16) == r.starve0 + 1) ++reports;
+        CHECK(reports == 1 && trace_count("RAUND", -1) == 1,
+              "recovery must report exactly the new long gap");
+        CHECK(k != 3 || (res.ended && run_played(&r, NULL, 0) == pk->total_pcm - r.target),
+              "lost final block after freeze");
+        if (stale) {
+            size_t leaked = 0;
+            for (size_t j = p.in_block_frames + cfg.out_rate / 40; j < V[0].rec_n; ++j)
+                leaked += V[0].rec[j] != 0;
+            CHECK(!leaked, "superseded voice emitted %zu extra nonzero frames", leaked);
+        }
+        check_speed_pcm(pk, &r);
+        ra_audio_close();
+    }
+}
+
 /* Informational: stalls longer than the assertion range. */
 static void t_stall_table(const pkg_t *pk)
 {
@@ -1376,6 +1446,7 @@ int main(int argc, char **argv)
     if (WANT("speed")) { t_speed(&big); t_speed(&small); }
     if (WANT("fallback")) t_fallback(&big);
     if (WANT("traces")) t_traces(&big);
+    if (WANT("freeze")) { t_frozen_recovery(&big, 0); t_frozen_recovery(&big, 1); }
     if (WANT("info")) t_stall_table(&big);
     /* Descriptor reuse: one ctor per slot lifetime, dtor only once drained. */
     printf("SFX descriptors: %d ctor, %d dtor, %u data voices started\n", g_sfx_ctors, g_sfx_dtors, g_plays);

@@ -1065,7 +1065,10 @@ int ra_audio_open(const char *book_root, const ra_stream_info_t *info)
     s.pf_k = -1;
     decode_peak = decode_sum = decode_count = decode_vfp = 0;
     s.perf.prefetch_enabled = RA_SEG_PREFETCH ? 1 : 0;
-    s.perf.min_lead_ms = 0xffffffffu;
+    /* The output counters outlive a book. Start a new trace baseline so
+     * a previous gap does not trigger a report and throttle the next one. */
+    ra_audio_reset_perf();
+    s.und_logged = s.perf.underrun_base + s.perf.starve_base;
 
     if (!book_root || !book_root[0] || !info || !info->present) {
         RA_TRACE("RAERR", 1, 0);
@@ -1356,8 +1359,8 @@ void ra_audio_tick(void)
     if (!s.ok) return;
     if (!s.playing) { s.perf_valid = 0; return; }
 
-    /* A long UI stall dropped queued blocks: rebase the decoder on the frames
-     * that actually completed so content and position stay together. */
+    /* Rebase only if the stalled voice could not be verified. Preserve
+     * confirmed in-block progress as well as the fully retired blocks. */
     uint64_t done = 0;
     if (ra_out_take_starved(&done)) {
         uint64_t total = total_pcm_frames();

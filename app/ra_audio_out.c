@@ -162,6 +162,7 @@ typedef struct {
     bool     seen_playing;   /* OS had it: desc+0x64 was seen set */
     bool     pending_quiet;  /* enqueued behind the quiet loop; may start late */
     bool     hw_seen;        /* voice+0x50 was read successfully for this block */
+    uint32_t last_progress;  /* completed pairs observed in this use of the slot */
     uint32_t drain_since;
 } slot_t;
 
@@ -205,7 +206,7 @@ static bool     g_unload_wait_logged;
 
 /* underrun / starve counters (cumulative since init; RAUND in ra_audio.c) */
 static uint32_t g_underruns;      /* chain ran dry while playing, source not done */
-static uint32_t g_starves;        /* starve recovery dropped the queue */
+static uint32_t g_starves;        /* long pump gaps with a nonempty queue */
 static uint32_t g_catchup_slices; /* extra slices rendered by catch-up */
 static uint32_t g_tick_slices;    /* slices rendered by the last tick */
 static uint32_t g_prime_start_us;
@@ -462,6 +463,7 @@ static void enqueue(int idx)
     b->seen_playing = false;
     b->pending_quiet = false;
     b->hw_seen = false;
+    b->last_progress = 0;
     g_q[g_qn++] = (uint8_t)idx;
     if (g_qn == 1) g_head_enq_ms = ra_refill_ms();
     if (g_qn == 2 && g_prime_pending) {
@@ -532,6 +534,7 @@ static void restart_head(uint32_t now)
     b->seen_playing = false;
     b->pending_quiet = false;
     b->hw_seen = false;
+    b->last_progress = 0;
     g_head_start_ms = now;
     g_head_enq_ms = now;
 }
@@ -540,8 +543,10 @@ static int head_hw_progress(slot_t *h, uint32_t *prog);
 
 /* The old voice may drain beside the new one. Unlink it and silence the
  * unread tail just beyond the verified cursor. Use the old conservative
- * time estimate only if the descriptor and counter cannot be matched. */
-static void silence_now(void)
+ * time estimate only if the descriptor and counter cannot be matched.
+ * After a long suspension that estimate could skip the entire block.
+ * In that case the last verified progress is the recovery boundary. */
+static void silence_now(bool suspended)
 {
     if (!g_qn) return;
     uint32_t now = ra_refill_ms();
@@ -550,9 +555,9 @@ static void silence_now(void)
         slot_t *b = &g_slot[g_q[i]];
         desc_chain(b, (slot_t *)0);
 
-        uint32_t progress = 0;
+        uint32_t progress = b->last_progress;
         uint32_t from, fade;
-        if (head_hw_progress(b, &progress)) {
+        if (head_hw_progress(b, &progress) || (suspended && i == 0 && desc_playing(b))) {
             from = progress + ms_to_frames(FADE_GUARD_MS);
             fade = ms_to_frames(FADE_OUT_MS);
         } else if (i > 0 || (b->pending_quiet && !desc_playing(b))) {
@@ -663,6 +668,15 @@ static void drop_queue(void)
         }
     }
     g_qn = 0;
+    /* A partial pull and a prepared successor belong to this decoder run.
+     * Neither is represented in g_q. Never publish them after a rebase. */
+    for (int i = 0; i < SLOTS; i++) {
+        if (g_slot[i].state == SLOT_READY || g_slot[i].state == SLOT_BUILD) {
+            g_slot[i].state = SLOT_FREE;
+            g_slot[i].fill = 0;
+            g_slot[i].frames = 0;
+        }
+    }
 }
 
 static void reclaim_draining(uint32_t now)
@@ -749,7 +763,7 @@ static int out_prepare_unload(void)
     if (g_pre_unload) g_pre_unload();
 
     if (s_initialized) {
-        silence_now();
+        silence_now(false);
         drop_queue();
         release_quiet();
         s_pull = 0;
@@ -867,7 +881,7 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
     uint32_t left = replacing ? sounding_us() : 0;
     uint32_t unlink_us = hb_time_uptime_us();
     /* Fade out and detach whatever was playing; its slot drains silently. */
-    silence_now();
+    silence_now(false);
     drop_queue();
 
     g_frames_done = 0;
@@ -879,14 +893,6 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
     g_starved = false;
     g_last_tick_ms = ra_refill_ms();
     g_last_tick_valid = 1;
-
-    for (int i = 0; i < SLOTS; i++) {
-        if (g_slot[i].state == SLOT_READY || g_slot[i].state == SLOT_BUILD) {
-            g_slot[i].state = SLOT_FREE;
-            g_slot[i].fill = 0;
-            g_slot[i].frames = 0;
-        }
-    }
 
     int idx = find_free_slot_wait();
     if (idx < 0) {
@@ -985,7 +991,7 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
 void ra_out_pause(void)
 {
     if (!s_initialized) return;
-    silence_now();
+    silence_now(false);
     drop_queue();
     s_pull = 0;
     s_pull_ctx = 0;
@@ -1000,7 +1006,7 @@ void ra_out_pause(void)
 void ra_out_stop(void)
 {
     if (!s_initialized) return;
-    silence_now();
+    silence_now(false);
     drop_queue();
     release_quiet();
     s_pull = 0;
@@ -1015,7 +1021,7 @@ void ra_out_stop(void)
 void ra_out_close(void)
 {
     if (!s_initialized) return;
-    silence_now();
+    silence_now(false);
     drop_queue();
     release_quiet();
     s_pull = 0;
@@ -1071,16 +1077,23 @@ void ra_out_tick(void)
     /* Retire blocks that really completed before deciding anything else. */
     retire_finished(now);
 
-    /* Starved: the frame callback stopped (e.g. another app to the front).
-     * Queued blocks are stale; drop them and let the player re-seek the
-     * decoder to the last completed position. */
+    /* If both mixer and pump were suspended, the original voice may
+     * still own the same samples. Keep its queue and decoder together.
+     * Always report the gap, including a successful in-place recovery. */
     if (g_active && g_qn && since > block_ms() * SLOTS * 3u) {
-        release_quiet();
-        drop_queue();
-        g_fade_in = true;
-        g_starved = true;
         g_starves++;
-        return;
+        slot_t *head = &g_slot[g_q[0]];
+        uint32_t progress;
+        if (!head_hw_progress(head, &progress)) {
+            silence_now(true);
+            g_frames_done += head->last_progress;
+            release_quiet();
+            drop_queue();
+            s_source_done = false;
+            g_fade_in = true;
+            g_starved = true;
+            return;
+        }
     }
 
     /* A queued head no voice has picked up: restart it (covers a missed
@@ -1174,6 +1187,7 @@ static int head_hw_progress(slot_t *h, uint32_t *prog)
         !desc_playing(h) || voice_of(h) != voice) return 0;
     *prog = count - rem;
     if (count != h->frames) *prog /= 2u; /* count only complete source frames */
+    h->last_progress = *prog;
     return 1;
 }
 

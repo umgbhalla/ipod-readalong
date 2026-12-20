@@ -315,11 +315,12 @@ Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
 - `ra_out_stop()`/`ra_out_close()`: fade, drop queue, clear quiet NEXT so it
   finishes its last loop, go idle. Pause keeps quiet looping; stop/close do
   not.
-- **Starve recovery**: if the frame callback does not run for > 9 block times
-  (2.88 s on 22050), queued blocks are dropped and `g_starved` is set. The
-  player then re-seeks the decoder to the source sample mapped from the completed frames, zeroes
-  the output's completed counter and re-bases, so content and position stay
-  together instead of skipping pulled-ahead audio.
+- If the pump misses more than nine block times (2.88 s at 22050 Hz)
+  with PCM still queued, record a starvation. Keep a verified mixer voice
+  and its queue intact. Otherwise fade the abandoned voice from the last
+  verified cursor, drop all queued and partially rendered data and seek
+  the decoder to the last confirmed source position. Discard the old
+  end-of-source flag so a decoded but unheard ending plays in full.
 - The old head can finish beside the silent voice. Keep both descriptors
   allocated through that interval even after their sample data is silent.
 
@@ -417,7 +418,7 @@ only the first replacement block.
 | `RASEG` | `kind << 24 \| segment`; kind 0 sync read at a crossing (no prefetch), 1 sync read for start/seek/starve, 2 prefetch used, 3 prefetch finished synchronously, 4 reader/validation failure, 5 prefetch off (v2 = heap largest) | `(slowest OS call in 0.1 ms) << 16 \| total OS ms for that segment` |
 | `RAPERF` | every 5 s while playing: `max tick-to-tick interval ms << 16 \| average interval ms` (the max interval is the worst tick lateness) | `max ra_audio_tick cost in 0.1 ms << 16 \| min queued lead ms` (while the source still feeds) |
 | `RATICK` | app (`readalong.c`), about every 1 s while playing, logged just before each playing `RAPOS`: snapshot uptime ms read after `ra_audio_get_state` | pos ms; `tools/trace_check.py` grades A1 from these timestamps (one emitter only, so the uptime never steps back inside a run) |
-| `RAUND` | cumulative underruns: the chain ran dry, or a late link was restarted by the orphan check | `starves << 16 \| position s`; first event at once, then at most every 5 s while the count rises |
+| `RAUND` | cumulative underruns when the chain ran dry or a late link was restarted | `starves << 16 \| position s`. Report the first new event per open at once, then at most every 5 s while the count rises |
 
 ## Hardware assumptions (from `/tmp/research-claude-audio.md`) and risks to verify
 

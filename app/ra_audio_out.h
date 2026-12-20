@@ -70,10 +70,9 @@ void ra_out_get_pos(ra_out_pos_t *out);
 /* 1 once the pull returned end-of-source and every queued block has played. */
 int  ra_out_finished(void);
 
-/* After a long UI stall dropped queued blocks (starve recovery), returns 1
- * once, with the number of completed frames since the last start/reset, and
- * resets the output's completed-frame counter to zero so the player can
- * re-base its decoder on base + completed. */
+/* After a long stall with an unverified head, return the confirmed frame
+ * count once, including progress within the last block. Reset the output
+ * counter for the decoder restart. An intact voice keeps its queue. */
 int  ra_out_take_starved(uint64_t *completed_frames);
 
 /* Optional hook called first from prepare_unload so the player can drop its
@@ -99,7 +98,7 @@ uint32_t ra_out_confirmed_lead(void);
 
 typedef struct {
     uint32_t underruns;       /* chain ran dry while playing and source not done */
-    uint32_t starves;         /* starve recovery dropped the queue (> 9 blocks without a tick) */
+    uint32_t starves;         /* > 9 block times without a tick while still queued */
     uint32_t catchup_slices;  /* extra 160 ms slices rendered while lead was low */
     uint32_t queued;          /* blocks currently in the chain */
     uint32_t last_tick_slices;/* slices the last ra_out_tick rendered (>1 = catching up) */
