@@ -10,6 +10,7 @@ TARGET="$NANOAPPS/apps/readalong"
 [ -f "$REPO/ui/ra_ui.c" ] || { echo "shared UI missing: $REPO/ui/ra_ui.c" >&2; exit 1; }
 mkdir -p "$TARGET"
 cp "$HERE/readalong.c" "$HERE/ra_keys.h" "$HERE/Info.plist" "$HERE/Makefile" "$TARGET/"
+cp "$HERE/ra_key_nav.h" "$TARGET/"
 cp "$HERE/ra_chapter.c" "$HERE/ra_chapter.h" "$TARGET/"
 cp "$HERE/ra_audio.c" "$HERE/ra_audio.h" "$HERE/ra_audio_out.c" "$HERE/ra_audio_out.h" "$HERE/ra_refill.h" "$TARGET/"
 cp "$HERE/ra_refill.c" "$TARGET/"

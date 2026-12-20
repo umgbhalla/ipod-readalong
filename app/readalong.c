@@ -20,7 +20,7 @@
 #include "hb_sdk.h"
 #include "hb_prefs.h"
 #include "hb_shared.h"
-#include "ra_keys.h"
+#include "ra_key_nav.h"
 #include "hb_heap.h"
 #include "ra_chapter.h"
 #include "lvgl/lvgl.h"
@@ -89,6 +89,7 @@ static uint32_t s_last_poll_ms;
 static uint32_t s_last_autosave_ms;
 static uint32_t s_last_pos_trace_ms;
 static uint32_t s_ra_media_seq;
+static ra_key_nav_t s_key_nav;
 
 typedef struct {
     int broken;
@@ -1284,6 +1285,7 @@ static void apply_backend_snapshot(void)
 static void cb_seek(void *ctx, int32_t target_ms)
 {
     (void)ctx;
+    s_key_nav.batch.count = 0;
     hb_trace_log("RASEEK", (uint32_t)target_ms, s_audio_active ? 1u : 0u);
     if (s_be.mock) {
         if (be_seek(&s_be, target_ms) == RA_PLAYER_OK) apply_backend_snapshot();
@@ -1303,6 +1305,7 @@ static void cb_seek(void *ctx, int32_t target_ms)
 static void cb_set_playing(void *ctx, int playing)
 {
     (void)ctx;
+    s_key_nav.batch.count = 0;
     hb_trace_log("RAPLAY", playing ? 1u : 0u, s_audio_active ? 1u : 0u);
     if (s_be.mock) {
         be_set_playing(&s_be, playing);
@@ -1354,6 +1357,7 @@ static void open_ui_for_chapter(int index, int32_t pos_ms, int playing, int foll
 static void cb_switch_chapter(void *ctx, int index)
 {
     (void)ctx;
+    s_key_nav.batch.count = 0;
     if (index < 0 || index >= s_pkg.chapter_count || index == s_chapter_index) return;
     const chapter_meta_t *m = &s_pkg.chapters[index];
     if (s_audio_active && strcmp(m->audio_id, s_view->chapter.audio_id)) {
@@ -1431,8 +1435,106 @@ static void cb_exit_to_library(void *ctx);
 
 static void ra_media_claim(int on)
 {
-    int present = ra_keys_claim(hb_shared, &s_ra_media_seq, on);
-    hb_trace_log("RAKEY", present ? (on ? 1u : 0u) : 2u, s_ra_media_seq);
+    s_key_nav.batch.count = 0;
+    int abi = ra_keys_claim(hb_shared, &s_ra_media_seq, on);
+    hb_trace_log("RAKEY", abi ? (on ? 1u : 0u) : 2u, s_ra_media_seq);
+    if (abi == 2) hb_trace_log("RAKEYABI", 2, RA_KEYS_COUNT);
+}
+
+/* F7 owns the LVGL feedback layer. Never move a widget from the worker.
+ * A reader without that layer still reports the exact action in the ring. */
+enum { KEY_UNAVAILABLE, KEY_PLAY, KEY_PAUSE, KEY_FORWARD, KEY_BACK };
+static void key_feedback(int action)
+{
+#ifdef RA_UI_KEY_ECHO
+    if (s_ui) ra_ui_key_echo(s_ui, action);
+#else
+    (void)action;
+#endif
+}
+
+static void key_error(const char *message)
+{
+    s_key_nav.batch.count = 0;
+    key_feedback(KEY_UNAVAILABLE);
+    if (s_ui && !lv_obj_has_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN))
+        ra_ui_set_notice(s_ui, message);
+    else if (s_lib)
+        ra_library_set_notice(s_lib, message);
+}
+
+/* Give the key target one chapter preparation step per frame. Do not
+ * disturb the current view, play state or position on a failed load. */
+static void key_seek(void)
+{
+    int ci = s_key_nav.need;
+    if (ci < 0 || ci >= s_pkg.chapter_count || !s_view ||
+        strcmp(s_pkg.chapters[ci].audio_id, s_view->chapter.audio_id)) {
+        key_error("Wrong audio");
+        return;
+    }
+    const ra_chapter_t *ch = &s_view->chapter;
+    if (ci != s_chapter_index) {
+        int ok = prepare_chapter(ci, 0);
+        if (ok < 0) key_error("Could not load chapter");
+        if (ok <= 0) return;
+        ch = &s_loading.view->chapter;
+    }
+    ra_key_result_t action = ra_key_step(&s_key_nav, ch, s_pkg.chapter_count);
+    if (action == RA_NAV_MORE) return;
+    s_key_nav.batch.count = 0;
+    if (action == RA_NAV_END) { key_error("The end"); return; }
+    if (action == RA_NAV_START) { key_error("Start of book"); return; }
+    if (action == RA_NAV_INVALID) { key_error("Seek unavailable"); return; }
+
+    int32_t pos = s_key_nav.pos_ms;
+    hb_trace_log("RAKNAV", action, (uint32_t)pos);
+    hb_trace_log("RASEEK", (uint32_t)pos, 1);
+    if (!ra_refill_seek(pos)) { key_error("Seek unavailable"); return; }
+    ra_audio_state_t a;
+    ra_refill_get_state(&a);
+    if (ci != s_chapter_index) {
+        use_prepared_chapter();
+        open_ui_for_chapter(ci, a.pos_ms, a.playing, 1);
+    } else if (s_ui) {
+        ra_ui_update(s_ui, ch->audio_id, a.pos_ms, a.playing);
+        ra_ui_follow(s_ui);
+    }
+    if (!a.playing) save_position_file("gesture");
+}
+
+static void key_frame(void)
+{
+    if (!hb_shared || hb_shared->ra_media.magic != HB_RA_MEDIA_MAGIC ||
+        (hb_shared->ra_media.claim != 1 && hb_shared->ra_media.claim != 2)) {
+        s_key_nav.batch.count = 0;
+        return;
+    }
+    if (s_key_nav.batch.count) { key_seek(); return; }
+    if (s_ra_media_seq == __atomic_load_n(&hb_shared->ra_media.seq, __ATOMIC_ACQUIRE)) return;
+
+    /* Do not acknowledge an action against a stale cached snapshot. */
+    ra_audio_state_t a = {0};
+    if (s_audio_active && !ra_refill_get_state(&a)) return;
+    ra_key_batch_t *b = &s_key_nav.batch;
+    unsigned n = ra_key_collect(hb_shared, &s_ra_media_seq, b);
+    if (b->lost) hb_trace_log("RAKDROP", b->lost, b->last_seq);
+    if (!n) return;
+    uint32_t code = b->codes[n-1];
+    int playing = s_be.mock ? s_be.playing : a.playing;
+    hb_trace_log("RAPHKAPP", b->last_seq, code == RA_KEY_TOGGLE ? (uint32_t)!playing : code);
+    if (hb_shared->ra_media.claim == 2)
+        hb_trace_log("RAKBATCH", n, hb_time_uptime_us() - b->first_us);
+    if (code == RA_KEY_TOGGLE && (a.audio_ok || s_be.mock)) {
+        key_feedback(playing ? KEY_PAUSE : KEY_PLAY);
+        cb_set_playing(NULL, !playing);
+        return;
+    }
+    if (!a.audio_ok) { key_error("Audio not linked"); return; }
+    key_feedback(code == RA_KEY_NEXT ? KEY_FORWARD : KEY_BACK);
+    int ci = chapter_at(s_pkg.chapters, s_pkg.chapter_count, s_chapter_index, a.pos_ms);
+    ra_key_begin(&s_key_nav, ci, a.pos_ms);
+    key_seek();
 }
 
 /* LVGL can run a refresh without drawing a pixel. Measure only refreshes
@@ -1501,12 +1603,7 @@ static void on_frame_work(void)
 {
     uint32_t now = hb_time_uptime_ms();
 
-    if (s_audio_active && ra_keys_take(hb_shared, &s_ra_media_seq)) {
-        ra_audio_state_t ma;
-        ra_refill_get_state(&ma);
-        hb_trace_log("RAPHKAPP", s_ra_media_seq, ma.playing ? 0u : 1u);
-        cb_set_playing(NULL, !ma.playing);
-    }
+    key_frame();
 
     if (s_be.mock) {
         if (now - s_last_poll_ms < 100) return;
@@ -1517,7 +1614,8 @@ static void on_frame_work(void)
     }
     if (!s_audio_active) return;
     ra_refill_frame();
-    if (s_preparing >= 0 && s_loading.phase != CH_FAILED && s_loading.phase != CH_READY)
+    if (!s_key_nav.batch.count && s_preparing >= 0 &&
+        s_loading.phase != CH_FAILED && s_loading.phase != CH_READY)
         (void)prepare_chapter(s_preparing, 0);
     if (now - s_last_poll_ms < 100) return;
     ra_audio_state_t a;
@@ -1525,7 +1623,7 @@ static void on_frame_work(void)
     uint32_t snapshot_ms = hb_time_uptime_ms();
     s_last_poll_ms = snapshot_ms;
 
-    follow_chapter(&a);
+    if (!s_key_nav.batch.count) follow_chapter(&a);
     if (s_ui) {
         const char *aid = (s_chapter_index >= 0 && s_chapter_index < s_pkg.chapter_count)
                           ? s_pkg.chapters[s_chapter_index].audio_id : NULL;
@@ -1810,10 +1908,15 @@ static void open_book_index(int i)
         show_reader();
         return;
     }
-    s_lib_narrating = 0;
     fig_close_now();
     /* stop any previous book audio */
     if (s_audio_active) { ra_refill_pause(); ra_refill_close(); s_audio_active = 0; }
+    if (s_lib_narrating) {
+        /* A bad replacement must leave the Library with stock controls. */
+        s_lib_narrating = 0;
+        s_current_book = -1;
+        ra_media_claim(0);
+    }
     s_be.mock = 0;
     char root[96];
     if (!build_root_for(be->rel_dir, root, sizeof root)) return;
@@ -1876,7 +1979,6 @@ static void open_book_index(int i)
         if (af && af->stream.present) {
             if (ra_refill_open(s_root, &af->stream)) {
                 s_audio_active = 1;
-                ra_media_claim(1);   /* physical Play/Pause belongs to this book while the reader is open */
                 ra_refill_seek(start_pos);
                 hb_trace_log("RAAUD", (uint32_t)start_pos, (uint32_t)af->stream.total_frames);
                 audio_id_present = 1;
@@ -1884,6 +1986,7 @@ static void open_book_index(int i)
             }
         }
     }
+    ra_media_claim(1);   /* the open book owns the media key even if audio failed */
     if (s_ui) ra_ui_set_mock_badge(s_ui, s_be.mock);
     open_ui_for_chapter(start, start_pos, playing, 1);
     if (s_audio_active) {
