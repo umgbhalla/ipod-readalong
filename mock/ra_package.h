@@ -115,12 +115,17 @@ const ra_audio_meta_t *ra_manifest_audio(const ra_manifest_t *m, const char *aud
 int ra_manifest_find_chapter(const ra_manifest_t *m, const char *chapter_id);
 
 /* ---- Listening-position state file -------------------------------------- */
+#define RA_SNIPPET_CAP 68
 typedef struct {
     char book_id[RA_BOOK_ID_CAP];
     char chapter_id[RA_CHAPTER_ID_CAP];
     char text_id[RA_TEXT_ID_CAP];
     char audio_id[RA_AUDIO_ID_CAP];
     int32_t media_ms;
+    /* Optional resume snippet: the first 64 bytes of the resume sentence
+     * (polish spec 10), shown by the Library without reading chapter data.
+     * Saved as "snippet=" when non-empty; older files load without it. */
+    char snippet[RA_SNIPPET_CAP];
 } ra_saved_pos_t;
 
 /* Default: $TMPDIR/readalong-mock-<book_id>.pos (or /tmp when TMPDIR unset).

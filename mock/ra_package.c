@@ -952,6 +952,7 @@ int ra_state_load(const char *path, ra_saved_pos_t *out)
         else if(strcmp(key, "chapter") == 0) { copy_cap(out->chapter_id, sizeof(out->chapter_id), val); have_chapter = 1; }
         else if(strcmp(key, "text") == 0) { copy_cap(out->text_id, sizeof(out->text_id), val); have_text = 1; }
         else if(strcmp(key, "audio") == 0) { copy_cap(out->audio_id, sizeof(out->audio_id), val); have_audio = 1; }
+        else if(strcmp(key, "snippet") == 0) copy_cap(out->snippet, sizeof(out->snippet), val);
         else if(strcmp(key, "media_ms") == 0) {
             char *end = NULL;
             errno = 0;
@@ -981,6 +982,7 @@ int ra_state_save(const char *path, const ra_saved_pos_t *pos)
     fprintf(f, "text=%s\n", pos->text_id);
     fprintf(f, "audio=%s\n", pos->audio_id);
     fprintf(f, "media_ms=%d\n", (int)pos->media_ms);
+    if(pos->snippet[0]) fprintf(f, "snippet=%s\n", pos->snippet);
     if(fclose(f) != 0) { remove(tmp); return -1; }
     if(rename(tmp, path) != 0) { remove(tmp); return -1; }
     return 0;
