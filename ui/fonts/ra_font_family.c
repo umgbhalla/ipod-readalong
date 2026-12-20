@@ -3,14 +3,16 @@
 
 static const lv_font_t *const k_roles[2][3] = {
     /* body               ui                    head */
-    { &ra_font_vibes14, &ra_font_vibes_ui14, &ra_font_vibes20b },   /* RA_FONT_VIBES */
+    /* Controls are Inter 14 in both families (polish spec 4): only the book
+     * text and the screen titles follow the Font setting. */
+    { &ra_font_vibes14, &ra_font_ui14,       &ra_font_vibes20b },   /* RA_FONT_VIBES */
     { &ra_font_body16,  &ra_font_ui14,       &ra_font_head20 },     /* RA_FONT_INTER */
 };
 
 static int s_family = RA_FONT_VIBES;
 static void (*s_yield)(void);
 const lv_font_t *ra_font_body = &ra_font_vibes14;
-const lv_font_t *ra_font_ui = &ra_font_vibes_ui14;
+const lv_font_t *ra_font_ui = &ra_font_ui14;
 const lv_font_t *ra_font_head = &ra_font_vibes20b;
 
 void ra_font_set_yield(void (*callback)(void))

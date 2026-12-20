@@ -28,9 +28,9 @@ extern const lv_font_t ra_font_vibes20b;    /* Bold 20: headings, titles        
 #define RA_FONT_VIBES 0
 #define RA_FONT_INTER 1
 #endif
-extern const lv_font_t *ra_font_body;   /* reader sentences, Contents rows, panel titles */
-extern const lv_font_t *ra_font_ui;     /* bars, buttons, Library rows (+ LV_SYMBOLs)    */
-extern const lv_font_t *ra_font_head;   /* Library header, hero title, monograms         */
+extern const lv_font_t *ra_font_body;   /* book text (reader sentences, preview lines)   */
+extern const lv_font_t *ra_font_ui;     /* Inter 14 in both families (polish spec 4)     */
+extern const lv_font_t *ra_font_head;   /* screen titles, cover monograms                */
 void ra_font_family_set(int family);
 int ra_font_family_get(void);
 /* Optional host hook for long font and text passes. The callback may

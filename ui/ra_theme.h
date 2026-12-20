@@ -5,7 +5,7 @@
  * and the future figure viewer (F2) all read their colours from ra_theme().
  * There is one current theme for the whole app; the host loads it from a
  * small key=value settings file before building any widget and saves it only
- * when the user toggles it (Library top bar: "Dark" / "Light").
+ * when the user changes it (the Settings panel, from the Reader or the Library).
  *
  * Switching restyles once, never per poll:
  *   - ra_library_apply_theme() rebuilds the Library body and restyles its
@@ -37,34 +37,34 @@ extern "C" {
  * is unique inside a palette, so ra_theme_recolor_tree() can map light <->
  * dark exactly. Keep new reader colours inside that block. */
 typedef struct {
-    /* -- reader set (unique per palette) -- */
-    uint32_t paper;        /* page / screen background                     */
-    uint32_t paper_hover;  /* pressed fill on transparent text buttons     */
-    uint32_t row_current;  /* Contents: current chapter row tint           */
-    uint32_t ink;          /* primary text, titles                         */
-    uint32_t ink_body;     /* reader body text (inactive sentences)        */
-    uint32_t ink_soft;     /* secondary text: page count, time left        */
-    uint32_t ink_faint;    /* dimmed controls (Prev/Next with no page)     */
-    uint32_t hilite;       /* active-sentence marker background            */
-    uint32_t ink_active;   /* text on the active-sentence marker           */
-    uint32_t accent;       /* Follow, Library, Contents, Playing           */
-    uint32_t badge;        /* MOCK badge                                   */
-    uint32_t badge_ink;
-    /* -- Library-only colours (may repeat values) -- */
-    uint32_t hair;         /* outlines, empty-state book                   */
-    uint32_t card;         /* empty-state book page                        */
-    uint32_t accent_dark;  /* audio-missing meta, real-cover border        */
-    uint32_t cream;        /* text on generated covers / check badge disc  */
-    uint32_t check_ink;    /* check glyph on the cream disc (real covers)  */
-    uint32_t track;        /* progress track, scrollbar                    */
-    uint32_t toast_bg;     /* transient notice box                         */
+    /* -- reader set (unique per palette; docs/ux/polish-spec.md section 3) -- */
+    uint32_t paper;        /* page and panel background                      */
+    uint32_t surface;      /* top bar, strip, unselected segments, headers   */
+    uint32_t line;         /* decorative 1 px rules (bars, row separators)   */
+    uint32_t line_strong;  /* control borders (unselected segments)          */
+    uint32_t ink;          /* titles, row titles, segment text, state words  */
+    uint32_t ink_body;     /* book text                                      */
+    uint32_t ink_soft;     /* secondary text, times, labels, chevrons        */
+    uint32_t ink_faint;    /* disabled icons and labels                      */
+    uint32_t accent;       /* nav text (Library, Back), bar icons, progress  */
+    uint32_t accent_fill;  /* selected segment, pressed fill, strip B nav    */
+    uint32_t accent_down;  /* pressed fill on an already-selected segment    */
+    uint32_t on_accent;    /* text and icons on accent_fill / accent_down    */
+    uint32_t mark_tint;    /* current sentence / row, Now reading, pressed   */
+    uint32_t mark_ink;     /* text on mark_tint                              */
+    uint32_t mark_bar;     /* the 4 px "current" bar, browsing direction bar */
+    uint32_t track;        /* progress track                                 */
+    uint32_t warn;         /* problem text and warning icon (with an icon)   */
+    /* -- outside the recolour walk (may repeat values) -- */
+    uint32_t toast_bg;     /* Library toast (dark adds a line_strong border) */
     uint32_t toast_ink;
+    uint32_t cream;        /* text on generated covers / check badge disc    */
+    uint32_t check_ink;    /* check on the cream disc (real covers)          */
     /* -- F7 edge press (ui/ra_edge.c, recoloured by ra_edge_apply_theme) -- */
-    uint32_t bezel;        /* the glass edge pushed in beside a key: dark
-                              slate front on light paper, white front on dark */
+    uint32_t bezel;        /* the edge dent: = ink (the glass edge pressing in) */
 } ra_palette_t;
 
-#define RA_THEME_RECOLOR_FIELDS 12
+#define RA_THEME_RECOLOR_FIELDS 17
 
 /* Current palette (never NULL). Default is light. */
 const ra_palette_t *ra_theme(void);
@@ -125,8 +125,9 @@ int ra_settings_write(const ra_settings_t *s, char *buf, int cap);
 int ra_settings_valid_sleep(int minutes);
 int ra_speed_permille(int speed);   /* 500 / 1000 / 2000 */
 
-/* Walk obj and all its children once and replace every local bg/text/border
- * colour (parts MAIN, INDICATOR, SCROLLBAR; states DEFAULT and PRESSED) that
+/* Walk obj and all its children once and replace every local bg/text/border/
+ * image-recolour colour (parts MAIN, INDICATOR, SCROLLBAR; states DEFAULT,
+ * PRESSED, CHECKED and CHECKED|PRESSED) that
  * equals a reader-set colour of from with the same field of to. Returns the
  * number of style writes. Only for trees built purely from the reader set. */
 int ra_theme_recolor_tree(lv_obj_t *obj, const ra_palette_t *from, const ra_palette_t *to);

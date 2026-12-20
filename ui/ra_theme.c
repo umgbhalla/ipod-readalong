@@ -2,66 +2,71 @@
  * ra_theme.c — Light/Dark palettes and the one-shot recolour walk.
  * See ra_theme.h. Only lvgl.h + stdint.h; no libc.
  *
- * Contrast (WCAG 2 relative luminance, checked by the mock selftest):
- *                          light    dark
- *   body text on paper     12.1:1   10.3:1   (>= 7)
- *   active text on marker   7.5:1    7.7:1   (>= 7)
- *   marker vs paper         6.9:1    7.3:1   (>= 3)
- *   accent on paper         5.9:1    8.2:1   (>= 4.5)
- *   check on cream disc     8.7:1    8.7:1   (>= 3, non-text mark)
- * The marker is a solid slate block with paper-coloured text in both themes:
- * a pale tint cannot reach 3:1 against paper while dark text on it keeps
- * 4.5:1, so the highlight inverts instead.
+ * Contrast (WCAG 2 relative luminance; every pair is a mock selftest check,
+ * docs/ux/polish-spec.md section 3):           light    dark
+ *   ink_body on paper (book text, >= 7)         12.11   11.03
+ *   ink on paper (titles, >= 7)                 13.37   14.67
+ *   mark_ink on mark_tint (current text, >= 7)  13.31   11.04
+ *   mark_bar vs paper / tint (>= 3)              5.88 / 5.20   8.22 / 5.92
+ *   ink_soft on paper / surface (>= 4.5)         5.12 / 4.63   6.65 / 6.00
+ *   accent on paper / surface (>= 4.5)           5.89 / 5.34   8.21 / 7.42
+ *   on_accent on accent_fill (>= 4.5)            6.44    6.07
+ *   line_strong, ink_faint on paper (>= 3)       3.57, 3.76    3.65, 3.61
+ *   warn on paper (>= 4.5)                       5.49    7.88
+ * The highlight is a light tint behind the sentence plus a 4 px bar in the
+ * margin: the bar carries the 3:1 against paper, the text on the tint 7:1.
  */
 #include "ra_theme.h"
 #include "ra_edge.h"
 
 static const ra_palette_t s_light = {
     .paper       = 0xF6F0E4u,
-    .paper_hover = 0xEADDC3u,
-    .row_current = 0xE6DAC2u,
+    .surface     = 0xEDE5D4u,
+    .line        = 0xD6C9B0u,
+    .line_strong = 0x887D69u,
     .ink         = 0x2A2520u,
     .ink_body    = 0x332C25u,
-    .ink_soft    = 0x8C8170u,
-    .ink_faint   = 0xC5B9A4u,
-    .hilite      = 0x41546Au,
-    .ink_active  = 0xFFFAF0u,
+    .ink_soft    = 0x6E6455u,
+    .ink_faint   = 0x857964u,
     .accent      = 0x4A5E73u,
-    .badge       = 0xE8DCC6u,
-    .badge_ink   = 0x7A6E5Au,
-    .hair        = 0xDCCFB8u,
-    .card        = 0xF7F0E2u,
-    .accent_dark = 0x394A5Cu,
+    .accent_fill = 0x4A5E72u,
+    .accent_down = 0x394A5Cu,
+    .on_accent   = 0xFFFAF0u,
+    .mark_tint   = 0xDCE4EBu,
+    .mark_ink    = 0x1F1B17u,
+    .mark_bar    = 0x4A5E74u,
+    .track       = 0xDDD0B8u,
+    .warn        = 0x9A4A1Eu,
+    .toast_bg    = 0x2B2621u,
+    .toast_ink   = 0xFFF9EEu,
     .cream       = 0xFFF9EEu,
     .check_ink   = 0x394A5Cu,
-    .track       = 0xE3D6BEu,
-    .toast_bg    = 0x2A2520u,
-    .toast_ink   = 0xFFF9EEu,
-    .bezel       = 0x050607u,   /* edge-press preset ink (slate front) */
+    .bezel       = 0x2A2520u,   /* = ink */
 };
 
 static const ra_palette_t s_dark = {
     .paper       = 0x1B1916u,
-    .paper_hover = 0x2E2A24u,
-    .row_current = 0x2A2620u,
+    .surface     = 0x25221Eu,
+    .line        = 0x3A352Eu,
+    .line_strong = 0x7A7163u,
     .ink         = 0xF2EADBu,
-    .ink_body    = 0xCFC5B4u,
-    .ink_soft    = 0x8F8574u,
-    .ink_faint   = 0x4F483Eu,
-    .hilite      = 0x93A9C1u,
-    .ink_active  = 0x141210u,
+    .ink_body    = 0xD6CCBAu,
+    .ink_soft    = 0xA99E8Cu,
+    .ink_faint   = 0x7A7062u,
     .accent      = 0x9DB4CCu,
-    .badge       = 0x3A342Cu,
-    .badge_ink   = 0xB5A88Fu,
-    .hair        = 0x3A352Eu,
-    .card        = 0x24211Cu,
-    .accent_dark = 0x7E95ADu,
+    .accent_fill = 0x7F96AEu,
+    .accent_down = 0x6A8199u,
+    .on_accent   = 0x15130Fu,
+    .mark_tint   = 0x2A3440u,
+    .mark_ink    = 0xF6EFE2u,
+    .mark_bar    = 0x9DB4CDu,
+    .track       = 0x3A342Cu,
+    .warn        = 0xE0A070u,
+    .toast_bg    = 0x2E2A24u,
+    .toast_ink   = 0xF3EBDCu,
     .cream       = 0xFFF9EEu,
     .check_ink   = 0x394A5Cu,   /* cream disc stays light: keep the dark ink */
-    .track       = 0x3A342Cu,
-    .toast_bg    = 0xE8E0D2u,
-    .toast_ink   = 0x1B1916u,
-    .bezel       = 0xE9E7E2u,   /* white front glass */
+    .bezel       = 0xF2EADBu,   /* = ink */
 };
 
 static int s_theme = RA_THEME_LIGHT;
@@ -338,18 +343,20 @@ static int map_color(const ra_palette_t *from, const ra_palette_t *to, lv_color_
 
 static int recolor_obj(lv_obj_t *obj, const ra_palette_t *from, const ra_palette_t *to)
 {
-    static const lv_style_prop_t props[3] = {
-        LV_STYLE_BG_COLOR, LV_STYLE_TEXT_COLOR, LV_STYLE_BORDER_COLOR
+    static const lv_style_prop_t props[4] = {
+        LV_STYLE_BG_COLOR, LV_STYLE_TEXT_COLOR, LV_STYLE_BORDER_COLOR, LV_STYLE_IMAGE_RECOLOR
     };
-    static const lv_style_selector_t sels[4] = {
+    static const lv_style_selector_t sels[6] = {
         LV_PART_MAIN | LV_STATE_DEFAULT,
         LV_PART_MAIN | LV_STATE_PRESSED,
+        LV_PART_MAIN | LV_STATE_CHECKED,
+        LV_PART_MAIN | LV_STATE_CHECKED | LV_STATE_PRESSED,
         LV_PART_INDICATOR | LV_STATE_DEFAULT,
         LV_PART_SCROLLBAR | LV_STATE_DEFAULT,
     };
     int writes = 0;
-    for(int s = 0; s < 4; s++) {
-        for(int p = 0; p < 3; p++) {
+    for(int s = 0; s < 6; s++) {
+        for(int p = 0; p < 4; p++) {
             lv_style_value_t v;
             if(lv_obj_get_local_style_prop(obj, props[p], &v, sels[s]) != LV_STYLE_RES_FOUND) continue;
             lv_color_t nc;
