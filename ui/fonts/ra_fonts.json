@@ -31,6 +31,46 @@
    "bitmap_bytes": 7863,
    "bitmap_bytes_if_rle": 6021,
    "compressed": false
+  },
+  {
+   "name": "ra_font_vibes14",
+   "source": "VibesMono-Regular.ttf",
+   "size": 14,
+   "bpp": 4,
+   "glyphs": 124,
+   "bitmap_bytes": 4729,
+   "bitmap_bytes_if_rle": 3925,
+   "compressed": false,
+   "fallback": "ra_font_ui14",
+   "aliases": [
+    "ra_font_vibes_ui14"
+   ],
+   "fallback_codepoints": [
+    "U+2010",
+    "U+2012",
+    "U+2015",
+    "U+2032",
+    "U+2033"
+   ]
+  },
+  {
+   "name": "ra_font_vibes20b",
+   "source": "VibesMono-Bold.ttf",
+   "size": 20,
+   "bpp": 4,
+   "glyphs": 124,
+   "bitmap_bytes": 9765,
+   "bitmap_bytes_if_rle": 7215,
+   "compressed": false,
+   "fallback": "ra_font_head20",
+   "aliases": [],
+   "fallback_codepoints": [
+    "U+2010",
+    "U+2012",
+    "U+2015",
+    "U+2032",
+    "U+2033"
+   ]
   }
  ],
  "covered": [

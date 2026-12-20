@@ -39,6 +39,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 LV_FONT_CONV = "lv_font_conv@1.5.3"
 INTER_DIR = REPO / "third_party" / "fonts" / "inter"
+VIBES_DIR = REPO / "fonts" / "vibes-mono"
 NANOAPPS = Path(os.environ.get("NANOAPPS", "/Users/zeus/hub/ipod-nano7-repos/nfzerox__NanoApps"))
 FONTAWESOME = NANOAPPS / "lvgl" / "scripts" / "built_in_font" / "FontAwesome5-Solid+Brands+Regular.woff"
 # LV_SYMBOL_OK, LV_SYMBOL_SETTINGS, LV_SYMBOL_PLAY, LV_SYMBOL_PAUSE, LV_SYMBOL_LEFT,
@@ -60,6 +61,17 @@ FONTS = [
     ("ra_font_body16", "Inter-Regular.ttf", 16, False),
     ("ra_font_ui14", "Inter-Regular.ttf", 14, True),
     ("ra_font_head20", "Inter-SemiBold.ttf", 20, False),
+]
+
+# F8: Vibes Mono (OFL 1.1, fonts/vibes-mono) is the default family. Each font
+# carries only the glyphs Vibes has; LVGL's font fallback chain hands every
+# other codepoint (U+2010/2012/2015/2032/2033 and the FontAwesome LV_SYMBOLs)
+# to the Inter font of the same role, so coverage equals the Inter set.
+# name, ttf, size, fallback, aliases (same glyph data, distinct lv_font_t so a
+# font switch can tell the reader body from the UI labels)
+VIBES_FONTS = [
+    ("ra_font_vibes14", "VibesMono-Regular.ttf", 14, "ra_font_ui14", ["ra_font_vibes_ui14"]),
+    ("ra_font_vibes20b", "VibesMono-Bold.ttf", 20, "ra_font_head20", []),
 ]
 
 
@@ -141,6 +153,20 @@ def run_conv(name, ttf, size, cps, symbols, out_path, compress):
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
 
 
+def patch_vibes(src, name, fallback, aliases):
+    """Chain the Inter fallback and add alias descriptors sharing the glyph data."""
+    src = src.replace('#include "lvgl.h"', '#include "lvgl.h"\n#include "ra_fonts.h"', 1)
+    if ".fallback = NULL," not in src:
+        sys.exit("font_prep: no fallback field in generated %s" % name)
+    src = src.replace(".fallback = NULL,", ".fallback = &%s," % fallback)
+    m = re.search(r"#if LVGL_VERSION_MAJOR >= 8\nconst lv_font_t %s = \{.*?\n\};\n" % name, src, re.S)
+    if m is None:
+        sys.exit("font_prep: no public descriptor in generated %s" % name)
+    extra = "".join("\n/*Alias of %s: same glyphs, its own address (see ra_fonts.h)*/\n%s"
+                    % (name, m.group(0).replace(" %s = {" % name, " %s = {" % a)) for a in aliases)
+    return src[:m.end()] + extra + src[m.end():]
+
+
 def glyph_bytes(c_path: Path) -> int:
     """Size of the glyph bitmap array in a generated font (the bulk of .rodata)."""
     src = c_path.read_text()
@@ -207,6 +233,32 @@ def main(argv=None):
                            "bitmap_bytes": raw, "bitmap_bytes_if_rle": rle, "compressed": False})
         print("%-15s %-20s %2d px  %3d glyphs  bitmap %6d B (RLE would be %6d B, unusable: LV_USE_FONT_COMPRESSED 0)"
               % (name, ttf_name, size, len(cps), raw, rle))
+
+    for name, ttf_name, size, fallback, aliases in VIBES_FONTS:
+        ttf = VIBES_DIR / ttf_name
+        if not ttf.is_file():
+            sys.exit("font_prep: missing %s (download Vibes Mono into fonts/vibes-mono)" % ttf)
+        have = ttf_cmap(ttf)
+        cps = sorted(c for c in want if c in have)
+        fell = sorted(c for c in want if c not in have)
+        c_path = out / (name + ".c")
+        tmp = out / (name + ".rle.c")
+        run_conv(name, ttf, size, cps, False, tmp, True)
+        rle = glyph_bytes(tmp)
+        tmp.unlink()
+        run_conv(name, ttf, size, cps, False, c_path, False)
+        raw = glyph_bytes(c_path)
+        src = c_path.read_text()
+        src = re.sub(r'#ifdef LV_LVGL_H_INCLUDE_SIMPLE\n#include "lvgl.h"\n#else\n#include "lvgl.h"\n#endif',
+                     '#include "lvgl.h"', src)
+        src = src.replace(str(REPO) + "/", "").replace(str(NANOAPPS), "$NANOAPPS")
+        c_path.write_text(patch_vibes(src, name, fallback, aliases))
+        fonts_meta.append({"name": name, "source": ttf_name, "size": size, "bpp": 4, "glyphs": len(cps),
+                           "bitmap_bytes": raw, "bitmap_bytes_if_rle": rle, "compressed": False,
+                           "fallback": fallback, "aliases": aliases,
+                           "fallback_codepoints": [("U+%04X" % c) for c in fell]})
+        print("%-15s %-20s %2d px  %3d glyphs  bitmap %6d B (RLE would be %6d B); %d via %s"
+              % (name, ttf_name, size, len(cps), raw, rle, len(fell), fallback))
 
     cov = sorted(covered)
     meta = {
