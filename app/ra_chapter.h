@@ -53,6 +53,8 @@ typedef int (*chapter_pages_fn)(ra_chapter_t *, const char *const *, const uint8
 
 /* Starts with figures on; set job->figures_on after this to drop markers. */
 void chapter_begin(chapter_load_t *, chapter_view_t *, const chapter_meta_t *);
+/* Update only the off-screen view. Leave all I/O and layout to chapter_step. */
+void chapter_settings_changed(chapter_load_t *, int figures_on, int font_changed);
 /* A step reads one file, parses up to 24 lines, validates, or paginates.
  * Return 1 when ready, 0 if more work remains, -1 on error. */
 int chapter_step(chapter_load_t *, chapter_read_fn, chapter_pages_fn);

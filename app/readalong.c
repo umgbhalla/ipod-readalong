@@ -1514,6 +1514,7 @@ static void lib_set_figures(void *ctx, int on)
 {
     (void)ctx;
     s_figures_on = on ? 1 : 0;
+    if (s_preparing >= 0) chapter_settings_changed(&s_loading, s_figures_on, 0);
     int n = save_settings();
     if (s_ui) {
         ra_settings_t s;
@@ -1531,6 +1532,8 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
     if (!s) return;
     s_cfg = *s;                              /* motion=, key_y_* */
     s_figures_on = s->figures_on ? 1 : 0;   /* next chapter load */
+    if (s_preparing >= 0 && (what == RA_UI_SET_FONT || what == RA_UI_SET_FIGURES))
+        chapter_settings_changed(&s_loading, s_figures_on, what == RA_UI_SET_FONT);
     s_speed = s->speed;
     s_sleep_min = s->sleep_min;              /* the reader runs the timer */
     int n = save_settings();

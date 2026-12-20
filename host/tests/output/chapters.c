@@ -125,11 +125,20 @@ int main(void)
         assert(staging.figs[0].sentence == 1 && staging.figs[0].w2 == 480);
         assert(!strcmp(staging.figs[0].file, "images/fig-001.bin"));
         assert(showing.fig_count == 0 && !strcmp(showing.chapter.id, "ch01"));
-        chapter_begin(&job, &staging, &fm);
-        job.figures_on = 0;
+        int prior_reads = reads, prior_layouts = layouts;
+        chapter_settings_changed(&job, 1, 0);
+        assert(job.phase == CH_READY);
+        chapter_settings_changed(&job, 1, 1);
+        assert(job.phase == CH_PAGES && finish() > 0);
+        assert(reads == prior_reads && layouts == prior_layouts + 1);
+        chapter_settings_changed(&job, 0, 0);
+        assert(job.phase == CH_FIGS && !job.figures_on && reads == prior_reads);
         assert(finish() > 0);
         assert(staging.chapter.sentence_count == 3 && staging.fig_count == 0 && staging.fig_dropped == 1);
         assert(!strcmp(staging.lines[1], "[Figure 9] Not listed") && staging.fig_slot[1] == 0);
+        chapter_settings_changed(&job, 1, 0);
+        assert(finish() > 0 && staging.fig_slot[1] == 1 && staging.chapter.sentence_count == 4);
+        assert(showing.fig_count == 0 && !strcmp(showing.chapter.id, "ch01"));
         figs = NULL;   /* unreadable .figs: no figures, not an error */
         chapter_begin(&job, &staging, &fm);
         assert(finish() > 0 && staging.fig_count == 0 && staging.chapter.sentence_count == 4);

@@ -97,6 +97,19 @@ void chapter_begin(chapter_load_t *job, chapter_view_t *view, const chapter_meta
     job->cursor = NULL;
 }
 
+void chapter_settings_changed(chapter_load_t *job, int figures_on, int font_changed)
+{
+    if (job->phase == CH_FAILED || !job->meta || !job->view) return;
+    if (job->figures_on != figures_on) {
+        /* Marker filtering changes sentence indices. Start over if any
+         * sentences could already have been added or skipped. */
+        if (job->phase >= CH_SENTENCES && job->meta->figs && job->meta->figs[0])
+            chapter_begin(job, job->view, job->meta);
+        job->figures_on = figures_on;
+    }
+    if (font_changed && job->phase == CH_READY) job->phase = CH_PAGES;
+}
+
 static char *next_line(char **cursor)
 {
     char *line = *cursor, *end = line;
