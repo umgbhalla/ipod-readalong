@@ -163,9 +163,13 @@ def main(argv=None):
     # front of that caption; para_info is untouched, so no cue can anchor on it.
     fig_zip = None
     fig_state = {"running": 0, "skipped": []}
-    if args.figures and args.epub and Path(args.epub).is_file():
+    if args.figures and args.epub and Path(args.epub).is_file() and any(p.get("figure") for p in paragraphs):
         import zipfile
-        fig_zip = zipfile.ZipFile(args.epub)
+        try:
+            fig_zip = zipfile.ZipFile(args.epub)
+        except (zipfile.BadZipFile, OSError) as exc:
+            # Pack the text without figures rather than fail the book.
+            print(f"warning: figures left out: cannot read --epub as a zip ({exc})", file=sys.stderr)
     for order, si in enumerate(narrated_sections):
         cid = f"ch{order + 1:02d}"
         p_start = sections[si]["p"]
