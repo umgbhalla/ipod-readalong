@@ -315,6 +315,11 @@ static void test_chapter_init_and_sentences(void)
     CHECK(g_tc2.sentence_count == RA_MAX_SENTENCES);
     CHECK(ra_chapter_add_sentence(&g_tc2, "one too many") == RA_ERR_FULL);
     CHECK(g_tc2.sentence_count == RA_MAX_SENTENCES);
+    uint16_t starts[RA_MAX_SENTENCES];
+    for (i = 0; i < RA_MAX_SENTENCES; ++i) starts[i] = (uint16_t)i;
+    CHECK(ra_chapter_set_pages(&g_tc2, starts, RA_MAX_SENTENCES) == 0);
+    CHECK(g_tc2.page_count == RA_MAX_SENTENCES);
+    CHECK(ra_chapter_page_for_sentence(&g_tc2, RA_MAX_SENTENCES - 1) == RA_MAX_SENTENCES - 1);
 }
 
 static void test_chapter_cues_and_finish(void)
