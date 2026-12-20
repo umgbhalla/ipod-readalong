@@ -346,8 +346,9 @@ static void seg_trace(uint32_t kind, int k, uint32_t max_us, uint32_t sum_us)
 /* Header-only walk over a loaded segment buffer: every frame must be a
  * Layer III frame with the stream's sample rate and the walk must cover at
  * least the expected file frames. Integer header math only (~1300 frames,
- * no decode). Catches a reader that returned wrong/duplicated data. */
-static int seg_validate(const uint8_t *p, uint32_t len, int k)
+ * no decode). Return the validated length. Trailing sector padding can
+ * make minimp3 discard the final frame when it looks for another header. */
+static uint32_t seg_payload_bytes(const uint8_t *p, uint32_t len, int k)
 {
     static const uint16_t br1[16] = {0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0};
     static const uint16_t br2[16] = {0,8,16,24,32,40,48,56,64,80,96,112,128,144,160,0};
@@ -369,7 +370,7 @@ static int seg_validate(const uint8_t *p, uint32_t len, int k)
         pos += flen;
         n++;
     }
-    return n >= want;
+    return n == want ? pos : 0;
 }
 
 /* ---- persistent sequential reader (prefetch and threaded sync reads) -----
@@ -416,7 +417,11 @@ static int32_t rd_read(void *buf, uint32_t n)
 {
     if (!s_rd_live) return -1;
     uint64_t got64 = 0;   /* 64-bit slot, low word holds the count (hb_fs.c) */
-    if (RA_FOBJ_READ(s_rd_obj, n, buf, (uint32_t *)&got64) != 0) return -1;
+    int status = RA_FOBJ_READ(s_rd_obj, n, buf, (uint32_t *)&got64);
+    /* 39A10023, 0x080679dc..0x08067a24. A read starting exactly at
+     * EOF returns 5 and zero bytes. pf_step still validates every frame. */
+    if (status == 5 && !got64) return 0;
+    if (status != 0) return -1;
     uint32_t got = (uint32_t)got64;
     if (got > n) return -1;
     return (int32_t)got;
@@ -490,7 +495,8 @@ static int pf_step(void)
     }
     if ((uint32_t)got < want || s.pf_len >= SEG_BUF_CAP) {
         rd_close();
-        if (s.pf_len == 0 || !seg_validate((const uint8_t *)s.nxt_buf, s.pf_len, s.pf_k)) {
+        s.pf_len = seg_payload_bytes(s.nxt_buf, s.pf_len, s.pf_k);
+        if (!s.pf_len) {
             pf_fail();
             return 1;
         }
@@ -584,7 +590,9 @@ static int seg_ensure(int k, uint32_t sync_kind)
     seg_trace(sync_kind, k, dt, dt);
     if (n == 0) return 0;
     s.seg_k = k;
-    s.seg_len = n;
+    /* Keep the existing best-effort decode for truncated sync reads. */
+    uint32_t payload = seg_payload_bytes(s.seg_buf, n, k);
+    s.seg_len = payload ? payload : n;
     s.seg_pos = 0;
     seg_meta(k);
     return 1;

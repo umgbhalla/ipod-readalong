@@ -59,6 +59,8 @@ typedef struct {
     uint32_t heap_largest;
     int      fobj_fail;       /* prefetch reader cannot open */
     int      fobj_rewind;     /* reader re-reads from offset 0 every call (bad semantics) */
+    int      fobj_eof;        /* EOF status after a final whole chunk */
+    int      fobj_truncate;   /* report EOF after just the first chunk */
 } cfg_t;
 
 static cfg_t cfg;
@@ -324,9 +326,17 @@ int host_fobj_read(void *o, uint32_t n, void *buf, uint32_t *got)
     (void)o;
     if (!g_rd) return -1;
     if (cfg.fobj_rewind) fseek(g_rd, 0, SEEK_SET);
+    if (cfg.fobj_truncate && ftell(g_rd) > 0) { *got = 0; return 5; }
     size_t k = fread(buf, 1, n, g_rd);
+    /* Pad the last read to force an exact chunk boundary, even when
+     * different MP3 encoders produce different final frame sizes. */
+    if (cfg.fobj_eof && k && k < n) {
+        memset((uint8_t *)buf + k, 0, n - k);
+        k = n;
+    }
     *got = (uint32_t)k;
     charge_io((uint32_t)k, cfg.call_us);
+    if (!k && feof(g_rd)) return cfg.fobj_eof;
     return 0;
 }
 
@@ -1011,16 +1021,29 @@ static void t_pause_resume(const pkg_t *pk)
     ra_audio_close();
 }
 
-/* Prefetch reader unusable: open fails, or returns non-sequential data. Both
- * must fall back to synchronous reads and still play bit-exact. */
+/* Distinguish RetailOS EOF on a chunk boundary from a real reader failure.
+ * Failed prefetch must still fall back to a whole-segment read. */
 static void t_fallback(const pkg_t *pk)
 {
 #if RA_SEG_PREFETCH
     printf("[fallback] prefetch reader failures fall back to whole-segment reads\n");
     cfg_t save = cfg;
     drive_t d = drive_default();
+    cfg.fobj_eof = 5;
+    report_t r = play_through("exact chunk EOF", pk, &d);
+    print_report(&r);
+    CHECK(!r.pf_fail && r.sync_reads == 1 && r.prefetched == (uint32_t)pk->info.segment_count - 1,
+          "EOF lost prefetch: failed=%u sync=%u prefetched=%u", r.pf_fail, r.sync_reads, r.prefetched);
+    cfg.fobj_eof = 2;
+    r = play_through("non-EOF read error", pk, &d);
+    CHECK(r.pf_fail >= 1 && !r.prefetched, "other errors must fail prefetch");
+    cfg = save;
+    cfg.fobj_truncate = 1;
+    r = play_through("premature EOF", pk, &d);
+    CHECK(r.pf_fail >= 1 && !r.prefetched, "early EOF must fail validation");
+    cfg = save;
     cfg.fobj_fail = 1;
-    report_t r = play_through("reader open fails", pk, &d);
+    r = play_through("reader open fails", pk, &d);
     print_report(&r);
     CHECK(r.pf_fail >= 1 && r.sync_reads >= 2, "open-fail: fail=%u sync=%u", r.pf_fail, r.sync_reads);
     CHECK(r.und == 0, "open-fail underruns=%u", r.und);

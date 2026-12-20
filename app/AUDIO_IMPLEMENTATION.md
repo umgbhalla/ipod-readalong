@@ -161,6 +161,9 @@ start/seek. The tick now does bounded work only:
   2 MB/s, under 1% of the 640 ms worst-phase lead.
 - **Validation**: when the read finishes, a header-only walk checks that the
   buffer holds the expected number of Layer III frames at the stream rate.
+  The decoder sees only the validated payload, excluding trailing padding.
+  A read starting exactly at EOF returns status 5 and zero bytes on
+  39A10023. This ends the read and still requires full validation (G2).
   If it does not (for example a reader that is not sequential), or open/read
   fails, the result is `RASEG` kind 4 and the synchronous fallback is used.
   Prefetch is disabled after 2 failures in a row.
