@@ -81,7 +81,8 @@ The data and the layout are not:
   and checks that it measures exactly like the label path.
 
 That is a packer plus reader feature of its own, so F1 ships the regular body
-font and a SemiBold heading font. If emphasis is added later, generate
+font and a SemiBold heading font; docs/goals.md scopes F1 that way and
+moves emphasis to F5 (rich EPUB rendering). When emphasis is added, generate
 `Inter-Italic` 16 / `Inter-SemiBold` 16 with the same glyph set (add them
 to FONTS in font_prep.py) and render only styled sentences as span groups.
 
