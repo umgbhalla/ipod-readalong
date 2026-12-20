@@ -7,12 +7,12 @@
 static chapter_load_t job;
 static chapter_view_t showing, staging;
 static int reads, layouts, reject_layout;
-static const char *text, *rows;
+static const char *text, *rows, *figs;
 
 static int read_file(const char *file, char *dst, int cap)
 {
     ++reads;
-    const char *src = !strcmp(file, "text") ? text : rows;
+    const char *src = !strcmp(file, "text") ? text : !strcmp(file, "figs") ? figs : rows;
     if (!src || strlen(src) >= (size_t)cap) return -1;
     strcpy(dst, src);
     return (int)strlen(src);
@@ -46,10 +46,10 @@ static int finish(void)
 int main(void)
 {
     chapter_meta_t m[] = {
-        {"ch01","One","text","cues","book",100,500,2000},
-        {"ch02","Two","text","cues","book",600,1000,2000},
-        {"ch03","Three","text","cues","book",1200,1900,2000},
-        {"ch04","Other","text","cues","other",0,200,200}
+        {"ch01","One","text","cues","book",100,500,2000,""},
+        {"ch02","Two","text","cues","book",600,1000,2000,""},
+        {"ch03","Three","text","cues","book",1200,1900,2000,""},
+        {"ch04","Other","text","cues","other",0,200,200,""}
     };
     assert(chapter_at(m, 0, -1, 100) == -1);
     assert(chapter_at(m, 4, 0, 0) == 0);
@@ -101,6 +101,39 @@ int main(void)
     strcpy(many+n, "Overflow.\n");
     chapter_begin(&job, &staging, m+2);
     assert(finish() < 0 && showing.chapter.cue_count == 2);
+    /* F2: .figs rows mark their "[Figure N]" lines in the staged view only;
+     * figures off drops those lines (and only those). */
+    {
+        static chapter_meta_t fm = {"ch05","Figs","text","cues","fb",0,900,900,"figs"};
+        char fid[RA_TEXT_ID_CAP], fid2[RA_TEXT_ID_CAP], frow[256], fcue[128];
+        text = "Before.\n\n[Figure 1] A lamp\n\n[Figure 9] Not listed\nAfter.";
+        assert(!ra_make_text_id("ch05", "[Figure 1] A lamp", fid));
+        assert(!ra_make_text_id("ch05", "Before.", fid2));
+        snprintf(frow, sizeof frow,
+                 "# comment\n%s\timages/fig-001.bin\t240\t180\timages/fig-001-2x.bin\t480\t360\n"
+                 "bad\t../x.bin\t1\t1\nshort\trow\n", fid);
+        figs = frow;
+        snprintf(fcue, sizeof fcue, "%s\t0\t400\ttext", fid2);
+        rows = fcue;
+        int before = reads;
+        chapter_begin(&job, &staging, &fm);
+        assert(finish() > 0);
+        assert(reads - before == 3);
+        assert(staging.fig_count == 1 && staging.fig_dropped == 0);
+        assert(staging.chapter.sentence_count == 4);
+        assert(staging.fig_slot[1] == 1 && staging.fig_slot[0] == 0 && staging.fig_slot[2] == 0);
+        assert(staging.figs[0].sentence == 1 && staging.figs[0].w2 == 480);
+        assert(!strcmp(staging.figs[0].file, "images/fig-001.bin"));
+        assert(showing.fig_count == 0 && !strcmp(showing.chapter.id, "ch01"));
+        chapter_begin(&job, &staging, &fm);
+        job.figures_on = 0;
+        assert(finish() > 0);
+        assert(staging.chapter.sentence_count == 3 && staging.fig_count == 0 && staging.fig_dropped == 1);
+        assert(!strcmp(staging.lines[1], "[Figure 9] Not listed") && staging.fig_slot[1] == 0);
+        figs = NULL;   /* unreadable .figs: no figures, not an error */
+        chapter_begin(&job, &staging, &fm);
+        assert(finish() > 0 && staging.fig_count == 0 && staging.chapter.sentence_count == 4);
+    }
     fprintf(stderr, "staging=%zu bytes on host, %d reads, %d layouts\n",
             sizeof staging, reads, layouts);
 }

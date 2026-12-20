@@ -14,6 +14,11 @@ int ra_refill_pause(void);
  * A cached snapshot must never receive a fresh trace timestamp. */
 int ra_refill_get_state(ra_audio_state_t *out);
 void ra_refill_frame(void);
+/* F2: hold the engine for one short UI-side storage read (a figure chunk) so
+ * it never overlaps a refill. Never waits: 0 while the pump or a control owns
+ * it, or while shutting down. Release at once after the read. */
+int ra_refill_try_hold(void);
+void ra_refill_release(void);
 
 /* Called only from the serialized engine and the resident unload hook. */
 int ra_refill_shutdown(void);

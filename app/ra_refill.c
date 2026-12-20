@@ -299,6 +299,18 @@ void ra_refill_frame(void)
     leave();
 }
 
+int ra_refill_try_hold(void)
+{
+    if (!enter()) return 0;
+    if (stopping()) { leave(); return 0; }
+    return 1;
+}
+
+void ra_refill_release(void)
+{
+    leave();
+}
+
 int ra_refill_shutdown(void)
 {
     __atomic_store_n(&quitting, 1, __ATOMIC_RELEASE);

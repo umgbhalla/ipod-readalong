@@ -538,7 +538,9 @@ static struct {
  * allows it: the frame so far has spent <= RA_FIG_FRAME_US (4 ms), no pinch
  * or pan is redrawing the view, and neither the previous frame (> 25 ms) nor
  * a view redraw asks for a pause (soft, at most 4 frames in a row). Skips are
- * counted in the RAFIGK trace. The zoomed view (one
+ * counted in the RAFIGK trace. Each read also holds the refill engine
+ * (ra_refill_try_hold), so with the pump-thread refill it never overlaps a
+ * segment read; RAFIGK 4 counts frames skipped for that. The zoomed view (one
  * body-sized buffer) and the sharper -2x copy are allocated only when the
  * reader zooms past Fit, each behind hb_os_heap_largest(). Back frees all. */
 #define FIG_RESERVE     (128u * 1024u)
@@ -563,6 +565,7 @@ static int s_fig_pxy[4];
 static uint32_t s_fig_max_us;
 static ra_figure_pace_t s_fig_pace;
 static int s_fig_pace_logged;      /* first skip of each kind traced per load */
+static uint32_t s_fig_refill_skips; /* frames skipped while the refill pump held the engine */
 
 typedef void (*fig_fobj_open_fn) (void *o, const char *path, int a2, int a3,
                                   uint32_t a4, uint32_t a5, void *a6);
@@ -655,6 +658,7 @@ static int fig_start_load(const char *rel, uint32_t w, uint32_t h, int detail)
     s_fig_load_detail = detail;
     ra_figure_pace_reset(&s_fig_pace, s_fig);
     s_fig_pace_logged = 0;
+    s_fig_refill_skips = 0;
     return 0;
 }
 
@@ -689,9 +693,22 @@ static void fig_pump(void)
         }
         return;
     }
+    /* The refill runs on its own pump thread (RA_REFILL_WORKER), not in this
+     * frame, so the frame budget above no longer covers it. Hold the engine
+     * for the one read so it never overlaps a refill's segment read; while the
+     * pump owns it, skip this frame (it retries in 10 ms, we in one frame). */
+    if (!ra_refill_try_hold()) {
+        s_fig_refill_skips++;
+        if (!(s_fig_pace_logged & 4)) {
+            s_fig_pace_logged |= 4;
+            hb_trace_log("RAFIGK", 4u, s_fig_got);
+        }
+        return;
+    }
     uint32_t want = s_fig_need - s_fig_got;
     if (want > FIG_CHUNK) want = FIG_CHUNK;
     int32_t got = fig_rd_read(s_fig_load + s_fig_got, want);
+    ra_refill_release();
     uint32_t us = hb_time_uptime_us() - t0;
     if (us > s_fig_max_us) s_fig_max_us = us;
     if (got <= 0) {
@@ -707,6 +724,7 @@ static void fig_pump(void)
     /* RAFIGK 3: a = 0x03000000 | reads, b = over-budget skips << 16 | busy skips. */
     hb_trace_log("RAFIGK", 0x03000000u | (s_fig_pace.reads & 0xffffffu),
                  (s_fig_pace.skip_budget << 16) | (s_fig_pace.skip_busy & 0xffffu));
+    if (s_fig_refill_skips) hb_trace_log("RAFIGK", 0x04000000u | s_fig_refill_skips, s_fig_got);
     lv_image_dsc_t d;
     if (s_fig_load_detail) {
         fig_set_dsc(&d, s_fig_load, s_fig_cur.w2, s_fig_cur.h2);
