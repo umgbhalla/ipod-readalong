@@ -2,6 +2,7 @@
 #include "ra_ui.h"
 #include "ra_theme.h"
 #include "ra_fonts.h"
+#include "ra_widgets.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -176,7 +177,7 @@ static void check_line_count(int family)
     int fit = (RA_UI_PAGE_BUDGET - padding + RA_UI_TEXT_LINE_SPACE) / pitch;
     assert(!ra_chapter_init(&chapter, "ch1", "Title", "main", 1000, 0, 1000));
     assert(ra_chapter_add_sentence(&chapter, "A") == 0);
-    ra_font_set_yield(count_yield);
+    ra_w_set_yield(count_yield);
     for(unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         lv_point_t size;
         lv_text_get_size(&size, cases[i], ra_font_body, 0, RA_UI_TEXT_LINE_SPACE,
@@ -206,7 +207,7 @@ static void check_line_count(int family)
         assert(!rc && steps == yields && pending.max_px == height);
         assert(chapter.page_count == count && !chapter.sentence_page[0]);
     }
-    ra_font_set_yield(NULL);
+    ra_w_set_yield(NULL);
 }
 
 static void check_continuations(int family)

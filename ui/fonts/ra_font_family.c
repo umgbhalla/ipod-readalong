@@ -1,5 +1,6 @@
 /* ra_font_family.c - current font family (F8). Hand-written, see ra_fonts.h. */
 #include "ra_fonts.h"
+#include "ra_widgets.h"
 
 static const lv_font_t *const k_roles[2][3] = {
     /* body               ui                    head */
@@ -10,20 +11,9 @@ static const lv_font_t *const k_roles[2][3] = {
 };
 
 static int s_family = RA_FONT_VIBES;
-static void (*s_yield)(void);
 const lv_font_t *ra_font_body = &ra_font_vibes14;
 const lv_font_t *ra_font_ui = &ra_font_ui14;
 const lv_font_t *ra_font_head = &ra_font_vibes20b;
-
-void ra_font_set_yield(void (*callback)(void))
-{
-    s_yield = callback;
-}
-
-void ra_font_yield(void)
-{
-    if(s_yield) s_yield();
-}
 
 void ra_font_family_set(int family)
 {
@@ -56,9 +46,9 @@ static int restyle(lv_obj_t *obj, int from, unsigned *pending)
                 /* LVGL lays out the entire screen, including hidden panels.
                  * Bound both the style writes and the deferred layout. */
                 if(++*pending == 10) {
-                    ra_font_yield();
+                    ra_w_yield();
                     lv_obj_update_layout(obj);
-                    ra_font_yield();
+                    ra_w_yield();
                     *pending = 0;
                 }
                 break;
@@ -82,7 +72,7 @@ int ra_font_family_restyle(lv_obj_t *root, int from)
     lv_display_enable_invalidation(display, false);
     unsigned pending = 0;
     int writes = restyle(root, from, &pending);
-    if(pending) ra_font_yield();
+    if(pending) ra_w_yield();
     lv_display_enable_invalidation(display, true);
     lv_obj_invalidate(root);
     return writes;

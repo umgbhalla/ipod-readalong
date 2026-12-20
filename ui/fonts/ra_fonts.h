@@ -33,10 +33,6 @@ extern const lv_font_t *ra_font_ui;     /* Inter 14 in both families (polish spe
 extern const lv_font_t *ra_font_head;   /* screen titles, cover monograms                */
 void ra_font_family_set(int family);
 int ra_font_family_get(void);
-/* Optional host hook for long font and text passes. The callback may
- * yield the CPU, but must not enter LVGL or change the reader state. */
-void ra_font_set_yield(void (*callback)(void));
-void ra_font_yield(void);
 /* Role font of a family: role 0 body, 1 ui, 2 head. */
 const lv_font_t *ra_font_family_font(int family, int role);
 /* Move every local text_font of root's subtree from family `from` to the

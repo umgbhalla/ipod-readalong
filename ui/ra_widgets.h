@@ -39,11 +39,17 @@ extern "C" {
 
 #define RA_W_FONT_UI   (&ra_font_ui14)
 #define RA_W_FONT_ROW  (&ra_font_body16)
+
 #define RA_W_BAR_H     44
 #define RA_W_BACK_W    80
 #define RA_W_TITLE_R   224     /* panel titles end here */
 #define RA_W_SEG_H     44
 #define RA_W_SEG_R     6
+
+/* UI thread only. The optional host callback may yield to the audio
+ * task but must not enter LVGL or change reader state. */
+void ra_w_set_yield(void (*callback)(void));
+void ra_w_yield(void);
 
 /* Plain coloured container (not clickable, not scrollable). */
 lv_obj_t *ra_w_box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t bg, lv_opa_t opa);

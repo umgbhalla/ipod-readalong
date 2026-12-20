@@ -824,7 +824,7 @@ int ra_ui_paginate(ra_chapter_t *ch, const char *const *texts,
 {
     ra_pagination_t p = {0};
     int rc;
-    while((rc = ra_ui_paginate_step(ch, texts, para_start, &p)) > 0) ra_font_yield();
+    while((rc = ra_ui_paginate_step(ch, texts, para_start, &p)) > 0) ra_w_yield();
     if(out_max_used_px) *out_max_used_px = rc == 0 ? p.max_px : 0;
     return rc;
 }
@@ -930,7 +930,7 @@ static void set_page_text(ra_ui_t *ui, lv_obj_t *label, int sentence, int page)
     const char *first = text;
     for(int i = 0; i < skip && *first; i++) {
         first += lv_text_get_next_line(first, LV_TEXT_LEN_MAX, ra_font_body, NULL, &attrs);
-        if((i + 1) % LINES_PER_SLICE == 0) ra_font_yield();
+        if((i + 1) % LINES_PER_SLICE == 0) ra_w_yield();
     }
     const char *end = first;
     for(int i = 0; i < fit && *end; i++)
@@ -999,6 +999,7 @@ static void rebuild_page(ra_ui_t *ui)
     for(int s = first; s < last; s++) {
         int para = (ui->para_start != NULL && ui->para_start[s]) ? 1 : 0;
         int fig = (ui->figure_slot != NULL && ui->figure_slot[s] != 0) ? 1 : 0;
+        if(s != first && (s - first) % 3 == 0) ra_w_yield();
         const char *text = fig ? figure_caption(ui->texts[s]) : ui->texts[s];
         page_label_t *pl;
         if(ui->label_count < ui->label_capacity) {
@@ -1027,7 +1028,7 @@ static void rebuild_page(ra_ui_t *ui)
      * first whole lines that fit the leftover height show here in ink_soft,
      * clipped at a line boundary. Static, laid out with the page. */
     int used = 0;
-    for(int s = first; s < last; s++) {
+    for(int s = first; !tall && s < last; s++) {
         int para = (ui->para_start != NULL && ui->para_start[s]) ? 1 : 0;
         used += (used == 0 ? 0 : RA_UI_SENT_GAP) + sentence_item_height(ui->texts[s], para);
     }
@@ -1080,7 +1081,9 @@ static void rebuild_page(ra_ui_t *ui)
     ui->built_page = page;
 
     /* Verify the column really fits (lv_text_get_size vs label layout). */
+    ra_w_yield();
     lv_obj_update_layout(ui->text_area);
+    ra_w_yield();
     for(int i = 0; i < ui->label_count; i++) {
         lv_obj_t *l = ui->page_labels[i].obj;
         int bottom = lv_obj_get_y(l) + lv_obj_get_height(l);

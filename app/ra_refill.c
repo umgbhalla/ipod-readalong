@@ -314,7 +314,7 @@ void ra_refill_checkpoint(void)
     }
     /* A single 1 ms yield can preempt a just-started decode. Let the
      * worker finish its tick, but never wait indefinitely on storage. */
-    for (unsigned i = 0; i < 18; ++i) {
+    for (unsigned i = 0; i < 34; ++i) {
         sleep_us(1000);
         if (!__atomic_load_n(&gate, __ATOMIC_ACQUIRE)) break;
     }

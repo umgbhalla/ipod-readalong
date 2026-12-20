@@ -142,14 +142,9 @@ int ra_library_row_count(const ra_library_t *ui);
  * the 44 px bar, or the empty state leaves the screen. */
 int ra_library_overflow_px(const ra_library_t *ui);
 
-/* Restyle the whole Library from the current ra_theme(), once: top bar and
- * toast are recoloured, the body (rows / empty state) is rebuilt.
- * Returns 1 if it restyled, 0 if the widget already used that palette.
- * ra_library_refresh() also calls it when the theme changed. */
+/* Apply changed colors and fonts in place. Each call returns 1 if it
+ * made a change. ra_library_refresh() also applies both on entry. */
 int ra_library_apply_theme(ra_library_t *ui);
-/* Same for the font family (F8, ra_font_family_get()): header and toast take
- * the new fonts, the body is rebuilt with the new metrics. Returns 1 if it
- * restyled. ra_library_refresh() also calls it when the family changed. */
 int ra_library_apply_fonts(ra_library_t *ui);
 
 /* Top bar gear (opens Settings); NULL without an open_settings cb. */

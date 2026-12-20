@@ -31,6 +31,7 @@
 #include "ra_ui.h"
 #include "ra_library.h"
 #include "ra_setpanel.h"
+#include "ra_widgets.h"
 #include "ra_refill.h"
 #include "ra_theme.h"
 #include "ra_fonts.h"
@@ -1224,6 +1225,13 @@ static void measure_display(lv_event_t *e)
     if (code == LV_EVENT_REFR_START) {
         draw.refresh_start = hb_time_uptime_us();
         draw.flushed = draw.full_area = 0;
+        /* Let a waiting decoder run between heavy input, layout and
+         * rendering. Charge the time to the measured refresh. */
+        if (s_audio_active && draw.refresh_start - draw.frame_start > 15000u)
+            ra_refill_checkpoint();
+    } else if (code == LV_EVENT_RENDER_START) {
+        if (s_audio_active && hb_time_uptime_us() - draw.refresh_start > 15000u)
+            ra_refill_checkpoint();
     } else if (code == LV_EVENT_FLUSH_START) {
         const lv_area_t *area = lv_event_get_param(e);
         if (!area) return;
@@ -1456,7 +1464,7 @@ static void load_theme_setting(void)
     s_cfg = s;                 /* motion= and key_y_* (F7) ride along */
     int theme = s.theme;
     ra_theme_set(theme);
-    ra_font_set_yield(ra_refill_checkpoint);
+    ra_w_set_yield(ra_refill_checkpoint);
     ra_font_family_set(s.font);            /* F8: before any widget exists */
     s_figures_on = s.figures_on;
     s_speed = s.speed;
@@ -1539,7 +1547,9 @@ static void lib_set_chose(void *ctx, int what, int value)
     s_sleep_min = s.sleep_min;
     if (s_preparing >= 0 && (what == RA_UI_SET_FONT || what == RA_UI_SET_FIGURES))
         chapter_settings_changed(&s_loading, s_figures_on, what == RA_UI_SET_FONT);
+    ra_refill_checkpoint();
     int n = save_settings();
+    ra_refill_checkpoint();
     if (what == RA_UI_SET_THEME) {
         lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(ra_theme()->paper), 0);
         ra_setpanel_apply_theme(s_lib_set);
@@ -1595,14 +1605,14 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
         chapter_settings_changed(&s_loading, s_figures_on, what == RA_UI_SET_FONT);
     s_speed = s->speed;
     s_sleep_min = s->sleep_min;              /* the reader runs the timer */
+    ra_refill_checkpoint();
     int n = save_settings();
+    ra_refill_checkpoint();
     if (what == RA_UI_SET_THEME) {
         lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(ra_theme()->paper), 0);
-        if (s_lib) ra_library_apply_theme(s_lib);
     }
     if (what == RA_UI_SET_SPEED) apply_speed();
-    /* The hidden Library takes the new family on its next show (refresh),
-     * so the tap does no Library work while narration plays. */
+    /* The hidden Library applies both the palette and font on entry. */
     if (what == RA_UI_SET_FONT)
         hb_trace_log("RAFAM", (uint32_t)ra_font_family_get() | 0x100u, (uint32_t)n);
     hb_trace_log("RASET", (uint32_t)what | ((uint32_t)s->theme << 4) | ((uint32_t)s->speed << 8) |
@@ -1689,8 +1699,7 @@ static void show_library_screen(void)
 {
     if (s_ui) lv_obj_add_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN);
     if (s_lib) {
-        ra_library_show(s_lib, 1);
-        ra_library_refresh(s_lib);
+        ra_library_show(s_lib, 1);  /* refreshes once when shown */
     }
 }
 

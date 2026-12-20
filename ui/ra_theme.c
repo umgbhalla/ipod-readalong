@@ -17,6 +17,7 @@
  * margin: the bar carries the 3:1 against paper, the text on the tint 7:1.
  */
 #include "ra_theme.h"
+#include "ra_widgets.h"
 #include "ra_edge.h"
 
 static const ra_palette_t s_light = {
@@ -341,7 +342,8 @@ static int map_color(const ra_palette_t *from, const ra_palette_t *to, lv_color_
     return 0;
 }
 
-static int recolor_obj(lv_obj_t *obj, const ra_palette_t *from, const ra_palette_t *to)
+static int recolor_obj(lv_obj_t *obj, const ra_palette_t *from, const ra_palette_t *to,
+                       unsigned *visited)
 {
     static const lv_style_prop_t props[4] = {
         LV_STYLE_BG_COLOR, LV_STYLE_TEXT_COLOR, LV_STYLE_BORDER_COLOR, LV_STYLE_IMAGE_RECOLOR
@@ -368,9 +370,10 @@ static int recolor_obj(lv_obj_t *obj, const ra_palette_t *from, const ra_palette
             writes++;
         }
     }
+    if(++*visited % 8 == 0) ra_w_yield();
     uint32_t n = lv_obj_get_child_count(obj);
     for(uint32_t i = 0; i < n; i++) {
-        writes += recolor_obj(lv_obj_get_child(obj, (int32_t)i), from, to);
+        writes += recolor_obj(lv_obj_get_child(obj, (int32_t)i), from, to, visited);
     }
     return writes;
 }
@@ -378,5 +381,16 @@ static int recolor_obj(lv_obj_t *obj, const ra_palette_t *from, const ra_palette
 int ra_theme_recolor_tree(lv_obj_t *obj, const ra_palette_t *from, const ra_palette_t *to)
 {
     if(obj == NULL || from == NULL || to == NULL || from == to) return 0;
-    return recolor_obj(obj, from, to);
+    /* Only color values change in this walk. Keep the existing layout
+     * and repaint the subtree once. There is no event dispatch here. */
+    unsigned visited = 0;
+    lv_display_t *display = lv_obj_get_display(obj);
+    lv_display_enable_invalidation(display, false);
+    lv_obj_enable_style_refresh(false);
+    int writes = recolor_obj(obj, from, to, &visited);
+    lv_obj_enable_style_refresh(true);
+    lv_display_enable_invalidation(display, true);
+    lv_obj_invalidate(obj);
+    ra_w_yield();
+    return writes;
 }

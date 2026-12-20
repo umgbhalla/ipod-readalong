@@ -791,42 +791,76 @@ void ra_library_destroy(ra_library_t *ui)
     lv_free(ui);
 }
 
-static void rebuild_all(ra_library_t *ui)
+/* The static palette walk cannot distinguish a generated slate cover
+ * from a Light accent. Restore the per-book artwork after recoloring. */
+static void restyle_cover(ra_library_row_t *r, int dark)
 {
-    clear_body(ui);
-    lv_obj_t *root = ui->root;
-    lv_obj_clean(root);
-    ui->list = NULL;
-    lv_obj_set_style_bg_color(root, COL_HEX(COL_PAPER), 0);
-    /* The screen behind the Library (seen between screens) follows too. */
-    lv_obj_t *scr = lv_obj_get_parent(root);
-    if(scr != NULL && lv_obj_get_parent(scr) == NULL) lv_obj_set_style_bg_color(scr, COL_HEX(COL_PAPER), 0);
-    build_chrome(ui);
-    ui->pal = ra_theme();
-    ui->fam = ra_font_family_get();
-    ra_library_refresh(ui);
+    uint32_t color = cover_color_for(read_id(r->ui, r->index));
+    int image = r->cover_img && !lv_obj_has_flag(r->cover_img, LV_OBJ_FLAG_HIDDEN);
+    if(!image) {
+        lv_obj_set_style_bg_color(r->cover, COL_HEX(color), 0);
+        lv_obj_set_style_bg_color(r->spine, COL_HEX(darken20(color)), 0);
+    }
+    lv_obj_set_style_outline_width(r->cover, dark, 0);
+    lv_obj_set_style_outline_color(r->cover, COL_HEX(COL_LINE), 0);
+    lv_obj_set_style_outline_opa(r->cover, LV_OPA_COVER, 0);
+    if(r->badge) {
+        lv_obj_t *check = lv_obj_get_child(r->badge, 0);
+        if(check) lv_obj_set_style_image_recolor(check, COL_HEX(image ? COL_CHECK_INK : color), 0);
+    }
 }
 
 int ra_library_apply_theme(ra_library_t *ui)
 {
     if(ui == NULL || ui->root == NULL || ui->pal == ra_theme()) return 0;
-    rebuild_all(ui);
+    marquee_stop(ui);
+    lv_display_t *display = lv_obj_get_display(ui->root);
+    lv_display_enable_invalidation(display, false);
+    ra_theme_recolor_tree(ui->root, ui->pal, ra_theme());
+    ui->pal = ra_theme();
+    int dark = ra_theme_get() == RA_THEME_DARK;
+    lv_obj_set_style_bg_color(ui->toast, COL_HEX(COL_TOAST_BG), 0);
+    lv_obj_set_style_text_color(ui->toast_label, COL_HEX(COL_TOAST_INK), 0);
+    lv_obj_set_style_border_width(ui->toast, dark, 0);
+    lv_obj_set_style_border_color(ui->toast, COL_HEX(PAL->line_strong), 0);
+    lv_obj_set_style_border_opa(ui->toast, LV_OPA_COVER, 0);
+    for(int i = 0; i < ui->built_rows; i++) {
+        restyle_cover(&ui->rows[i], dark);
+        if(i % 3 == 2) ra_w_yield();
+    }
+    lv_display_enable_invalidation(display, true);
+    lv_obj_t *scr = lv_obj_get_parent(ui->root);
+    if(scr && !lv_obj_get_parent(scr)) lv_obj_set_style_bg_color(scr, COL_HEX(COL_PAPER), 0);
+    lv_obj_invalidate(ui->root);
     return 1;
 }
 
 int ra_library_apply_fonts(ra_library_t *ui)
 {
     if(ui == NULL || ui->root == NULL || ui->fam == ra_font_family_get()) return 0;
-    rebuild_all(ui);
+    marquee_stop(ui);
+    lv_display_t *display = lv_obj_get_display(ui->root);
+    lv_display_enable_invalidation(display, false);
+    ui->fam = ra_font_family_get();
+    int lh = lv_font_get_line_height(ra_font_head);
+    lv_obj_set_style_text_font(ui->title_label, ra_font_head, 0);
+    lv_obj_set_height(ui->title_label, lh);
+    lv_obj_set_y(ui->title_label, (RA_LIB_HEADER_H - lh) / 2);
+    for(int i = 0; i < ui->built_rows; i++) {
+        lv_obj_set_style_text_font(ui->rows[i].cover_mono, ra_font_head, 0);
+        if(i % 3 == 2) {
+            ra_w_yield();
+            lv_obj_update_layout(ui->root);
+            ra_w_yield();
+        }
+    }
+    lv_display_enable_invalidation(display, true);
+    lv_obj_invalidate(ui->root);
     return 1;
 }
 
-void ra_library_refresh(ra_library_t *ui)
+static void refresh_body(ra_library_t *ui)
 {
-    if(ui == NULL || ui->root == NULL) return;
-    if(ui->pal != ra_theme()) { ra_library_apply_theme(ui); return; }
-    if(ui->fam != ra_font_family_get()) { ra_library_apply_fonts(ui); return; }
-
     int n = read_count(ui);
     if(n <= 0) {
         if(!ui->empty) {
@@ -857,7 +891,26 @@ void ra_library_refresh(ra_library_t *ui)
     }
 
     ensure_rows(ui, n);
-    for(int i = 0; i < n; i++) update_row(ui, i);
+    for(int i = 0; i < n; i++) {
+        update_row(ui, i);
+        if(i % 3 == 2) {
+            ra_w_yield();
+            lv_obj_update_layout(ui->root);
+            ra_w_yield();
+        }
+    }
+}
+
+void ra_library_refresh(ra_library_t *ui)
+{
+    if(ui == NULL || ui->root == NULL) return;
+    lv_display_t *display = lv_obj_get_display(ui->root);
+    lv_display_enable_invalidation(display, false);
+    ra_library_apply_theme(ui);
+    ra_library_apply_fonts(ui);
+    refresh_body(ui);
+    lv_display_enable_invalidation(display, true);
+    lv_obj_invalidate(ui->root);
 }
 
 void ra_library_show(ra_library_t *ui, int visible)

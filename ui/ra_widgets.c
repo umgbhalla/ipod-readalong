@@ -4,6 +4,35 @@
 #define HEX(c) lv_color_hex(c)
 #define PAL (ra_theme())
 
+static void (*yield_cb)(void);
+
+void ra_w_set_yield(void (*callback)(void))
+{
+    yield_cb = callback;
+}
+
+void ra_w_yield(void)
+{
+    if(yield_cb) yield_cb();
+}
+
+/* Split long input and software drawing passes. No timer or idle work.
+ * Many buttons draw in one batch, so limit handoffs by elapsed time. */
+static void checkpoint(void)
+{
+    static uint32_t last;
+    uint32_t now = lv_tick_get();
+    if(now - last < 8) return;
+    last = now;
+    ra_w_yield();
+}
+
+static void before_draw(lv_event_t *e)
+{
+    (void)e;
+    checkpoint();
+}
+
 static void plain(lv_obj_t *o)
 {
     lv_obj_remove_style_all(o);
@@ -68,6 +97,7 @@ lv_obj_t *ra_w_button(lv_obj_t *parent, int x, int y, int w, int h)
 {
     lv_obj_t *b = lv_button_create(parent);
     plain(b);
+    lv_obj_add_event_cb(b, before_draw, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
     lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_pos(b, x, y);
     lv_obj_set_size(b, w, h);
@@ -98,7 +128,9 @@ static void state_cb(lv_event_t *e)
 {
     lv_obj_t *b = lv_event_get_current_target(e);
     if(b != lv_event_get_target(e)) return;
+    checkpoint();
     mirror(b, lv_obj_get_state(b) & (LV_STATE_PRESSED | LV_STATE_CHECKED));
+    checkpoint();
 }
 
 void ra_w_follow_state(lv_obj_t *btn)
@@ -217,8 +249,16 @@ int ra_w_set_checked(lv_obj_t *btn, int on)
     if(btn == NULL) return 0;
     int cur = lv_obj_has_state(btn, LV_STATE_CHECKED) ? 1 : 0;
     if(cur == (on ? 1 : 0)) return 0;
+    /* Segment states change paint only. LVGL otherwise refreshes every
+     * property on every child. Keep the state event and one redraw. */
+    lv_display_t *display = lv_obj_get_display(btn);
+    lv_display_enable_invalidation(display, false);
+    lv_obj_enable_style_refresh(false);
     if(on) lv_obj_add_state(btn, LV_STATE_CHECKED);
     else lv_obj_remove_state(btn, LV_STATE_CHECKED);
+    lv_obj_enable_style_refresh(true);
+    lv_display_enable_invalidation(display, true);
+    lv_obj_invalidate(btn);
     return 1;
 }
 
