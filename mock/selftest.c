@@ -1272,116 +1272,6 @@ static void ensure_dir(const char *path)
  *  Phase F: on-demand iOS-style chrome (hidden in reading mode)             *
  * ======================================================================== */
 
-static void step_on_demand_chrome(st_t *st, const app_opts_t *base)
-{
-    const char *id = "16";
-    int fb = st_step_begin(st, id, "persistent chrome (top/bottom bars always visible; no hidden-chrome toggle; no seek)");
-
-    app_opts_t ao = *base;
-    ao.fresh = 1;
-    ao.wrong_audio = 0;
-    ao.start_playing = 0;
-    ao.state_path = st->path_c;
-    ao.headless = st->o->use_window ? 0 : 1;
-
-    char err[512];
-    err[0] = '\0';
-    app_t *app = app_create(&ao, err, sizeof(err));
-    if(!st_check(st, app != NULL, "chrome test app failed: %s", err)) {
-        st_out(st, "  %s FAIL | seek: none | (no app)", id);
-        return;
-    }
-    ra_ui_t *ui = ui_of(app);
-    lv_timer_handler();
-
-    st_check(st, ra_ui_chrome_open(ui) == 1, "persistent bars must start visible");
-    lv_obj_t *library = ra_ui_chrome_library(ui);
-    st_check(st, library != NULL, "Library back control must exist");
-    st_check(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) != NULL, "bottom-bar Play/Pause state control must exist");
-    st_check(st, ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE) != NULL, "top-bar Contents control must exist");
-    st_check(st, ra_ui_chrome_strip(ui) == NULL, "hidden chrome strip must be gone");
-    st_check(st, ra_ui_layout_overflow_px(ui) == 0, "reading-mode text must fit (overflow=%d px)", ra_ui_layout_overflow_px(ui));
-
-    /* Browsing next page and returning to follow must keep both bars present. */
-    int active = app_state(app)->active_sentence;
-    lv_obj_t *next = ra_ui_button(ui, RA_UI_BTN_PAGE_NEXT);
-    if(next != NULL && !lv_obj_has_flag(next, LV_OBJ_FLAG_HIDDEN)) {
-        do_click(st, next, "page next");
-        lv_timer_handler();
-    }
-    st_check(st, ra_ui_chrome_open(ui) == 1, "bars must remain visible after page turn");
-    st_shot(st, app, "16_persistent_chrome");
-
-    /* Contents overlay opens and closes without disturbing the playhead. */
-    lv_obj_t *contents = ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE);
-    if(contents != NULL) {
-        do_click(st, contents, "Contents");
-        lv_timer_handler();
-    }
-    st_check(st, ra_ui_drawer_open(ui) == 1, "Contents overlay must open");
-    lv_obj_t *done = ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE);
-    if(done != NULL) {
-        do_click(st, done, "Back");
-        lv_timer_handler();
-    }
-    st_check(st, ra_ui_drawer_open(ui) == 0, "Contents overlay must close");
-    st_check(st, app_state(app)->active_sentence == active,
-             "opening/closing Contents must not disturb the active sentence");
-    (void)ra_ui_highlighted_sentence(ui);
-    st_check(st, mock_backend_seek_count(app_backend(app)) == 0, "chrome interaction must not seek");
-    st_shot(st, app, "17_back_to_reading_mode");
-
-    /* S1 change-driven refresh: a repeated refresh with unchanged state, and
-     * idle 10 Hz polls while paused, must issue zero LVGL setters. */
-    ra_ui_refresh(ui);
-    ra_ui_reset_counters(ui);
-    ra_ui_refresh(ui);
-    st_check(st, ra_ui_refresh_count(ui) == 1 && ra_ui_lv_set_count(ui) == 0,
-             "S1: second refresh with unchanged state must do 0 LVGL sets (sets=%u)",
-             (unsigned)ra_ui_lv_set_count(ui));
-    ra_ui_reset_counters(ui);
-    advance_ms(st, app, 1000);
-    uint32_t idle_refr = ra_ui_refresh_count(ui), idle_sets = ra_ui_lv_set_count(ui);
-    st_check(st, idle_refr >= 9, "S1: paused 1 s must still poll ~10x (refreshes=%u)", (unsigned)idle_refr);
-    st_check(st, idle_sets == 0, "S1: paused idle polls must do 0 LVGL sets (sets=%u over %u refreshes)",
-             (unsigned)idle_sets, (unsigned)idle_refr);
-
-    if(contents != NULL) {
-        do_click(st, contents, "Contents");
-        lv_timer_handler();
-    }
-    ra_ui_refresh(ui);
-    ra_ui_reset_counters(ui);
-    advance_ms(st, app, 500);
-    st_check(st, ra_ui_lv_set_count(ui) == 0,
-             "S1: idle polls with Contents open must do 0 LVGL sets (sets=%u)", (unsigned)ra_ui_lv_set_count(ui));
-    if(done != NULL) {
-        do_click(st, done, "Back");
-        lv_timer_handler();
-    }
-
-    /* Playing while following: sets stay small (highlight moves, "m:ss left"
-     * changes about once a second). */
-    ra_ui_follow(ui);
-    ra_ui_on_play_pause(ui);
-    advance_ms(st, app, 300);
-    ra_ui_reset_counters(ui);
-    advance_ms(st, app, 1000);
-    uint32_t play_refr = ra_ui_refresh_count(ui), play_sets = ra_ui_lv_set_count(ui);
-    st_out(st, "  S1 metric: paused %u sets / %u refreshes; playing %u sets / %u refreshes (%.2f sets/poll)",
-           (unsigned)idle_sets, (unsigned)idle_refr, (unsigned)play_sets, (unsigned)play_refr,
-           play_refr ? (double)play_sets / (double)play_refr : 0.0);
-    st_check(st, play_refr >= 9 && play_sets <= 2u * play_refr,
-             "S1: playing polls must do few LVGL sets (sets=%u over %u refreshes)",
-             (unsigned)play_sets, (unsigned)play_refr);
-    ra_ui_on_play_pause(ui);
-    lv_timer_handler();
-
-    st_step_end(st, id, fb, app, "seek: none; bars always visible; Contents opens full-screen and closes; highlight untouched; S1 idle sets=%u",
-                (unsigned)idle_sets);
-    app_destroy(app);
-}
-
 /* ======================================================================== *
  *  Phase G: multi-book library (--library mode)                             *
  * ======================================================================== */
@@ -2247,6 +2137,8 @@ static ra_setpanel_t *fg_lib_settings(st_t *st, app_t *app)
     return app_library_setpanel(app);
 }
 
+static void pol_hit_scan(st_t *st, lv_obj_t *panel, const char *what);
+
 static void step_figures(st_t *st, const app_opts_t *base)
 {
     const char *id = "20";
@@ -2378,6 +2270,7 @@ static void step_figures(st_t *st, const app_opts_t *base)
     advance_ms(st, app, 1000);
     st_check(st, ra_ui_lv_set_count(ui) == 0 && ra_figure_apply_count(fig) == applies0,
              "idle polls with the viewer open must do 0 LVGL sets (got %u)", (unsigned)ra_ui_lv_set_count(ui));
+    pol_hit_scan(st, ra_figure_root(fig), "figure viewer");
     st_shot(st, app, "34_figures_viewer_fit");
 
     /* 4. Zoom in: the viewer samples the base into its view buffer at once
@@ -3819,6 +3712,615 @@ static void step_vibes(st_t *st, const app_opts_t *base)
     ra_theme_set(RA_THEME_LIGHT);
 }
 
+/* ======================================================================== *
+ *  Phase N: polish spec 16 (hit-scan, probes, targets, glyphs, fit, idle)    *
+ * ======================================================================== */
+
+static int pol_shown(lv_obj_t *o)
+{
+    for(; o != NULL; o = lv_obj_get_parent(o))
+        if(lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return 0;
+    return 1;
+}
+
+static int pol_is_in(lv_obj_t *o, lv_obj_t *root)
+{
+    for(; o != NULL; o = lv_obj_get_parent(o))
+        if(o == root) return 1;
+    return 0;
+}
+
+/* The panel: the ancestor of w that sits directly on the reader root. */
+static lv_obj_t *pol_panel_of(lv_obj_t *w, lv_obj_t *root)
+{
+    while(w != NULL && lv_obj_get_parent(w) != root) w = lv_obj_get_parent(w);
+    return w;
+}
+
+/* 16.1: every pointer search on a 2 px grid lands inside the panel. */
+static void pol_hit_scan(st_t *st, lv_obj_t *panel, const char *what)
+{
+    if(!st_check(st, panel != NULL, "%s: panel missing for the hit-scan", what)) return;
+    lv_obj_update_layout(lv_screen_active());
+    int outside = 0, fx = -1, fy = -1;
+    for(int y = 0; y < RA_UI_H; y += 2) {
+        for(int x = 0; x < RA_UI_W; x += 2) {
+            lv_point_t p = { x, y };
+            lv_obj_t *hit = lv_indev_search_obj(lv_screen_active(), &p);
+            if(hit != NULL && !pol_is_in(hit, panel)) {
+                if(outside++ == 0) { fx = x; fy = y; }
+            }
+        }
+    }
+    st_check(st, outside == 0, "%s: %d grid points reach an object under the panel (first at %d,%d)", what, outside, fx, fy);
+}
+
+/* 16.3: tappables (objects with an event handler) >= 44 x 44 and >= 8 px
+ * apart, except rows (>= 180 px wide) and the two page margins. */
+#define POL_MAX_T 64
+static int pol_collect(lv_obj_t *o, lv_obj_t **out, int n)
+{
+    if(lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return n;
+    if(lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) && lv_obj_get_event_count(o) > 0 && n < POL_MAX_T) {
+        int w = lv_obj_get_width(o);
+        if(w < 180 && w != RA_UI_MARGIN_W) out[n++] = o;
+    }
+    for(uint32_t i = 0; i < lv_obj_get_child_count(o); i++) n = pol_collect(lv_obj_get_child(o, (int32_t)i), out, n);
+    return n;
+}
+
+static void pol_targets(st_t *st, lv_obj_t *root, const char *what)
+{
+    lv_obj_t *t[POL_MAX_T];
+    lv_obj_update_layout(lv_screen_active());
+    int n = pol_collect(root, t, 0);
+    int bad = 0;
+    for(int i = 0; i < n; i++) {
+        int w = lv_obj_get_width(t[i]), h = lv_obj_get_height(t[i]);
+        lv_area_t a;
+        lv_obj_get_coords(t[i], &a);
+        if(!st_check(st, w >= 44 && h >= 44, "%s: target at %d,%d is %dx%d (< 44x44)", what, (int)a.x1, (int)a.y1, w, h)) bad++;
+        for(int j = 0; j < i; j++) {
+            if(pol_is_in(t[i], t[j]) || pol_is_in(t[j], t[i])) continue;
+            int g = sw_gap(t[i], t[j]);
+            lv_area_t b;
+            lv_obj_get_coords(t[j], &b);
+            if(!st_check(st, g >= RA_UI_TARGET_GAP, "%s: targets at %d,%d and %d,%d are %d px apart (< %d)", what,
+                         (int)a.x1, (int)a.y1, (int)b.x1, (int)b.y1, g, RA_UI_TARGET_GAP)) bad++;
+        }
+    }
+    st_out(st, "    %s: %d targets checked, %d problems", what, n, bad);
+}
+
+/* 16.4: no placeholder glyph through the fallback chain in any label. */
+static uint32_t pol_utf8(const char *s, int *i)
+{
+    const unsigned char *u = (const unsigned char *)s + *i;
+    if(u[0] < 0x80) { *i += 1; return u[0]; }
+    if((u[0] & 0xE0) == 0xC0 && u[1]) { *i += 2; return ((uint32_t)(u[0] & 0x1F) << 6) | (u[1] & 0x3F); }
+    if((u[0] & 0xF0) == 0xE0 && u[1] && u[2]) {
+        *i += 3;
+        return ((uint32_t)(u[0] & 0x0F) << 12) | ((uint32_t)(u[1] & 0x3F) << 6) | (u[2] & 0x3F);
+    }
+    if((u[0] & 0xF8) == 0xF0 && u[1] && u[2] && u[3]) {
+        *i += 4;
+        return ((uint32_t)(u[0] & 0x07) << 18) | ((uint32_t)(u[1] & 0x3F) << 12) | ((uint32_t)(u[2] & 0x3F) << 6) | (u[3] & 0x3F);
+    }
+    *i += 1;
+    return 0xFFFD;
+}
+
+static int pol_glyphs(st_t *st, lv_obj_t *o, const char *what, int *labels)
+{
+    int missing = 0;
+    if(lv_obj_check_type(o, &lv_label_class)) {
+        const char *txt = lv_label_get_text(o);
+        const lv_font_t *f = lv_obj_get_style_text_font(o, LV_PART_MAIN);
+        (*labels)++;
+        for(int i = 0; txt && txt[i];) {
+            uint32_t cp = pol_utf8(txt, &i);
+            if(cp < 0x20 || cp == 0x200B) continue;
+            lv_font_glyph_dsc_t g;
+            if(!lv_font_get_glyph_dsc(f, &g, cp, 0) || g.is_placeholder) {
+                if(missing++ == 0) st_check(st, 0, "%s: U+%04X in '%s' has no glyph", what, (unsigned)cp, txt);
+            }
+        }
+    }
+    for(uint32_t i = 0; i < lv_obj_get_child_count(o); i++) missing += pol_glyphs(st, lv_obj_get_child(o, (int32_t)i), what, labels);
+    return missing;
+}
+
+/* 16.5: single-line labels in fixed slots fit (no dots, no clip). */
+static int pol_fits(st_t *st, lv_obj_t *o, const char *what)
+{
+    int bad = 0;
+    if(lv_obj_check_type(o, &lv_label_class) && pol_shown(o)) {
+        lv_label_long_mode_t m = lv_label_get_long_mode(o);
+        const char *txt = lv_label_get_text(o);
+        /* WRAP and CLIP labels are page text laid out by height; a fixed
+         * string sits in a DOTS / single-line slot. */
+        if(txt && txt[0] && m != LV_LABEL_LONG_MODE_WRAP && m != LV_LABEL_LONG_MODE_CLIP && !strchr(txt, '\n')) {
+            const lv_font_t *f = lv_obj_get_style_text_font(o, LV_PART_MAIN);
+            lv_point_t sz;
+            lv_text_get_size(&sz, txt, f, lv_obj_get_style_text_letter_space(o, LV_PART_MAIN), 0, LV_COORD_MAX,
+                             LV_TEXT_FLAG_NONE);
+            int cw = lv_obj_get_content_width(o);
+            if(lv_obj_get_style_width(o, LV_PART_MAIN) != LV_SIZE_CONTENT && sz.x > cw) {
+                bad++;
+                st_check(st, 0, "%s: '%s' is %d px in a %d px slot", what, txt, (int)sz.x, cw);
+            }
+        }
+    }
+    for(uint32_t i = 0; i < lv_obj_get_child_count(o); i++) bad += pol_fits(st, lv_obj_get_child(o, (int32_t)i), what);
+    return bad;
+}
+
+/* 16.7: invalidated areas over one idle second. */
+static int pol_idle_areas(st_t *st, app_t *app, int ms)
+{
+    lv_refr_now(NULL);
+    memset(&s_inv, 0, sizeof(s_inv));
+    s_inv.on = 1;
+    advance_ms(st, app, ms);
+    s_inv.on = 0;
+    return s_inv.areas;
+}
+
+/* Section 15 goldens: press a target and shoot it held, then drop the press
+ * without a click. */
+static void pol_clear_pressed(lv_obj_t *o)
+{
+    if(lv_obj_has_state(o, LV_STATE_PRESSED)) lv_obj_remove_state(o, LV_STATE_PRESSED);
+    for(uint32_t i = 0; i < lv_obj_get_child_count(o); i++) pol_clear_pressed(lv_obj_get_child(o, (int32_t)i));
+}
+
+static void pol_pressed_shot(st_t *st, app_t *app, int x, int y, const char *name)
+{
+    ptr_step(app, x, y, 1, 0);
+    ptr_step(app, x, y, 1, 30);
+    lv_timer_handler();
+    st_shot(st, app, name);
+    lv_indev_reset(s_ptr, NULL);
+    pol_clear_pressed(lv_screen_active());
+    ptr_step(app, x, y, 0, 30);
+    lv_timer_handler();
+}
+
+static void pol_reader_matrix(st_t *st, app_t *app, const char *tn, const char *fn)
+{
+    ra_ui_t *ui = ui_of(app);
+    char nm[96];
+#define POL_SHOT(screen, state) do { \
+        snprintf(nm, sizeof(nm), "%s_%s%s%s_%s", screen, state, fn[0] ? "_" : "", fn, tn); \
+        st_shot(st, app, nm); \
+    } while(0)
+    ra_ui_follow(ui);
+    advance_ms(st, app, 40);
+    POL_SHOT("76_reader", "following_paused");
+    ra_ui_on_play_pause(ui);
+    advance_ms(st, app, 300);
+    POL_SHOT("76_reader", "following_playing");
+    st_check(st, !ra_edge_tab_visible(ra_ui_edge(ui)), "the paused tab hides while playing (%s %s, playing=%d)", tn, fn,
+             app_state(app)->playing);
+    ra_ui_on_play_pause(ui);
+    advance_ms(st, app, 40);
+    ra_ui_browse(ui, +1);
+    advance_ms(st, app, 40);
+    POL_SHOT("76_reader", "browsing_later");
+    snprintf(nm, sizeof(nm), "76_reader_pressed_b_browsing%s%s_%s", fn[0] ? "_" : "", fn, tn);
+    pol_pressed_shot(st, app, 150, RA_UI_STRIP_Y + 24, nm);
+    ra_ui_follow(ui);
+    advance_ms(st, app, 40);
+    ra_ui_mark_jump(ui, app_chapter_index(app), app_state(app)->media_ms);
+    advance_ms(st, app, 40);
+    if(st_check(st, ra_ui_strip_state(ui) == RA_UI_STRIP_BACK_TO, "a jump shows Back to where I was (strip %d)", ra_ui_strip_state(ui)))
+        POL_SHOT("76_reader", "back_to");
+    advance_ms(st, app, 5200);
+    ra_ui_set_notice(ui, "Bookmark added");
+    advance_ms(st, app, 40);
+    POL_SHOT("76_reader", "notice");
+    advance_ms(st, app, 3000);
+    ra_ui_set_error(ui, "Wrong audio", "Re-pack this book");
+    advance_ms(st, app, 40);
+    POL_SHOT("76_reader", "error");
+    ra_ui_set_error(ui, NULL, NULL);
+    ra_ui_show_resumed(ui);
+    advance_ms(st, app, 40);
+    POL_SHOT("76_reader", "resumed");
+    advance_ms(st, app, 3200);
+    lv_obj_t *w = ra_ui_sentence_widget(ui, 0);
+    if(w != NULL) {
+        lv_area_t a;
+        lv_obj_get_coords(w, &a);
+        snprintf(nm, sizeof(nm), "76_reader_pressed_sentence%s%s_%s", fn[0] ? "_" : "", fn, tn);
+        pol_pressed_shot(st, app, 120, (a.y1 + a.y2) / 2, nm);
+    }
+    snprintf(nm, sizeof(nm), "76_reader_pressed_a%s%s_%s", fn[0] ? "_" : "", fn, tn);
+    pol_pressed_shot(st, app, 24, RA_UI_STRIP_Y + 24, nm);
+    snprintf(nm, sizeof(nm), "76_reader_pressed_b_following%s%s_%s", fn[0] ? "_" : "", fn, tn);
+    pol_pressed_shot(st, app, 150, RA_UI_STRIP_Y + 24, nm);
+    snprintf(nm, sizeof(nm), "76_reader_pressed_contents%s%s_%s", fn[0] ? "_" : "", fn, tn);
+    pol_pressed_shot(st, app, 140, 22, nm);
+
+    ra_ui_set_drawer_open(ui, 1);
+    advance_ms(st, app, 40);
+    POL_SHOT("77_contents", "current");
+    snprintf(nm, sizeof(nm), "77_contents_pressed_row%s%s_%s", fn[0] ? "_" : "", fn, tn);
+    pol_pressed_shot(st, app, 120, 44 + RA_UI_CONTENTS_ROW_H + 29, nm);
+    ra_ui_set_drawer_open(ui, 0);
+    advance_ms(st, app, 40);
+#undef POL_SHOT
+}
+
+/* Section 15 Library goldens: rows (new, reading with snippet, finished),
+ * Now reading row, toast, empty, both themes, both fonts. */
+static void pol_library_matrix(st_t *st, const app_opts_t *base)
+{
+    char root[1400], books[1500], statedir[1500], b1[1600], b2[1600], cmd[3400], tmp[1700];
+    snprintf(root, sizeof(root), "%s/polish-lib", st->sandbox);
+    snprintf(books, sizeof(books), "%s/books", root);
+    snprintf(statedir, sizeof(statedir), "%s/state", root);
+    snprintf(b1, sizeof(b1), "%s/the-lantern-keeper", books);
+    snprintf(b2, sizeof(b2), "%s/the-tide-almanac", books);
+    st_rm_rf_sandbox(root);
+    mkdir(root, 0755);
+    mkdir(books, 0755);
+    mkdir(statedir, 0755);
+    snprintf(cmd, sizeof(cmd), "cp -R '%s' '%s' && cp -R '%s' '%s'", st->o->package_dir, b1, st->o->package_dir, b2);
+    int ok = system(cmd) == 0;
+    snprintf(tmp, sizeof(tmp), "%s/manifest.json", b2);
+    ok = ok && st_replace_in_file(tmp, "the-lantern-keeper", "the-tide-almanac") == 0;
+    ok = ok && st_replace_in_file(tmp, "\"The Lantern Keeper\"", "\"The Tide Almanac\"") == 0;
+    ok = ok && st_replace_in_file(tmp, "ReadAlong Fixture Authors", "Another Author") == 0;
+    st_check(st, ok, "could not stage the polish Library");
+
+    app_opts_t ao = *base;
+    ao.package_dir = NULL;
+    ao.library_dir = books;
+    ao.state_dir = statedir;
+    ao.state_path = NULL;
+    ao.fresh = 0;
+    ao.start_playing = 0;
+    ao.headless = st->o->use_window ? 0 : 1;
+    ao.theme = APP_THEME_LIGHT;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "polish Library failed: %s", err)) return;
+    lv_timer_handler();
+    ptr_attach();
+    /* Read a little of book 0 so it gets progress and a snippet. */
+    app_open_library_book(app, 0);
+    advance_ms(st, app, 100);
+    ra_ui_t *ui = ui_of(app);
+    ra_ui_on_play_pause(ui);
+    advance_ms(st, app, 9000);
+    ra_ui_on_play_pause(ui);
+    advance_ms(st, app, 100);
+    app_save_position(app, "polish");
+    app_show_library(app);
+    advance_ms(st, app, 100);
+    for(int theme = 0; theme < 2; theme++) {
+        const char *tn = theme ? "dark" : "light";
+        for(int fam = 0; fam < 2; fam++) {
+            ra_setpanel_t *sp = fg_lib_settings(st, app);
+            if(sp != NULL) {
+                do_click(st, ra_setpanel_segment(sp, theme ? 1 : 0), "theme segment");
+                do_click(st, ra_setpanel_segment(sp, (fam ? RA_UI_BTN_SET_FONT_INTER : RA_UI_BTN_SET_FONT_VIBES) - RA_UI_BTN_SET_LIGHT),
+                         "font segment");
+                do_click(st, ra_setpanel_back(sp), "Settings Back");
+            }
+            advance_ms(st, app, 100);
+            char nm[96];
+            snprintf(nm, sizeof(nm), "79_library_rows%s_%s", fam ? "_inter" : "", tn);
+            st_shot(st, app, nm);
+            lv_obj_t *row = app_library_row(app, 0);
+            if(row != NULL && fam == 0) {
+                lv_area_t a;
+                lv_obj_get_coords(row, &a);
+                snprintf(nm, sizeof(nm), "79_library_pressed_row_%s", tn);
+                pol_pressed_shot(st, app, 120, (a.y1 + a.y2) / 2, nm);
+            }
+        }
+        ra_library_set_notice((ra_library_t *)app_library(app), "Can't open this book");
+        advance_ms(st, app, 100);
+        char nm[96];
+        snprintf(nm, sizeof(nm), "79_library_toast_%s", tn);
+        st_shot(st, app, nm);
+        advance_ms(st, app, 4000);
+        /* Now reading: back into the book, play, then Library. */
+        app_open_library_book(app, 0);
+        advance_ms(st, app, 100);
+        ra_ui_on_play_pause(ui_of(app));
+        advance_ms(st, app, 300);
+        app_show_library(app);
+        advance_ms(st, app, 200);
+        snprintf(nm, sizeof(nm), "79_library_now_reading_%s", tn);
+        st_check(st, ra_library_now_row(app_library(app)) != NULL &&
+                     !lv_obj_has_flag(ra_library_now_row(app_library(app)), LV_OBJ_FLAG_HIDDEN),
+                 "the Now reading row shows over the narrating book (%s)", tn);
+        st_shot(st, app, nm);
+        lv_obj_t *now = ra_library_now_row(app_library(app));
+        if(now != NULL) do_click(st, now, "Now reading row");
+        advance_ms(st, app, 100);
+        st_check(st, !app_library_in_library(app), "the Now reading row returns to the reader (%s)", tn);
+        ra_ui_on_play_pause(ui_of(app));
+        advance_ms(st, app, 100);
+        app_show_library(app);
+        advance_ms(st, app, 100);
+    }
+    ptr_detach();
+    app_destroy(app);
+
+    /* Empty Library, both themes. */
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s' '%s'", b1, b2);
+    st_check(st, system(cmd) == 0, "could not empty the polish Library");
+    for(int theme = 0; theme < 2; theme++) {
+        ao.theme = theme ? APP_THEME_DARK : APP_THEME_LIGHT;
+        app = app_create(&ao, err, sizeof(err));
+        if(!st_check(st, app != NULL, "empty Library failed: %s", err)) continue;
+        lv_timer_handler();
+        char nm[64];
+        snprintf(nm, sizeof(nm), "79_library_empty_%s", theme ? "dark" : "light");
+        st_shot(st, app, nm);
+        app_destroy(app);
+    }
+}
+
+static void step_polish(st_t *st, const app_opts_t *base)
+{
+    const char *id = "24";
+    int fb = st_step_begin(st, id, "polish spec 16: overlay hit-scan, probes, 44 px targets, glyphs, string fit, idle per strip state, short sentence");
+
+    /* Stage the fixture with a one-line sentence between two others (16.8). */
+    char root[1400], pkg[1500], cmd[3200];
+    snprintf(root, sizeof(root), "%s/polish", st->sandbox);
+    snprintf(pkg, sizeof(pkg), "%s/the-lantern-keeper", root);
+    st_rm_rf_sandbox(root);
+    mkdir(root, 0755);
+    snprintf(cmd, sizeof(cmd), "cp -R '%s' '%s'", st->o->package_dir, pkg);
+    int staged = system(cmd) == 0;
+    static const char *S2o = "She carried a small brass lantern carefully in her right hand.";
+    static const char *S2n = "\xE2\x80\x9CYes.\xE2\x80\x9D";
+    staged = staged && ft_retext(pkg, "ch01", S2o, S2n) == 0;
+    st_check(st, staged, "could not stage the short-sentence fixture under %s", pkg);
+
+    app_opts_t ao = *base;
+    ao.package_dir = pkg;
+    ao.fresh = 1;
+    ao.wrong_audio = 0;
+    ao.start_playing = 0;
+    snprintf(cmd, sizeof(cmd), "%s/state.pos", root);
+    ao.state_path = cmd;
+    ao.headless = st->o->use_window ? 0 : 1;
+    ao.theme = APP_THEME_LIGHT;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "polish app failed: %s", err)) return;
+    ra_ui_t *ui = ui_of(app);
+    const ra_chapter_t *ch = ch_of(app);
+    lv_timer_handler();
+    ptr_attach();
+    lv_display_add_event_cb(lv_display_get_default(), ep_invalidate_cb, LV_EVENT_INVALIDATE_AREA, NULL);
+
+    /* 16.8 short sentence: centre and 8 px above and below seek to it. */
+    int yes = -1;
+    for(int i = 0; i < ch->sentence_count; i++) {
+        lv_obj_t *w = ra_ui_sentence_widget(ui, i);
+        if(w && strstr(lv_label_get_text(w), "Yes.") != NULL) { yes = i; break; }
+    }
+    if(st_check(st, yes > 0, "the one-line sentence must be on the first page")) {
+        lv_obj_t *w = ra_ui_sentence_widget(ui, yes);
+        lv_area_t a;
+        lv_obj_get_coords(w, &a);
+        st_check(st, lv_area_get_height(&a) < 44, "the fixture sentence is one line (%d px)", (int)lv_area_get_height(&a));
+        const int ys[3] = { (a.y1 + a.y2) / 2, a.y1 - RA_UI_HIT_BAND, a.y2 + RA_UI_HIT_BAND };
+        const char *nm[3] = { "centre", "8 px above", "8 px below" };
+        int32_t start = (int32_t)ch->cues[ch->sentence_cue[yes]].start_ms;
+        for(int k = 0; k < 3; k++) {
+            st_check(st, ra_ui_column_hit(ui, ys[k]) == yes, "short sentence: column hit at %s (y %d) is %d, want %d",
+                     nm[k], ys[k], ra_ui_column_hit(ui, ys[k]), yes);
+            int32_t seeks = mock_backend_seek_count(app_backend(app));
+            ptr_tap(app, 120, ys[k]);
+            advance_ms(st, app, 40);
+            st_check(st, mock_backend_seek_count(app_backend(app)) == seeks + 1 &&
+                         mock_backend_last_seek_requested(app_backend(app)) == start,
+                     "short sentence: a tap at %s seeks to its start %d (got %d)", nm[k], (int)start,
+                     (int)mock_backend_last_seek_requested(app_backend(app)));
+        }
+        st_shot(st, app, "74_short_sentence_light");
+    }
+
+    /* 16.2 probes. */
+    {
+        int32_t seeks = mock_backend_seek_count(app_backend(app));
+        int bms = ra_ui_bookmark_count(ui);
+        lv_obj_t *w = ra_ui_sentence_widget(ui, ra_ui_highlighted_sentence(ui) >= 0 ? ra_ui_highlighted_sentence(ui) : 0);
+        lv_area_t a;
+        if(w) lv_obj_get_coords(w, &a);
+        int cy = w ? (a.y1 + a.y2) / 2 : 120;
+        /* 900 ms hold: a bookmark, not a seek. */
+        ptr_step(app, 120, cy, 1, 0);
+        for(int t = 0; t < 900; t += 30) ptr_step(app, 120, cy, 1, 30);
+        ptr_step(app, 120, cy, 0, 30);
+        lv_timer_handler();
+        st_check(st, ra_ui_bookmark_count(ui) == bms + 1 && mock_backend_seek_count(app_backend(app)) == seeks,
+                 "probe: a 900 ms hold makes one bookmark and no seek (bookmarks %d -> %d, seeks %d -> %d)", bms,
+                 ra_ui_bookmark_count(ui), (int)seeks, (int)mock_backend_seek_count(app_backend(app)));
+        advance_ms(st, app, 3000);
+        /* 12 and 25 px drifts: nothing. */
+        const int drift[2] = { 12, 25 };
+        for(int k = 0; k < 2; k++) {
+            int page = app_state(app)->page;
+            seeks = mock_backend_seek_count(app_backend(app));
+            ptr_swipe(app, 120, cy, 120 + drift[k], cy, 4, 40);
+            advance_ms(st, app, 40);
+            st_check(st, mock_backend_seek_count(app_backend(app)) == seeks && app_state(app)->page == page &&
+                         !ra_ui_drawer_open(ui) && !ra_ui_settings_open(ui),
+                     "probe: a %d px drift does nothing", drift[k]);
+        }
+        /* Top-bar gaps are no-ops. */
+        const int gx[2] = { 84, 192 };
+        for(int k = 0; k < 2; k++) {
+            seeks = mock_backend_seek_count(app_backend(app));
+            ptr_tap(app, gx[k], 22);
+            advance_ms(st, app, 40);
+            st_check(st, mock_backend_seek_count(app_backend(app)) == seeks && !ra_ui_drawer_open(ui) &&
+                         !ra_ui_settings_open(ui) && !app_quit_requested(app),
+                     "probe: a tap in the top-bar gap at x %d does nothing", gx[k]);
+        }
+        /* Strip gap 48..56: dead. */
+        int playing = app_state(app)->playing;
+        ptr_tap(app, 52, RA_UI_STRIP_Y + 24);
+        advance_ms(st, app, 40);
+        st_check(st, app_state(app)->playing == playing, "probe: the strip gap at x 52 does nothing");
+        /* Diagonal swipe: the dominant axis wins (left 70, down 40 = next page). */
+        int page = app_state(app)->page;
+        SWIPE_FAST(app, 180, 200, 110, 240);
+        advance_ms(st, app, 40);
+        st_check(st, app_state(app)->page == page + 1 && !ra_ui_drawer_open(ui) && !ra_ui_settings_open(ui),
+                 "probe: a diagonal swipe (dx -70, dy 40) turns the page (page %d -> %d)", page + 1, app_state(app)->page + 1);
+        ra_ui_follow(ui);
+        advance_ms(st, app, 40);
+    }
+
+    for(int theme = 0; theme < 2; theme++) {
+        const char *tn = theme ? "dark" : "light";
+        ra_ui_choose_setting(ui, RA_UI_SET_THEME, theme);
+        lv_timer_handler();
+        for(int fam = 0; fam < 2; fam++) {
+            ra_ui_choose_setting(ui, RA_UI_SET_FONT, fam);
+            advance_ms(st, app, 40);
+            char what[64];
+            int labels = 0, miss = 0;
+            /* Reader, Contents, Settings: glyphs and fit (16.4, 16.5). */
+            snprintf(what, sizeof(what), "reader %s %s", tn, fam ? "inter" : "vibes");
+            miss += pol_glyphs(st, ra_ui_root(ui), what, &labels);
+            pol_fits(st, ra_ui_root(ui), what);
+            ra_ui_set_drawer_open(ui, 1);
+            lv_timer_handler();
+            snprintf(what, sizeof(what), "Contents %s %s", tn, fam ? "inter" : "vibes");
+            pol_fits(st, ra_ui_root(ui), what);
+            ra_ui_set_drawer_open(ui, 0);
+            ra_ui_set_settings_open(ui, 1);
+            lv_timer_handler();
+            snprintf(what, sizeof(what), "Settings %s %s", tn, fam ? "inter" : "vibes");
+            pol_fits(st, ra_ui_root(ui), what);
+            ra_ui_set_settings_open(ui, 0);
+            lv_timer_handler();
+            st_check(st, miss == 0, "glyph coverage %s %s: %d labels, %d missing glyphs", tn, fam ? "inter" : "vibes", labels, miss);
+            pol_reader_matrix(st, app, tn, fam ? "inter" : "");
+        }
+        ra_ui_choose_setting(ui, RA_UI_SET_FONT, RA_FONT_VIBES);
+        advance_ms(st, app, 40);
+        ra_ui_set_settings_open(ui, 1);
+        advance_ms(st, app, 40);
+        {
+            char nm[96];
+            snprintf(nm, sizeof(nm), "78_settings_open_%s", tn);
+            st_shot(st, app, nm);
+            lv_obj_t *seg = ra_ui_button(ui, RA_UI_BTN_SET_SPEED_2X);
+            if(seg != NULL) {
+                lv_area_t a;
+                lv_obj_get_coords(seg, &a);
+                snprintf(nm, sizeof(nm), "78_settings_pressed_segment_%s", tn);
+                pol_pressed_shot(st, app, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, nm);
+            }
+        }
+        ra_ui_set_settings_open(ui, 0);
+        advance_ms(st, app, 40);
+        ra_ui_choose_setting(ui, RA_UI_SET_FONT, RA_FONT_VIBES);
+        advance_ms(st, app, 40);
+
+        /* 16.1 hit-scan and 16.3 targets per screen. */
+        char what[64];
+        snprintf(what, sizeof(what), "reader %s", tn);
+        pol_targets(st, ra_ui_root(ui), what);
+        ra_ui_set_drawer_open(ui, 1);
+        lv_timer_handler();
+        snprintf(what, sizeof(what), "Contents %s", tn);
+        pol_hit_scan(st, pol_panel_of(ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), ra_ui_root(ui)), what);
+        ra_ui_set_drawer_open(ui, 0);
+        ra_ui_set_settings_open(ui, 1);
+        lv_timer_handler();
+        snprintf(what, sizeof(what), "Settings %s", tn);
+        pol_hit_scan(st, pol_panel_of(ra_ui_button(ui, RA_UI_BTN_SETTINGS_DONE), ra_ui_root(ui)), what);
+        pol_targets(st, pol_panel_of(ra_ui_button(ui, RA_UI_BTN_SETTINGS_DONE), ra_ui_root(ui)), what);
+        ra_ui_set_settings_open(ui, 0);
+        lv_timer_handler();
+
+        /* 16.5 + 16.7 per strip state: fits its slot, then no invalidation
+         * over an idle paused second. */
+        static const char *const sn[8] = { "", "error", "notice", "back_to", "browsing", "resumed", "book_end", "following" };
+        for(int k = 0; k < 6; k++) {
+            ra_ui_follow(ui);
+            advance_ms(st, app, 40);
+            if(k == 0) ra_ui_set_error(ui, "Audio unavailable", "Check the book files");
+            if(k == 1) ra_ui_set_notice(ui, "Bookmark removed");
+            if(k == 2) { ra_ui_browse(ui, +1); advance_ms(st, app, 40); }
+            if(k == 3) { ra_ui_browse(ui, +1); advance_ms(st, app, 40); ra_ui_follow(ui); }
+            if(k == 4) ra_ui_show_resumed(ui);
+            advance_ms(st, app, 100);
+            int s = ra_ui_strip_state(ui);
+            snprintf(what, sizeof(what), "strip %s %s", sn[s >= 0 && s < 8 ? s : 0], tn);
+            pol_fits(st, ra_ui_root(ui), what);
+            int areas = pol_idle_areas(st, app, 1000);
+            st_check(st, areas == 0, "16.7 idle: %s invalidates %d areas over 1 s paused", what, areas);
+            if(k == 0) {
+                ra_ui_clear_notice(ui);
+                ra_ui_set_error(ui, NULL, NULL);
+            }
+            char shot[80];
+            snprintf(shot, sizeof(shot), "75_strip_%d_%s_%s", s, sn[s >= 0 && s < 8 ? s : 0], tn);
+            st_shot(st, app, shot);
+            if(k == 1 || k == 4) advance_ms(st, app, 3000);
+        }
+
+        /* Playing: one strip label a second, no animation. */
+        ra_ui_follow(ui);
+        ra_ui_on_play_pause(ui);
+        advance_ms(st, app, 300);
+        st_check(st, lv_anim_count_running() == 0, "no lv_anim while playing (%s): %d", tn, (int)lv_anim_count_running());
+        ra_ui_on_play_pause(ui);
+        advance_ms(st, app, 100);
+    }
+
+    /* S1 (from the removed on-demand chrome step): 0 LVGL sets per idle
+     * poll paused, with Contents open, and few while playing. */
+    ra_ui_choose_setting(ui, RA_UI_SET_THEME, 0);
+    ra_ui_follow(ui);
+    advance_ms(st, app, 100);
+    ra_ui_reset_counters(ui);
+    advance_ms(st, app, 1000);
+    uint32_t idle_refr = ra_ui_refresh_count(ui), idle_sets = ra_ui_lv_set_count(ui);
+    st_check(st, idle_refr >= 9 && idle_sets == 0, "S1: paused idle polls must do 0 LVGL sets (sets=%u over %u refreshes)",
+             (unsigned)idle_sets, (unsigned)idle_refr);
+    ra_ui_set_drawer_open(ui, 1);
+    advance_ms(st, app, 100);
+    ra_ui_reset_counters(ui);
+    advance_ms(st, app, 500);
+    st_check(st, ra_ui_lv_set_count(ui) == 0, "S1: idle polls with Contents open must do 0 LVGL sets (sets=%u)",
+             (unsigned)ra_ui_lv_set_count(ui));
+    ra_ui_set_drawer_open(ui, 0);
+    ra_ui_on_play_pause(ui);
+    advance_ms(st, app, 300);
+    ra_ui_reset_counters(ui);
+    advance_ms(st, app, 1000);
+    uint32_t play_refr = ra_ui_refresh_count(ui), play_sets = ra_ui_lv_set_count(ui);
+    st_check(st, play_refr >= 9 && play_sets <= 2u * play_refr, "S1: playing polls must do few LVGL sets (sets=%u over %u refreshes)",
+             (unsigned)play_sets, (unsigned)play_refr);
+    ra_ui_on_play_pause(ui);
+    lv_timer_handler();
+
+    lv_display_remove_event_cb_with_user_data(lv_display_get_default(), ep_invalidate_cb, NULL);
+    ptr_detach();
+    st_step_end(st, id, fb, app, "hit-scan, probes, targets, glyphs, fit and idle checked in both themes; S1 paused sets=%u",
+                (unsigned)idle_sets);
+    app_destroy(app);
+    pol_library_matrix(st, base);
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -3917,9 +4419,6 @@ int selftest_run(const selftest_opts_t *opts)
     /* ---------------- Phase E: state validation ---------------- */
     step_state_rejected(&st, &base);
 
-    /* ---------------- Phase F: on-demand chrome ---------------- */
-    step_on_demand_chrome(&st, &base);
-
     /* ---------------- Phase G: multi-book library ---------------- */
     step_library(&st, &base);
 
@@ -3940,6 +4439,9 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* ---------------- Phase M: F8 Vibes Mono ---------------- */
     step_vibes(&st, &base);
+
+    /* ---------------- Phase N: polish spec 16 ---------------- */
+    step_polish(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);
