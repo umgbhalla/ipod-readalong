@@ -1388,9 +1388,14 @@ static int st_replace_in_file(const char *path, const char *from, const char *to
     if(buf == NULL) { fclose(f); return -1; }
     size_t got = fread(buf, 1, (size_t)sz, f);
     fclose(f);
+    if(got != (size_t)sz || !*from) { free(buf); return -1; }
     buf[got] = '\0';
     size_t fl = strlen(from), tl = strlen(to);
-    char *out = (char *)malloc((size_t)sz * (tl + 2) / (fl + 1) + 64);
+    /* Most manifest bytes are unchanged even when the replacement is
+     * shorter. At most got / fl non-overlapping matches can grow. */
+    size_t extra = tl > fl ? tl - fl : 0;
+    if(extra && got / fl > (SIZE_MAX - got - 1) / extra) { free(buf); return -1; }
+    char *out = (char *)malloc(got + (got / fl) * extra + 1);
     if(out == NULL) { free(buf); return -1; }
     size_t o = 0;
     char *p = buf;
@@ -1437,9 +1442,10 @@ static void step_library(st_t *st, const app_opts_t *base)
     snprintf(cmd, sizeof(cmd), "cp -R '%s' '%s' && cp -R '%s' '%s'", st->o->package_dir, b1, st->o->package_dir, b2);
     if(st_check(st, system(cmd) == 0, "could not stage two-book library under %s", libdir)) {
         snprintf(tmp, sizeof(tmp), "%s/manifest.json", b2);
-        st_replace_in_file(tmp, "the-lantern-keeper", "the-tide-almanac");
-        st_replace_in_file(tmp, "The Lantern Keeper", "The Tide Almanac");
-        st_replace_in_file(tmp, "ReadAlong Fixture Authors", "Another Author");
+        st_check(st, st_replace_in_file(tmp, "the-lantern-keeper", "the-tide-almanac") == 0 &&
+                     st_replace_in_file(tmp, "The Lantern Keeper", "The Tide Almanac") == 0 &&
+                     st_replace_in_file(tmp, "ReadAlong Fixture Authors", "Another Author") == 0,
+                 "could not prepare the second manifest");
     }
 
     app_opts_t ao = *base;
