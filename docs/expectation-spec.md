@@ -54,7 +54,7 @@ holds whole sentences. Pages are worked out when the chapter loads.
 | `Ch N · p/n` | Contents. Pick a chapter to jump there |
 | `‹ Library`, or swipe right from the left edge | Save and go back to the Library. Narration keeps playing; the Library shows a "Now reading" row that returns to the book |
 | Swipe up from the bottom edge | Contents, full screen (Book ▸ Chapter ▸ page) |
-| Swipe down from the top edge, or the gear | Settings, full screen: Light/Dark, speed ½× 1× 2×, sleep timer off/15/30/60 min (pauses after that much uninterrupted playback), figures on/off. All saved in `settings.cfg` (`theme=`, `figures=off`, `speed=0.5|2`, `sleep=15|30|60`) |
+| Swipe down from the top edge, or the gear | Settings, full screen: Light/Dark, speed ½× 1× 2×, sleep timer off/15/30/60 min (pauses after that much uninterrupted playback), figures on/off. All saved in `settings.cfg` (`theme=`, `figures=off`, `speed=0.5|2`, `sleep=15|30|60`). **Speed is not wired on the device yet:** the mock clock follows it, but `app/readalong.c` only calls `ra_refill_set_speed()` under `RA_REFILL_HAS_SPEED`, which the engine does not define, so on the iPod ½× and 2× are saved and shown selected while playback stays at 1× (TODO codex: speed in `ra_refill`) |
 | Tap a `[Figure N]` row | Open the figure viewer. Audio keeps playing |
 
 Physical Play/Pause belongs to ReadAlong while a book is open or narrating: 1 click plays or pauses, 2 clicks go to the next narrated sentence, 3 clicks go back a sentence (or restart the current one if more than 2 s in). Each press shows a short ▶ ❚❚ » « tile at the left edge, next to the physical key. Everywhere else, Play/Pause, Home, volume and sleep behave as stock; volume always uses the stock overlay.

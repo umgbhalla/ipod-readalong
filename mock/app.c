@@ -67,6 +67,7 @@ struct app {
     int book_count;
     int current_book;
     int in_library;
+    int lib_narrating;          /* Library shown while the hidden reader keeps narrating */
 
     int chapter_index;
     int32_t chapter_pos[RA_PKG_MAX_CHAPTERS];
@@ -606,7 +607,11 @@ static int lib_cb_state(void *ctx, int i)
     if(a->books[i].progress > 0) return RA_LIB_STATE_READING;
     return RA_LIB_STATE_NEW;
 }
-static const char *lib_cb_meta(void *ctx, int i) { (void)ctx; (void)i; return NULL; }
+static const char *lib_cb_meta(void *ctx, int i)
+{
+    app_t *a = (app_t *)ctx;
+    return (a && a->lib_narrating && a->ui && i == a->current_book) ? "Now reading" : NULL;
+}
 static const lv_image_dsc_t *lib_cb_cover(void *ctx, int i, int hero)
 {
     app_t *a = (app_t *)ctx;
@@ -1170,6 +1175,17 @@ int app_open_library_book(app_t *app, int index)
         if(app->lib) ra_library_set_notice(app->lib, "Can't open this book");
         return -1;
     }
+    if(app->lib_narrating && app->ui != NULL && index == app->current_book) {
+        /* "Now reading": back to the narrating reader as it is, nothing
+         * reloads (device: RAOPEN b=0x80000000). */
+        app->lib_narrating = 0;
+        if(app->lib) ra_library_show(app->lib, 0);
+        lv_obj_remove_flag(ra_ui_root(app->ui), LV_OBJ_FLAG_HIDDEN);
+        app->in_library = 0;
+        app_log(app, "library: back to the narrating book %d", index);
+        return 0;
+    }
+    app->lib_narrating = 0;
     if(app->ui != NULL) app_save_position(app, "switch");
     if(app->lib) ra_library_show(app->lib, 0);
     char err[512];
@@ -1191,6 +1207,23 @@ int app_open_library_book(app_t *app, int index)
 int app_show_library(app_t *app)
 {
     if(app == NULL || !app->library_mode || app->lib == NULL) return -1;
+    if(app->ui != NULL && app->backend != NULL && mock_backend_playing(app->backend) &&
+       app->current_book >= 0) {
+        /* Spec: narration keeps playing in the Library, which shows the book
+         * as "Now reading". The reader stays built (hidden); the poll keeps
+         * following and autosaving (device: RALIBX b=1). */
+        app_save_position(app, "library");
+        if(app->fig) fig_close_now(app);
+        lv_obj_add_flag(ra_ui_root(app->ui), LV_OBJ_FLAG_HIDDEN);
+        app->lib_narrating = 1;
+        mock_scan_library(app);
+        ra_library_show(app->lib, 1);
+        ra_library_refresh(app->lib);
+        app->in_library = 1;
+        app_log(app, "library: narration keeps playing (book %d)", app->current_book);
+        return 0;
+    }
+    app->lib_narrating = 0;
     if(app->ui != NULL) {
         app_save_position(app, "library");
         mock_destroy_reader(app);

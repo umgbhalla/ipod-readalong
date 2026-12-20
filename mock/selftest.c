@@ -590,14 +590,14 @@ static void step_browse_ahead(st_t *st, app_t *app)
         return;
     }
 
+    /* Browse off the narrated page: ahead, or back when the playhead sits on
+     * the last page (browsing onto the narrated page is not "away"). */
     int stepped_back = 0;
     int page_before = s0->page;
+    int dir = +1;
     if(page_before >= pages - 1) {
-        /* Playhead sits on the last page; step back once so "ahead" exists. */
-        do_click(st, ra_ui_button(ui, RA_UI_BTN_PAGE_PREV), "page prev");
-        lv_timer_handler();
+        dir = -1;
         stepped_back = 1;
-        page_before = app_state(app)->page;
     }
 
     const ra_state_t *s = app_state(app);
@@ -607,11 +607,15 @@ static void step_browse_ahead(st_t *st, app_t *app)
     int32_t seeks_before = mock_backend_seek_count(app_backend(app));
     int total_before = ch->sentence_count;
 
-    st_check(st, do_click(st, ra_ui_button(ui, RA_UI_BTN_PAGE_NEXT), "page next") == 0, "click next page zone failed");
+    st_check(st, do_click(st, ra_ui_button(ui, dir > 0 ? RA_UI_BTN_PAGE_NEXT : RA_UI_BTN_PAGE_PREV),
+                          dir > 0 ? "page next" : "page prev") == 0, "click page zone failed");
     lv_timer_handler();
 
     s = app_state(app);
-    st_check(st, s->page == page_before + 1, "page should advance %d -> %d (got %d)", page_before + 1, page_before + 2, (int)s->page + 1);
+    st_check(st, s->page == page_before + dir, "page should move %d -> %d (got %d)", page_before + 1, page_before + dir + 1, (int)s->page + 1);
+    st_check(st, strstr(ra_ui_strip_text(ui), "Follow") != NULL && strchr(ra_ui_strip_text(ui), ':') != NULL &&
+             (strstr(ra_ui_strip_text(ui), "Playing") != NULL || strstr(ra_ui_strip_text(ui), "Paused") != NULL),
+             "browsing strip keeps state and time next to Follow (is '%s')", ra_ui_strip_text(ui));
     st_check(st, s->follow == 0, "browsing should clear follow");
     st_check(st, ra_ui_follow_enabled_ui(ui) == 0, "UI follow state should be off while browsing");
     st_check(st, ra_ui_built_page(ui) == s->page, "built page (%d) should equal browsed page (%d)", ra_ui_built_page(ui) + 1, (int)s->page + 1);
@@ -631,9 +635,10 @@ static void step_browse_ahead(st_t *st, app_t *app)
 
     st_shot(st, app, "06_browsing_follow_affordance");
     st_step_end(st, id, fb, app,
-                "browse %d%s -> %d (tap right page zone); seek: none (backend stays %d ms, seek_count=%d); Follow button shown",
-                page_before + (stepped_back ? 1 : 0) + 1, stepped_back ? " (after one step back from last page)" : "",
-                (int)s->page + 1, (int)pos_before, (int)seeks_before);
+                "browse %d -> %d (tap %s page zone%s); seek: none (backend stays %d ms, seek_count=%d); Follow button shown",
+                page_before + 1, (int)s->page + 1, dir > 0 ? "right" : "left",
+                stepped_back ? ", playhead on the last page" : "",
+                (int)pos_before, (int)seeks_before);
 }
 
 static void step_follow_again(st_t *st, app_t *app)
@@ -1553,6 +1558,9 @@ static void step_library(st_t *st, const app_opts_t *base)
     }
     st_check(st, mock_backend_position(app_backend(app)) > 2000,
              "mock clock should have advanced after Play (pos=%d)", (int)mock_backend_position(app_backend(app)));
+    /* Paused, the Library stops the book and drops the reader (narration that
+     * is still playing keeps going there instead: step 21). */
+    if(ui != NULL && app_state(app)->playing) ra_ui_on_play_pause(ui);
     if(lib_btn != NULL) {
         do_click(st, lib_btn, "persistent Library button");
         lv_timer_handler();
@@ -2774,7 +2782,9 @@ static void step_swipes(st_t *st, const app_opts_t *base)
              (unsigned)ss0.by_gesture, (unsigned)ss.by_gesture, ss.last_action);
     st_check(st, ra_ui_built_page(ui) == page0 + 1, "fast swipe left: page %d -> %d", page0, ra_ui_built_page(ui));
     st_check(st, ra_ui_strip_follow(ui), "browsing away turns the strip into Follow");
-    st_check(st, strncmp(ra_ui_strip_text(ui), "Follow", 6) == 0, "strip reads Follow while browsing (is '%s')", ra_ui_strip_text(ui));
+    st_check(st, strstr(ra_ui_strip_text(ui), "Follow") != NULL && strstr(ra_ui_strip_text(ui), "Playing") != NULL &&
+             strchr(ra_ui_strip_text(ui), ':') != NULL,
+             "strip reads 'Playing m:ss · Follow ...' while browsing (is '%s')", ra_ui_strip_text(ui));
     st_shot(st, app, "41_swipe_next_follow_strip");
     SWIPE_SLOW(app, 60, 150, 120, 152);
     ra_ui_swipe_stats(ui, &ss);
@@ -2801,6 +2811,32 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     ptr_tap(app, 6, 200);
     st_check(st, ra_ui_built_page(ui) == pg, "left margin tap: previous page");
     st_check(st, mock_backend_seek_count(app_backend(app)) == seeks0, "margin taps never seek");
+
+    /* 4b. Not following, but back on the spoken sentence's page: the strip
+     * shows state and time (not a bare "Follow"); its tap rejoins + toggles. */
+    {
+        int pn = ra_ui_built_page(ui);
+        SWIPE_FAST(app, 180, 150, 60, 150);
+        SWIPE_FAST(app, 60, 150, 180, 150);
+        if(st_check(st, ra_ui_built_page(ui) == pn && app_state(app)->follow == 0,
+                    "next+prev swipe returns to page %d without following", pn)) {
+            const char *tx = ra_ui_strip_text(ui);
+            int ppn = app_state(app)->active_sentence >= 0 ?
+                      ra_chapter_page_for_sentence(ch, app_state(app)->active_sentence) : -1;
+            if(st_check(st, ppn == pn, "narration still on page %d (is %d)", pn, ppn)) {
+                st_check(st, !ra_ui_strip_follow(ui) && strstr(tx, "Playing") != NULL && strstr(tx, "left") != NULL,
+                         "not following on the narrated page: strip reads 'Playing · m:ss left' (is '%s')", tx);
+                st_shot(st, app, "41b_strip_on_narrated_page");
+                ptr_tap(app, 120, RA_UI_H - 20);
+                advance_ms(st, app, 100);
+                st_check(st, app_state(app)->follow == 1 && app_state(app)->playing == 0,
+                         "strip tap on the narrated page rejoins and pauses");
+                ptr_tap(app, 120, RA_UI_H - 20);
+                advance_ms(st, app, 100);
+                st_check(st, app_state(app)->playing == 1, "strip tap plays again");
+            }
+        }
+    }
 
     /* 5. Follow through the strip: the whole strip is the target. */
     SWIPE_FAST(app, 180, 150, 60, 150);
@@ -2901,12 +2937,34 @@ static void step_swipes(st_t *st, const app_opts_t *base)
      * (fast), then again through the fallback after reopening. */
     ra_ui_on_play_pause(ui);
     advance_ms(st, app, 200);
+    st_check(st, app_state(app)->playing == 1, "narration plays before the Library swipe");
     SWIPE_FAST(app, 4, 200, 140, 204);
     st_check(st, app_library_in_library(app) == 1, "fast swipe right from the left edge returns to the Library");
-    st_shot(st, app, "46_swipe_edge_library");
-    sw_open_book(st, app);
-    ui = ui_of(app);
-    st_check(st, ui != NULL && app_library_in_library(app) == 0, "the book reopens from the Library");
+    /* Spec: narration keeps playing in the Library ("Now reading"). */
+    {
+        ra_ui_t *ui_before = ui;
+        int32_t lp0 = mock_backend_position(app_backend(app));
+        int32_t lseeks = mock_backend_seek_count(app_backend(app));
+        advance_ms(st, app, 1000);
+        int32_t lp1 = mock_backend_position(app_backend(app));
+        st_check(st, ui_of(app) == ui_before && mock_backend_playing(app_backend(app)) && lp1 - lp0 >= 900,
+                 "narration keeps playing in the Library after the edge swipe (%d -> %d ms)", (int)lp0, (int)lp1);
+        lv_obj_t *lroot = ra_library_root(app_library(app));
+        st_check(st, lroot != NULL && ft_find_label(lroot, "Now reading") != NULL,
+                 "the Library shows the narrating book as 'Now reading'");
+        st_shot(st, app, "46_swipe_edge_library");
+        sw_open_book(st, app);
+        ui = ui_of(app);
+        st_check(st, ui == ui_before && app_library_in_library(app) == 0,
+                 "'Now reading' returns to the same reader, nothing reloads");
+        st_check(st, app_state(app)->playing == 1 && mock_backend_playing(app_backend(app)) &&
+                 mock_backend_seek_count(app_backend(app)) == lseeks,
+                 "narration still playing after returning from the Library, no seek");
+        st_check(st, ui != NULL && !lv_obj_has_flag(ra_ui_root(ui), LV_OBJ_FLAG_HIDDEN), "reader visible again");
+        st_check(st, ui != NULL && !ra_ui_strip_follow(ui) && strstr(ra_ui_strip_text(ui), "Playing") != NULL,
+                 "strip reads Playing on return (is '%s')", ui ? ra_ui_strip_text(ui) : "");
+        st_shot(st, app, "47_back_from_library_playing");
+    }
     if(ui != NULL) {
         SWIPE_SLOW(app, 8, 220, 60, 222);
         st_check(st, app_library_in_library(app) == 1, "slow swipe right from the left edge returns to the Library (fallback)");

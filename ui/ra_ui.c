@@ -1111,7 +1111,9 @@ void ra_ui_refresh(ra_ui_t *ui)
 
     /* Bottom strip: one target. Following: "❚❚ Playing · 0:32 left" (tap
      * pauses) or "▶ Paused · 0:32 left" (tap plays). Browsing away:
-     * "Follow ‹ p 3" (tap returns to the spoken sentence's page). Warnings
+     * "Paused 0:32 · Follow ‹ p 3" (tap returns to the spoken sentence's
+     * page); when that sentence is on this page the strip stays plain
+     * play/pause and its tap also rejoins the narration. Warnings
      * and notices take the whole strip. The text changes at most once a
      * second while playing (time left), never per poll. */
     const char *strip = buf;
@@ -1125,14 +1127,6 @@ void ra_ui_refresh(ra_ui_t *ui)
     else if(notice) {
         strip = ui->notice;
     }
-    else if(show_follow) {
-        int ppage = ui->st.active_sentence >= 0 ?
-                    ra_chapter_page_for_sentence(ch, ui->st.active_sentence) : -1;
-        /* The arrow points to where the narration is. */
-        if(ppage >= 0 && ppage < page) lv_snprintf(buf, sizeof(buf), "Follow \xE2\x80\xB9 p %d", ppage + 1);
-        else if(ppage > page) lv_snprintf(buf, sizeof(buf), "Follow p %d \xE2\x80\xBA", ppage + 1);
-        else lv_snprintf(buf, sizeof(buf), "Follow");
-    }
     else if(ui->st.chapter_ended && ui->st.follow) {
         strip = LV_SYMBOL_PLAY "  End of chapter";
         strip_color = COL_INK_SOFT;
@@ -1142,9 +1136,24 @@ void ra_ui_refresh(ra_ui_t *ui)
         int32_t left = (int32_t)ch->audio_duration_ms - ui->st.media_ms;
         if(left < 0) left = 0;
         fmt_clock(tbuf, sizeof(tbuf), left);
-        lv_snprintf(buf, sizeof(buf), "%s  %s \xC2\xB7 %s left",
-                    ui->st.playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY,
-                    ui->st.playing ? "Playing" : "Paused", tbuf);
+        int ppage = -1;
+        if(show_follow && ui->st.active_sentence >= 0)
+            ppage = ra_chapter_page_for_sentence(ch, ui->st.active_sentence);
+        if(show_follow && ppage >= 0 && ppage != page) {
+            /* Browsing away: state and time stay visible; the arrow points
+             * to where the narration is and the tap goes there. */
+            lv_snprintf(buf, sizeof(buf), ppage < page ? "%s %s \xC2\xB7 Follow \xE2\x80\xB9 p %d"
+                                                       : "%s %s \xC2\xB7 Follow p %d \xE2\x80\xBA",
+                        ui->st.playing ? "Playing" : "Paused", tbuf, ppage + 1);
+        }
+        else {
+            /* Following, or not following but the spoken sentence is on this
+             * page: plain play/pause (the tap also rejoins the narration). */
+            show_follow = 0;
+            lv_snprintf(buf, sizeof(buf), "%s  %s \xC2\xB7 %s left",
+                        ui->st.playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY,
+                        ui->st.playing ? "Playing" : "Paused", tbuf);
+        }
         if(!ui->st.playing) strip_color = COL_INK_SOFT;
     }
     ui->strip_follow = show_follow;
@@ -1741,7 +1750,12 @@ static void btn_event_cb(lv_event_t *e)
         case RA_UI_BTN_STRIP:
             /* One target: Follow while browsing away, else play/pause. */
             if(ui->strip_follow) ra_ui_follow(ui);
-            else ra_ui_on_play_pause(ui);
+            else {
+                /* Spoken sentence on this page while not following: the
+                 * play/pause tap also rejoins it (no seek). */
+                if(!ui->st.follow && ui->st.audio_ok) ra_ui_follow(ui);
+                ra_ui_on_play_pause(ui);
+            }
             break;
         case RA_UI_BTN_SETTINGS:
             ra_ui_set_settings_open(ui, 1);
