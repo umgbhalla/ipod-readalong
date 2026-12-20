@@ -7,6 +7,9 @@ static ra_audio_state_t engine;
 static atomic_int holding, stall, hits;
 static int flushed;
 static uint32_t us;
+static uint32_t largest = 1024u * 1024u;
+uint32_t hb_os_heap_free(void) { return 2u * 1024u * 1024u; }
+uint32_t hb_os_heap_largest(void) { return largest; }
 uint32_t hb_time_uptime_us(void) { return us; }
 void hb_trace_log(const char *tag, uint32_t a, uint32_t b)
 {
@@ -51,6 +54,19 @@ int main(int argc, char **argv)
     uint32_t prev = ra_refill_ms();
     us += 3000;
     assert(ra_refill_ms() - prev == 3);
+    /* An isolated two-hour heap series, including the 32-bit us wrap. */
+    heap.next_sample = 10000;
+    for (unsigned t = 0; t <= 7200; ++t) {
+        largest = (t == 1200) ? 500000u : 1000000u;
+        sample_heap(1);
+        us += 1000000u;
+    }
+    assert(heap.first == 1000000 && heap.low == 500000 && heap.high == 1000000);
+    assert(heap.playing_ms == 7200000 && heap.report);
+    sample_heap(0);
+    us += 120000000;
+    sample_heap(1);
+    assert(heap.playing_ms == 7200000);
     assert(ra_refill_open("book", NULL));
     assert(ra_refill_start_at(500));
     if (fail_spawn) {

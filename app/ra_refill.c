@@ -5,6 +5,7 @@
 #include "ra_refill.h"
 #include "ra_audio_out.h"
 #include <stddef.h>
+#include <string.h>
 
 #define STACK_BYTES 65536u
 #define LOG_CAP 32u
@@ -107,12 +108,52 @@ void ra_refill_log(const char *tag, uint32_t a, uint32_t b)
     logbuf[nlog++].b = b;
 }
 
+/* Sample while the task is playing, including when there are no UI frames.
+ * Exclude cold allocation and pauses. Keep extrema separately from the
+ * short trace queue, so even a multi-hour dark interval can be checked. */
+static struct {
+    uint32_t previous_ms, playing_ms, next_sample, next_report;
+    uint32_t first, low, high, current, first_free, free;
+    int active, report;
+} heap;
+
+static void sample_heap(int playing)
+{
+    if (!playing) { heap.active = 0; return; }
+    uint32_t now = ra_refill_ms();
+    if (heap.active) heap.playing_ms += now - heap.previous_ms;
+    heap.previous_ms = now;
+    heap.active = 1;
+    if (heap.playing_ms < heap.next_sample) return;
+    heap.next_sample = heap.playing_ms + 5000u;
+    uint32_t largest = hb_os_heap_largest();
+    heap.free = hb_os_heap_free();
+    if (!heap.next_report) {
+        heap.first = heap.low = heap.high = largest;
+        heap.first_free = heap.free;
+    }
+    if (largest < heap.low) heap.low = largest;
+    if (largest > heap.high) heap.high = largest;
+    heap.current = largest;
+    if (heap.playing_ms >= heap.next_report) {
+        heap.next_report = heap.playing_ms + 30000u;
+        heap.report = 1;
+    }
+}
+
 static void drain(void)
 {
     for (unsigned i = 0; i < nlog; ++i)
         hb_trace_log(logbuf[i].tag, logbuf[i].a, logbuf[i].b);
     if (lost) hb_trace_log("RALOST", lost, 0);
     nlog = lost = 0;
+    if (heap.report) {
+        hb_trace_log("RAHEAP", heap.first, heap.current);
+        hb_trace_log("RAHEXT", heap.low, heap.high);
+        hb_trace_log("RAHFREE", heap.first_free, heap.free);
+        hb_trace_log("RAHSPAN", heap.playing_ms, heap.next_sample - 5000u);
+        heap.report = 0;
+    }
 }
 
 static void *pump(void *arg)
@@ -127,6 +168,7 @@ static void *pump(void *arg)
             ra_audio_tick();
             ra_audio_state_t a;
             ra_audio_get_state(&a);
+            sample_heap(a.playing);
             ticks++;
             uint32_t end = hb_time_uptime_us();
             busy += end - t;
@@ -169,6 +211,8 @@ static int finish(int result)
 int ra_refill_open(const char *root, const ra_stream_info_t *info)
 {
     if (!control()) return 0;
+    memset(&heap, 0, sizeof heap);
+    heap.next_sample = 10000u;
     int ok = ra_audio_open(root, info);
     if (ok && !thread) {
         int started = spawn(pump);
@@ -181,6 +225,7 @@ void ra_refill_close(void)
 {
     if (!control()) return;
     ra_audio_close();
+    heap.active = 0;
     finish(1);
 }
 
@@ -199,6 +244,7 @@ int ra_refill_seek(int32_t ms)
 int ra_refill_pause(void)
 {
     if (!control()) return 0;
+    heap.active = 0;
     return finish(ra_audio_pause());
 }
 
@@ -216,7 +262,11 @@ void ra_refill_frame(void)
     if (!enter()) return;
     if (!stopping()) {
         drain();
-        if (!thread) ra_audio_tick();
+        if (!thread) {
+            ra_audio_tick();
+            ra_audio_get_state(&last);
+            sample_heap(last.playing);
+        }
     }
     leave();
 }
