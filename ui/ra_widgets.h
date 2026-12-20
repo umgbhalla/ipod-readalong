@@ -1,0 +1,97 @@
+/*
+ * ra_widgets.h — shared chrome components for every ReadAlong screen
+ * (docs/ux/polish-spec.md sections 4-6 and 14).
+ *
+ *   top bar      0..240 x 0..44, surface, 1 px line rule at y 43
+ *   back button  hitbox 0..80 x 0..44: back icon (accent) at 8..28, label from x 30
+ *   icon button  hitbox 44 x 44 (or any size), one icon centred
+ *   panel title  title font (ra_font_head), ink, right-aligned to x 224
+ *   segment      44 tall, surface + 1 px line_strong border, radius 6;
+ *                selected (LV_STATE_CHECKED) = accent_fill, on_accent content
+ *
+ * Pressed and selected looks are LVGL state styles (LV_STATE_PRESSED,
+ * LV_STATE_CHECKED): one invalidation of the control on press and release,
+ * no animation. ra_w_follow_state() mirrors the control's PRESSED/CHECKED
+ * state onto its icon and label children (style props such as
+ * image_recolor are not inherited), from LV_EVENT_STATE_CHANGED, so every
+ * path that changes the state (press, release, press lost, lv_indev_reset)
+ * keeps the content in step.
+ *
+ * Fonts: every control, bar, strip, list second line and time is Inter 14
+ * (RA_W_FONT_UI); list row first lines are Inter 16 (RA_W_FONT_ROW). Only the
+ * book text and the three screen titles follow the Settings Font choice.
+ *
+ * Portability: shared by the macOS mock and the freestanding NanoApps build.
+ * Only lvgl.h + stdint.h, no libc.
+ */
+#ifndef RA_WIDGETS_H_INCLUDED
+#define RA_WIDGETS_H_INCLUDED
+
+#include "lvgl.h"
+#include "ra_theme.h"
+#include "ra_fonts.h"
+#include "ra_icons.h"
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RA_W_FONT_UI   (&ra_font_ui14)
+#define RA_W_FONT_ROW  (&ra_font_body16)
+#define RA_W_BAR_H     44
+#define RA_W_BACK_W    80
+#define RA_W_TITLE_R   224     /* panel titles end here */
+#define RA_W_SEG_H     44
+#define RA_W_SEG_R     6
+
+/* Plain coloured container (not clickable, not scrollable). */
+lv_obj_t *ra_w_box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t bg, lv_opa_t opa);
+/* Plain label with explicit geometry. */
+lv_obj_t *ra_w_label(lv_obj_t *parent, int x, int y, int w, int h, const char *text,
+                     const lv_font_t *font, uint32_t color, lv_label_long_mode_t mode,
+                     lv_text_align_t align);
+/* An A8 icon (ra_icons.h) drawn as an lv_image recoloured to color. Not
+ * clickable. pressed_color is used while the parent control is pressed or
+ * selected (pass the same colour for "no change"). */
+lv_obj_t *ra_w_icon(lv_obj_t *parent, int x, int y, int icon, int px, uint32_t color);
+/* Change the icon source only when it differs (returns 1 on a real write). */
+int ra_w_icon_set(lv_obj_t *img, int icon, int px);
+
+/* A transparent full-hitbox control (lv_button without theme styles). */
+lv_obj_t *ra_w_button(lv_obj_t *parent, int x, int y, int w, int h);
+/* Pressed look: bg fill while pressed (accent_fill), and children follow
+ * the PRESSED / CHECKED state (see header). */
+void ra_w_pressable(lv_obj_t *btn, uint32_t pressed_bg);
+void ra_w_follow_state(lv_obj_t *btn);
+/* Child colours: normal, and while the control is pressed or checked. */
+void ra_w_text_states(lv_obj_t *label, uint32_t normal, uint32_t active);
+void ra_w_icon_states(lv_obj_t *img, uint32_t normal, uint32_t active);
+
+/* Top bar 0..240 x 0..44 (surface, rule at y 43). */
+lv_obj_t *ra_w_top_bar(lv_obj_t *parent);
+/* Back button on a top bar: back icon + label ("Library", "Back"). */
+lv_obj_t *ra_w_back_button(lv_obj_t *bar, const char *text, lv_obj_t **out_label);
+/* Icon button (hitbox x, y, w, h; icon centred). */
+lv_obj_t *ra_w_icon_button(lv_obj_t *parent, int x, int y, int w, int h, int icon, int px,
+                           uint32_t color, lv_obj_t **out_icon);
+/* Panel title, right-aligned to x 224 on a top bar (title font, ink). */
+lv_obj_t *ra_w_panel_title(lv_obj_t *bar, const char *text);
+
+/* Segment (Settings): text and/or icon, see header. */
+lv_obj_t *ra_w_segment(lv_obj_t *parent, int x, int y, int w, const char *text,
+                       const lv_font_t *font, int icon, lv_obj_t **out_label, lv_obj_t **out_icon);
+/* Set the CHECKED state of a control and its children when it changes.
+ * Returns 1 on a real change. */
+int ra_w_set_checked(lv_obj_t *btn, int on);
+
+/* A 1 px decorative rule. */
+lv_obj_t *ra_w_rule(lv_obj_t *parent, int x, int y, int w);
+
+/* Text width in px of one line in font (for slot checks). */
+int ra_w_text_w(const char *text, const lv_font_t *font);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
