@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "ra_library.h"
+#include "ra_setpanel.h"
 #include "ra_theme.h"
 #include "ra_fonts.h"
 #include "ra_figure.h"
@@ -41,6 +42,11 @@ typedef struct {
     int32_t duration_ms;
     int progress;       /* -1 = new */
     int finished;
+    int chapter;        /* saved 0-based chapter, -1 none */
+    int32_t pos_ms;     /* saved media position */
+    long saved_mtime;   /* state file mtime: the last-read book is the newest */
+    char snippet[RA_SNIPPET_CAP];
+    char meta[48];      /* "Ch 3 · 12:04 · 41%" */
     int has_cover_thumb;
     int has_cover_hero;
     uint8_t *cover_thumb_px;
@@ -64,6 +70,7 @@ struct app {
     char state_dir[RA_PKG_PATH_CAP];
     char settings_path[RA_PKG_PATH_CAP + 32];
     ra_library_t *lib;
+    ra_setpanel_t *lib_set;     /* Settings over the Library (gear) */
     mock_book_t books[APP_MAX_BOOKS];
     int book_count;
     int current_book;
@@ -485,6 +492,17 @@ int app_save_position(app_t *app, const char *reason)
                  app->manifest.chapters[app->chapter_index].audio_id);
     }
     sp.media_ms = pos.media_ms;
+    if(pos.has_text && app->loaded != NULL) {
+        int si = ra_chapter_find_sentence(&app->loaded->ch, pos.text_id);
+        const char *t = (si >= 0 && si < app->loaded->ch.sentence_count) ? app->loaded->texts[si] : NULL;
+        if(t != NULL) {
+            size_t n = 0, cap = sizeof(sp.snippet) - 4;    /* 64 bytes, on a UTF-8 boundary */
+            while(t[n] && n < cap && t[n] != '\n') n++;
+            while(n > 0 && t[n] && ((unsigned char)t[n] & 0xC0) == 0x80) n--;
+            memcpy(sp.snippet, t, n);
+            sp.snippet[n] = '\0';
+        }
+    }
 
     int rc = ra_state_save(app->state_path, &sp);
     app->saved = sp;
@@ -613,6 +631,7 @@ static void mock_scan_library(app_t *a)
             else
                 ra_state_default_path(&m, NULL, b->state_path, sizeof(b->state_path));
             b->progress = -1;
+            b->chapter = -1;
             if(m.cover.present) {
                 b->has_cover_thumb = mock_load_cover_img(pkg, m.cover.thumb, m.cover.thumb_width,
                                                          m.cover.thumb_height, &b->cover_thumb_dsc,
@@ -628,6 +647,17 @@ static void mock_scan_library(app_t *a)
                 if(pct > 1000) pct = 1000;
                 b->progress = pct;
                 b->finished = pct >= 1000;
+                b->chapter = ra_manifest_find_chapter(&m, sp.chapter_id);
+                b->pos_ms = sp.media_ms;
+                copy_str(b->snippet, sizeof(b->snippet), sp.snippet);
+                struct stat stt;
+                if(stat(b->state_path, &stt) == 0) b->saved_mtime = (long)stt.st_mtime;
+                int s = (int)(sp.media_ms / 1000);
+                char tm[16];
+                if(s >= 3600) snprintf(tm, sizeof(tm), "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60);
+                else snprintf(tm, sizeof(tm), "%d:%02d", s / 60, s % 60);
+                snprintf(b->meta, sizeof(b->meta), "Ch %d \xC2\xB7 %s \xC2\xB7 %d%%", b->chapter + 1, tm,
+                         (pct + 5) / 10);
             }
         }
         else {
@@ -684,7 +714,38 @@ static int lib_cb_state(void *ctx, int i)
 static const char *lib_cb_meta(void *ctx, int i)
 {
     app_t *a = (app_t *)ctx;
-    return (a && a->lib_narrating && a->ui && i == a->current_book) ? "Now reading" : NULL;
+    if(!a || i < 0 || i >= a->book_count) return NULL;
+    mock_book_t *b = &a->books[i];
+    return (!b->broken && !b->finished && b->progress > 0 && b->meta[0]) ? b->meta : NULL;
+}
+static const char *lib_cb_snippet(void *ctx, int i)
+{
+    app_t *a = (app_t *)ctx;
+    return (a && i >= 0 && i < a->book_count) ? a->books[i].snippet : NULL;
+}
+/* The newest state file is the last-read book (F9). */
+static int lib_cb_last_read(void *ctx)
+{
+    app_t *a = (app_t *)ctx;
+    int best = -1;
+    long t = 0;
+    for(int i = 0; a && i < a->book_count; i++)
+        if(a->books[i].saved_mtime > t) { t = a->books[i].saved_mtime; best = i; }
+    return best;
+}
+/* Now reading: the hidden reader keeps the book loaded (narrating). */
+static int lib_cb_now_reading(void *ctx, int *chapter, int *playing)
+{
+    app_t *a = (app_t *)ctx;
+    if(!a || !a->lib_narrating || a->ui == NULL || a->current_book < 0) return -1;
+    if(chapter) *chapter = a->chapter_index;
+    if(playing) *playing = a->backend ? mock_backend_playing(a->backend) : 0;
+    return a->current_book;
+}
+static void lib_cb_resume(void *ctx)
+{
+    app_t *a = (app_t *)ctx;
+    if(a && a->current_book >= 0) app_open_library_book(a, a->current_book);
 }
 static const lv_image_dsc_t *lib_cb_cover(void *ctx, int i, int hero)
 {
@@ -1106,36 +1167,73 @@ static void mock_load_theme(app_t *a)
             font == RA_FONT_INTER ? "inter" : "vibes", a->settings_path, f != NULL ? "" : ", missing");
 }
 
-/* Library toggle: the widget already switched the theme and restyled
- * itself; persist it and restyle a live reader (none in the mock Library,
- * but the device keeps one). Written only here, never per poll. */
-static void lib_cb_set_theme(void *ctx, int theme)
+/* Settings over the Library (gear): the same panel as the reader's. A
+ * choice applies here, persists, and restyles a live (hidden) reader. */
+static void lib_set_chose(void *ctx, int what, int value)
 {
     app_t *a = (app_t *)ctx;
-    (void)theme;   /* already ra_theme_get() */
-    int ok = mock_save_settings(a);
+    if(a == NULL) return;
+    ra_settings_t s;
+    mock_current_settings(a, &s);
+    switch(what) {
+        case RA_UI_SET_THEME: s.theme = value; ra_theme_set(value); break;
+        case RA_UI_SET_SPEED: s.speed = value; break;
+        case RA_UI_SET_SLEEP: s.sleep_min = value; break;
+        case RA_UI_SET_FIGURES: s.figures_on = value ? 1 : 0; break;
+        case RA_UI_SET_MOTION: s.reduce_motion = value ? 1 : 0; break;
+        case RA_UI_SET_FONT: s.font = value; ra_font_family_set(value); break;
+        default: return;
+    }
+    a->cfg = s;
+    a->figures_on = s.figures_on;
+    a->speed = s.speed;
+    a->sleep_min = s.sleep_min;
+    if(a->backend) mock_backend_set_speed(a->backend, ra_speed_permille(a->speed));
+    if(a->lib_set) {
+        if(what == RA_UI_SET_THEME) ra_setpanel_apply_theme(a->lib_set);
+        if(what == RA_UI_SET_FONT) ra_setpanel_apply_fonts(a->lib_set);
+        ra_setpanel_sync(a->lib_set, &s);
+    }
+    if(a->lib) {
+        ra_library_apply_theme(a->lib);
+        ra_library_apply_fonts(a->lib);
+    }
     if(a->ui != NULL) {
-        ra_settings_t s;
-        mock_current_settings(a, &s);
         ra_ui_set_settings(a->ui, &s);
         ra_ui_apply_theme(a->ui);
     }
-    app_log(a, "theme: %s -> %s %s", ra_theme_name(theme), a->settings_path, ok ? "saved" : "SAVE FAILED");
+    int ok = mock_save_settings(a);
+    app_log(a, "library settings: what=%d value=%d theme=%s -> %s %s", what, value, ra_theme_name(ra_theme_get()),
+            a->settings_path, ok ? "saved" : "SAVE FAILED");
 }
 
-static int lib_cb_figures_on(void *ctx)
-{
-    return ((app_t *)ctx)->figures_on;
-}
-
-/* Library "Figures: On/Off": persist with the theme; the next book or
- * chapter open loads (or leaves out) the markers. */
-static void lib_cb_set_figures(void *ctx, int on)
+static void lib_set_close(void *ctx)
 {
     app_t *a = (app_t *)ctx;
-    a->figures_on = on ? 1 : 0;
-    int ok = mock_save_settings(a);
-    app_log(a, "figures: %s -> %s %s", a->figures_on ? "on" : "off", a->settings_path, ok ? "saved" : "SAVE FAILED");
+    if(a && a->lib_set) ra_setpanel_show(a->lib_set, 0);
+    if(a) app_log(a, "library settings closed");
+}
+
+static void lib_cb_open_settings(void *ctx)
+{
+    app_t *a = (app_t *)ctx;
+    if(a == NULL) return;
+    if(a->lib_set == NULL) {
+        ra_setpanel_cbs_t pc;
+        memset(&pc, 0, sizeof(pc));
+        pc.ctx = a;
+        pc.chose = lib_set_chose;
+        pc.close = lib_set_close;
+        a->lib_set = ra_setpanel_create(lv_screen_active(), &pc);
+        if(a->lib_set == NULL) return;
+    }
+    ra_settings_t s;
+    mock_current_settings(a, &s);
+    ra_setpanel_apply_theme(a->lib_set);
+    ra_setpanel_sync(a->lib_set, &s);
+    lv_obj_move_to_index(ra_setpanel_root(a->lib_set), -1);
+    ra_setpanel_show(a->lib_set, 1);
+    app_log(a, "library settings open");
 }
 
 const char *app_settings_path(const app_t *app)
@@ -1143,9 +1241,14 @@ const char *app_settings_path(const app_t *app)
     return app ? app->settings_path : "";
 }
 
-lv_obj_t *app_library_theme_button(const app_t *app)
+lv_obj_t *app_library_settings_button(const app_t *app)
 {
-    return (app && app->lib) ? ra_library_theme_button(app->lib) : NULL;
+    return (app && app->lib) ? ra_library_settings_button(app->lib) : NULL;
+}
+
+ra_setpanel_t *app_library_setpanel(const app_t *app)
+{
+    return app ? app->lib_set : NULL;
 }
 
 const ra_library_t *app_library(const app_t *app)
@@ -1218,9 +1321,11 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
         lcbs.book_cover = lib_cb_cover;
         lcbs.open_book = lib_cb_open;
         lcbs.status = lib_cb_status;
-        lcbs.set_theme = lib_cb_set_theme;
-        lcbs.figures_on = lib_cb_figures_on;
-        lcbs.set_figures = lib_cb_set_figures;
+        lcbs.book_snippet = lib_cb_snippet;
+        lcbs.book_last_read = lib_cb_last_read;
+        lcbs.now_reading = lib_cb_now_reading;
+        lcbs.resume_reader = lib_cb_resume;
+        lcbs.open_settings = lib_cb_open_settings;
         a->lib = ra_library_create(lv_screen_active(), &lcbs);
         if(a->lib == NULL) { set_err(err, err_cap, "cannot create library UI"); app_destroy(a); return NULL; }
         a->in_library = 1;
@@ -1265,6 +1370,7 @@ int app_open_library_book(app_t *app, int index)
         return 0;
     }
     app->lib_narrating = 0;
+    if(app->lib_set) ra_setpanel_show(app->lib_set, 0);
     if(app->ui != NULL) app_save_position(app, "switch");
     if(app->lib) ra_library_show(app->lib, 0);
     char err[512];
@@ -1334,6 +1440,10 @@ void app_destroy(app_t *app)
         if(app->ui) {
             ra_ui_destroy(app->ui);
             app->ui = NULL;
+        }
+        if(app->lib_set) {
+            ra_setpanel_destroy(app->lib_set);
+            app->lib_set = NULL;
         }
         if(app->lib) {
             ra_library_destroy(app->lib);
@@ -1571,7 +1681,9 @@ void app_figure_stats(const app_t *app, int *opens, int *frees, int *refused, in
 }
 lv_obj_t *app_library_figures_button(const app_t *app)
 {
-    return (app && app->lib) ? ra_library_figures_button(app->lib) : NULL;
+    /* The Figures "On" segment of the Library's Settings panel (k 9). */
+    return (app && app->lib_set) ? ra_setpanel_segment(app->lib_set, RA_UI_BTN_SET_FIG_ON - RA_UI_BTN_SET_LIGHT)
+                                 : NULL;
 }
 void app_close_figure(app_t *app) { if(app) fig_close_now(app); }
 void app_set_frame_work_us(app_t *app, uint32_t us) { if(app) app->fig_frame_work_us = us; }

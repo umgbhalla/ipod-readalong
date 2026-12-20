@@ -30,6 +30,7 @@
 #include "readalong_player.h"
 #include "ra_ui.h"
 #include "ra_library.h"
+#include "ra_setpanel.h"
 #include "ra_refill.h"
 #include "ra_theme.h"
 #include "ra_fonts.h"
@@ -1376,7 +1377,19 @@ static int lib_book_state(void *ctx, int i)
 static const char *lib_book_meta(void *ctx, int i)
 {
     (void)ctx;
-    return (s_lib_narrating && s_audio_active && i == s_current_book) ? "Now reading" : NULL;
+    (void)i;
+    return NULL;   /* the widget writes "New", "41%", "Finished" from the state */
+}
+
+/* Now reading row (polish spec 10): the loaded book while the Library shows
+ * over the narrating reader. */
+static int lib_now_reading(void *ctx, int *chapter, int *playing)
+{
+    (void)ctx;
+    if (!s_lib_narrating || !s_audio_active || !s_ui || s_current_book < 0) return -1;
+    if (chapter) *chapter = s_chapter_index;
+    if (playing) *playing = ra_ui_state(s_ui)->playing ? 1 : 0;
+    return s_current_book;
 }
 
 static const lv_image_dsc_t *lib_book_cover(void *ctx, int i, int hero)
@@ -1422,6 +1435,11 @@ static void lib_status(void *ctx, const char *text)
 {
     (void)ctx;
     hb_trace_log("RALIB", (uint32_t)(uintptr_t)text, 0);
+}
+static void lib_resume_reader(void *ctx)
+{
+    (void)ctx;
+    if (s_current_book >= 0) open_book_index(s_current_book);
 }
 
 /* ---- global settings (theme) --------------------------------------------- */
@@ -1496,35 +1514,73 @@ static void apply_speed(void)
     }
 }
 
-static void lib_set_theme(void *ctx, int theme)
+/* Settings over the Library (gear, polish spec 9/10): the same panel as
+ * the reader's, owned here. A choice applies, persists (one tiny write)
+ * and restyles the hidden reader once. */
+static ra_setpanel_t *s_lib_set;
+
+static void lib_set_chose(void *ctx, int what, int value)
 {
     (void)ctx;
-    int n = save_settings();
-    if (s_ui) {
-        ra_settings_t s;
-        current_settings(&s);
-        ra_ui_set_settings(s_ui, &s);
+    ra_settings_t s;
+    current_settings(&s);
+    switch (what) {
+    case RA_UI_SET_THEME: s.theme = value; ra_theme_set(value); break;
+    case RA_UI_SET_SPEED: s.speed = value; break;
+    case RA_UI_SET_SLEEP: s.sleep_min = value; break;
+    case RA_UI_SET_FIGURES: s.figures_on = value ? 1 : 0; break;
+    case RA_UI_SET_MOTION: s.reduce_motion = value ? 1 : 0; break;
+    case RA_UI_SET_FONT: s.font = value; ra_font_family_set(value); break;
+    default: return;
     }
-    lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(ra_theme()->paper), 0);
-    int writes = s_ui ? ra_ui_apply_theme(s_ui) : 0;
-    hb_trace_log("RATHEME", (uint32_t)theme | 0x100u, (uint32_t)writes);
+    s_cfg = s;
+    s_figures_on = s.figures_on;
+    s_speed = s.speed;
+    s_sleep_min = s.sleep_min;
+    if (s_preparing >= 0 && (what == RA_UI_SET_FONT || what == RA_UI_SET_FIGURES))
+        chapter_settings_changed(&s_loading, s_figures_on, what == RA_UI_SET_FONT);
+    int n = save_settings();
+    if (what == RA_UI_SET_THEME) {
+        lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(ra_theme()->paper), 0);
+        ra_setpanel_apply_theme(s_lib_set);
+        if (s_lib) ra_library_apply_theme(s_lib);
+    }
+    if (what == RA_UI_SET_FONT) {
+        ra_setpanel_apply_fonts(s_lib_set);
+        if (s_lib) ra_library_apply_fonts(s_lib);
+    }
+    ra_setpanel_sync(s_lib_set, &s);
+    if (what == RA_UI_SET_SPEED) apply_speed();
+    if (s_ui) {
+        ra_ui_set_settings(s_ui, &s);
+        if (what == RA_UI_SET_THEME) ra_ui_apply_theme(s_ui);
+    }
+    hb_trace_log("RALIBSET", (uint32_t)what | ((uint32_t)value << 8), (uint32_t)n);
 }
 
-/* Library "Figures: On/Off": persisted with the theme; the next chapter load
- * keeps or leaves out the marker lines. */
-static int lib_figures_on(void *ctx) { (void)ctx; return s_figures_on; }
-static void lib_set_figures(void *ctx, int on)
+static void lib_set_close(void *ctx)
 {
     (void)ctx;
-    s_figures_on = on ? 1 : 0;
-    if (s_preparing >= 0) chapter_settings_changed(&s_loading, s_figures_on, 0);
-    int n = save_settings();
-    if (s_ui) {
-        ra_settings_t s;
-        current_settings(&s);
-        ra_ui_set_settings(s_ui, &s);
+    if (s_lib_set) ra_setpanel_show(s_lib_set, 0);
+}
+
+static void lib_open_settings(void *ctx)
+{
+    (void)ctx;
+    if (!s_lib_set) {
+        ra_setpanel_cbs_t pc;
+        memset(&pc, 0, sizeof pc);
+        pc.chose = lib_set_chose;
+        pc.close = lib_set_close;
+        s_lib_set = ra_setpanel_create(lv_screen_active(), &pc);
+        if (!s_lib_set) return;
     }
-    hb_trace_log("RAFIGSET", (uint32_t)s_figures_on, (uint32_t)n);
+    ra_settings_t s;
+    current_settings(&s);
+    ra_setpanel_apply_theme(s_lib_set);
+    ra_setpanel_sync(s_lib_set, &s);
+    lv_obj_move_to_index(ra_setpanel_root(s_lib_set), -1);
+    ra_setpanel_show(s_lib_set, 1);
 }
 
 /* Reader Settings panel: the UI already switched the palette and restyled
@@ -1598,9 +1654,9 @@ static ra_library_cbs_t make_library_cbs(void)
     cbs.book_cover = lib_book_cover;
     cbs.open_book = lib_open_book;
     cbs.status = lib_status;
-    cbs.set_theme = lib_set_theme;
-    cbs.figures_on = lib_figures_on;
-    cbs.set_figures = lib_set_figures;
+    cbs.now_reading = lib_now_reading;
+    cbs.resume_reader = lib_resume_reader;
+    cbs.open_settings = lib_open_settings;
     return cbs;
 }
 
@@ -1624,6 +1680,7 @@ static void open_ui_for_chapter(int index, int32_t pos_ms, int playing, int foll
 
 static void show_reader(void)
 {
+    if (s_lib_set) ra_setpanel_show(s_lib_set, 0);
     if (s_lib) ra_library_show(s_lib, 0);
     if (s_ui) lv_obj_remove_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN);
 }

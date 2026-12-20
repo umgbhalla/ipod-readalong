@@ -107,7 +107,10 @@ int app_show_library(app_t *app);
 /* Global settings file (library mode: <state_dir>/settings.cfg, else
  * $TMPDIR/readalong-settings.cfg) and the Library theme toggle. */
 const char *app_settings_path(const app_t *app);
-lv_obj_t *app_library_theme_button(const app_t *app);
+lv_obj_t *app_library_settings_button(const app_t *app);
+/* The Settings panel the Library's gear opened (NULL before the first open). */
+struct ra_setpanel;
+struct ra_setpanel *app_library_setpanel(const app_t *app);
 struct ra_library;
 const struct ra_library *app_library(const app_t *app);
 
