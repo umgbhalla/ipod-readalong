@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare ARM minimp3 builds on a 22050 Hz mono first segment.
+"""Compare ARM minimp3 builds on a 22050 or 44100 Hz mono first segment.
 
 Needs arm-none-eabi-gcc, the NanoApps SDK, and Python unicorn 2. Counts
 guest instructions, not iPod cycles. No device access.
@@ -48,7 +48,7 @@ def build(folder, sdk, flags):
     return raw.read_bytes(), addr | int("-marm" not in flags)
 
 
-def measure(folder, sdk, flags, audio, frames, sample):
+def measure(folder, sdk, flags, audio, frames, sample, sample_rate):
     image, entry = build(folder, sdk, flags)
     m = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     m.mem_map(BASE, 0x200000 - BASE)
@@ -89,7 +89,7 @@ def measure(folder, sdk, flags, audio, frames, sample):
             counts.append(count)
         n = m.reg_read(UC_ARM_REG_R0)
         size, _, ch, rate = struct.unpack("<4i", m.mem_read(INFO, 16))
-        if (n, ch, rate) != (576, 1, 22050) or not 0 < size <= len(audio) - pos:
+        if (n, ch, rate) != (576 * (sample_rate // 22050), 1, sample_rate) or not 0 < size <= len(audio) - pos:
             raise ValueError(f"unexpected MP3 frame {i}: {(n, size, ch, rate)}")
         pos += size
         output.extend(m.mem_read(PCM, n * 2))
@@ -103,6 +103,7 @@ def main():
         "NANOAPPS", ROOT.parent / "ipod-nano7-repos/nfzerox__NanoApps")) / "sdk")
     ap.add_argument("--frames", type=int, default=100)
     ap.add_argument("--samples", type=int, default=5)
+    ap.add_argument("--rate", type=int, choices=(22050, 44100), default=22050)
     args = ap.parse_args()
     audio = args.segment.read_bytes()
     if not 1 <= args.samples <= args.frames or len(audio) > PCM - AUDIO:
@@ -118,7 +119,7 @@ def main():
             ("arm-soft", ["-marm"]),
             ("arm-vfp", ["-marm", "-mfloat-abi=softfp", "-mfpu=vfpv3-d16", "-ffp-contract=off"]),
         ):
-            pcm, counts, size = measure(Path(tmp), args.sdk, flags, audio, args.frames, sample)
+            pcm, counts, size = measure(Path(tmp), args.sdk, flags, audio, args.frames, sample, args.rate)
             if reference is None:
                 reference = pcm
             mismatch |= pcm != reference
