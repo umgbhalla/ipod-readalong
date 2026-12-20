@@ -262,8 +262,16 @@ static void check_continuations(int family)
     assert(!strcmp(lv_label_get_text(ra_ui_sentence_widget(ui, 3)), text[3]));
     ra_ui_browse(ui, -1);
     assert(ra_ui_sentence_widget(ui, 2) && !ra_ui_layout_overflow_px(ui));
+    lv_display_t *display = lv_display_get_default();
+    assert(lv_display_is_invalidation_enabled(display));
+    if(family == RA_FONT_INTER) lv_display_enable_invalidation(display, false);
     ra_font_family_set(family == RA_FONT_VIBES ? RA_FONT_INTER : RA_FONT_VIBES);
     ra_ui_refresh(ui);
+    if(family == RA_FONT_INTER) {
+        assert(!lv_display_is_invalidation_enabled(display));
+        lv_display_enable_invalidation(display, true);
+    }
+    assert(lv_display_is_invalidation_enabled(display));
     assert(ra_ui_sentence_widget(ui, 2) && !ra_ui_layout_overflow_px(ui));
     ra_ui_destroy(ui);
 }

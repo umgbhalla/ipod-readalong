@@ -74,8 +74,14 @@ int ra_font_family_restyle(lv_obj_t *root, int from)
     if(root == NULL) return 0;
     from = from == RA_FONT_INTER ? RA_FONT_INTER : RA_FONT_VIBES;
     if(from == s_family) return 0;
+    /* The reader and library roots cover the display. Avoid accumulating
+     * invalid areas for each label. LVGL counts nested suspensions. */
+    lv_display_t *display = lv_obj_get_display(root);
+    lv_display_enable_invalidation(display, false);
     unsigned pending = 0;
     int writes = restyle(root, from, &pending);
     if(pending) ra_font_yield();
+    lv_display_enable_invalidation(display, true);
+    lv_obj_invalidate(root);
     return writes;
 }
