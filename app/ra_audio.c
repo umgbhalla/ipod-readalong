@@ -20,15 +20,19 @@
  *     end of segment k-1, then its own fps MP3 frames (stream MP3 frames
  *     [k*fps, (k+1)*fps)). With a fresh mp3dec_init minimp3 consumes the first
  *     2 file frames returning samples == 0 (bit-reservoir priming), then
- *     returns PCM starting at file frame 2. The real content starts at file
- *     frame P, so the PCM of file frames 2..P-1 is discarded; with P = 4 that
- *     is 2 * 576 samples. Seeking to real local MP3 frame L inside segment
- *     k > 0 therefore discards (P - 2 + L) * frame_samples output samples
- *     (plus an optional partial-frame offset), and crossing from k to k+1
- *     discards (P - 2) * frame_samples samples. Decoded samples before the
- *     target are never counted: the position timeline is the output PCM
- *     frame counter 0..total_pcm-1. preroll_frames >= 2 is required (P = 4 is
- *     the packer default; verified on host).
+ *     returns PCM starting at file frame 2 (the two copied preroll frames
+ *     0..P-3 must prime those). The real content starts at file frame P, so
+ *     the PCM of file frames 2..P-1 is discarded; with P = 4 that is 2 * 576
+ *     samples. Seeking to real local MP3 frame L inside segment k > 0
+ *     therefore decodes/discards file frames 0..P+L-1 (dropping (P - 2 + L) *
+ *     frame_samples PCM samples plus an optional partial-frame offset inside
+ *     the target frame), and crossing from k to k+1 decodes/discards file
+ *     frames 0..P-1 (dropping (P - 2) * frame_samples samples). Decoded
+ *     samples before the target are never counted: the position timeline is
+ *     the output PCM frame counter 0..total_pcm-1.
+ *     preroll_frames >= 4 is required: host tests showed P = 4 is bit-exact
+ *     against a continuous decode, while P = 2 or 3 leave the first 1-2 real
+ *     frames of every segment k > 0 unprimed (packer default is 4).
  *
  * Position is always: base_frame (PCM stream frame at the start of the current
  * output run) + completed block frames + in-block progress from the voice's
@@ -48,7 +52,6 @@
 #define RESERVE_MARGIN  (128u * 1024u)
 #define PRIME_FRAMES    8u        /* full-decode frames kept before a fast-skip seek target */
 #define MAX_ZERO_FRAMES 16        /* consecutive no-PCM frames tolerated (reservoir priming) */
-#define SEG_WARMUP      2u        /* file frames minimp3 consumes without PCM on a primed segment */
 
 static struct {
     int ok;
@@ -319,35 +322,28 @@ static int seg_skip_frame(void)
     return 1;
 }
 
-/* Fully decode and throw away `rem` output samples (frames producing no PCM
- * are consumed and ignored, so only real output counts toward `rem`). Leaves
- * s.pcm_len/s.pcm_pos pointing at the first kept sample (possibly mid-frame). */
-static int discard_output_samples(uint64_t rem)
+/* Decode and discard every file frame before `want_frame` (a file frame index
+ * within the loaded segment). Any PCM those frames produce is dropped; frames
+ * that return no PCM (bit-reservoir priming on cold start) are simply consumed
+ * and counted via seg_frame. On return seg_frame == want_frame and no PCM is
+ * pending, so the next seg_decode_frame() decodes file frame `want_frame`.
+ *
+ * With P = preroll_frames this drops exactly the PCM of the copied preroll
+ * output frames (2..P-1, i.e. (P - 2) * frame_samples samples for P = 4) and
+ * any no-PCM lead frames, matching tools/stream_prep.py's verified layout. */
+static int seg_advance_to_frame(uint32_t want_frame)
 {
-    int zeros = 0;
-    while (rem > 0) {
+    s.pcm_len = 0;
+    s.pcm_pos = 0;
+    uint32_t guard = 0;
+    while (s.seg_frame < want_frame) {
         int r = seg_decode_frame();
         if (r < 0) return 0;
-        if (r == 0) {
-            if (++zeros > MAX_ZERO_FRAMES) return 0;
-            continue;
-        }
-        zeros = 0;
-        uint32_t avail = (uint32_t)s.pcm_len;
-        if (rem >= (uint64_t)avail) {
-            rem -= (uint64_t)avail;
-            s.pcm_len = 0;
-            s.pcm_pos = 0;
-        } else {
-            s.pcm_pos = (int)rem;
-            rem = 0;
-        }
-    }
-    if (rem == 0 && s.pcm_pos >= s.pcm_len) {
         s.pcm_len = 0;
         s.pcm_pos = 0;
+        if (++guard > 200000u) return 0;
     }
-    return 1;
+    return s.seg_frame == want_frame;
 }
 
 /* Position the decoder so the next PCM sample handed to the pull callback is
@@ -376,56 +372,45 @@ static int decoder_seek(uint64_t target)
     s.pcm_len = 0;
     s.pcm_pos = 0;
 
-    /* Primed preroll output frames: P - 2 for k > 0, 0 for segment 0. The
-     * first SEG_WARMUP file frames of a primed segment yield no PCM. */
-    uint32_t pre_out = (seg > 0 && s.seg_pre > SEG_WARMUP) ? s.seg_pre - SEG_WARMUP : 0u;
-    uint32_t lead0 = (seg > 0) ? SEG_WARMUP : 0u;
+    /* Real local MP3 frame `local` lives at file frame seg_pre + local: the
+     * file begins with seg_pre copied preroll frames. With P = 4 this is
+     * 4 + local; all PCM from earlier file frames (preroll output + lead
+     * frames) is discarded, never counted on the position timeline. */
+    uint32_t target_file = s.seg_pre + local;
+    if (target_file >= s.seg_total) return 0;
 
-    /* File frame index that carries the target PCM sample. With P = 4 this is
-     * 2 + 2 + local = P + local. */
-    uint64_t target_file = (uint64_t)lead0 + (uint64_t)pre_out + (uint64_t)local;
-    if (target_file >= (uint64_t)s.seg_total) return 0;
-
-    /* Output samples to discard from the first PCM-producing frame of this
-     * file: (pre_out + local) full MP3 frames plus the intra-frame offset. */
-    uint64_t pcm_skip = ((uint64_t)pre_out + (uint64_t)local) * (uint64_t)fsamp
-                        + (uint64_t)intra;
-
-    /* Fast-skip header-only to just before the target, then re-init and fully
-     * decode/discard the last frames so the bit reservoir is primed exactly
-     * as in a full cold decode. */
-    uint64_t fast = 0;
-    if (target_file > PRIME_FRAMES) fast = target_file - PRIME_FRAMES;
+    /* Fast-skip header-only up to PRIME_FRAMES before the target, then re-init
+     * and fully decode the last frames so the bit reservoir is primed. Host
+     * verified bit-exact against a full cold decode for every local frame of
+     * both segment 0 and a primed segment. */
+    uint32_t fast = target_file > PRIME_FRAMES ? target_file - PRIME_FRAMES : 0u;
     uint32_t guard = 0;
-    while ((uint64_t)s.seg_frame < fast) {
+    while (s.seg_frame < fast) {
         int r = seg_skip_frame();
         if (r != 1) return 0;
         if (++guard > 100000u) return 0;
     }
+    if (fast > 0) mp3dec_init(&s.dec);
+    if (!seg_advance_to_frame(target_file)) return 0;
 
-    uint64_t rem_samples;
-    if (fast > 0) {
-        mp3dec_init(&s.dec);
-        /* A cold init mid-segment consumes SEG_WARMUP lead frames without
-         * PCM; every file frame after those before target_file contributes
-         * its full 576 samples to the discard. */
-        if (target_file < fast + SEG_WARMUP) return 0;
-        uint64_t pcm_frames_rem = target_file - fast - SEG_WARMUP;
-        rem_samples = pcm_frames_rem * (uint64_t)fsamp + (uint64_t)intra;
-    } else {
-        rem_samples = pcm_skip;
+    /* Decode the target MP3 frame and start inside it at sample `intra`. */
+    int r = seg_decode_frame();
+    if (r != 1) return 0;
+    if (intra > 0) {
+        if (intra >= (uint32_t)s.pcm_len) return 0;
+        s.pcm_pos = (int)intra;
     }
-    if (rem_samples > 0 && !discard_output_samples(rem_samples)) return 0;
-
     s.cur_frame = target;
     return 1;
 }
 
 /* Move from the exhausted segment k to k+1: load it, reset the decoder, and
- * discard the primed preroll output ((P - 2) * frame_samples samples) so the
- * next decoded PCM frame is real local frame 0 of segment k+1. With P == 2
- * nothing is decoded here; the playback loop consumes the 2 no-PCM lead
- * frames itself. */
+ * decode/discard every file frame before the real content (the copied
+ * preroll frames). For P = 4 this drops the PCM of file frames 2 and 3
+ * ((P - 2) * frame_samples samples) and consumes the two no-PCM lead frames,
+ * so the next decoded PCM frame is real local frame 0 of segment k+1. Total
+ * emitted PCM frames across all segments is then exactly
+ * total_frames * frame_samples. */
 static int advance_segment_for_play(void)
 {
     if (s.seg_k < 0) return 0;
@@ -435,9 +420,7 @@ static int advance_segment_for_play(void)
     mp3dec_init(&s.dec);
     s.pcm_len = 0;
     s.pcm_pos = 0;
-    uint32_t pre_out = (s.seg_pre > SEG_WARMUP) ? s.seg_pre - SEG_WARMUP : 0u;
-    uint64_t rem = (uint64_t)pre_out * (uint64_t)(uint32_t)s.info.frame_samples;
-    if (rem > 0 && !discard_output_samples(rem)) return 0;
+    if (!seg_advance_to_frame(s.seg_pre)) return 0;
     return 1;
 }
 
@@ -632,10 +615,11 @@ int ra_audio_open(const char *book_root, const ra_stream_info_t *info)
     if (s.info.channels != 1 && s.info.channels != 2) bad = 1;
     if (s.info.frame_samples < 1 || s.info.frame_samples > 1152) bad = 1;
     if (s.info.frames_per_segment < 16 || s.info.frames_per_segment > 1000000) bad = 1;
-    /* Verified: a fresh decoder needs 2 lead frames of a primed segment to
-     * produce no PCM; without >= 2 preroll frames the first real frames of
-     * segments k > 0 would be lost / misaligned. */
-    if (s.info.preroll_frames < 2 || s.info.preroll_frames > 64) bad = 1;
+    /* Verified on host: minimp3 consumes 2 lead frames without PCM on a cold
+     * segment and needs the two PCM preroll frames after them to prime the
+     * bit reservoir; P = 4 is bit-exact, P = 2/3 corrupt the first real
+     * frames of segments k > 0. The packer default is 4. */
+    if (s.info.preroll_frames < 4 || s.info.preroll_frames > 64) bad = 1;
     if (s.info.preroll_frames > s.info.frames_per_segment) bad = 1;
     if (s.info.total_frames < 1) bad = 1;
     if (s.info.segment_count < 1 || s.info.segment_count > 99999) bad = 1;
