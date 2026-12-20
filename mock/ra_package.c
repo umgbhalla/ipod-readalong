@@ -545,6 +545,13 @@ int ra_manifest_load(const char *package_dir, ra_manifest_t *out,
         (void)jint(cj, "order", &order);
         (void)jint(cj, "sentences", &sent);
         (void)jint(cj, "narrated_sentences", &narr);
+        const char *figs = NULL;
+        int64_t figc = 0;
+        if(jstr(cj, "figures", &figs) == 0 && !safe_rel_path(figs)) {
+            set_err(err, err_cap, "manifest.json: chapters[%d] has an unsafe figures path", i);
+            jfree(root); return -1;
+        }
+        (void)jint(cj, "figure_count", &figc);
 
         const ra_audio_meta_t *am = ra_manifest_audio(out, audio_id);
         if(am == NULL) {
@@ -575,6 +582,8 @@ int ra_manifest_load(const char *package_dir, ra_manifest_t *out,
         c->audio_duration_ms = am->duration_ms;
         c->sentences = (int)sent;
         c->narrated_sentences = (int)narr;
+        if(figs != NULL) copy_cap(c->figures, sizeof(c->figures), figs);
+        c->figure_count = (int)figc;
     }
     jfree(root);
 
@@ -666,11 +675,67 @@ static int parse_u32(const char *s, uint32_t *out)
     return 0;
 }
 
+/* F2: read chapters/chNN.figs ("text_id\tfile\tw\th[\tfile2x\tw2\th2]") into
+ * out->figs with sentence = -1; ids[] receives each row's text id. A missing
+ * or malformed file yields no figures (the markers then read as text). */
+static int load_figs(const char *package_dir, const ra_chapter_meta_t *meta,
+                     ra_loaded_chapter_t *out, char ids[][RA_TEXT_ID_CAP])
+{
+    out->fig_count = 0;
+    if(meta->figures[0] == '\0') return 0;
+    char path[RA_PKG_PATH_CAP + 512];
+    snprintf(path, sizeof(path), "%s/%s", package_dir, meta->figures);
+    FILE *f = fopen(path, "rb");
+    if(f == NULL) {
+        fprintf(stderr, "warning: %s: cannot open figures file %s\n", meta->id, path);
+        return 0;
+    }
+    char line[2048];
+    while(fgets(line, sizeof(line), f) != NULL && out->fig_count < RA_PKG_MAX_FIGURES) {
+        size_t n = strlen(line);
+        while(n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+        if(n == 0 || line[0] == '#') continue;
+        char *col[7];
+        int nc = 0;
+        char *p = line;
+        col[nc++] = p;
+        for(; *p && nc < 7; p++) {
+            if(*p == '\t') { *p = '\0'; col[nc++] = p + 1; }
+        }
+        if(nc != 4 && nc != 7) continue;
+        ra_figure_meta_t *fm = &out->figs[out->fig_count];
+        memset(fm, 0, sizeof(*fm));
+        fm->sentence = -1;
+        copy_cap(ids[out->fig_count], RA_TEXT_ID_CAP, col[0]);
+        copy_cap(fm->file, sizeof(fm->file), col[1]);
+        fm->w = atoi(col[2]);
+        fm->h = atoi(col[3]);
+        if(nc == 7) {
+            copy_cap(fm->file2x, sizeof(fm->file2x), col[4]);
+            fm->w2 = atoi(col[5]);
+            fm->h2 = atoi(col[6]);
+        }
+        if(fm->w <= 0 || fm->h <= 0 || !safe_rel_path(fm->file) ||
+           (fm->file2x[0] && (!safe_rel_path(fm->file2x) || fm->w2 <= 0 || fm->h2 <= 0))) continue;
+        out->fig_count++;
+    }
+    fclose(f);
+    return out->fig_count;
+}
+
 int ra_chapter_load(const char *package_dir, const ra_chapter_meta_t *meta,
                     ra_loaded_chapter_t *out, char *err, size_t err_cap)
 {
+    return ra_chapter_load_ex(package_dir, meta, 1, out, err, err_cap);
+}
+
+int ra_chapter_load_ex(const char *package_dir, const ra_chapter_meta_t *meta,
+                       int want_figures, ra_loaded_chapter_t *out, char *err, size_t err_cap)
+{
     if(package_dir == NULL || meta == NULL || out == NULL) return -1;
     memset(out, 0, sizeof(*out));
+    static char fig_ids[RA_PKG_MAX_FIGURES][RA_TEXT_ID_CAP];
+    load_figs(package_dir, meta, out, fig_ids);
 
     int rc = ra_chapter_init(&out->ch, meta->id, meta->title, meta->audio_id,
                              meta->audio_duration_ms, meta->start_ms, meta->end_ms);
@@ -700,6 +765,18 @@ int ra_chapter_load(const char *package_dir, const ra_chapter_meta_t *meta,
             if(out->sentence_count > 0) next_para = 1;
             continue;
         }
+        int fig = -1;
+        if(out->fig_count > 0 && strncmp(t, "[Figure ", 8) == 0) {
+            char tid[RA_TEXT_ID_CAP];
+            if(ra_make_text_id(meta->id, t, tid) == 0) {
+                for(int k = 0; k < out->fig_count; k++)
+                    if(strcmp(fig_ids[k], tid) == 0) { fig = k; break; }
+            }
+            if(fig >= 0 && !want_figures) {
+                out->fig_dropped++;      /* Figures: Off - the marker is not part of the chapter */
+                continue;
+            }
+        }
         int idx = ra_chapter_add_sentence(&out->ch, t);
         if(idx < 0) {
             set_err(err, err_cap, "%s:%d: ra_chapter_add_sentence failed (%s)", meta->text, lineno, ra_rc_name(idx));
@@ -719,8 +796,13 @@ int ra_chapter_load(const char *package_dir, const ra_chapter_meta_t *meta,
         }
         out->para_start[idx] = (uint8_t)next_para;
         out->sentence_count = idx + 1;
+        if(fig >= 0) {
+            out->figure_slot[idx] = (uint8_t)(fig + 1);
+            out->figs[fig].sentence = idx;
+        }
         next_para = 0;
     }
+    if(!want_figures) out->fig_count = 0;
     free(line);
     line = NULL;
     fclose(f);
@@ -730,7 +812,7 @@ int ra_chapter_load(const char *package_dir, const ra_chapter_meta_t *meta,
         ra_chapter_unload(out);
         return -1;
     }
-    if(meta->sentences >= 0 && meta->sentences != out->sentence_count) {
+    if(meta->sentences >= 0 && meta->sentences != out->sentence_count + out->fig_dropped) {
         fprintf(stderr, "warning: %s declares sentences=%d but text has %d sentences\n",
                 meta->id, meta->sentences, out->sentence_count);
     }

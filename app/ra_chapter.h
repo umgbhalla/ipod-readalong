@@ -10,7 +10,18 @@ typedef struct {
     char cues[72];
     char audio_id[RA_AUDIO_ID_CAP];
     uint32_t start_ms, end_ms, audio_duration_ms;
+    char figs[72];               /* F2: chapters/chNN.figs, "" when none */
 } chapter_meta_t;
+
+/* F2: one row of chapters/chNN.figs, "text_id\tfile\tw\th[\tfile2x\tw2\th2]". */
+#define RA_FIG_MAX 64
+typedef struct {
+    char id[RA_TEXT_ID_CAP];
+    char file[48];
+    char file2x[48];
+    uint16_t w, h, w2, h2;
+    int16_t sentence;
+} fig_meta_t;
 
 /* The UI borrows these pointers. Keep each view at a stable address. */
 typedef struct {
@@ -18,10 +29,16 @@ typedef struct {
     char text[98304];
     const char *lines[RA_MAX_SENTENCES];
     uint8_t para[RA_MAX_SENTENCES];
+    /* F2 figures of this view: fig_slot[sentence] is figure index + 1, 0 for
+     * text. Staged with the view so a prepared chapter never touches the
+     * figures of the one on screen. */
+    fig_meta_t figs[RA_FIG_MAX];
+    int fig_count, fig_dropped;
+    uint8_t fig_slot[RA_MAX_SENTENCES];
 } chapter_view_t;
 
 typedef enum {
-    CH_TEXT, CH_SENTENCES, CH_CUES, CH_ROWS, CH_FINISH, CH_PAGES, CH_READY, CH_FAILED
+    CH_FIGS, CH_TEXT, CH_SENTENCES, CH_CUES, CH_ROWS, CH_FINISH, CH_PAGES, CH_READY, CH_FAILED
 } chapter_phase_t;
 
 typedef struct {
@@ -30,12 +47,14 @@ typedef struct {
     chapter_view_t *view;
     char *cursor;
     int paragraph;
+    int figures_on;   /* 0: drop "[Figure N]" marker lines listed in .figs */
     char cues[36864]; /* scratch, never borrowed by the UI */
 } chapter_load_t;
 
 typedef int (*chapter_read_fn)(const char *, char *, int);
 typedef int (*chapter_pages_fn)(ra_chapter_t *, const char *const *, const uint8_t *, int *);
 
+/* Starts with figures on; set job->figures_on after this to drop markers. */
 void chapter_begin(chapter_load_t *, chapter_view_t *, const chapter_meta_t *);
 /* A step reads one file, parses up to 24 lines, validates, or paginates.
  * Return 1 when ready, 0 if more work remains, -1 on error. */

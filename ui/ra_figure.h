@@ -1,0 +1,138 @@
+/*
+ * ra_figure.h — full-screen figure viewer for ReadAlong (F2 images, F3 zoom).
+ *
+ * Portable LVGL 9 widget for the 240x432 panel (mock + NanoApps): no file I/O,
+ * no libc. The host owns the pixels (an RGB565 lv_image_dsc_t it loaded on
+ * demand) and frees them after ra_figure_destroy(). Layout, all visible:
+ *
+ *   y   0..36   top bar     "‹ Back" (left) | "Fit" (right, dimmed at fit)
+ *   y  36..388  body        the figure; drag pans, double tap toggles
+ *                           Fit / 2x, pinch zooms (host feeds ra_figure_pinch
+ *                           from its multi-touch source)
+ *   y 388..432  bottom bar  "Zoom out" (left) | "Zoom in" (right)
+ *
+ * Colours come from ra_theme() when the viewer is created (the theme can only
+ * change in the Library, so a viewer never lives across a switch).
+ *
+ * Zoom is q8 relative to the base (1x) figure size: 256 = base pixels. The
+ * base copy is packed to fit the body, so fit >= 256. The host may swap in a
+ * sharper "detail" copy (the packer's -2x file) with ra_figure_set_image(); the
+ * displayed size does not change, only the source the view samples from.
+ *
+ * Zoomed drawing: the NanoApps resident LVGL is built without
+ * LV_DRAW_SW_SUPPORT_RGB565A8, so lv_image scale/zoom of an RGB565 source draws
+ * nothing on the device. The viewer therefore samples the visible part of the
+ * zoomed figure itself (nearest neighbour) into one body-sized RGB565 buffer
+ * (RA_FIG_VIEW_BYTES) that the host allocates through view_alloc on the first
+ * zoom (heap-checked) and gets back through view_free on destroy. Without it
+ * the figure stays at Fit and says "Not enough memory to zoom".
+ */
+#ifndef RA_FIGURE_H_INCLUDED
+#define RA_FIGURE_H_INCLUDED
+
+#include "lvgl.h"
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RA_FIG_W          240
+#define RA_FIG_H          432
+#define RA_FIG_BAR_H      36
+#define RA_FIG_BODY_Y     36
+#define RA_FIG_BODY_W     240
+#define RA_FIG_BODY_H     352
+#define RA_FIG_BOTTOM_Y   388
+#define RA_FIG_MAX_MUL    4        /* max zoom = 4 x fit                      */
+#define RA_FIG_STEP_Q8    384      /* one Zoom in/out step = x1.5             */
+#define RA_FIG_PINCH_MS   66       /* apply pinch zoom at most ~15 Hz          */
+#define RA_FIG_DTAP_MS    300
+#define RA_FIG_DTAP_PX    24
+#define RA_FIG_DRAG_SLOP  6        /* px before a press becomes a pan         */
+#define RA_FIG_VIEW_BYTES (RA_FIG_BODY_W * RA_FIG_BODY_H * 2)
+
+#define RA_FIG_DRAG_BEGIN 0
+#define RA_FIG_DRAG_MOVE  1
+#define RA_FIG_DRAG_END   2
+
+#define RA_FIG_PINCH_BEGIN 0
+#define RA_FIG_PINCH_MOVE  1
+#define RA_FIG_PINCH_END   2
+
+typedef struct {
+    void *ctx;
+    /* "‹ Back": the host destroys the viewer (from its own context, after
+     * this returns) and frees the pixels. */
+    void (*close)(void *ctx);
+    /* First zoom past Fit: the host may load the sharper detail copy and hand
+     * it over with ra_figure_set_image(). Optional. */
+    void (*want_detail)(void *ctx);
+    void (*status)(void *ctx, const char *text);
+    /* Zoomed-view buffer (RA_FIG_VIEW_BYTES, 2-byte aligned). view_alloc may
+     * return NULL (heap guard); view_free gets it back on destroy. */
+    void *(*view_alloc)(void *ctx, uint32_t bytes);
+    void (*view_free)(void *ctx, void *p);
+} ra_figure_cbs_t;
+
+typedef struct ra_figure ra_figure_t;
+
+/* base_w x base_h: size of the 1x figure (<= 240x352). Shows the message
+ * "Loading figure…" until ra_figure_set_image(). */
+ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int base_w, int base_h);
+void ra_figure_destroy(ra_figure_t *f);
+
+/* Show a centred message instead of the image ("Loading figure…",
+ * "Not enough memory for this figure", ...). NULL/"" clears it. */
+void ra_figure_set_message(ra_figure_t *f, const char *msg);
+/* Show (or swap to) pixels. dsc may be the base or the detail copy; the
+ * viewer keeps the current zoom and scroll. The descriptor must stay valid
+ * until it is replaced or the viewer is destroyed. */
+void ra_figure_set_image(ra_figure_t *f, const lv_image_dsc_t *dsc);
+
+int ra_figure_zoom(const ra_figure_t *f);
+int ra_figure_fit_zoom(const ra_figure_t *f);
+int ra_figure_max_zoom(const ra_figure_t *f);
+/* Zoom keeping the figure point under screen point (ax, ay) in place; pass
+ * ax < 0 for the body centre. Clamped to [fit, max]. */
+void ra_figure_set_zoom(ra_figure_t *f, int zoom_q8, int ax, int ay);
+void ra_figure_fit(ra_figure_t *f);
+void ra_figure_zoom_step(ra_figure_t *f, int dir);   /* +1 in, -1 out */
+/* Pan the zoomed figure by (dx, dy) display pixels (clamped). */
+void ra_figure_pan(ra_figure_t *f, int dx, int dy);
+/* One-finger drag in screen pixels (the body's press events call it): after
+ * RA_FIG_DRAG_SLOP px it pans and the release is not a tap. Ignored while a
+ * pinch is active. */
+void ra_figure_drag(ra_figure_t *f, int phase, int x, int y);
+/* Two-finger input in screen pixels. BEGIN locks the pair, stops any drag
+ * and records the start distance; MOVE scales by the distance
+ * ratio around the moving midpoint (rate-limited to RA_FIG_PINCH_MS); END
+ * applies the last step and swallows taps for RA_FIG_DTAP_MS. */
+void ra_figure_pinch(ra_figure_t *f, int phase, int x0, int y0, int x1, int y1);
+/* Single tap at a screen point (the body click handler calls it; exposed so
+ * tests can drive double taps): two taps within RA_FIG_DTAP_MS / _PX toggle
+ * Fit <-> 2 x fit around the tap. */
+void ra_figure_tap(ra_figure_t *f, int x, int y);
+
+/* ---- Introspection (selftest) -------------------------------------------- */
+lv_obj_t *ra_figure_root(const ra_figure_t *f);
+lv_obj_t *ra_figure_body(const ra_figure_t *f);
+lv_obj_t *ra_figure_image(const ra_figure_t *f);
+lv_obj_t *ra_figure_back_button(const ra_figure_t *f);
+lv_obj_t *ra_figure_fit_button(const ra_figure_t *f);
+lv_obj_t *ra_figure_zoom_in_button(const ra_figure_t *f);
+lv_obj_t *ra_figure_zoom_out_button(const ra_figure_t *f);
+const char *ra_figure_message(const ra_figure_t *f);
+const lv_image_dsc_t *ra_figure_dsc(const ra_figure_t *f);
+int ra_figure_scroll_x(const ra_figure_t *f);
+int ra_figure_scroll_y(const ra_figure_t *f);
+int ra_figure_pinch_active(const ra_figure_t *f);
+uint32_t ra_figure_apply_count(const ra_figure_t *f);   /* view updates (zoom/pan/swap) */
+int ra_figure_display_w(const ra_figure_t *f);          /* zoomed figure size */
+int ra_figure_display_h(const ra_figure_t *f);
+int ra_figure_view_buffer(const ra_figure_t *f);        /* 1 once the view buffer is held */
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* RA_FIGURE_H_INCLUDED */

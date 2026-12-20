@@ -27,6 +27,7 @@ LVLIB     := $(BUILD)/liblvgl.a
 .DEFAULT_GOAL := all
 
 PKG       ?= $(REPO_DIR)/fixture/dist/the-lantern-keeper
+FIGPKG    ?= $(REPO_DIR)/fixture/dist/the-lantern-keeper-figures
 SANDBOX   ?= $(MOCK_DIR)/build/sandbox
 
 # ---- SDL2 (Homebrew): flags from sdl2-config --------------------------------
@@ -70,14 +71,14 @@ LV_SRCS  := $(shell find $(LVGL_DIR)/src -name '*.c' | sort)
 LV_OBJS  := $(patsubst $(LVGL_DIR)/src/%.c,$(LVOBJ)/%.o,$(LV_SRCS))
 
 CORE_SRCS := $(REPO_DIR)/core/readalong.c
-UI_SRCS   := $(REPO_DIR)/ui/ra_ui.c $(REPO_DIR)/ui/ra_library.c $(REPO_DIR)/ui/ra_theme.c
+UI_SRCS   := $(REPO_DIR)/ui/ra_ui.c $(REPO_DIR)/ui/ra_library.c $(REPO_DIR)/ui/ra_theme.c $(REPO_DIR)/ui/ra_figure.c
 HOST_SRCS := $(MOCK_DIR)/mock_backend.c $(MOCK_DIR)/ra_package.c $(MOCK_DIR)/app.c \
              $(MOCK_DIR)/selftest.c $(MOCK_DIR)/main.c
 HOST_OBJS := $(patsubst $(MOCK_DIR)/%.c,$(OBJ)/%.o,$(HOST_SRCS))
 CORE_OBJS := $(OBJ)/core_readalong.o
 FONT_SRCS := $(sort $(wildcard $(REPO_DIR)/ui/fonts/*.c))
 FONT_OBJS := $(patsubst $(REPO_DIR)/ui/fonts/%.c,$(OBJ)/font_%.o,$(FONT_SRCS))
-UI_OBJS   := $(OBJ)/ui_ra_ui.o $(OBJ)/ui_ra_library.o $(OBJ)/ui_ra_theme.o $(FONT_OBJS)
+UI_OBJS   := $(OBJ)/ui_ra_ui.o $(OBJ)/ui_ra_library.o $(OBJ)/ui_ra_theme.o $(OBJ)/ui_ra_figure.o $(FONT_OBJS)
 
 .PHONY: all clean run selftest lvgl-only print-config
 
@@ -117,6 +118,10 @@ $(OBJ)/ui_ra_theme.o: $(REPO_DIR)/ui/ra_theme.c $(REPO_DIR)/ui/ra_theme.h $(MOCK
 	@mkdir -p $(dir $@) $(DEPS)
 	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_theme.d -c $< -o $@
 
+$(OBJ)/ui_ra_figure.o: $(REPO_DIR)/ui/ra_figure.c $(REPO_DIR)/ui/ra_figure.h $(REPO_DIR)/ui/ra_theme.h $(MOCK_DIR)/lv_conf.h
+	@mkdir -p $(dir $@) $(DEPS)
+	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_figure.d -c $< -o $@
+
 $(OBJ)/font_%.o: $(REPO_DIR)/ui/fonts/%.c $(REPO_DIR)/ui/fonts/ra_fonts.h $(MOCK_DIR)/lv_conf.h
 	@mkdir -p $(dir $@) $(DEPS)
 	$(CC) $(APP_CFLAGS) -Wno-unused-const-variable -c $< -o $@
@@ -130,7 +135,7 @@ run: $(BIN)
 
 selftest: $(BIN)
 	@mkdir -p "$(SANDBOX)" "$(MOCK_DIR)/evidence/raw"
-	$(BIN) --selftest --package "$(PKG)" --evidence-dir "$(MOCK_DIR)/evidence/raw" --sandbox "$(SANDBOX)"
+	$(BIN) --selftest --package "$(PKG)" --figures-package "$(FIGPKG)" --evidence-dir "$(MOCK_DIR)/evidence/raw" --sandbox "$(SANDBOX)"
 
 clean:
 	rm -rf $(BUILD)

@@ -77,6 +77,12 @@ typedef struct {
 
     /* Optional: top-bar "Library" button in on-demand chrome. */
     void (*exit_to_library)(void *ctx);
+
+    /* Optional (F2): a figure marker line was tapped. slot is the chapter's
+     * figure index (figure_slot[sentence] - 1, see ra_ui_open_opts_t). The
+     * host opens its figure viewer (ui/ra_figure.h) on top of the reader and
+     * loads the pixels on demand. A marker never seeks. */
+    void (*open_figure)(void *ctx, int slot, int sentence);
 } ra_ui_callbacks_t;
 
 typedef enum {
@@ -100,6 +106,11 @@ typedef struct {
     int32_t media_ms;
     int playing;
     int start_following;
+    /* Optional (F2), borrowed like texts: per sentence 0 = text, k + 1 =
+     * marker line of the chapter's figure k. Markers render as a tappable
+     * accent row ("[Figure N] caption", 2 px accent rule on the left), are
+     * paginated like any line, never highlight and open the viewer on tap. */
+    const uint8_t *figure_slot;
 } ra_ui_open_opts_t;
 
 typedef struct ra_ui ra_ui_t;
@@ -170,6 +181,8 @@ int ra_ui_layout_overflow_px(const ra_ui_t *ui);
 const char *ra_ui_status_text(const ra_ui_t *ui);
 const char *ra_ui_notice_text(const ra_ui_t *ui);
 int ra_ui_chapter_button_count(const ra_ui_t *ui);
+/* F2: figure slot of sentence (-1 when it is not a marker). */
+int ra_ui_figure_slot(const ra_ui_t *ui, int sentence);
 
 /* Refresh stats (S1 change-driven refresh). ra_ui_refresh() only calls an
  * LVGL setter (label text, local text/bg color, bg opa, HIDDEN flag) when the

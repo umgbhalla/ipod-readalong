@@ -193,6 +193,7 @@ static uint32_t       g_last_tick_valid;
 static uint32_t       g_quiet_dead_since;
 static int            g_volume;
 static ra_out_hook_fn g_pre_unload;
+static ra_out_hook_fn g_app_unload;
 
 /* hw position trace latches (never spam) */
 static bool     g_hwpos_logged;
@@ -752,6 +753,7 @@ static int out_prepare_unload(void)
     if (!ra_refill_shutdown()) return 0;
 #endif
     if (g_pre_unload) g_pre_unload();
+    if (g_app_unload) g_app_unload();
 
     if (s_initialized) {
         silence_now();
@@ -798,6 +800,11 @@ int ra_out_init(void)
 void ra_out_set_pre_unload(ra_out_hook_fn fn)
 {
     g_pre_unload = fn;
+}
+
+void ra_out_set_app_unload(ra_out_hook_fn fn)
+{
+    g_app_unload = fn;
 }
 
 int ra_out_acquire(uint32_t sample_rate)

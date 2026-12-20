@@ -105,6 +105,8 @@ def main(argv=None):
     ap.add_argument("--preroll-frames", type=int, default=4)
     ap.add_argument("--no-cover", dest="cover", action="store_false", default=True,
                     help="do not extract the EPUB cover image for Library covers")
+    ap.add_argument("--no-figures", dest="figures", action="store_false", default=True,
+                    help="do not extract figures (leaf-duet paragraph 'figure' links) from --epub")
     ap.add_argument("--max-chapters", type=int, default=32)
     args = ap.parse_args(argv)
 
@@ -156,6 +158,14 @@ def main(argv=None):
     chapters = []
     para_info = {}   # global paragraph index -> {ci, cid, sentences:[{tid,start,end}], words}
     duplicate_skipped = []
+    # F2 figures: leaf-duet links the last <img> before a caption paragraph as
+    # paragraphs[i]["figure"] (zip path in the EPUB). A marker paragraph goes in
+    # front of that caption; para_info is untouched, so no cue can anchor on it.
+    fig_zip = None
+    fig_state = {"running": 0, "skipped": []}
+    if args.figures and args.epub and Path(args.epub).is_file():
+        import zipfile
+        fig_zip = zipfile.ZipFile(args.epub)
     for order, si in enumerate(narrated_sections):
         cid = f"ch{order + 1:02d}"
         p_start = sections[si]["p"]
@@ -163,8 +173,28 @@ def main(argv=None):
         seen = {}
         unique_sentences = []
         out_paras = []
+        chapter_figs = []
         for p in range(p_start, p_end):
             par = paragraphs[p]
+            if fig_zip is not None and par.get("figure"):
+                if len(chapter_figs) >= hp.FIGURE_MAX_PER_CHAPTER:
+                    fig_state["skipped"].append({"chapter": cid, "src": par["figure"], "reason": "chapter limit"})
+                else:
+                    try:
+                        img = hp.prepare_figure_image(fig_zip.read(par["figure"]))
+                        fig_state["running"] += 1
+                        num, short = hp.figure_caption(par["text"], "", fig_state["running"])
+                        line = hp.figure_marker_line(num, short)
+                        k = 2
+                        while hp.normalize_text(line) in seen:
+                            line = hp.figure_marker_line(num, f"{short} ({k})".strip())
+                            k += 1
+                        seen[hp.normalize_text(line)] = hp.make_text_id(cid, line)
+                        unique_sentences.append(line)
+                        out_paras.append([line])
+                        chapter_figs.append({"line": line, "image": img, "src": par["figure"]})
+                    except (KeyError, OSError, hp.PackError) as exc:
+                        fig_state["skipped"].append({"chapter": cid, "src": par["figure"], "reason": str(exc)})
             pieces = split_with_words(par["text"])
             info_sentences, out_sent = [], []
             for sentence, w0, w1, total in pieces:
@@ -187,6 +217,7 @@ def main(argv=None):
             "order": order + 1, "section": si, "cid": cid, "title": sections[si]["name"],
             "source": sections[si].get("src", ""), "t": float(sections[si]["t"]),
             "sentences": unique_sentences, "rows": [], "kind_counts": {},
+            "figures": chapter_figs,
         })
 
     # Build ordered highlight rows by walking leaf-duet cues.
@@ -278,6 +309,8 @@ def main(argv=None):
         shutil.rmtree(out)
     (out / "chapters").mkdir(parents=True)
     final_chapters, manifest_chapters = [], []
+    fig_total = 0
+    fig_report = []
     for order, ch in enumerate(chapters):
         cid = ch["cid"]
         (out / f"chapters/{cid}.txt").write_text(ch["text"], encoding="utf-8")
@@ -286,13 +319,26 @@ def main(argv=None):
             for r in rows:
                 f.write(f"{r['text_id']}\t{r['start']}\t{r['end']}\t{r['kind']}\n")
         narrated = len({r["text_id"] for r in rows if r["kind"] == "text"})
-        manifest_chapters.append({
+        mc = {
             "id": cid, "order": order + 1, "title": ch["title"],
             "text": f"chapters/{cid}.txt", "cues": f"chapters/{cid}.cues",
             "audio_id": args.audio_id,
             "start_ms": min(r["start"] for r in rows), "end_ms": max(r["end"] for r in rows),
             "sentences": len(ch["sentences"]), "narrated_sentences": narrated,
-        })
+        }
+        if ch.get("figures"):
+            frows = []
+            for fg in ch["figures"]:
+                fig_total += 1
+                row = hp.write_figure_files(str(out), fig_total, fg["image"])
+                row["text_id"] = hp.make_text_id(cid, fg["line"])
+                frows.append(row)
+                fig_report.append({"chapter": cid, "line": fg["line"], "source": fg["src"],
+                                   "w": row["w"], "h": row["h"], "w2": row["w2"], "h2": row["h2"]})
+            (out / f"chapters/{cid}.figs").write_text(hp.format_figs(frows), encoding="utf-8")
+            mc["figures"] = f"chapters/{cid}.figs"
+            mc["figure_count"] = len(frows)
+        manifest_chapters.append(mc)
         final_chapters.append({**ch, "cid": cid, "rows": rows, "narrated": narrated})
 
     stream_meta = None
@@ -319,6 +365,10 @@ def main(argv=None):
             book_entry["cover"] = cover_meta
         except Exception as exc:
             print(f"warning: cover not prepared: {exc}", file=sys.stderr)
+    if fig_total:
+        book_entry["figures"] = hp.figures_book_block(fig_total)
+    for sk in fig_state["skipped"]:
+        print(f"warning: figure skipped ({sk['chapter']} {sk['src']}): {sk['reason']}", file=sys.stderr)
     manifest = {
         "format": hp.PACKAGE_FORMAT, "version": hp.PACKAGE_VERSION,
         "book": book_entry,
@@ -364,6 +414,7 @@ def main(argv=None):
         } for c, m in zip(final_chapters, manifest_chapters)],
         "duplicate_sentences_skipped": duplicate_skipped,
         "glyphs": glyphs,
+        "figures": {"count": fig_total, "figures": fig_report, "skipped": fig_state["skipped"]},
     }
     (out / "alignment-report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"packed from leaf-duet: {book_id} -> {out}")

@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "book_id": "the-lantern-keeper-figures",
+  "mode": "smil",
+  "audio_file": "audio/narration.mp3",
+  "audio_copied": false,
+  "duration_ms": 48624,
+  "summary": {
+    "chapters_packed": 2,
+    "chapters_skipped": 0,
+    "sentences": 13,
+    "narrated_sentences": 9,
+    "unmatched_epub_sentences": 4,
+    "unmatched_narration_spans": 0,
+    "cue_rows": 9
+  },
+  "skipped_chapters": [],
+  "chapters_without_cues": [],
+  "duplicate_sentences_skipped": [],
+  "chapters": [
+    {
+      "id": "ch01",
+      "order": 1,
+      "source": "OEBPS/ch01.xhtml",
+      "title": "The Light on the Point",
+      "sentences": 7,
+      "narrated_sentences": 5,
+      "unmatched_epub": [
+        "[Figure 1] The lighthouse on the point, with its…",
+        "Figure 1. The lighthouse on the point, with its lamp room and beam."
+      ],
+      "narration_unmatched": [],
+      "start_ms": 0,
+      "end_ms": 25362
+    },
+    {
+      "id": "ch02",
+      "order": 2,
+      "source": "OEBPS/ch02.xhtml",
+      "title": "A Storm on the Water",
+      "sentences": 6,
+      "narrated_sentences": 4,
+      "unmatched_epub": [
+        "[Figure 2] Wave height through the storm night",
+        "She whispered a quiet promise to the dark and restless water."
+      ],
+      "narration_unmatched": [],
+      "start_ms": 28475,
+      "end_ms": 48124
+    }
+  ],
+  "unmatched_epub": [
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "[Figure 1] The lighthouse on the point, with its…"
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Figure 1. The lighthouse on the point, with its lamp room and beam."
+    },
+    {
+      "chapter": "ch02",
+      "source": "OEBPS/ch02.xhtml",
+      "text": "[Figure 2] Wave height through the storm night"
+    },
+    {
+      "chapter": "ch02",
+      "source": "OEBPS/ch02.xhtml",
+      "text": "She whispered a quiet promise to the dark and restless water."
+    }
+  ],
+  "unmatched_narration": [],
+  "glyphs": {
+    "non_ascii": {
+      "U+2026": 1
+    },
+    "uncovered": {},
+    "fonts": "ra_fonts.json"
+  },
+  "figures": {
+    "count": 2,
+    "figures": [
+      {
+        "chapter": "ch01",
+        "line": "[Figure 1] The lighthouse on the point, with its…",
+        "source": "OEBPS/images/lighthouse.png",
+        "w": 240,
+        "h": 320,
+        "w2": 313,
+        "h2": 418
+      },
+      {
+        "chapter": "ch02",
+        "line": "[Figure 2] Wave height through the storm night",
+        "source": "OEBPS/images/storm.png",
+        "w": 240,
+        "h": 120,
+        "w2": 480,
+        "h2": 240
+      }
+    ],
+    "skipped": []
+  },
+  "warnings": [
+    "audio was not copied (pass --copy-audio); manifest declares 'audio/narration.mp3' - place the DRM-free audio there before validate"
+  ]
+}

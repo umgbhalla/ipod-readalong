@@ -38,11 +38,61 @@ static int parse_cue_line(ra_chapter_t *chapter, char *line)
     return ra_chapter_add_cue(chapter, id, a, b, kind) >= 0;
 }
 
+static int safe_rel(const char *rel)
+{
+    if (!rel || !rel[0] || rel[0] == '/') return 0;
+    for (const char *p = rel; *p; p++)
+        if (p[0] == '.' && p[1] == '.' && (p == rel || p[-1] == '/') && (p[2] == '/' || p[2] == 0)) return 0;
+    return 1;
+}
+
+static int fig_u16(const char *s, uint16_t *out)
+{
+    uint32_t v = 0;
+    if (!parse_u32(s, &v) || v == 0 || v > 2048) return 0;
+    *out = (uint16_t)v;
+    return 1;
+}
+
+/* Parse one .figs row into v->figs[v->fig_count]; bad rows are skipped. */
+static void parse_fig_line(chapter_view_t *v, char *line)
+{
+    char *col[7];
+    int nc = 0;
+    char *q = line;
+    col[nc++] = q;
+    for (; *q && nc < 7; q++) if (*q == '\t') { *q = 0; col[nc++] = q + 1; }
+    if (nc != 4 && nc != 7) return;
+    fig_meta_t *f = &v->figs[v->fig_count];
+    memset(f, 0, sizeof *f);
+    f->sentence = -1;
+    if (strlen(col[0]) >= sizeof f->id || strlen(col[1]) >= sizeof f->file || !safe_rel(col[1])) return;
+    if (!fig_u16(col[2], &f->w) || !fig_u16(col[3], &f->h)) return;
+    if (nc == 7 && (strlen(col[4]) >= sizeof f->file2x || !safe_rel(col[4]) ||
+                    !fig_u16(col[5], &f->w2) || !fig_u16(col[6], &f->h2))) return;
+    strcpy(f->id, col[0]);
+    strcpy(f->file, col[1]);
+    if (nc == 7) strcpy(f->file2x, col[4]);
+    v->fig_count++;
+}
+
+/* Figure index for a "[Figure N] ..." line listed in the .figs file, else -1. */
+static int fig_for_line(const chapter_view_t *v, const char *chapter_id, const char *line)
+{
+    if (v->fig_count == 0 || strncmp(line, "[Figure ", 8) != 0) return -1;
+    char tid[RA_TEXT_ID_CAP];
+    if (ra_make_text_id(chapter_id, line, tid) != 0) return -1;
+    for (int k = 0; k < v->fig_count; k++)
+        if (!strcmp(v->figs[k].id, tid)) return k;
+    return -1;
+}
+
 void chapter_begin(chapter_load_t *job, chapter_view_t *view, const chapter_meta_t *m)
 {
     job->meta = m;
     job->view = view;
-    job->phase = CH_TEXT;
+    job->phase = CH_FIGS;
+    job->figures_on = 1;
     job->paragraph = 1;
     job->cursor = NULL;
 }
@@ -63,6 +113,19 @@ int chapter_step(chapter_load_t *job, chapter_read_fn read, chapter_pages_fn pag
     chapter_view_t *v = job->view;
     ra_chapter_t *ch = &v->chapter;
     switch (job->phase) {
+    case CH_FIGS:
+        /* Optional: a missing or unreadable .figs file means no figures. */
+        v->fig_count = v->fig_dropped = 0;
+        memset(v->fig_slot, 0, sizeof v->fig_slot);
+        if (m->figs[0] && read(m->figs, job->cues, sizeof job->cues) > 0) {
+            job->cursor = job->cues;
+            while (*job->cursor && v->fig_count < RA_FIG_MAX) {
+                char *line = next_line(&job->cursor);
+                if (*line && *line != '#') parse_fig_line(v, line);
+            }
+        }
+        job->phase = CH_TEXT;
+        return 0;
     case CH_TEXT:
         if (ra_chapter_init(ch, m->id, m->title, m->audio_id,
                             m->audio_duration_ms ? m->audio_duration_ms : m->end_ms,
@@ -75,8 +138,11 @@ int chapter_step(chapter_load_t *job, chapter_read_fn read, chapter_pages_fn pag
         for (int n = 0; n < 24 && *job->cursor; ++n) {
             char *line = next_line(&job->cursor);
             if (!*line) { job->paragraph = 1; continue; }
+            int fig = fig_for_line(v, m->id, line);
+            if (fig >= 0 && !job->figures_on) { v->fig_dropped++; continue; }   /* Figures: Off */
             int i = ra_chapter_add_sentence(ch, line);
             if (i < 0) goto fail;
+            if (fig >= 0) { v->fig_slot[i] = (uint8_t)(fig + 1); v->figs[fig].sentence = (int16_t)i; }
             v->lines[i] = line;
             v->para[i] = (uint8_t)job->paragraph;
             job->paragraph = 0;
@@ -97,6 +163,7 @@ int chapter_step(chapter_load_t *job, chapter_read_fn read, chapter_pages_fn pag
         return 0;
     case CH_FINISH:
         if (ra_chapter_finish(ch) < 0) break;
+        if (!job->figures_on) v->fig_count = 0;
         job->phase = CH_PAGES;
         return 0;
     case CH_PAGES:

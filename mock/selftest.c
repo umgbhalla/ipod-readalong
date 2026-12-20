@@ -22,6 +22,7 @@
 #include "ra_library.h"
 #include "ra_theme.h"
 #include "ra_fonts.h"
+#include "ra_figure.h"
 
 #include <math.h>
 
@@ -2065,6 +2066,372 @@ static void step_fonts(st_t *st, const app_opts_t *base)
     app_destroy(app);
 }
 
+
+/* ======================================================================== *
+ *  Phase J: F2 figures (marker row, on-demand viewer, zoom/pinch, setting)  *
+ * ======================================================================== */
+
+static int fg_find_marker(app_t *app, int *out_slot)
+{
+    ra_loaded_chapter_t *lc = app_loaded(app);
+    if(lc == NULL) return -1;
+    for(int s = 0; s < lc->sentence_count; s++) {
+        if(lc->figure_slot[s]) { if(out_slot) *out_slot = lc->figure_slot[s] - 1; return s; }
+    }
+    return -1;
+}
+
+/* Browse until sentence s is on the built page; returns its widget. */
+static lv_obj_t *fg_show_sentence(st_t *st, app_t *app, int s)
+{
+    ra_ui_t *ui = ui_of(app);
+    const ra_chapter_t *ch = ch_of(app);
+    if(ui == NULL || ch == NULL || s < 0) return NULL;
+    for(int guard = 0; guard < 8 && ra_ui_sentence_widget(ui, s) == NULL; guard++) {
+        int want = ch->sentence_page[s];
+        ra_ui_browse(ui, want > ra_ui_built_page(ui) ? +1 : -1);
+        advance_ms(st, app, 50);
+    }
+    return ra_ui_sentence_widget(ui, s);
+}
+
+static int fg_wait_loaded(st_t *st, app_t *app, int max_ms)
+{
+    for(int t = 0; t < max_ms; t += 20) {
+        if(!app_figure_loading(app)) return 1;
+        advance_ms(st, app, 20);
+    }
+    return !app_figure_loading(app);
+}
+
+static int fg_open_marker(st_t *st, app_t *app, const char *what)
+{
+    int slot = -1;
+    int s = fg_find_marker(app, &slot);
+    lv_obj_t *w = fg_show_sentence(st, app, s);
+    if(!st_check(st, w != NULL, "%s: marker sentence must be on a reachable page", what)) return -1;
+    do_click(st, w, what);
+    lv_timer_handler();
+    return s;
+}
+
+static void fg_back(st_t *st, app_t *app)
+{
+    ra_figure_t *fig = app_figure(app);
+    if(fig != NULL) do_click(st, ra_figure_back_button(fig), "figure Back");
+    advance_ms(st, app, 40);
+}
+
+static void step_figures(st_t *st, const app_opts_t *base)
+{
+    const char *id = "20";
+    int fb = st_step_begin(st, id, "F2 figures (marker row, on-demand viewer with heap guard, zoom/pinch/double tap/pan, free on close, Figures setting, dark viewer)");
+    if(st->o->figures_package_dir == NULL || access(st->o->figures_package_dir, F_OK) != 0) {
+        st_check(st, 0, "figures fixture missing (%s): run fixture/make_figures_fixture.py",
+                 st->o->figures_package_dir ? st->o->figures_package_dir : "(none)");
+        return;
+    }
+    char root[1400], books[1500], statedir[1500], settings[1600], cmd[3400], buf[128];
+    snprintf(root, sizeof(root), "%s/figures-lib", st->sandbox);
+    snprintf(books, sizeof(books), "%s/books", root);
+    snprintf(statedir, sizeof(statedir), "%s/state", root);
+    snprintf(settings, sizeof(settings), "%s/settings.cfg", statedir);
+    st_rm_rf_sandbox(root);
+    mkdir(root, 0755);
+    mkdir(books, 0755);
+    mkdir(statedir, 0755);
+    snprintf(cmd, sizeof(cmd), "cp -RL '%s' '%s/'", st->o->figures_package_dir, books);
+    st_check(st, system(cmd) == 0, "could not stage the figures package under %s", books);
+    ra_theme_set(RA_THEME_LIGHT);
+    const ra_palette_t *L = ra_theme_palette(RA_THEME_LIGHT);
+    const ra_palette_t *D = ra_theme_palette(RA_THEME_DARK);
+
+    app_opts_t ao = *base;
+    ao.package_dir = NULL;
+    ao.library_dir = books;
+    ao.state_dir = statedir;
+    ao.state_path = NULL;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.theme = APP_THEME_FILE;
+    ao.headless = st->o->use_window ? 0 : 1;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "figures library app failed: %s", err)) return;
+    lv_timer_handler();
+
+    /* 1. Library bottom bar: one text column "Figures: On". */
+    lv_obj_t *figbtn = app_library_figures_button(app);
+    ra_library_t *lib = (ra_library_t *)app_library(app);
+    st_check(st, figbtn != NULL, "Library must show the Figures setting");
+    st_check(st, strcmp(th_button_text(figbtn), "Figures: On") == 0, "setting must read 'Figures: On' (got '%s')", th_button_text(figbtn));
+    st_check(st, figbtn != NULL && lv_obj_get_width(figbtn) >= 72 && lv_obj_get_height(figbtn) >= 40,
+             "Figures setting must be a real tap target (>= 72x40)");
+    st_check(st, ra_library_overflow_px(lib) == 0, "Library with the bottom bar must not overflow (%d)", ra_library_overflow_px(lib));
+    st_shot(st, app, "32_figures_library");
+
+    /* 2. Reader: the marker is a paginated, tappable accent row. */
+    do_click(st, app_library_row(app, 0), "open illustrated book");
+    lv_timer_handler();
+    ra_ui_t *ui = ui_of(app);
+    ra_loaded_chapter_t *lc = app_loaded(app);
+    int slot = -1;
+    int ms = fg_find_marker(app, &slot);
+    st_check(st, ui != NULL && lc != NULL && lc->fig_count == 1, "ch01 must load 1 figure (got %d)", lc ? lc->fig_count : -1);
+    st_check(st, ms >= 0 && slot == 0 && strncmp(lc->texts[ms], "[Figure 1] ", 11) == 0,
+             "marker line '[Figure 1] ...' must be sentence-mapped (s=%d)", ms);
+    st_check(st, ms >= 0 && lc->ch.sentence_cue[ms] < 0, "marker must have no cue");
+    st_check(st, ra_ui_figure_slot(ui, ms) == 0, "reader must know the marker's figure slot");
+    lv_obj_t *mw = fg_show_sentence(st, app, ms);
+    st_check(st, mw != NULL, "marker row must be on a page");
+    st_check(st, th_text_is(mw, L->accent), "marker text must use the accent colour");
+    st_check(st, mw != NULL && lv_obj_get_style_border_width(mw, LV_PART_MAIN) == 2 &&
+             lv_obj_get_style_border_side(mw, LV_PART_MAIN) == LV_BORDER_SIDE_LEFT, "marker must carry a 2 px left rule (no pill)");
+    st_check(st, mw != NULL && lv_obj_get_width(mw) >= 200 && lv_obj_get_height(mw) >= 24, "marker must be a full-width tap target");
+    st_check(st, ra_ui_layout_overflow_px(ui) == 0, "page with a marker must not overflow (%d)", ra_ui_layout_overflow_px(ui));
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "play");
+    advance_ms(st, app, 600);
+    st_check(st, ra_ui_highlighted_sentence(ui) != ms, "marker must never be highlighted");
+    ra_ui_follow(ui);
+    fg_show_sentence(st, app, ms);
+    advance_ms(st, app, 200);
+    st_shot(st, app, "33_figures_reader_marker");
+
+    /* 3. Tap the marker: viewer opens, loads in bounded chunks, then shows. */
+    int32_t pos0 = mock_backend_position(app_backend(app));
+    fg_open_marker(st, app, "marker tap");
+    ra_figure_t *fig = app_figure(app);
+    st_check(st, fig != NULL, "tapping the marker must open the viewer");
+    st_check(st, strcmp(ra_ui_notice_text(ui), "Not narrated") != 0, "a marker tap must not report 'Not narrated'");
+    st_check(st, fig != NULL && app_figure_loading(app) && strstr(ra_figure_message(fig), "Loading") != NULL,
+             "viewer must show 'Loading figure' while the pixels stream in");
+    st_check(st, fg_wait_loaded(st, app, 2000), "figure load must finish");
+    int opens = 0, frees = 0, refused = 0, details = 0, maxread = 0;
+    app_figure_stats(app, &opens, &frees, &refused, &details, &maxread);
+    const lv_image_dsc_t *dsc = fig ? ra_figure_dsc(fig) : NULL;
+    st_check(st, dsc != NULL && dsc->header.w == 240 && dsc->header.h == 320, "base figure 240x320 must be shown");
+    st_check(st, app_figure_live_bytes(app) == 240u * 320u * 2u, "only the base pixels are held (%zu B)", app_figure_live_bytes(app));
+    st_check(st, maxread > 0 && maxread <= 8192, "pixels must be read in <= 8 KiB chunks (max %d)", maxread);
+    st_check(st, lv_obj_has_flag(ra_ui_root(ui), LV_OBJ_FLAG_HIDDEN), "reader is hidden under the opaque viewer");
+    st_check(st, ra_figure_zoom(fig) == ra_figure_fit_zoom(fig) && ra_figure_fit_zoom(fig) == 256, "opens at Fit (1:1 for a fitted figure)");
+    st_check(st, fig && th_bg_is(ra_figure_root(fig), L->paper), "light viewer background");
+    st_check(st, fig && th_text_is(lv_obj_get_child(ra_figure_back_button(fig), 0), L->accent), "'< Back' in accent");
+    st_check(st, fig && th_text_is(lv_obj_get_child(ra_figure_fit_button(fig), 0), L->ink_faint), "'Fit' dimmed at Fit");
+    st_check(st, fig && lv_obj_get_width(ra_figure_back_button(fig)) >= 72 && lv_obj_get_height(ra_figure_zoom_in_button(fig)) >= 40,
+             "viewer controls are real tap targets");
+    advance_ms(st, app, 400);
+    st_check(st, mock_backend_position(app_backend(app)) > pos0 + 500, "narration keeps playing behind the viewer");
+    /* S1: the viewer adds nothing to the idle poll (paused). */
+    ra_ui_on_play_pause(ui);
+    advance_ms(st, app, 200);
+    ra_ui_reset_counters(ui);
+    uint32_t applies0 = ra_figure_apply_count(fig);
+    advance_ms(st, app, 1000);
+    st_check(st, ra_ui_lv_set_count(ui) == 0 && ra_figure_apply_count(fig) == applies0,
+             "idle polls with the viewer open must do 0 LVGL sets (got %u)", (unsigned)ra_ui_lv_set_count(ui));
+    st_shot(st, app, "34_figures_viewer_fit");
+
+    /* 4. Zoom in: LVGL scales at once, the sharper copy streams in and replaces the base. */
+    do_click(st, ra_figure_zoom_in_button(fig), "Zoom in");
+    st_check(st, ra_figure_zoom(fig) == 384, "Zoom in = x1.5 (got %d)", ra_figure_zoom(fig));
+    st_check(st, app_figure_loading(app), "first zoom past Fit must start the detail load");
+    fg_wait_loaded(st, app, 3000);
+    dsc = ra_figure_dsc(fig);
+    st_check(st, dsc != NULL && dsc->header.w == 313 && dsc->header.h == 418, "detail copy 313x418 must replace the base");
+    st_check(st, ra_figure_view_buffer(fig) && app_figure_live_bytes(app) == 313u * 418u * 2u + RA_FIG_VIEW_BYTES,
+             "base pixels freed after the swap; detail + one view buffer held (%zu B)", app_figure_live_bytes(app));
+    st_check(st, th_text_is(lv_obj_get_child(ra_figure_fit_button(fig), 0), L->accent), "'Fit' active when zoomed");
+    lv_obj_t *img = ra_figure_image(fig);
+    st_check(st, ra_figure_display_w(fig) == 360 && ra_figure_display_h(fig) == 480, "displayed size follows zoom (got %dx%d)",
+             ra_figure_display_w(fig), ra_figure_display_h(fig));
+    st_check(st, img && lv_obj_get_width(img) == 240 && lv_obj_get_height(img) == 352,
+             "zoomed view fills the body (sampled by the viewer, not LVGL scale)");
+    {
+        /* The view really holds figure pixels: not all one colour. */
+        const lv_image_dsc_t *vd = (const lv_image_dsc_t *)lv_image_get_src(img);
+        int varied = 0;
+        if(vd && vd != ra_figure_dsc(fig) && vd->data) {
+            const uint16_t *px = (const uint16_t *)vd->data;
+            for(int k = 1; k < (int)(vd->header.w * vd->header.h); k++) if(px[k] != px[0]) { varied = 1; break; }
+        }
+        st_check(st, varied, "zoomed view buffer must contain the figure");
+    }
+    st_shot(st, app, "35_figures_viewer_zoom");
+
+    /* 5. Pinch (two contacts spreading around the lamp room), rate-limited. */
+    int z0 = ra_figure_zoom(fig);
+    ra_figure_pinch(fig, RA_FIG_PINCH_BEGIN, 100, 150, 140, 150);
+    int psx = ra_figure_scroll_x(fig);
+    ra_figure_drag(fig, RA_FIG_DRAG_MOVE, 10, 10);
+    st_check(st, ra_figure_pinch_active(fig) && ra_figure_scroll_x(fig) == psx, "pinch locks the pair; one-finger drag is ignored meanwhile");
+    ra_figure_pinch(fig, RA_FIG_PINCH_MOVE, 90, 150, 150, 150);
+    int zfast = ra_figure_zoom(fig);
+    advance_ms(st, app, 80);
+    ra_figure_pinch(fig, RA_FIG_PINCH_MOVE, 70, 150, 170, 150);
+    advance_ms(st, app, 80);
+    ra_figure_pinch(fig, RA_FIG_PINCH_END, 60, 150, 180, 150);
+    int z1 = ra_figure_zoom(fig);
+    st_check(st, zfast == z0, "a move within %d ms of the last apply is deferred (rate limit)", RA_FIG_PINCH_MS);
+    st_check(st, z1 > z0 * 2, "spreading 40 -> 120 px must zoom in (%d -> %d)", z0, z1);
+    st_check(st, z1 <= ra_figure_max_zoom(fig), "pinch zoom is clamped to max");
+    st_check(st, !ra_figure_pinch_active(fig), "pinch end releases the pair");
+    int sx0 = ra_figure_scroll_x(fig), sy0 = ra_figure_scroll_y(fig);
+    st_check(st, sx0 > 0, "zooming around a point scrolls the figure under it (sx=%d)", sx0);
+    /* A tap right after the pinch is swallowed (no accidental double tap). */
+    ra_figure_tap(fig, 120, 200);
+    ra_figure_tap(fig, 120, 200);
+    st_check(st, ra_figure_zoom(fig) == z1, "taps right after a pinch are ignored");
+    st_shot(st, app, "36_figures_viewer_pinch");
+
+    /* 6. Drag pans: finger moves left/up by 40/60 px -> view moves right/down. */
+    uint32_t ap0 = ra_figure_apply_count(fig);
+    ra_figure_drag(fig, RA_FIG_DRAG_BEGIN, 150, 250);
+    ra_figure_drag(fig, RA_FIG_DRAG_MOVE, 147, 248);
+    st_check(st, ra_figure_scroll_x(fig) == sx0, "a %d px wobble is not a pan", 3);
+    ra_figure_drag(fig, RA_FIG_DRAG_MOVE, 130, 220);
+    ra_figure_drag(fig, RA_FIG_DRAG_END, 110, 190);
+    lv_timer_handler();
+    st_check(st, ra_figure_apply_count(fig) == ap0 + 2, "each drag step redraws the view once (got %u)", (unsigned)(ra_figure_apply_count(fig) - ap0));
+    st_check(st, ra_figure_scroll_x(fig) == sx0 + 40 && ra_figure_scroll_y(fig) == sy0 + 60,
+             "drag pans the zoomed figure (%d,%d -> %d,%d)", sx0, sy0, ra_figure_scroll_x(fig), ra_figure_scroll_y(fig));
+
+    /* 7. Double tap toggles Fit <-> 2x; Fit returns to fit. */
+    advance_ms(st, app, 400);
+    ra_figure_tap(fig, 120, 200);
+    advance_ms(st, app, 120);
+    ra_figure_tap(fig, 124, 204);
+    st_check(st, ra_figure_zoom(fig) == ra_figure_fit_zoom(fig), "double tap when zoomed returns to Fit");
+    advance_ms(st, app, 400);
+    ra_figure_tap(fig, 120, 120);
+    advance_ms(st, app, 400);
+    ra_figure_tap(fig, 120, 120);
+    st_check(st, ra_figure_zoom(fig) == ra_figure_fit_zoom(fig), "two taps 400 ms apart are not a double tap");
+    advance_ms(st, app, 100);
+    ra_figure_tap(fig, 120, 120);
+    st_check(st, ra_figure_zoom(fig) == 2 * ra_figure_fit_zoom(fig), "double tap at Fit zooms to 2x (got %d)", ra_figure_zoom(fig));
+    do_click(st, ra_figure_fit_button(fig), "Fit");
+    st_check(st, ra_figure_zoom(fig) == ra_figure_fit_zoom(fig) && ra_figure_scroll_x(fig) == 0 && ra_figure_scroll_y(fig) == 0,
+             "Fit shows the whole figure again");
+    do_click(st, ra_figure_zoom_out_button(fig), "Zoom out at Fit");
+    st_check(st, ra_figure_zoom(fig) == ra_figure_fit_zoom(fig), "Zoom out stops at Fit");
+
+    /* 8. Back frees everything and returns to the same reader page. */
+    int page_before = ra_ui_built_page(ui);
+    fg_back(st, app);
+    app_figure_stats(app, &opens, &frees, &refused, &details, &maxread);
+    st_check(st, app_figure(app) == NULL, "Back must close the viewer");
+    st_check(st, app_figure_live_bytes(app) == 0 && opens == 1 && frees == 1 && details == 1,
+             "pixels freed on close (live %zu, opens %d, frees %d, detail loads %d)", app_figure_live_bytes(app), opens, frees, details);
+    st_check(st, !lv_obj_has_flag(ra_ui_root(ui), LV_OBJ_FLAG_HIDDEN) && ra_ui_built_page(ui) == page_before,
+             "reader is back on the same page");
+
+    /* 9. Heap guard: not enough contiguous memory -> message, nothing allocated. */
+    app_set_heap_largest(app, 200000);
+    fg_open_marker(st, app, "marker tap (low memory)");
+    fig = app_figure(app);
+    st_check(st, fig && strstr(ra_figure_message(fig), "Not enough memory") != NULL && !app_figure_loading(app) &&
+             app_figure_live_bytes(app) == 0, "low memory: viewer says so and allocates nothing");
+    st_shot(st, app, "37_figures_viewer_low_memory");
+    fg_back(st, app);
+    /* Base fits but the detail copy does not: zoom scales the base with LVGL. */
+    app_set_heap_largest(app, 240u * 320u * 2u + 128u * 1024u + 4096u);
+    fg_open_marker(st, app, "marker tap (no room to zoom)");
+    fig = app_figure(app);
+    fg_wait_loaded(st, app, 2000);
+    do_click(st, ra_figure_zoom_in_button(fig), "Zoom in (no view buffer)");
+    st_check(st, fig && ra_figure_zoom(fig) == ra_figure_fit_zoom(fig) && strstr(ra_figure_message(fig), "Not enough memory to zoom") &&
+             ra_figure_dsc(fig) && ra_figure_dsc(fig)->header.w == 240, "no room for the view buffer: stays at Fit and says so");
+    st_check(st, fig && th_text_is(lv_obj_get_child(ra_figure_zoom_in_button(fig), 0), L->ink_faint), "Zoom in dimmed when zoom is impossible");
+    st_shot(st, app, "37b_figures_viewer_no_zoom");
+    fg_back(st, app);
+    app_set_heap_largest(app, 240u * 320u * 2u + RA_FIG_VIEW_BYTES + 128u * 1024u + 4096u);
+    fg_open_marker(st, app, "marker tap (no room for detail)");
+    fig = app_figure(app);
+    fg_wait_loaded(st, app, 2000);
+    do_click(st, ra_figure_zoom_in_button(fig), "Zoom in (no detail)");
+    fg_wait_loaded(st, app, 1000);
+    dsc = fig ? ra_figure_dsc(fig) : NULL;
+    app_figure_stats(app, &opens, &frees, &refused, &details, &maxread);
+    st_check(st, dsc && dsc->header.w == 240 && ra_figure_zoom(fig) == 384 && refused >= 2,
+             "without room for the detail copy the viewer zooms the base (refused %d)", refused);
+    fg_back(st, app);
+    app_set_heap_largest(app, 0);
+    st_check(st, app_figure_live_bytes(app) == 0, "all figure memory returned (%zu B)", app_figure_live_bytes(app));
+
+    /* 10. Chapter 2: a landscape figure without figcaption (alt caption). */
+    app_switch_chapter(app, 1);
+    advance_ms(st, app, 100);
+    lc = app_loaded(app);
+    ms = fg_find_marker(app, &slot);
+    st_check(st, lc && lc->fig_count == 1 && ms >= 0 && strcmp(lc->texts[ms], "[Figure 2] Wave height through the storm night") == 0,
+             "ch02 marker from the alt text");
+    fg_open_marker(st, app, "ch02 marker");
+    fig = app_figure(app);
+    fg_wait_loaded(st, app, 2000);
+    dsc = fig ? ra_figure_dsc(fig) : NULL;
+    st_check(st, dsc && dsc->header.w == 240 && dsc->header.h == 120 && ra_figure_fit_zoom(fig) == 256, "landscape figure fits the width");
+    fg_back(st, app);
+
+    /* 11. Dark theme: viewer and marker take the dark palette. */
+    app_show_library(app);
+    lv_timer_handler();
+    do_click(st, app_library_theme_button(app), "theme Dark");
+    lv_timer_handler();
+    do_click(st, app_library_row(app, 0), "reopen illustrated book");
+    lv_timer_handler();
+    ui = ui_of(app);
+    if(app_chapter_index(app) != 0) app_switch_chapter(app, 0);
+    ms = fg_find_marker(app, &slot);
+    mw = fg_show_sentence(st, app, ms);
+    st_check(st, th_text_is(mw, D->accent), "dark marker uses the dark accent");
+    fg_open_marker(st, app, "marker tap (dark)");
+    fig = app_figure(app);
+    fg_wait_loaded(st, app, 2000);
+    st_check(st, fig && th_bg_is(ra_figure_root(fig), D->paper) && th_bg_is(ra_figure_body(fig), D->paper),
+             "dark viewer background");
+    st_check(st, fig && th_text_is(lv_obj_get_child(ra_figure_back_button(fig), 0), D->accent) &&
+             th_text_is(lv_obj_get_child(ra_figure_zoom_in_button(fig), 0), D->accent), "dark viewer controls");
+    st_shot(st, app, "38_figures_viewer_dark");
+    fg_back(st, app);
+    app_show_library(app);
+    lv_timer_handler();
+    do_click(st, app_library_theme_button(app), "theme Light");
+    lv_timer_handler();
+
+    /* 12. Figures: Off is saved and leaves markers out of the next open. */
+    figbtn = app_library_figures_button(app);
+    do_click(st, figbtn, "Figures toggle");
+    lv_timer_handler();
+    th_read_file(settings, buf, sizeof(buf));
+    st_check(st, !app_figures_on(app) && strcmp(th_button_text(figbtn), "Figures: Off") == 0, "toggle reads 'Figures: Off'");
+    st_check(st, strcmp(buf, "theme=light\nfigures=off\n") == 0, "settings.cfg keeps theme and adds figures=off (got '%s')", buf);
+    do_click(st, app_library_row(app, 0), "open with figures off");
+    lv_timer_handler();
+    if(app_chapter_index(app) != 0) app_switch_chapter(app, 0);
+    lc = app_loaded(app);
+    int any_marker = 0;
+    for(int s = 0; lc && s < lc->sentence_count; s++) if(strncmp(lc->texts[s], "[Figure", 7) == 0) any_marker = 1;
+    st_check(st, lc && lc->fig_count == 0 && lc->fig_dropped == 1 && !any_marker && lc->sentence_count == 6,
+             "Figures off: no marker line in the chapter (sentences %d)", lc ? lc->sentence_count : -1);
+    st_check(st, ra_ui_layout_overflow_px(ui_of(app)) == 0, "Figures off pages fit");
+    st_shot(st, app, "39_figures_off_reader");
+    app_destroy(app);
+    app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "figures relaunch failed: %s", err)) return;
+    lv_timer_handler();
+    figbtn = app_library_figures_button(app);
+    st_check(st, !app_figures_on(app) && strcmp(th_button_text(figbtn), "Figures: Off") == 0, "relaunch keeps Figures: Off");
+    do_click(st, figbtn, "Figures toggle on");
+    lv_timer_handler();
+    th_read_file(settings, buf, sizeof(buf));
+    st_check(st, app_figures_on(app) && strcmp(buf, "theme=light\n") == 0, "back on: settings.cfg is 'theme=light' again (got '%s')", buf);
+
+    st_step_end(st, id, fb, app, "figures: marker row, chunked on-demand load, detail swap, pinch/double tap/pan, heap guard, freed on Back, Figures setting persisted, dark viewer");
+    app_destroy(app);
+    ra_theme_set(RA_THEME_LIGHT);
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -2174,6 +2541,9 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* ---------------- Phase I: F1 book fonts ---------------- */
     step_fonts(&st, &base);
+
+    /* ---------------- Phase J: F2 figures ---------------- */
+    step_figures(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);

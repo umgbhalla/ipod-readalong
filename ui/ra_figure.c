@@ -1,0 +1,581 @@
+/*
+ * ra_figure.c — full-screen figure viewer (see ra_figure.h).
+ *
+ * Portability: shared by the macOS mock and the freestanding NanoApps build.
+ * No libc headers: lv_malloc_zeroed / lv_free / lv_strlcpy only.
+ */
+#include "ra_figure.h"
+#include "ra_theme.h"
+#include "ra_fonts.h"
+
+/* LVGL 9 exports this from misc/cache/instance/lv_image_cache.h, which lvgl.h
+ * does not pull in; declare it here so the build needs no private include. */
+void lv_image_cache_drop(const void *src);
+
+#define HEX(c) lv_color_hex(c)
+
+struct ra_figure {
+    ra_figure_cbs_t cbs;
+    lv_obj_t *root;
+    lv_obj_t *back_btn, *back_label;
+    lv_obj_t *fit_btn, *fit_label;
+    lv_obj_t *body;
+    lv_obj_t *img;
+    lv_obj_t *msg;
+    lv_obj_t *out_btn, *out_label;
+    lv_obj_t *in_btn, *in_label;
+    const lv_image_dsc_t *dsc;     /* source pixels (base or detail copy)   */
+    char msg_text[64];
+
+    /* Zoomed view: the resident LVGL draws RGB565 1:1 only (scaling RGB565
+     * needs LV_DRAW_SW_SUPPORT_RGB565A8, which the NanoApps lv_conf leaves
+     * off), so the viewer scales itself: the visible part of the zoomed
+     * figure is sampled (nearest neighbour) into one body-sized RGB565
+     * buffer that the host allocates on the first zoom. */
+    uint16_t *view_px;
+    lv_image_dsc_t view_dsc;
+    int view_refused;
+    uint16_t xmap[RA_FIG_BODY_W];
+    int ox, oy;               /* scroll offset into the displayed figure     */
+
+    /* drag (pan) */
+    int drag, drag_moved;
+    int d_x0, d_y0, d_ox0, d_oy0;
+
+    int base_w, base_h;
+    int fit, max, zoom;       /* q8 of base size */
+    int disp_w, disp_h;       /* current displayed (zoomed) figure size */
+    int img_x, img_y;         /* visible part's offset inside the body (centring) */
+    int detail_asked;
+    uint32_t applies;
+
+    /* pinch */
+    int pinch;
+    int p_d0;                 /* start distance (px) */
+    int p_z0;
+    int p_fx, p_fy;           /* figure point under the start midpoint, q16 of disp size */
+    uint32_t p_last;
+    int p_pending_z, p_pending_mx, p_pending_my, p_pending;
+    uint32_t suppress_until;
+
+    /* double tap */
+    uint32_t tap_tick;
+    int tap_x, tap_y, tap_armed;
+};
+
+/* ---- helpers --------------------------------------------------------------- */
+
+static void fig_status(ra_figure_t *f, const char *t)
+{
+    if(f->cbs.status) f->cbs.status(f->cbs.ctx, t);
+}
+
+static int clampi(int v, int lo, int hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static uint32_t isqrt32(uint32_t v)
+{
+    uint32_t r = 0, bit = 1u << 30;
+    while(bit > v) bit >>= 2;
+    while(bit) {
+        if(v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; }
+        else r >>= 1;
+        bit >>= 2;
+    }
+    return r;
+}
+
+static int dist(int x0, int y0, int x1, int y1)
+{
+    int dx = x1 - x0, dy = y1 - y0;
+    return (int)isqrt32((uint32_t)(dx * dx + dy * dy));
+}
+
+static lv_obj_t *mk_box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t bg)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_style_bg_color(o, HEX(bg), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    return o;
+}
+
+/* Text-only bar control, same look as the reader bars (ra_ui.c). */
+static lv_obj_t *mk_text_button(lv_obj_t *parent, int x, int y, int w, int h, const char *text,
+                                uint32_t fg, lv_text_align_t align, lv_obj_t **out_label)
+{
+    const ra_palette_t *p = ra_theme();
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_remove_style_all(b);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(b, x, y);
+    lv_obj_set_size(b, w, h);
+    lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_color(b, HEX(p->paper_hover), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
+    lv_obj_set_style_pad_all(b, 0, 0);
+    if(align == LV_TEXT_ALIGN_LEFT) lv_obj_set_style_pad_left(b, 16, 0);
+    else lv_obj_set_style_pad_right(b, 16, 0);
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(b, align == LV_TEXT_ALIGN_LEFT ? LV_FLEX_ALIGN_START : LV_FLEX_ALIGN_END,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *l = lv_label_create(b);
+    lv_obj_remove_style_all(l);
+    lv_obj_set_style_text_font(l, &ra_font_ui14, 0);
+    lv_obj_set_style_text_color(l, HEX(fg), 0);
+    lv_label_set_text(l, text);
+    if(out_label) *out_label = l;
+    return b;
+}
+
+static void set_ink(lv_obj_t *label, uint32_t hex)
+{
+    lv_style_value_t v;
+    lv_color_t c = HEX(hex);
+    if(lv_obj_get_local_style_prop(label, LV_STYLE_TEXT_COLOR, &v, 0) == LV_STYLE_RES_FOUND &&
+       lv_color_eq(v.color, c)) return;
+    lv_obj_set_style_text_color(label, c, 0);
+}
+
+static void update_controls(ra_figure_t *f)
+{
+    const ra_palette_t *p = ra_theme();
+    int have = f->dsc != NULL;
+    set_ink(f->fit_label, (have && f->zoom > f->fit) ? p->accent : p->ink_faint);
+    set_ink(f->out_label, (have && f->zoom > f->fit) ? p->accent : p->ink_faint);
+    set_ink(f->in_label, (have && f->zoom < f->max && !f->view_refused) ? p->accent : p->ink_faint);
+}
+
+static int view_w(const ra_figure_t *f) { return f->disp_w < RA_FIG_BODY_W ? f->disp_w : RA_FIG_BODY_W; }
+static int view_h(const ra_figure_t *f) { return f->disp_h < RA_FIG_BODY_H ? f->disp_h : RA_FIG_BODY_H; }
+
+/* Sample the visible part of the zoomed figure into the view buffer. One pass
+ * over at most 240x352 pixels with a precomputed column map: a few ms on the
+ * device, and only on a zoom/pan step, never from the reader's poll. */
+static void render_view(ra_figure_t *f)
+{
+    const lv_image_dsc_t *d = f->dsc;
+    int vw = view_w(f), vh = view_h(f);
+    int sw = (int)d->header.w, sh = (int)d->header.h;
+    int sstride = (int)(d->header.stride ? d->header.stride / 2 : d->header.w);
+    const uint16_t *src = (const uint16_t *)d->data;
+    for(int x = 0; x < vw; x++) {
+        int sx = (int)(((int64_t)(f->ox + x) * sw) / f->disp_w);
+        f->xmap[x] = (uint16_t)(sx < sw ? sx : sw - 1);
+    }
+    uint16_t *out = f->view_px;
+    for(int y = 0; y < vh; y++) {
+        int sy = (int)(((int64_t)(f->oy + y) * sh) / f->disp_h);
+        if(sy >= sh) sy = sh - 1;
+        const uint16_t *row = src + (int32_t)sy * sstride;
+        for(int x = 0; x < vw; x++) out[x] = row[f->xmap[x]];
+        out += vw;
+    }
+}
+
+/* Show the current zoom/offset: the source itself when it is displayed 1:1,
+ * else the sampled view. Returns 0, or -1 when no view buffer is available. */
+static int show(ra_figure_t *f)
+{
+    if(f->img == NULL || f->dsc == NULL) return 0;
+    int vw = view_w(f), vh = view_h(f);
+    if(f->disp_w == (int)f->dsc->header.w && f->disp_h == (int)f->dsc->header.h &&
+       f->disp_w <= RA_FIG_BODY_W && f->disp_h <= RA_FIG_BODY_H) {
+        if(lv_image_get_src(f->img) != f->dsc) lv_image_set_src(f->img, f->dsc);
+    }
+    else {
+        if(f->view_px == NULL) {
+            if(f->cbs.view_alloc == NULL || f->view_refused) return -1;
+            f->view_px = f->cbs.view_alloc(f->cbs.ctx, RA_FIG_VIEW_BYTES);
+            if(f->view_px == NULL) {
+                f->view_refused = 1;
+                return -1;
+            }
+        }
+        render_view(f);
+        int same = lv_image_get_src(f->img) == &f->view_dsc &&
+                   (int)f->view_dsc.header.w == vw && (int)f->view_dsc.header.h == vh;
+        if(!same) {
+            lv_image_set_src(f->img, NULL);
+            lv_memzero(&f->view_dsc, sizeof(f->view_dsc));
+            f->view_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+            f->view_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+            f->view_dsc.header.w = (uint32_t)vw;
+            f->view_dsc.header.h = (uint32_t)vh;
+            f->view_dsc.header.stride = (uint32_t)vw * 2u;
+            f->view_dsc.data = (const uint8_t *)f->view_px;
+            f->view_dsc.data_size = (uint32_t)vw * (uint32_t)vh * 2u;
+            lv_image_set_src(f->img, &f->view_dsc);
+        }
+        else {
+            lv_image_cache_drop(&f->view_dsc);
+            lv_obj_invalidate(f->img);
+        }
+    }
+    lv_obj_set_pos(f->img, f->img_x, f->img_y);
+    lv_obj_set_size(f->img, vw, vh);
+    f->applies++;
+    return 0;
+}
+
+static void clamp_offsets(ra_figure_t *f)
+{
+    f->ox = clampi(f->ox, 0, f->disp_w > RA_FIG_BODY_W ? f->disp_w - RA_FIG_BODY_W : 0);
+    f->oy = clampi(f->oy, 0, f->disp_h > RA_FIG_BODY_H ? f->disp_h - RA_FIG_BODY_H : 0);
+}
+
+/* Lay the figure out at zoom z so that the figure point at fraction (fx, fy)
+ * (q16 of the displayed size) sits under body point (bx, by). If the zoomed
+ * view cannot be shown (no buffer), stay at the previous zoom and say so. */
+static void layout_at(ra_figure_t *f, int z, int fx, int fy, int bx, int by)
+{
+    z = clampi(z, f->fit, f->max);
+    int pz = f->zoom, pw = f->disp_w, ph = f->disp_h, pox = f->ox, poy = f->oy;
+    int w = (int)(((int32_t)f->base_w * z + 128) / 256);
+    int h = (int)(((int32_t)f->base_h * z + 128) / 256);
+    if(w < 1) w = 1;
+    if(h < 1) h = 1;
+    f->zoom = z;
+    f->disp_w = w;
+    f->disp_h = h;
+    f->img_x = w < RA_FIG_BODY_W ? (RA_FIG_BODY_W - w) / 2 : 0;
+    f->img_y = h < RA_FIG_BODY_H ? (RA_FIG_BODY_H - h) / 2 : 0;
+    f->ox = (int)(((int64_t)fx * w) >> 16) - (bx - f->img_x);
+    f->oy = (int)(((int64_t)fy * h) >> 16) - (by - f->img_y);
+    clamp_offsets(f);
+    if(show(f) != 0) {
+        f->zoom = pz; f->disp_w = pw; f->disp_h = ph; f->ox = pox; f->oy = poy;
+        f->img_x = pw < RA_FIG_BODY_W ? (RA_FIG_BODY_W - pw) / 2 : 0;
+        f->img_y = ph < RA_FIG_BODY_H ? (RA_FIG_BODY_H - ph) / 2 : 0;
+        fig_status(f, "figure zoom refused (no memory)");
+        ra_figure_set_message(f, "Not enough memory to zoom");
+        update_controls(f);
+        return;
+    }
+    if(f->msg_text[0]) ra_figure_set_message(f, "");
+    update_controls(f);
+    if(z > f->fit && !f->detail_asked && f->dsc != NULL) {
+        f->detail_asked = 1;
+        if(f->cbs.want_detail) f->cbs.want_detail(f->cbs.ctx);
+    }
+}
+
+/* Figure point (q16 of the displayed size) under body point (bx, by). */
+static void point_at(const ra_figure_t *f, int bx, int by, int *fx, int *fy)
+{
+    int px = clampi(f->ox + bx - f->img_x, 0, f->disp_w);
+    int py = clampi(f->oy + by - f->img_y, 0, f->disp_h);
+    *fx = (int)(((int64_t)px << 16) / (f->disp_w > 0 ? f->disp_w : 1));
+    *fy = (int)(((int64_t)py << 16) / (f->disp_h > 0 ? f->disp_h : 1));
+}
+
+/* ---- events ---------------------------------------------------------------- */
+
+static void back_cb(lv_event_t *e)
+{
+    ra_figure_t *f = lv_event_get_user_data(e);
+    fig_status(f, "figure back");
+    if(f->cbs.close) f->cbs.close(f->cbs.ctx);
+}
+
+static void fit_cb(lv_event_t *e)
+{
+    ra_figure_fit(lv_event_get_user_data(e));
+}
+
+static void zoom_in_cb(lv_event_t *e)
+{
+    ra_figure_zoom_step(lv_event_get_user_data(e), +1);
+}
+
+static void zoom_out_cb(lv_event_t *e)
+{
+    ra_figure_zoom_step(lv_event_get_user_data(e), -1);
+}
+
+static void body_input_cb(lv_event_t *e)
+{
+    ra_figure_t *f = lv_event_get_user_data(e);
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *indev = lv_indev_active();
+    lv_point_t pt = { RA_FIG_BODY_W / 2, RA_FIG_BODY_Y + RA_FIG_BODY_H / 2 };
+    if(indev) lv_indev_get_point(indev, &pt);
+    if(code == LV_EVENT_PRESSED) ra_figure_drag(f, RA_FIG_DRAG_BEGIN, (int)pt.x, (int)pt.y);
+    else if(code == LV_EVENT_PRESSING) ra_figure_drag(f, RA_FIG_DRAG_MOVE, (int)pt.x, (int)pt.y);
+    else if(code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        int moved = f->drag_moved;
+        ra_figure_drag(f, RA_FIG_DRAG_END, (int)pt.x, (int)pt.y);
+        if(!moved && code == LV_EVENT_RELEASED) ra_figure_tap(f, (int)pt.x, (int)pt.y);
+    }
+}
+
+/* ---- API ------------------------------------------------------------------- */
+
+ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int base_w, int base_h)
+{
+    if(parent == NULL) parent = lv_screen_active();
+    if(parent == NULL || cbs == NULL || base_w <= 0 || base_h <= 0) return NULL;
+    ra_figure_t *f = lv_malloc_zeroed(sizeof(*f));
+    if(f == NULL) return NULL;
+    const ra_palette_t *p = ra_theme();
+    f->cbs = *cbs;
+    f->base_w = base_w;
+    f->base_h = base_h;
+    int fw = RA_FIG_BODY_W * 256 / base_w;
+    int fh = RA_FIG_BODY_H * 256 / base_h;
+    f->fit = fw < fh ? fw : fh;
+    if(f->fit < 256) f->fit = 256;          /* packed to fit: never below 1:1 */
+    if(f->fit > 512) f->fit = 512;          /* tiny figures: at most 2x at Fit */
+    f->max = f->fit * RA_FIG_MAX_MUL;
+    f->zoom = f->fit;
+
+    f->root = mk_box(parent, 0, 0, RA_FIG_W, RA_FIG_H, p->paper);
+    lv_obj_add_flag(f->root, LV_OBJ_FLAG_CLICKABLE);   /* swallow taps meant for the reader */
+
+    f->back_btn = mk_text_button(f->root, 0, 0, 120, RA_FIG_BAR_H, LV_SYMBOL_LEFT " Back", p->accent,
+                                 LV_TEXT_ALIGN_LEFT, &f->back_label);
+    f->fit_btn = mk_text_button(f->root, 120, 0, 120, RA_FIG_BAR_H, "Fit", p->ink_faint,
+                                LV_TEXT_ALIGN_RIGHT, &f->fit_label);
+    lv_obj_add_event_cb(f->back_btn, back_cb, LV_EVENT_CLICKED, f);
+    lv_obj_add_event_cb(f->fit_btn, fit_cb, LV_EVENT_CLICKED, f);
+
+    f->body = mk_box(f->root, 0, RA_FIG_BODY_Y, RA_FIG_BODY_W, RA_FIG_BODY_H, p->paper);
+    lv_obj_add_flag(f->body, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(f->body, LV_OBJ_FLAG_GESTURE_BUBBLE);   /* drags pan, never swipe the reader */
+    lv_obj_remove_flag(f->root, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(f->body, body_input_cb, LV_EVENT_PRESSED, f);
+    lv_obj_add_event_cb(f->body, body_input_cb, LV_EVENT_PRESSING, f);
+    lv_obj_add_event_cb(f->body, body_input_cb, LV_EVENT_RELEASED, f);
+    lv_obj_add_event_cb(f->body, body_input_cb, LV_EVENT_PRESS_LOST, f);
+
+    f->msg = lv_label_create(f->body);
+    lv_obj_remove_style_all(f->msg);
+    lv_obj_set_pos(f->msg, 16, RA_FIG_BODY_H / 2 - 20);
+    lv_obj_set_size(f->msg, RA_FIG_BODY_W - 32, 40);
+    lv_obj_set_style_text_font(f->msg, &ra_font_ui14, 0);
+    lv_obj_set_style_text_color(f->msg, HEX(p->ink_soft), 0);
+    lv_obj_set_style_text_align(f->msg, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(f->msg, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_bg_color(f->msg, HEX(p->paper), 0);
+    lv_obj_set_style_bg_opa(f->msg, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_ver(f->msg, 4, 0);
+    lv_obj_add_flag(f->msg, LV_OBJ_FLAG_EVENT_BUBBLE);
+
+    lv_obj_t *bottom = mk_box(f->root, 0, RA_FIG_BOTTOM_Y, RA_FIG_W, RA_FIG_H - RA_FIG_BOTTOM_Y, p->paper);
+    f->out_btn = mk_text_button(bottom, 0, 0, 120, RA_FIG_H - RA_FIG_BOTTOM_Y, "Zoom out", p->ink_faint,
+                                LV_TEXT_ALIGN_LEFT, &f->out_label);
+    f->in_btn = mk_text_button(bottom, 120, 0, 120, RA_FIG_H - RA_FIG_BOTTOM_Y, "Zoom in", p->ink_faint,
+                               LV_TEXT_ALIGN_RIGHT, &f->in_label);
+    lv_obj_add_event_cb(f->out_btn, zoom_out_cb, LV_EVENT_CLICKED, f);
+    lv_obj_add_event_cb(f->in_btn, zoom_in_cb, LV_EVENT_CLICKED, f);
+
+    ra_figure_set_message(f, "Loading figure\xE2\x80\xA6");
+    update_controls(f);
+    return f;
+}
+
+void ra_figure_destroy(ra_figure_t *f)
+{
+    if(f == NULL) return;
+    if(f->root) lv_obj_delete(f->root);       /* the image goes before its pixels */
+    if(f->view_px != NULL && f->cbs.view_free != NULL) f->cbs.view_free(f->cbs.ctx, f->view_px);
+    f->view_px = NULL;
+    lv_free(f);
+}
+
+void ra_figure_set_message(ra_figure_t *f, const char *msg)
+{
+    if(f == NULL) return;
+    lv_strlcpy(f->msg_text, msg ? msg : "", sizeof(f->msg_text));
+    lv_label_set_text(f->msg, f->msg_text);
+    /* Over a shown figure the note sits at the foot of the body on paper. */
+    lv_obj_set_y(f->msg, f->dsc != NULL ? RA_FIG_BODY_H - 44 : RA_FIG_BODY_H / 2 - 20);
+    if(f->msg_text[0]) {
+        lv_obj_remove_flag(f->msg, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_to_index(f->msg, -1);
+    }
+    else lv_obj_add_flag(f->msg, LV_OBJ_FLAG_HIDDEN);
+}
+
+void ra_figure_set_image(ra_figure_t *f, const lv_image_dsc_t *dsc)
+{
+    if(f == NULL) return;
+    const lv_image_dsc_t *old = f->dsc;
+    if(dsc == NULL) {
+        if(f->img) { lv_obj_delete(f->img); f->img = NULL; }
+        f->dsc = NULL;
+        if(old) lv_image_cache_drop(old);
+        update_controls(f);
+        return;
+    }
+    int keep = (f->img != NULL);
+    int fx = 32768, fy = 32768;
+    int bx = RA_FIG_BODY_W / 2, by = RA_FIG_BODY_H / 2;
+    if(f->img == NULL) {
+        f->img = lv_image_create(f->body);
+        lv_obj_remove_flag(f->img, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(f->img, LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_add_flag(f->img, LV_OBJ_FLAG_GESTURE_BUBBLE);
+        lv_image_set_inner_align(f->img, LV_IMAGE_ALIGN_TOP_LEFT);
+    }
+    /* Detach the old source before the host frees it. */
+    lv_image_set_src(f->img, NULL);
+    if(old && old != dsc) lv_image_cache_drop(old);
+    f->dsc = dsc;
+    ra_figure_set_message(f, "");
+    if(!keep) {
+        f->disp_w = f->disp_h = 0;      /* first image: lay out at Fit */
+        layout_at(f, f->fit, fx, fy, bx, by);
+    }
+    else if(show(f) != 0) {
+        /* No view buffer (cannot happen once zoomed); fall back to Fit. */
+        layout_at(f, f->fit, fx, fy, bx, by);
+    }
+    else update_controls(f);
+    fig_status(f, keep ? "figure detail" : "figure shown");
+}
+
+int ra_figure_zoom(const ra_figure_t *f) { return f ? f->zoom : 0; }
+int ra_figure_fit_zoom(const ra_figure_t *f) { return f ? f->fit : 0; }
+int ra_figure_max_zoom(const ra_figure_t *f) { return f ? f->max : 0; }
+
+void ra_figure_set_zoom(ra_figure_t *f, int zoom_q8, int ax, int ay)
+{
+    if(f == NULL || f->dsc == NULL) return;
+    int bx = ax < 0 ? RA_FIG_BODY_W / 2 : clampi(ax, 0, RA_FIG_BODY_W - 1);
+    int by = ax < 0 ? RA_FIG_BODY_H / 2 : clampi(ay - RA_FIG_BODY_Y, 0, RA_FIG_BODY_H - 1);
+    int fx, fy;
+    point_at(f, bx, by, &fx, &fy);
+    int z = clampi(zoom_q8, f->fit, f->max);
+    if(z == f->zoom) { update_controls(f); return; }
+    layout_at(f, z, fx, fy, bx, by);
+}
+
+void ra_figure_pan(ra_figure_t *f, int dx, int dy)
+{
+    if(f == NULL || f->dsc == NULL) return;
+    int ox = f->ox, oy = f->oy;
+    f->ox += dx;
+    f->oy += dy;
+    clamp_offsets(f);
+    if(f->ox == ox && f->oy == oy) return;
+    show(f);
+}
+
+void ra_figure_drag(ra_figure_t *f, int phase, int x, int y)
+{
+    if(f == NULL) return;
+    if(phase == RA_FIG_DRAG_BEGIN) {
+        f->drag = (f->pinch == 0);
+        f->drag_moved = 0;
+        f->d_x0 = x; f->d_y0 = y;
+        f->d_ox0 = f->ox; f->d_oy0 = f->oy;
+        return;
+    }
+    if(!f->drag || f->pinch) return;
+    int dx = x - f->d_x0, dy = y - f->d_y0;
+    if(!f->drag_moved && dx < RA_FIG_DRAG_SLOP && dx > -RA_FIG_DRAG_SLOP &&
+       dy < RA_FIG_DRAG_SLOP && dy > -RA_FIG_DRAG_SLOP) {
+        if(phase == RA_FIG_DRAG_END) f->drag = 0;
+        return;
+    }
+    f->drag_moved = 1;
+    ra_figure_pan(f, (f->d_ox0 - dx) - f->ox, (f->d_oy0 - dy) - f->oy);
+    if(phase == RA_FIG_DRAG_END) f->drag = 0;
+}
+
+void ra_figure_fit(ra_figure_t *f)
+{
+    if(f == NULL || f->dsc == NULL) return;
+    if(f->zoom != f->fit) fig_status(f, "figure fit");
+    ra_figure_set_zoom(f, f->fit, -1, -1);
+}
+
+void ra_figure_zoom_step(ra_figure_t *f, int dir)
+{
+    if(f == NULL || f->dsc == NULL) return;
+    int z = dir > 0 ? (int)((int32_t)f->zoom * RA_FIG_STEP_Q8 / 256)
+                    : (int)((int32_t)f->zoom * 256 / RA_FIG_STEP_Q8);
+    if(dir < 0 && z < f->fit + f->fit / 8) z = f->fit;
+    fig_status(f, dir > 0 ? "figure zoom in" : "figure zoom out");
+    ra_figure_set_zoom(f, z, -1, -1);
+}
+
+void ra_figure_pinch(ra_figure_t *f, int phase, int x0, int y0, int x1, int y1)
+{
+    if(f == NULL || f->dsc == NULL) return;
+    int mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+    int d = dist(x0, y0, x1, y1);
+    uint32_t now = lv_tick_get();
+    if(phase == RA_FIG_PINCH_BEGIN || (!f->pinch && phase == RA_FIG_PINCH_MOVE)) {
+        f->pinch = 1;
+        f->p_d0 = d > 8 ? d : 8;
+        f->p_z0 = f->zoom;
+        f->p_last = now;
+        f->p_pending = 0;
+        f->drag = 0;                    /* the pair replaces any one-finger drag */
+        point_at(f, clampi(mx, 0, RA_FIG_BODY_W - 1), clampi(my - RA_FIG_BODY_Y, 0, RA_FIG_BODY_H - 1),
+                 &f->p_fx, &f->p_fy);
+        fig_status(f, "figure pinch");
+        return;
+    }
+    if(!f->pinch) return;
+    int z = (int)((int64_t)f->p_z0 * (d > 1 ? d : 1) / f->p_d0);
+    f->p_pending_z = z;
+    f->p_pending_mx = mx;
+    f->p_pending_my = my;
+    f->p_pending = 1;
+    if(phase == RA_FIG_PINCH_MOVE && (uint32_t)(now - f->p_last) < RA_FIG_PINCH_MS) return;
+    f->p_last = now;
+    layout_at(f, f->p_pending_z, f->p_fx, f->p_fy, clampi(mx, 0, RA_FIG_BODY_W - 1),
+              clampi(my - RA_FIG_BODY_Y, 0, RA_FIG_BODY_H - 1));
+    f->p_pending = 0;
+    if(phase == RA_FIG_PINCH_END) {
+        f->pinch = 0;
+        f->suppress_until = now + RA_FIG_DTAP_MS;
+        f->tap_armed = 0;
+    }
+}
+
+void ra_figure_tap(ra_figure_t *f, int x, int y)
+{
+    if(f == NULL || f->dsc == NULL || f->pinch) return;
+    uint32_t now = lv_tick_get();
+    if(f->suppress_until && (int32_t)(f->suppress_until - now) > 0) return;
+    int dx = x - f->tap_x, dy = y - f->tap_y;
+    if(f->tap_armed && (uint32_t)(now - f->tap_tick) <= RA_FIG_DTAP_MS &&
+       dx < RA_FIG_DTAP_PX && dx > -RA_FIG_DTAP_PX && dy < RA_FIG_DTAP_PX && dy > -RA_FIG_DTAP_PX) {
+        f->tap_armed = 0;
+        fig_status(f, "figure double tap");
+        if(f->zoom > f->fit) ra_figure_set_zoom(f, f->fit, x, y);
+        else ra_figure_set_zoom(f, f->fit * 2, x, y);
+        return;
+    }
+    f->tap_armed = 1;
+    f->tap_tick = now;
+    f->tap_x = x;
+    f->tap_y = y;
+}
+
+lv_obj_t *ra_figure_root(const ra_figure_t *f) { return f ? f->root : NULL; }
+lv_obj_t *ra_figure_body(const ra_figure_t *f) { return f ? f->body : NULL; }
+lv_obj_t *ra_figure_image(const ra_figure_t *f) { return f ? f->img : NULL; }
+lv_obj_t *ra_figure_back_button(const ra_figure_t *f) { return f ? f->back_btn : NULL; }
+lv_obj_t *ra_figure_fit_button(const ra_figure_t *f) { return f ? f->fit_btn : NULL; }
+lv_obj_t *ra_figure_zoom_in_button(const ra_figure_t *f) { return f ? f->in_btn : NULL; }
+lv_obj_t *ra_figure_zoom_out_button(const ra_figure_t *f) { return f ? f->out_btn : NULL; }
+const char *ra_figure_message(const ra_figure_t *f) { return f ? f->msg_text : ""; }
+const lv_image_dsc_t *ra_figure_dsc(const ra_figure_t *f) { return f ? f->dsc : NULL; }
+int ra_figure_scroll_x(const ra_figure_t *f) { return f ? f->ox : 0; }
+int ra_figure_scroll_y(const ra_figure_t *f) { return f ? f->oy : 0; }
+int ra_figure_display_w(const ra_figure_t *f) { return f ? f->disp_w : 0; }
+int ra_figure_display_h(const ra_figure_t *f) { return f ? f->disp_h : 0; }
+int ra_figure_view_buffer(const ra_figure_t *f) { return (f && f->view_px) ? 1 : 0; }
+int ra_figure_pinch_active(const ra_figure_t *f) { return f ? f->pinch : 0; }
+uint32_t ra_figure_apply_count(const ra_figure_t *f) { return f ? f->applies : 0; }

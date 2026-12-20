@@ -44,6 +44,8 @@ typedef struct {
     uint32_t audio_duration_ms;   /* resolved from audio.files[] */
     int sentences;                /* declared count, -1 if absent */
     int narrated_sentences;       /* declared count, -1 if absent */
+    char figures[RA_PKG_PATH_CAP];/* F2: chapters/chNN.figs, "" when none */
+    int figure_count;
 } ra_chapter_meta_t;
 
 typedef struct {
@@ -67,6 +69,17 @@ typedef struct {
     ra_audio_meta_t audios[RA_PKG_MAX_AUDIO];
 } ra_manifest_t;
 
+#define RA_PKG_MAX_FIGURES 64
+
+/* F2: one figure of the loaded chapter (row of chapters/chNN.figs). */
+typedef struct {
+    int sentence;                 /* marker line index */
+    char file[RA_PKG_PATH_CAP];
+    int w, h;
+    char file2x[RA_PKG_PATH_CAP]; /* "" when there is no detail copy */
+    int w2, h2;
+} ra_figure_meta_t;
+
 /* One loaded chapter: core chapter struct + sentence text (borrowed by UI). */
 typedef struct {
     ra_chapter_t ch;
@@ -74,6 +87,11 @@ typedef struct {
     uint8_t para_start[RA_MAX_SENTENCES];
     int sentence_count;
     int max_page_used_px;
+    /* F2: figure_slot[s] = k + 1 when sentence s is the marker of figs[k]. */
+    uint8_t figure_slot[RA_MAX_SENTENCES];
+    ra_figure_meta_t figs[RA_PKG_MAX_FIGURES];
+    int fig_count;
+    int fig_dropped;              /* markers left out because figures are off */
 } ra_loaded_chapter_t;
 
 /* Parse <package_dir>/manifest.json. Returns 0 on success, -1 on error with a
@@ -86,6 +104,10 @@ int ra_manifest_load(const char *package_dir, ra_manifest_t *out,
  * Returns 0 on success, -1 on error. On failure out is left unloaded. */
 int ra_chapter_load(const char *package_dir, const ra_chapter_meta_t *meta,
                     ra_loaded_chapter_t *out, char *err, size_t err_cap);
+/* Same, with the global Figures setting: want_figures = 0 leaves the marker
+ * lines listed in chapters/chNN.figs out of the chapter entirely. */
+int ra_chapter_load_ex(const char *package_dir, const ra_chapter_meta_t *meta,
+                       int want_figures, ra_loaded_chapter_t *out, char *err, size_t err_cap);
 
 void ra_chapter_unload(ra_loaded_chapter_t *lc);
 

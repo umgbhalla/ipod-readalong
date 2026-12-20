@@ -56,6 +56,7 @@ static void usage(FILE *f)
         "  --window            With --selftest: use a real SDL window + real time instead of headless virtual time\n"
         "  --evidence-dir DIR  With --selftest: write step screenshots (BMP) into DIR\n"
         "  --sandbox DIR       With --selftest: directory for the scripted state files\n"
+        "  --figures-package DIR  With --selftest: illustrated fixture for the F2 step (default: <package>-figures)\n"
         "\n"
         "Environment:\n"
         "  SDL_VIDEODRIVER=dummy SDLRENDER=software ./mock/build/readalong-mock ...  (build with make SDLRENDER=software)\n"
@@ -75,6 +76,7 @@ typedef struct {
     const char *screenshot;
     const char *evidence_dir;
     const char *sandbox_dir;
+    const char *figures_package_dir;
     int fresh;
     int paused;
     int wrong_audio;
@@ -118,6 +120,10 @@ static int parse_cli(int argc, char **argv, cli_opts_t *o)
         else if(strcmp(a, "--evidence-dir") == 0) {
             if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
             o->evidence_dir = argv[i];
+        }
+        else if(strcmp(a, "--figures-package") == 0) {
+            if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
+            o->figures_package_dir = argv[i];
         }
         else if(strcmp(a, "--sandbox") == 0) {
             if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
@@ -230,6 +236,17 @@ int main(int argc, char **argv)
         so.package_dir = o.package_dir;
         so.evidence_dir = o.evidence_dir;
         so.sandbox_dir = o.sandbox_dir;
+        so.figures_package_dir = o.figures_package_dir;
+        if(so.figures_package_dir == NULL && o.package_dir != NULL) {
+            /* Default: the illustrated fixture next to the plain one. */
+            static char sib[1200];
+            snprintf(sib, sizeof(sib), "%s-figures", o.package_dir);
+            size_t n = strlen(o.package_dir);
+            if(n > 0 && o.package_dir[n - 1] == '/') {
+                snprintf(sib, sizeof(sib), "%.*s-figures", (int)(n - 1), o.package_dir);
+            }
+            so.figures_package_dir = sib;
+        }
         so.use_window = o.window ? 1 : 0;
         so.verbose = o.quiet ? 0 : 1;
         int save_quiet = 0;

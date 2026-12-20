@@ -46,6 +46,7 @@ typedef struct {
 typedef struct {
     int sentence;
     lv_obj_t *obj;
+    int figure;     /* F2 marker row: never highlighted, opens the viewer */
 } page_label_t;
 
 struct ra_ui {
@@ -126,6 +127,7 @@ struct ra_ui {
     ra_chapter_t *chapter;
     const char *const *texts;
     const uint8_t *para_start;
+    const uint8_t *figure_slot;
     int chapter_serial;
     int built_serial;
     int built_page;
@@ -694,6 +696,7 @@ static void apply_highlight(ra_ui_t *ui)
     int shown = -1;
     for(int i = 0; i < ui->label_count; i++) {
         page_label_t *pl = &ui->page_labels[i];
+        if(pl->figure) continue;          /* markers have no cue: never active */
         int active = (pl->sentence == hi);
         if(active) shown = hi;
         ui_set_bg_opa(ui, pl->obj, active ? LV_OPA_COVER : LV_OPA_TRANSP);
@@ -753,6 +756,21 @@ static void rebuild_page(ra_ui_t *ui)
         lv_obj_set_style_radius(l, RA_UI_SENT_RADIUS, 0);
         lv_obj_set_style_bg_color(l, COL_PAPER_HEX(COL_HILITE), 0);
         lv_obj_set_style_bg_opa(l, LV_OPA_TRANSP, 0);
+        int fig = (ui->figure_slot != NULL && ui->figure_slot[s] != 0) ? 1 : 0;
+        if(fig) {
+            /* F2 marker: accent text, 2 px accent rule on the left (inside
+             * the same left padding, so wrapping matches pagination), paper
+             * hover fill while pressed. Full-width real tap target. */
+            lv_obj_set_style_text_color(l, COL_PAPER_HEX(COL_ACCENT), 0);
+            lv_obj_set_style_border_side(l, LV_BORDER_SIDE_LEFT, 0);
+            lv_obj_set_style_border_width(l, 2, 0);
+            lv_obj_set_style_border_color(l, COL_PAPER_HEX(COL_ACCENT), 0);
+            lv_obj_set_style_border_opa(l, LV_OPA_COVER, 0);
+            lv_obj_set_style_pad_left(l, RA_UI_SENT_PAD_H - 2, 0);
+            lv_obj_set_style_radius(l, 0, 0);
+            lv_obj_set_style_bg_color(l, COL_PAPER_HEX(COL_PAPER_HOVER), LV_STATE_PRESSED);
+            lv_obj_set_style_bg_opa(l, LV_OPA_COVER, LV_STATE_PRESSED);
+        }
         lv_obj_add_flag(l, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_flag(l, LV_OBJ_FLAG_EVENT_BUBBLE);
         lv_obj_add_flag(l, LV_OBJ_FLAG_GESTURE_BUBBLE);
@@ -761,6 +779,7 @@ static void rebuild_page(ra_ui_t *ui)
 
         ui->page_labels[ui->label_count].sentence = s;
         ui->page_labels[ui->label_count].obj = l;
+        ui->page_labels[ui->label_count].figure = fig;
         ui->label_count++;
     }
 
@@ -1003,6 +1022,7 @@ void ra_ui_open_chapter(ra_ui_t *ui, ra_chapter_t *ch,
     ui->chapter = ch;
     ui->texts = texts;
     ui->para_start = para_start;
+    ui->figure_slot = opts->figure_slot;
     ui->chapter_serial++;
     ui->built_serial = -1;
     ui->built_page = -1;
@@ -1064,6 +1084,15 @@ uint32_t ra_ui_follow(ra_ui_t *ui)
 void ra_ui_on_tap_sentence(ra_ui_t *ui, int sentence)
 {
     if(ui == NULL || ui->st.chapter == NULL) return;
+
+    int slot = ra_ui_figure_slot(ui, sentence);
+    if(slot >= 0) {
+        /* F2: a figure marker opens the viewer; it never seeks and never
+         * reports "Not narrated" (it is not narration). */
+        ui_status(ui, "open figure");
+        if(ui->cbs.open_figure) ui->cbs.open_figure(ui->cbs.ctx, slot, sentence);
+        return;
+    }
 
     if(!ui->st.audio_ok) {
         ra_ui_set_notice(ui, ui->st.has_audio ? "Wrong audio" : "Audio not linked");
@@ -1354,6 +1383,13 @@ void ra_ui_reset_counters(ra_ui_t *ui)
     if(ui == NULL) return;
     ui->stat_lv_sets = 0;
     ui->stat_refreshes = 0;
+}
+
+int ra_ui_figure_slot(const ra_ui_t *ui, int sentence)
+{
+    if(ui == NULL || ui->figure_slot == NULL || ui->chapter == NULL) return -1;
+    if(sentence < 0 || sentence >= ui->chapter->sentence_count) return -1;
+    return ui->figure_slot[sentence] ? (int)ui->figure_slot[sentence] - 1 : -1;
 }
 
 int ra_ui_chapter_button_count(const ra_ui_t *ui)

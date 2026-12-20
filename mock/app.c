@@ -15,6 +15,14 @@
 #include <unistd.h>
 #include "ra_library.h"
 #include "ra_theme.h"
+#include "ra_figure.h"
+
+/* F2 figure loading in the mock mirrors the device: one bounded read per
+ * timer tick into a buffer allocated only after a largest-block check. The
+ * mock has no OS heap, so "largest free block" is a settable stand-in. */
+#define MOCK_FIG_CHUNK        8192
+#define MOCK_FIG_RESERVE      (128u * 1024u)
+#define MOCK_FIG_HEAP_DEFAULT (4u * 1024u * 1024u)
 
 #define APP_MAX_BOOKS 12
 
@@ -76,6 +84,28 @@ struct app {
     int poll_count;
     int quit;
     int quit_saved;
+
+    /* F2 figures */
+    int figures_on;                /* global setting (settings.cfg figures=) */
+    ra_figure_t *fig;
+    int fig_slot;
+    ra_figure_meta_t fig_meta;     /* copy: survives a chapter change */
+    char fig_pkg[RA_PKG_PATH_CAP];
+    uint8_t *fig_px;               /* shown pixels */
+    size_t fig_px_bytes;
+    lv_image_dsc_t fig_dsc;
+    uint8_t *fig_load_px;          /* buffer being filled */
+    FILE *fig_f;
+    size_t fig_need, fig_got;
+    int fig_load_detail;           /* the load in flight is the -2x copy */
+    lv_image_dsc_t fig_detail_dsc;
+    lv_timer_t *fig_timer;
+    uint32_t fig_heap_largest;     /* stand-in for hb_os_heap_largest() */
+    size_t fig_live_bytes;
+    uint32_t fig_view_bytes;
+    volatile int fig_key_pinch;    /* window: pending simulated pinch (+1/-1) */
+    int fig_key_x, fig_key_y;
+    int fig_opens, fig_frees, fig_refused, fig_detail_loads, fig_max_read;
 };
 
 static void set_err(char *err, size_t cap, const char *fmt, ...)
@@ -133,6 +163,15 @@ static int SDLCALL sdl_quit_watch(void *userdata, SDL_Event *ev)
     if(a == NULL) return 1;
     int closing = (ev->type == SDL_QUIT) ||
                   (ev->type == SDL_WINDOWEVENT && ev->window.event == SDL_WINDOWEVENT_CLOSE);
+    /* F2: in the window, '+'/'=' and '-' simulate a two-finger pinch
+     * (spread / squeeze by 1.5x) around the mouse pointer; a plain mouse drag
+     * pans. Applied from app_tick, outside SDL's event pump. */
+    if(ev->type == SDL_KEYDOWN && a->fig != NULL) {
+        SDL_Keycode k = ev->key.keysym.sym;
+        if(k == SDLK_PLUS || k == SDLK_EQUALS || k == SDLK_KP_PLUS) a->fig_key_pinch = +1;
+        else if(k == SDLK_MINUS || k == SDLK_KP_MINUS) a->fig_key_pinch = -1;
+        if(a->fig_key_pinch) SDL_GetMouseState(&a->fig_key_x, &a->fig_key_y);
+    }
     if(closing && !a->quit_saved && a->ui != NULL && lv_is_initialized()) {
         a->quit_saved = 1;          /* save once, before LVGL tears the UI down */
         app_save_position(a, "quit");
@@ -280,6 +319,19 @@ static void poll_timer_cb(lv_timer_t *t)
 
 void app_tick(app_t *app, uint32_t elapsed_ms)
 {
+    if(app != NULL && app->fig != NULL && app->fig_key_pinch != 0) {
+        /* Simulated pinch: two contacts 60 px apart around the pointer
+         * spread to 90 px (or squeeze to 40 px). */
+        int dir = app->fig_key_pinch;
+        app->fig_key_pinch = 0;
+        int cx = app->fig_key_x, cy = app->fig_key_y;
+        if(cx < 40 || cx > 200 || cy < 60 || cy > 360) { cx = 120; cy = 212; }
+        int d1 = dir > 0 ? 45 : 20;
+        ra_figure_pinch(app->fig, RA_FIG_PINCH_BEGIN, cx - 30, cy, cx + 30, cy);
+        ra_figure_pinch(app->fig, RA_FIG_PINCH_END, cx - d1, cy, cx + d1, cy);
+        app_log(app, "figure: simulated pinch %s at (%d,%d) -> zoom %d", dir > 0 ? "out" : "in", cx, cy,
+                ra_figure_zoom(app->fig));
+    }
     if(app == NULL || app->backend == NULL) return;
     if(app->player.tick) app->player.tick(app->player.ctx, elapsed_ms);
 }
@@ -326,9 +378,12 @@ int app_save_position(app_t *app, const char *reason)
 
 /* ---- Creation / reader lifecycle ---------------------------------------- */
 
+static void fig_close_now(app_t *a);
+
 static void mock_destroy_reader(app_t *a)
 {
     if(a == NULL) return;
+    if(a->fig != NULL && lv_is_initialized()) fig_close_now(a);
     if(a->poll_timer == NULL) {
         /* keep poll timer; it is owned by the app */
     }
@@ -518,6 +573,211 @@ static void lib_cb_status(void *ctx, const char *text)
     if(a) app_log(a, "library: %s", text);
 }
 
+/* ---- F2 figure viewer (on-demand load, heap guard, free on close) ------- */
+
+static void fig_free_buf(app_t *a, uint8_t **p, size_t bytes)
+{
+    if(*p != NULL) {
+        free(*p);
+        *p = NULL;
+        a->fig_live_bytes -= bytes;
+    }
+}
+
+static void fig_stop_load(app_t *a)
+{
+    if(a->fig_timer) lv_timer_pause(a->fig_timer);
+    if(a->fig_f) { fclose(a->fig_f); a->fig_f = NULL; }
+    fig_free_buf(a, &a->fig_load_px, a->fig_need);
+    a->fig_need = a->fig_got = 0;
+}
+
+static void fig_timer_cb(lv_timer_t *t)
+{
+    app_t *a = (app_t *)lv_timer_get_user_data(t);
+    if(a == NULL || a->fig_f == NULL || a->fig_load_px == NULL) return;
+    size_t want = a->fig_need - a->fig_got;
+    if(want > MOCK_FIG_CHUNK) want = MOCK_FIG_CHUNK;
+    size_t got = fread(a->fig_load_px + a->fig_got, 1, want, a->fig_f);
+    if((int)got > a->fig_max_read) a->fig_max_read = (int)got;
+    a->fig_got += got;
+    if(got == 0 && a->fig_got < a->fig_need) {
+        app_log(a, "figure: short read %zu/%zu", a->fig_got, a->fig_need);
+        int detail = a->fig_load_detail;
+        fig_stop_load(a);
+        if(!detail && a->fig) ra_figure_set_message(a->fig, "Could not read this figure");
+        return;
+    }
+    if(a->fig_got < a->fig_need) return;
+    fclose(a->fig_f);
+    a->fig_f = NULL;
+    lv_timer_pause(a->fig_timer);
+    if(a->fig_load_detail) {
+        /* Swap to the detail copy, then free the base pixels. */
+        lv_image_dsc_t *d = &a->fig_detail_dsc;
+        memset(d, 0, sizeof(*d));
+        d->header.magic = LV_IMAGE_HEADER_MAGIC;
+        d->header.cf = LV_COLOR_FORMAT_RGB565;
+        d->header.w = (uint32_t)a->fig_meta.w2;
+        d->header.h = (uint32_t)a->fig_meta.h2;
+        d->header.stride = (uint32_t)a->fig_meta.w2 * 2u;
+        d->data = a->fig_load_px;
+        d->data_size = (uint32_t)a->fig_need;
+        ra_figure_set_image(a->fig, d);       /* viewer drops the base image first */
+        fig_free_buf(a, &a->fig_px, a->fig_px_bytes);
+        a->fig_px = a->fig_load_px;
+        a->fig_px_bytes = a->fig_need;
+        a->fig_load_px = NULL;
+        a->fig_detail_loads++;
+        app_log(a, "figure: detail %dx%d loaded (%zu B, live %zu B)", a->fig_meta.w2, a->fig_meta.h2,
+                a->fig_need, a->fig_live_bytes);
+    }
+    else {
+        lv_image_dsc_t *d = &a->fig_dsc;
+        memset(d, 0, sizeof(*d));
+        d->header.magic = LV_IMAGE_HEADER_MAGIC;
+        d->header.cf = LV_COLOR_FORMAT_RGB565;
+        d->header.w = (uint32_t)a->fig_meta.w;
+        d->header.h = (uint32_t)a->fig_meta.h;
+        d->header.stride = (uint32_t)a->fig_meta.w * 2u;
+        d->data = a->fig_load_px;
+        d->data_size = (uint32_t)a->fig_need;
+        a->fig_px = a->fig_load_px;
+        a->fig_px_bytes = a->fig_need;
+        a->fig_load_px = NULL;
+        ra_figure_set_image(a->fig, d);
+        app_log(a, "figure: %s %dx%d loaded (%zu B in %d-byte reads, live %zu B)", a->fig_meta.file,
+                a->fig_meta.w, a->fig_meta.h, a->fig_need, MOCK_FIG_CHUNK, a->fig_live_bytes);
+    }
+    a->fig_need = a->fig_got = 0;
+}
+
+/* Start a chunked load of rel (w x h RGB565). 0 = started, -1 = refused. */
+static int fig_start_load(app_t *a, const char *rel, int w, int h, int detail)
+{
+    size_t need = (size_t)w * (size_t)h * 2u;
+    /* Stand-in for hb_os_heap_largest(): the configured block minus what
+     * the figure path already holds. */
+    uint32_t largest = a->fig_heap_largest > a->fig_live_bytes ? a->fig_heap_largest - (uint32_t)a->fig_live_bytes : 0;
+    if(largest < need + MOCK_FIG_RESERVE) {
+        a->fig_refused++;
+        app_log(a, "figure: refused %s (%zu B + reserve > largest %u B)", rel, need, largest);
+        return -1;
+    }
+    char path[RA_PKG_PATH_CAP * 2 + 8];
+    snprintf(path, sizeof(path), "%s/%s", a->fig_pkg, rel);
+    FILE *f = fopen(path, "rb");
+    if(f == NULL) {
+        app_log(a, "figure: cannot open %s", path);
+        return -2;
+    }
+    a->fig_load_px = (uint8_t *)malloc(need);
+    if(a->fig_load_px == NULL) { fclose(f); return -1; }
+    a->fig_live_bytes += need;
+    a->fig_f = f;
+    a->fig_need = need;
+    a->fig_got = 0;
+    a->fig_load_detail = detail;
+    if(a->fig_timer == NULL) a->fig_timer = lv_timer_create(fig_timer_cb, 10, a);
+    lv_timer_resume(a->fig_timer);
+    return 0;
+}
+
+static void fig_close_now(app_t *a)
+{
+    if(a->fig == NULL) return;
+    fig_stop_load(a);
+    ra_figure_destroy(a->fig);          /* drops the image before its pixels go */
+    a->fig = NULL;
+    fig_free_buf(a, &a->fig_px, a->fig_px_bytes);
+    a->fig_px_bytes = 0;
+    memset(&a->fig_dsc, 0, sizeof(a->fig_dsc));
+    memset(&a->fig_detail_dsc, 0, sizeof(a->fig_detail_dsc));
+    a->fig_frees++;
+    if(a->ui) lv_obj_remove_flag(ra_ui_root(a->ui), LV_OBJ_FLAG_HIDDEN);
+    app_log(a, "figure: closed, pixels freed (live %zu B)", a->fig_live_bytes);
+}
+
+static void fig_close_async(void *p)
+{
+    fig_close_now((app_t *)p);
+}
+
+static void fig_cb_close(void *ctx)
+{
+    /* Called from the Back button's own event: delete the viewer later. */
+    lv_async_call(fig_close_async, ctx);
+}
+
+static void fig_cb_want_detail(void *ctx)
+{
+    app_t *a = (app_t *)ctx;
+    if(a->fig == NULL || a->fig_meta.file2x[0] == '\0' || a->fig_f != NULL) return;
+    if(fig_start_load(a, a->fig_meta.file2x, a->fig_meta.w2, a->fig_meta.h2, 1) != 0)
+        app_log(a, "figure: keeping the base copy (LVGL scales it)");
+}
+
+/* Body-sized view buffer for zoomed drawing, behind the same heap guard. */
+static void *fig_cb_view_alloc(void *ctx, uint32_t bytes)
+{
+    app_t *a = (app_t *)ctx;
+    uint32_t largest = a->fig_heap_largest > a->fig_live_bytes ? a->fig_heap_largest - (uint32_t)a->fig_live_bytes : 0;
+    if(largest < bytes + MOCK_FIG_RESERVE) {
+        a->fig_refused++;
+        app_log(a, "figure: refused view buffer (%u B + reserve > largest %u B)", bytes, largest);
+        return NULL;
+    }
+    void *p = malloc(bytes);
+    if(p != NULL) {
+        a->fig_live_bytes += bytes;
+        a->fig_view_bytes = bytes;
+    }
+    return p;
+}
+
+static void fig_cb_view_free(void *ctx, void *p)
+{
+    app_t *a = (app_t *)ctx;
+    if(p == NULL) return;
+    free(p);
+    a->fig_live_bytes -= a->fig_view_bytes;
+    a->fig_view_bytes = 0;
+}
+
+static void fig_cb_status(void *ctx, const char *text)
+{
+    app_log((app_t *)ctx, "figure ui: %s", text);
+}
+
+static void cb_open_figure(void *ctx, int slot, int sentence)
+{
+    app_t *a = (app_t *)ctx;
+    if(a == NULL || a->loaded == NULL || slot < 0 || slot >= a->loaded->fig_count) return;
+    if(a->fig != NULL) fig_close_now(a);
+    a->fig_slot = slot;
+    a->fig_meta = a->loaded->figs[slot];
+    copy_str(a->fig_pkg, sizeof(a->fig_pkg), a->current_package_dir);
+    ra_figure_cbs_t fc;
+    memset(&fc, 0, sizeof(fc));
+    fc.ctx = a;
+    fc.close = fig_cb_close;
+    fc.want_detail = fig_cb_want_detail;
+    fc.status = fig_cb_status;
+    fc.view_alloc = fig_cb_view_alloc;
+    fc.view_free = fig_cb_view_free;
+    a->fig = ra_figure_create(lv_screen_active(), &fc, a->fig_meta.w, a->fig_meta.h);
+    if(a->fig == NULL) return;
+    a->fig_opens++;
+    /* The opaque viewer covers the reader; hiding the reader keeps its 10 Hz
+     * label updates from invalidating (and redrawing) the figure. */
+    if(a->ui) lv_obj_add_flag(ra_ui_root(a->ui), LV_OBJ_FLAG_HIDDEN);
+    app_log(a, "figure: open slot %d (sentence %d) %s %dx%d%s", slot, sentence, a->fig_meta.file,
+            a->fig_meta.w, a->fig_meta.h, a->fig_meta.file2x[0] ? " (+detail)" : "");
+    int rc = fig_start_load(a, a->fig_meta.file, a->fig_meta.w, a->fig_meta.h, 0);
+    if(rc == -1) ra_figure_set_message(a->fig, "Not enough memory for this figure");
+    else if(rc != 0) ra_figure_set_message(a->fig, "Could not read this figure");
+}
+
 static ra_ui_callbacks_t make_callbacks(app_t *a)
 {
     ra_ui_callbacks_t cbs;
@@ -532,6 +792,7 @@ static ra_ui_callbacks_t make_callbacks(app_t *a)
     cbs.switch_chapter = cb_switch_chapter;
     cbs.status = cb_status;
     cbs.exit_to_library = cb_exit_to_library;
+    cbs.open_figure = cb_open_figure;
     return cbs;
 }
 
@@ -582,7 +843,7 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
 
     a->loaded = (ra_loaded_chapter_t *)calloc(1, sizeof(*a->loaded));
     if(a->loaded == NULL) { set_err(err, err_cap, "out of memory"); return -1; }
-    if(ra_chapter_load(pkg_dir, cm, a->loaded, err, err_cap) != 0) {
+    if(ra_chapter_load_ex(pkg_dir, cm, a->figures_on, a->loaded, err, err_cap) != 0) {
         ra_loaded_chapter_t *tmp = a->loaded; a->loaded = NULL;
         ra_chapter_unload(tmp); free(tmp);
         return -1;
@@ -650,6 +911,7 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
     uo.media_ms = m.position_ms;
     uo.playing = m.playing;
     uo.start_following = 1;
+    uo.figure_slot = a->loaded->fig_count > 0 ? a->loaded->figure_slot : NULL;
     ra_ui_open_chapter(a->ui, &a->loaded->ch, (const char *const *)a->loaded->texts,
                        a->loaded->para_start, &uo);
 
@@ -691,6 +953,7 @@ static void mock_load_theme(app_t *a)
         fclose(f);
         buf[n] = '\0';
         theme = ra_theme_parse(buf, (int)n, RA_THEME_LIGHT);
+        a->figures_on = ra_settings_parse_figures(buf, (int)n, 1);
     }
     if(a->opts.theme == APP_THEME_DARK) theme = RA_THEME_DARK;
     else if(a->opts.theme == APP_THEME_LIGHT) theme = RA_THEME_LIGHT;
@@ -705,8 +968,8 @@ static void mock_load_theme(app_t *a)
 static void lib_cb_set_theme(void *ctx, int theme)
 {
     app_t *a = (app_t *)ctx;
-    char buf[32];
-    int n = ra_theme_format(theme, buf, (int)sizeof(buf));
+    char buf[48];
+    int n = ra_settings_format(theme, a->figures_on, buf, (int)sizeof(buf));
     FILE *f = fopen(a->settings_path, "wb");
     int ok = 0;
     if(f != NULL) {
@@ -715,6 +978,28 @@ static void lib_cb_set_theme(void *ctx, int theme)
     }
     if(a->ui != NULL) ra_ui_apply_theme(a->ui);
     app_log(a, "theme: %s -> %s %s", ra_theme_name(theme), a->settings_path, ok ? "saved" : "SAVE FAILED");
+}
+
+static int lib_cb_figures_on(void *ctx)
+{
+    return ((app_t *)ctx)->figures_on;
+}
+
+/* Library "Figures: On/Off": persist with the theme; the next book or
+ * chapter open loads (or leaves out) the markers. */
+static void lib_cb_set_figures(void *ctx, int on)
+{
+    app_t *a = (app_t *)ctx;
+    a->figures_on = on ? 1 : 0;
+    char buf[48];
+    int n = ra_settings_format(ra_theme_get(), a->figures_on, buf, (int)sizeof(buf));
+    FILE *f = fopen(a->settings_path, "wb");
+    int ok = 0;
+    if(f != NULL) {
+        ok = (fwrite(buf, 1, (size_t)n, f) == (size_t)n);
+        ok = (fclose(f) == 0) && ok;
+    }
+    app_log(a, "figures: %s -> %s %s", a->figures_on ? "on" : "off", a->settings_path, ok ? "saved" : "SAVE FAILED");
 }
 
 const char *app_settings_path(const app_t *app)
@@ -744,6 +1029,8 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
     if(a == NULL) { set_err(err, err_cap, "out of memory"); return NULL; }
     a->opts = *opts;
     a->current_book = -1;
+    a->figures_on = 1;
+    a->fig_heap_largest = MOCK_FIG_HEAP_DEFAULT;
     for(int i = 0; i < RA_PKG_MAX_CHAPTERS; i++) a->chapter_pos[i] = -1;
 
     /* 1. LVGL + display. */
@@ -793,6 +1080,8 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
         lcbs.open_book = lib_cb_open;
         lcbs.status = lib_cb_status;
         lcbs.set_theme = lib_cb_set_theme;
+        lcbs.figures_on = lib_cb_figures_on;
+        lcbs.set_figures = lib_cb_set_figures;
         a->lib = ra_library_create(lv_screen_active(), &lcbs);
         if(a->lib == NULL) { set_err(err, err_cap, "cannot create library UI"); app_destroy(a); return NULL; }
         a->in_library = 1;
@@ -873,6 +1162,8 @@ void app_destroy(app_t *app)
             lv_timer_delete(app->poll_timer);
             app->poll_timer = NULL;
         }
+        if(app->fig) fig_close_now(app);
+        if(app->fig_timer) { lv_timer_delete(app->fig_timer); app->fig_timer = NULL; }
         if(app->ui) {
             ra_ui_destroy(app->ui);
             app->ui = NULL;
@@ -896,6 +1187,9 @@ void app_destroy(app_t *app)
         app->sdl_watch_installed = 0;
     }
     if(app->draw_buf) { free(app->draw_buf); app->draw_buf = NULL; }
+    if(app->fig_f) { fclose(app->fig_f); app->fig_f = NULL; }
+    free(app->fig_px);
+    free(app->fig_load_px);
     if(app->backend) { mock_backend_destroy(app->backend); app->backend = NULL; }
     if(app->loaded) {
         ra_chapter_unload(app->loaded);
@@ -926,7 +1220,7 @@ int app_switch_chapter(app_t *app, int index)
     e[0] = '\0';
     int ok = 0;
     if(next != NULL) {
-        if(ra_chapter_load(app->current_package_dir, cm, next, e, sizeof(e)) == 0) {
+        if(ra_chapter_load_ex(app->current_package_dir, cm, app->figures_on, next, e, sizeof(e)) == 0) {
             int rc = ra_ui_paginate(&next->ch, (const char *const *)next->texts,
                                     next->para_start, &next->max_page_used_px);
             if(rc == 0) ok = 1;
@@ -943,7 +1237,9 @@ int app_switch_chapter(app_t *app, int index)
         return -1;
     }
 
-    /* Swap in the new chapter. */
+    /* Swap in the new chapter (a figure viewer keeps its own copy of the
+     * figure row, but close it: it belongs to the old chapter). */
+    if(app->fig != NULL) fig_close_now(app);
     ra_chapter_unload(app->loaded);
     free(app->loaded);
     app->loaded = next;
@@ -977,6 +1273,7 @@ int app_switch_chapter(app_t *app, int index)
     uo.media_ms = m.position_ms;
     uo.playing = m.playing;
     uo.start_following = 1;
+    uo.figure_slot = next->fig_count > 0 ? next->figure_slot : NULL;
     ra_ui_open_chapter(app->ui, &next->ch, (const char *const *)next->texts,
                        next->para_start, &uo);
     app->chapter_pos[index] = m.position_ms;
@@ -1089,3 +1386,24 @@ int app_display_alive(const app_t *app)
     if(!lv_is_initialized()) return 0;
     return app->disp != NULL ? 1 : 0;
 }
+
+/* ---- F2 accessors (selftest) ----------------------------------------------- */
+ra_figure_t *app_figure(const app_t *app) { return app ? app->fig : NULL; }
+int app_figure_loading(const app_t *app) { return (app && app->fig_f) ? 1 : 0; }
+size_t app_figure_live_bytes(const app_t *app) { return app ? app->fig_live_bytes : 0; }
+void app_set_heap_largest(app_t *app, uint32_t bytes) { if(app) app->fig_heap_largest = bytes ? bytes : MOCK_FIG_HEAP_DEFAULT; }
+int app_figures_on(const app_t *app) { return app ? app->figures_on : 0; }
+void app_figure_stats(const app_t *app, int *opens, int *frees, int *refused, int *detail_loads, int *max_read)
+{
+    if(app == NULL) return;
+    if(opens) *opens = app->fig_opens;
+    if(frees) *frees = app->fig_frees;
+    if(refused) *refused = app->fig_refused;
+    if(detail_loads) *detail_loads = app->fig_detail_loads;
+    if(max_read) *max_read = app->fig_max_read;
+}
+lv_obj_t *app_library_figures_button(const app_t *app)
+{
+    return (app && app->lib) ? ra_library_figures_button(app->lib) : NULL;
+}
+void app_close_figure(app_t *app) { if(app) fig_close_now(app); }

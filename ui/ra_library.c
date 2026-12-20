@@ -70,6 +70,9 @@
 #define RA_LIB_THEME_H        40
 
 #define RA_LIB_TOAST_Y        384
+#define RA_LIB_FOOTER_Y       388   /* optional bottom bar: "Figures: On"    */
+#define RA_LIB_FOOTER_H       44
+#define RA_LIB_FOOTER_W       160
 #define RA_LIB_TOAST_H        32
 #define RA_LIB_NOTICE_MS      2000
 
@@ -127,6 +130,11 @@ struct ra_library {
     const ra_palette_t *pal;  /* palette the current widgets were painted with */
     lv_obj_t *theme_btn;      /* header right: "Dark" / "Light" (NULL: no cb)  */
     lv_obj_t *theme_label;
+    lv_obj_t *footer;         /* bottom bar (NULL without set_figures)          */
+    lv_obj_t *figures_btn;    /* "Figures: On" / "Figures: Off"                 */
+    lv_obj_t *figures_label;
+    int figures_on;
+    int list_h;               /* visible list height (shorter with the footer)  */
 
     lv_obj_t *root;
     lv_obj_t *title_label;
@@ -691,7 +699,7 @@ static void build_hero(ra_library_t *ui)
     /* Full-list transparent catcher. The title/author/meta/bar/hint widgets
      * above it are not clickable, so taps and long-presses anywhere on the
      * hero (cover or title area) land here and open the book / book sheet. */
-    h->bg = mk_box(ui->list, 0, 0, RA_LIB_W, RA_LIB_LIST_H, COL_PAPER, LV_OPA_TRANSP, 0);
+    h->bg = mk_box(ui->list, 0, 0, RA_LIB_W, ui->list_h, COL_PAPER, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(h->bg, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(h->bg, hero_item_event_cb, LV_EVENT_CLICKED, ui);
     lv_obj_add_event_cb(h->bg, hero_item_event_cb, LV_EVENT_LONG_PRESSED, ui);
@@ -739,7 +747,7 @@ static void build_hero(ra_library_t *ui)
     h->bar = mk_bar(ui->list, 60, 356 - RA_LIB_LIST_Y, 120, 3);
 
     /* Quiet muted hint; the cover/title area is the tap target. */
-    h->hint = mk_label(ui->list, 16, 382 - RA_LIB_LIST_Y, RA_LIB_W - 32, 18,
+    h->hint = mk_label(ui->list, 16, (ui->footer ? 364 : 382) - RA_LIB_LIST_Y, RA_LIB_W - 32, 18,
                        "Tap to open", &ra_font_ui14, COL_INK_SOFT,
                        LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
 }
@@ -1073,6 +1081,11 @@ int ra_library_apply_theme(ra_library_t *ui)
     lv_obj_set_style_bg_color(ui->list, COL_HEX(COL_TRACK), LV_PART_SCROLLBAR);
     lv_obj_set_style_bg_color(ui->toast, COL_HEX(COL_TOAST_BG), 0);
     lv_obj_set_style_text_color(ui->toast_label, COL_HEX(COL_TOAST_INK), 0);
+    if(ui->footer != NULL) {
+        lv_obj_set_style_bg_color(ui->footer, COL_HEX(COL_PAPER), 0);
+        lv_obj_set_style_bg_color(ui->figures_btn, COL_HEX(COL_PAPER_HOVER), LV_STATE_PRESSED);
+        lv_obj_set_style_text_color(ui->figures_label, COL_HEX(COL_ACCENT), 0);
+    }
 
     /* Body widgets (rows / hero / empty state) carry many per-state colours:
      * rebuild them once from the new palette instead of patching each. */
@@ -1087,6 +1100,28 @@ lv_obj_t *ra_library_theme_button(const ra_library_t *ui)
     return (ui != NULL) ? ui->theme_btn : NULL;
 }
 
+/* ---- Figures setting (F2) -------------------------------------------------- */
+
+static const char *figures_btn_text(const ra_library_t *ui)
+{
+    return ui->figures_on ? "Figures: On" : "Figures: Off";
+}
+
+static void figures_btn_cb(lv_event_t *e)
+{
+    ra_library_t *ui = lv_event_get_user_data(e);
+    if(ui == NULL) return;
+    ui->figures_on = !ui->figures_on;
+    lv_label_set_text(ui->figures_label, figures_btn_text(ui));
+    library_status(ui, ui->figures_on ? "figures on" : "figures off");
+    if(ui->cbs.set_figures != NULL) ui->cbs.set_figures(ui->cbs.ctx, ui->figures_on);
+}
+
+lv_obj_t *ra_library_figures_button(const ra_library_t *ui)
+{
+    return (ui != NULL) ? ui->figures_btn : NULL;
+}
+
 ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
 {
     if(parent == NULL) parent = lv_screen_active();
@@ -1098,6 +1133,8 @@ ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
     ui->mode = RA_LIB_MODE_NONE;
     ui->visible = 1;
     ui->pal = ra_theme();
+    ui->figures_on = (cbs->figures_on != NULL) ? (cbs->figures_on(cbs->ctx) ? 1 : 0) : 1;
+    ui->list_h = (cbs->set_figures != NULL) ? (RA_LIB_FOOTER_Y - RA_LIB_LIST_Y) : RA_LIB_LIST_H;
 
     /* Paint the parent with paper too so the window edge matches. */
     lv_obj_set_style_bg_color(parent, COL_HEX(COL_PAPER), 0);
@@ -1141,7 +1178,29 @@ ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
     }
 
     /* Scrollable list area y 61..432 (body children are added on refresh). */
-    ui->list = mk_box(ui->root, 0, RA_LIB_LIST_Y, RA_LIB_W, RA_LIB_LIST_H,
+    /* Optional bottom bar (F2): one text column, "Figures: On" / "Off". */
+    if(ui->cbs.set_figures != NULL) {
+        ui->footer = mk_box(ui->root, 0, RA_LIB_FOOTER_Y, RA_LIB_W, RA_LIB_FOOTER_H,
+                            COL_PAPER, LV_OPA_COVER, 0);
+        lv_obj_t *b = lv_button_create(ui->footer);
+        lv_obj_remove_style_all(b);
+        strip_scroll(b);
+        lv_obj_set_pos(b, 0, 0);
+        lv_obj_set_size(b, RA_LIB_FOOTER_W, RA_LIB_FOOTER_H);
+        lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_color(b, COL_HEX(COL_PAPER_HOVER), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_style_radius(b, 0, 0);
+        lv_obj_set_style_border_width(b, 0, 0);
+        lv_obj_set_style_pad_all(b, 0, 0);
+        lv_obj_add_event_cb(b, figures_btn_cb, LV_EVENT_CLICKED, ui);
+        ui->figures_btn = b;
+        ui->figures_label = mk_label(b, 16, 13, RA_LIB_FOOTER_W - 16, 18, figures_btn_text(ui),
+                                     &ra_font_ui14, COL_ACCENT,
+                                     LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
+    }
+
+    ui->list = mk_box(ui->root, 0, RA_LIB_LIST_Y, RA_LIB_W, ui->list_h,
                       COL_PAPER, LV_OPA_COVER, 0);
     lv_obj_add_flag(ui->list, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(ui->list, LV_DIR_VER);
@@ -1153,7 +1212,7 @@ ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
     lv_obj_set_style_radius(ui->list, 1, LV_PART_SCROLLBAR);
 
     /* Transient notice overlay (top layer, hidden until set_notice). */
-    ui->toast = mk_box(ui->root, 60, RA_LIB_TOAST_Y, 120, RA_LIB_TOAST_H,
+    ui->toast = mk_box(ui->root, 60, ui->footer ? RA_LIB_FOOTER_Y - RA_LIB_TOAST_H - 8 : RA_LIB_TOAST_Y, 120, RA_LIB_TOAST_H,
                        COL_TOAST_BG, LV_OPA_90, 10);
     ui->toast_label = mk_label(ui->toast, 8, 7, 104, 18, "",
                                &ra_font_ui14, COL_TOAST_INK,
@@ -1273,7 +1332,8 @@ void ra_library_set_notice(ra_library_t *ui, const char *msg)
     int w = (int)sz.x + 28;
     if(w < 80) w = 80;
     if(w > RA_LIB_W - 16) w = RA_LIB_W - 16;
-    lv_obj_set_pos(ui->toast, (RA_LIB_W - w) / 2, RA_LIB_TOAST_Y);
+    lv_obj_set_pos(ui->toast, (RA_LIB_W - w) / 2,
+                   ui->footer ? RA_LIB_FOOTER_Y - RA_LIB_TOAST_H - 8 : RA_LIB_TOAST_Y);
     lv_obj_set_width(ui->toast, w);
     lv_obj_set_pos(ui->toast_label, 8, 7);
     lv_obj_set_size(ui->toast_label, w - 16, lv_font_get_line_height(&ra_font_ui14));
@@ -1386,9 +1446,16 @@ int ra_library_overflow_px(const ra_library_t *ui)
             lv_area_t a;
             lv_obj_get_coords(ch, &a);
             int over = over_rect((int)a.x1, (int)a.y1, (int)a.x2, (int)a.y2,
-                                 0, 0, RA_LIB_W - 1, RA_LIB_H - 1);
+                                 0, 0, RA_LIB_W - 1, RA_LIB_LIST_Y + ui->list_h - 1);
             if(over > worst) worst = over;
         }
+    }
+    if(ui->figures_btn != NULL) {
+        lv_area_t a;
+        lv_obj_get_coords(ui->figures_label, &a);
+        int over = over_rect((int)a.x1, (int)a.y1, (int)a.x2, (int)a.y2,
+                             0, RA_LIB_FOOTER_Y, RA_LIB_W - 1, RA_LIB_H - 1);
+        if(over > worst) worst = over;
     }
     return worst;
 }

@@ -13,12 +13,16 @@ its own position.
 | Area | Shows |
 | --- | --- |
 | Top bar | `Library` on the left, `Dark` (or `Light` in the dark theme) on the right |
+| Bottom bar | `Figures: On` (or `Figures: Off`) on the left |
 
 `Dark` / `Light` switches the whole app between the light and dark theme at once:
 Library, Reader, Contents and the figure viewer. The choice is global, saved in
 `/Data/ReadAlong/state/settings.cfg` (`theme=dark`) and kept across launches.
 Both themes keep body text at 7:1 or more against the page, and the highlight
 at 3:1 or more against the page with its text at 7:1 or more.
+
+`Figures: On` / `Figures: Off` is global too (saved as `figures=off` in the
+same file). Off leaves the figure rows out of every chapter opened afterwards.
 
 ## Reader
 
@@ -32,6 +36,10 @@ One screen, 240 × 432. From top to bottom:
 | Bottom bar | `Playing` / `Paused` on the left. On the right, time left, or `Follow` while browsing |
 
 All controls are always visible. Every swipe is a shortcut for a visible button; nothing needs a swipe. Contents and Settings open as full-screen panels with no sliding animation while audio plays. A swipe that starts within 20 px of an edge navigates; a swipe that starts in the page turns the page.
+
+A figure shows in the text as its own row, `[Figure N] caption`, in the accent
+colour with a thin rule on its left. It is laid out like any other line and is
+never highlighted.
 
 During audio-only passages the highlight clears and the page stays put. A page
 holds whole sentences. Pages are worked out when the chapter loads.
@@ -49,8 +57,27 @@ holds whole sentences. Pages are worked out when the chapter loads.
 | Swipe up from the bottom edge | Contents, full screen (Book ▸ Chapter ▸ page) |
 | Swipe down from the top edge, or the settings button | Settings, full screen: Light/Dark, speed ½× 1× 2×, sleep timer, figures on/off |
 | Swipe left / right in the middle of the page | Next / previous page (same as `Next ›` / `‹ Prev`) |
+| Tap a `[Figure N]` row | Open the figure viewer. Audio keeps playing |
 
 Physical Play/Pause belongs to ReadAlong while a book is open or narrating: 1 click plays or pauses, 2 clicks go to the next narrated sentence, 3 clicks go back a sentence (or restart the current one if more than 2 s in). Each press shows a short ▶ ❚❚ » « tile at the left edge, next to the physical key. Everywhere else, Play/Pause, Home, volume and sleep behave as stock; volume always uses the stock overlay.
+
+## Figure viewer
+
+Full screen, same theme as the reader. The figure loads when its row is tapped
+(`Loading figure…` meanwhile) and its memory is returned on `‹ Back`.
+
+| Area | Shows |
+| --- | --- |
+| Top bar | `‹ Back` on the left, `Fit` on the right (dimmed at Fit) |
+| Figure | Fitted to the screen at first. Drag pans when zoomed |
+| Bottom bar | `Zoom out` on the left, `Zoom in` on the right (dimmed at the limits) |
+
+Pinch with two fingers zooms around the fingers. Double tap switches between
+Fit and 2×. `Zoom in` and `Zoom out` step by 1.5×, up to 4× Fit. When zoomed,
+a sharper copy replaces the fitted one if memory allows. Without enough memory
+the viewer says `Not enough memory for this figure` (or `… to zoom`) and the
+reader is unaffected.
+
 
 ## Audio
 

@@ -14,6 +14,10 @@ manifest, one chapter text file and one cue table at a time.
     ch01.cues
     ch02.txt
     ch02.cues
+    ch01.figs            # optional (F2): figures of chapter 1
+  images/                # optional (F2): figure pixels, RGB565 little-endian
+    fig-001.bin
+    fig-001-2x.bin       # optional sharper copy for zooming
   audio/                 # either a copy of the DRM-free audio (v1 legacy) ...
     book.m4a
   audio/seg/             # ... or the on-device segmented MP3 stream:
@@ -144,6 +148,53 @@ Punctuation and non-ASCII UTF-8 bytes are kept unchanged. `fnv1a32_hex` is
 the 32-bit FNV-1a hash formatted as eight lowercase hex digits. If two lines
 in one chapter would collide, packing fails.
 
+## Figures (optional, `chapters/chXX.figs`, `images/`)
+
+Additive to v1: `version` stays 1 and readers that ignore these keys still
+work, because a figure is also an ordinary text line.
+
+**Marker line.** Each kept EPUB image (`<img>` outside headings, not an
+icon-sized decoration, decodable) becomes its own paragraph in the chapter
+text, placed where the image stood:
+
+```
+[Figure N] short caption
+```
+
+`N` is the number from the caption ("Figure 3.2" keeps `3`) or a running
+count; the short caption is the first sentence of `<figcaption>` (or of a
+following "Figure N ..." / caption-class paragraph, or the `alt` text) cut to
+40 characters at a word boundary with "…". The full caption stays in the text
+as its own sentence and is narrated as before. A marker line must never have a
+cue (it is not narrated) and its text must be unique in the chapter.
+
+**Images.** `images/fig-NNN.bin` is raw RGB565, little-endian, row-major,
+`w*h*2` bytes, no header; transparency is flattened onto white. The base copy
+is contain-fitted into 240 × 352 (the viewer body) without upscaling. When the
+base was downscaled, `images/fig-NNN-2x.bin` holds a sharper copy of up to
+twice the size (at most 480 × 704 and 256 KiB) for zooming; small figures
+have none. Book-wide numbering `NNN` starts at 001.
+
+**Index.** `chapters/chXX.figs` is UTF-8 TSV, LF, no header, one row per
+figure in text order:
+
+```
+text_id<TAB>file<TAB>w<TAB>h[<TAB>file2x<TAB>w2<TAB>h2]
+```
+
+`text_id` is the marker line's ID. Manifest additions:
+
+```json
+"chapters": [ { ..., "figures": "chapters/ch01.figs", "figure_count": 1 } ],
+"book": { ..., "figures": { "format": "rgb565le", "count": 2, "max_w": 240,
+                            "max_h": 352, "zoom_max_bytes": 262144 } }
+```
+
+`readalong_pack.py pack --no-figures` (and `tools/duet_pack.py --no-figures`)
+leaves figures out entirely. On the device the Library setting
+`Figures: Off` drops the marker lines (those listed in `.figs`) when a
+chapter loads, so pages are laid out as if the book had no figures.
+
 ## Cue table (`chapters/chXX.cues`)
 
 UTF-8 TSV with LF line endings. No header. Rows are sorted by `start_ms` and
@@ -183,5 +234,13 @@ clear message:
   out-of-range timestamps, unknown text ID, or overlapping rows (a row starting
   before the previous row's `end_ms`)
 * `sentences` / `narrated_sentences` counts that do not match the files
+* figures: `figures` without `figure_count` (or the reverse); a missing
+  `.figs` file or a row with other than 4 or 7 columns; a `text_id` that is
+  not a line of the chapter, not a `[Figure N] ...` marker, listed twice, or
+  has a `text` cue; an image path that is unsafe or longer than 47 bytes, a
+  missing image or one whose size is not `w*h*2`; a base copy larger than
+  240 × 352 or a detail copy larger than 480 × 704 / 256 KiB; more than 64
+  figures in a chapter; `book.figures.count` that differs from the chapters'
+  total, or chapter figures without a `book.figures` block
 
 `validate` exits 0 and prints a one-line summary for a valid package.

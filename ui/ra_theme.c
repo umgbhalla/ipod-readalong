@@ -148,6 +148,46 @@ int ra_theme_format(int theme, char *buf, int cap)
     return o;
 }
 
+int ra_settings_parse_figures(const char *buf, int len, int fallback)
+{
+    int result = fallback;
+    if(buf == NULL || len <= 0) return result;
+    int i = 0;
+    while(i < len) {
+        int ls = i;
+        while(i < len && buf[i] != '\n' && buf[i] != 0) i++;
+        int le = i;
+        if(i < len) i++;
+        while(ls < le && is_space(buf[ls])) ls++;
+        while(le > ls && is_space(buf[le - 1])) le--;
+        if(ls >= le || buf[ls] == '#') continue;
+        int eq = ls;
+        while(eq < le && buf[eq] != '=') eq++;
+        if(eq >= le) continue;
+        int ke = eq;
+        while(ke > ls && is_space(buf[ke - 1])) ke--;
+        int vs = eq + 1;
+        while(vs < le && is_space(buf[vs])) vs++;
+        if(!word_eq(buf + ls, ke - ls, "figures")) continue;
+        if(word_eq(buf + vs, le - vs, "on")) result = 1;
+        else if(word_eq(buf + vs, le - vs, "off")) result = 0;
+    }
+    return result;
+}
+
+int ra_settings_format(int theme, int figures_on, char *buf, int cap)
+{
+    int n = ra_theme_format(theme, buf, cap);
+    if(n <= 0 || figures_on) return n;
+    const char *line = "figures=off\n";
+    int m = 0;
+    while(line[m]) m++;
+    if(cap < n + m + 1) return 0;
+    for(int k = 0; k < m; k++) buf[n + k] = line[k];
+    buf[n + m] = 0;
+    return n + m;
+}
+
 static int map_color(const ra_palette_t *from, const ra_palette_t *to, lv_color_t c, lv_color_t *out)
 {
     const uint32_t *f = (const uint32_t *)from;

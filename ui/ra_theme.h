@@ -82,6 +82,13 @@ const char *ra_theme_name(int theme);      /* "light" / "dark" */
 int ra_theme_parse(const char *buf, int len, int fallback);
 int ra_theme_format(int theme, char *buf, int cap);
 
+/* F2 "figures=on|off" in the same file. parse returns 1/0, or fallback.
+ * ra_settings_format writes the whole file: "theme=<name>\n" and, only when
+ * figures are off, "figures=off\n" (on is the default, so a light, figures-on
+ * file stays exactly "theme=light\n"). Returns the length or 0. */
+int ra_settings_parse_figures(const char *buf, int len, int fallback);
+int ra_settings_format(int theme, int figures_on, char *buf, int cap);
+
 /* Walk obj and all its children once and replace every local bg/text/border
  * colour (parts MAIN, INDICATOR, SCROLLBAR; states DEFAULT and PRESSED) that
  * equals a reader-set colour of from with the same field of to. Returns the

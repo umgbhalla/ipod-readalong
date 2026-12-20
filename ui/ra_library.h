@@ -101,6 +101,15 @@ typedef struct {
      * choice and restyle any other live screen (ra_ui_apply_theme). theme is
      * RA_THEME_LIGHT or RA_THEME_DARK. NULL: no toggle, count stays. */
     void (*set_theme)(void *ctx, int theme);
+
+    /* Optional global "Figures" setting (F2). When set_figures is non-NULL a
+     * bottom bar (y 388..432) shows one text button, "Figures: On" or
+     * "Figures: Off", and the list ends above it. figures_on reads the current
+     * value (NULL: on). A tap flips it, relabels, then calls set_figures so the
+     * host can persist it; the reader applies it on the next book/chapter
+     * open (markers and images are skipped when off). */
+    int (*figures_on)(void *ctx);
+    void (*set_figures)(void *ctx, int on);
 } ra_library_cbs_t;
 
 typedef struct ra_library ra_library_t;
@@ -148,6 +157,9 @@ int ra_library_apply_theme(ra_library_t *ui);
 
 /* Header theme toggle ("Dark" / "Light"); NULL without a set_theme cb. */
 lv_obj_t *ra_library_theme_button(const ra_library_t *ui);
+
+/* Bottom-bar "Figures: On/Off" button; NULL without a set_figures cb. */
+lv_obj_t *ra_library_figures_button(const ra_library_t *ui);
 
 /* Transient notice near the bottom of the Library (dark tinted box, cream
  * text) that hides itself after ~2 s of LVGL time. NULL or "" clears it. */

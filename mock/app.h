@@ -110,6 +110,21 @@ lv_obj_t *app_library_theme_button(const app_t *app);
 struct ra_library;
 const struct ra_library *app_library(const app_t *app);
 
+/* ---- F2 figures ----------------------------------------------------------- */
+struct ra_figure;
+/* Open figure viewer (NULL when none), its chunked load in flight, and the
+ * pixel bytes the mock holds for figures (0 once a viewer is closed). */
+struct ra_figure *app_figure(const app_t *app);
+int app_figure_loading(const app_t *app);
+size_t app_figure_live_bytes(const app_t *app);
+/* Stand-in for hb_os_heap_largest() used by the figure heap guard (0 resets
+ * to the 4 MiB default). */
+void app_set_heap_largest(app_t *app, uint32_t bytes);
+int app_figures_on(const app_t *app);
+void app_figure_stats(const app_t *app, int *opens, int *frees, int *refused, int *detail_loads, int *max_read);
+lv_obj_t *app_library_figures_button(const app_t *app);
+void app_close_figure(app_t *app);
+
 /* Logging helper: prints "[readalong-mock] ..." to stdout unless quiet. */
 void app_log(app_t *app, const char *fmt, ...);
 

@@ -374,6 +374,11 @@ class ExtractedDoc:
     heading: str
     paragraphs: list            # list[list[str]] sentences per paragraph
     id_texts: dict = field(default_factory=dict)  # element id -> cleaned text
+    # F2: images in reading order. Each: {"para": insert before this paragraph
+    # index, "src": raw src attribute, "alt": alt text, "caption": figcaption /
+    # caption-class / "Figure N ..." block that follows, or ""}. Filled in by
+    # read_epub with "path" (the resolved zip member).
+    figures: list = field(default_factory=list)
 
     @property
     def sentences(self) -> list:
@@ -400,6 +405,11 @@ class _XhtmlExtractor(HTMLParser):
         self.stack = []  # [tag, id_or_None, parts_or_None]
         self.id_order = []
         self.id_records = {}
+        self.figures = []         # {"block", "src", "alt", "in_figure"}
+        self.block_caption = []   # parallel to blocks: flushed inside a caption element
+
+    def _in_caption(self) -> bool:
+        return any(len(rec) > 3 and rec[3] for rec in self.stack)
 
     def _flush_block(self):
         if self.buf:
@@ -407,6 +417,24 @@ class _XhtmlExtractor(HTMLParser):
             self.buf = []
             if s:
                 self.blocks.append(s)
+                self.block_caption.append(self._in_caption())
+
+    def _image(self, attr):
+        """Record an <img> in the body (not inside a heading, title or skipped
+        subtree such as <svg>): it ends the current text block."""
+        if self.skip_depth > 0 or self.in_title or self.heading_depth > 0:
+            return
+        src = (attr.get("src") or "").strip()
+        if not src or src.startswith("data:"):
+            return
+        self._flush_block()
+        self._pad_ids()
+        self.figures.append({
+            "block": len(self.blocks),
+            "src": src,
+            "alt": clean_text(attr.get("alt") or ""),
+            "in_figure": any(rec[0] == "figure" for rec in self.stack),
+        })
 
     def _pad_ids(self):
         for rec in self.stack:
@@ -440,7 +468,10 @@ class _XhtmlExtractor(HTMLParser):
             self._pad_ids()
         if tag in HEADING_TAGS:
             self.heading_depth += 1
-        rec = [tag, None, None]
+        if tag == "img":
+            self._image(attr)
+        cls = " " + (attr.get("class") or "").lower() + " "
+        rec = [tag, None, None, tag in ("figcaption", "caption") or "caption" in cls]
         eid = attr.get("id", "").strip()
         if eid and eid not in self.id_records:
             parts = []
@@ -466,7 +497,11 @@ class _XhtmlExtractor(HTMLParser):
             self._flush_block()
             self._pad_ids()
             return
-        if tag in ("img", "input", "meta", "link", "hr", "col", "area", "base", "embed", "param", "source", "track", "wbr"):
+        if tag == "img":
+            if not self.in_title:
+                self._image(dict((k.lower(), v or "") for k, v in attrs))
+            return
+        if tag in ("input", "meta", "link", "hr", "col", "area", "base", "embed", "param", "source", "track", "wbr"):
             return
         # Non-void self-closing element with an id: record its inner text (none).
         if self.skip_depth == 0 and not self.in_title:
@@ -544,11 +579,29 @@ def extract_xhtml(html_text: str) -> ExtractedDoc:
         raise PackError("could not parse XHTML: %s" % exc)
     parser.finish()
     paragraphs = []
-    for block in parser.blocks:
+    para_of_block = []        # paragraph index a block starts (or would start)
+    para_caption = []         # paragraph came from a caption element
+    for bi, block in enumerate(parser.blocks):
+        para_of_block.append(len(paragraphs))
         pieces = [clean_text(p) for p in split_sentences(block)]
         pieces = [p for p in pieces if p]
+        # "Figure 3. How to read ..." splits after "Figure 3."; keep a bare
+        # figure label on one line with the caption sentence that follows.
+        if len(pieces) > 1 and re.fullmatch(r"(?:Figure|Fig\.?)\s*[0-9]+[A-Za-z]?[.:]?", pieces[0], re.I):
+            pieces[0:2] = [pieces[0] + " " + pieces[1]]
         if pieces:
             paragraphs.append(pieces)
+            para_caption.append(parser.block_caption[bi] if bi < len(parser.block_caption) else False)
+    figures = []
+    for f in parser.figures:
+        b = f["block"]
+        pi = para_of_block[b] if b < len(para_of_block) else len(paragraphs)
+        caption = ""
+        if pi < len(paragraphs):
+            nxt = " ".join(paragraphs[pi])
+            if (f["in_figure"] and para_caption[pi]) or para_caption[pi] or _FIG_CAPTION_RE.match(nxt):
+                caption = nxt
+        figures.append({"para": pi, "src": f["src"], "alt": f["alt"], "caption": caption})
     id_texts = {}
     for eid in parser.id_order:
         id_texts[eid] = clean_text("".join(parser.id_records[eid]))
@@ -557,6 +610,7 @@ def extract_xhtml(html_text: str) -> ExtractedDoc:
         heading=parser.heading_done,
         paragraphs=paragraphs,
         id_texts=id_texts,
+        figures=figures,
     )
 
 
@@ -861,6 +915,11 @@ def read_epub(path: str) -> EpubBook:
             raw = zipidx.read(src, "spine document")
             text = raw.decode("utf-8-sig", errors="replace")
             doc = extract_xhtml(text)
+            for fig in doc.figures:
+                try:
+                    fig["path"] = _resolve_ref(posixpath.dirname(src), fig["src"], "image")
+                except PackError:
+                    fig["path"] = None
             title = ""
             if doc.title_tag and not (book_title and normalize_text(doc.title_tag) == normalize_text(book_title)):
                 title = doc.title_tag
@@ -2288,6 +2347,158 @@ def load_chapter_map(path: str) -> dict:
     return out
 
 
+
+# ---------------------------------------------------------------------------
+# Figures (F2): EPUB images -> raw RGB565 files + marker lines
+# ---------------------------------------------------------------------------
+#
+# A figure becomes one marker line "[Figure N] short caption" in its own
+# paragraph (no cue: it is never narrated), a row in chapters/chNN.figs and
+# raw little-endian RGB565 pixels under images/. The device has no image
+# decoders, so everything is pre-rendered here. See docs/package-format.md.
+
+FIGURE_BOX_W = 240              # viewer body: full panel width ...
+FIGURE_BOX_H = 352              # ... between the 36 px top bar and 44 px bottom bar
+FIGURE_ZOOM_MAX_BYTES = 262144  # optional sharper zoom source (fig-NNN-2x.bin)
+FIGURE_ZOOM_MAX_W = 2 * FIGURE_BOX_W
+FIGURE_ZOOM_MAX_H = 2 * FIGURE_BOX_H
+FIGURE_MIN_SRC_PX = 24          # smaller images are decorations (rules, bullets)
+FIGURE_MAX_PER_CHAPTER = 64     # device table size (app/readalong.c FIG_MAX)
+FIGURE_CAPTION_CHARS = 40
+FIGURE_MARKER_RE = re.compile(r"^\[Figure [0-9]+[A-Za-z]?\](?: .*)?$")
+_FIG_CAPTION_RE = re.compile(r"^(?:Figure|Fig\.?)\s*([0-9]+[A-Za-z]?)\s*[.:\u2014\u2013-]?\s*(.*)$", re.I)
+
+
+def _rgb565le(im) -> bytes:
+    """RGB image -> little-endian RGB565 bytes (r5 g6 b5)."""
+    rgb = im.convert("RGB")
+    data = rgb.tobytes()
+    out = bytearray(len(data) // 3 * 2)
+    j = 0
+    for i in range(0, len(data), 3):
+        r, g, b = data[i], data[i + 1], data[i + 2]
+        v = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+        out[j] = v & 0xFF
+        out[j + 1] = v >> 8
+        j += 2
+    return bytes(out)
+
+
+def prepare_figure_image(data: bytes, box_w: int = FIGURE_BOX_W, box_h: int = FIGURE_BOX_H) -> dict:
+    """Decode an EPUB image and render the device copies.
+
+    1x: fitted inside box_w x box_h keeping the aspect ratio, never upscaled.
+    2x: only when the source has more detail than the 1x copy: up to twice the
+        1x size (and at most the source size), capped at FIGURE_ZOOM_MAX_BYTES.
+        The viewer loads it on demand when the reader zooms in and the heap
+        allows; otherwise it scales the 1x copy.
+    Transparent pixels are flattened onto white. Raises PackError when Pillow
+    is missing or the data is not a decodable raster image."""
+    try:
+        from PIL import Image
+    except ImportError:
+        raise PackError("figures need Pillow (pip install pillow), or pack with --no-figures")
+    import io as _io
+    try:
+        im = Image.open(_io.BytesIO(data))
+        im.load()
+    except Exception as exc:
+        raise PackError("not a decodable raster image: %s" % exc)
+    if im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info):
+        rgba = im.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[-1])
+        im = bg
+    else:
+        im = im.convert("RGB")
+    sw, sh = im.size
+    if sw < FIGURE_MIN_SRC_PX or sh < FIGURE_MIN_SRC_PX:
+        raise PackError("image %dx%d is smaller than %d px (decoration)" % (sw, sh, FIGURE_MIN_SRC_PX))
+    f1 = min(1.0, box_w / sw, box_h / sh)
+    w1 = max(1, min(box_w, int(round(sw * f1))))
+    h1 = max(1, min(box_h, int(round(sh * f1))))
+    px1 = _rgb565le(im if (w1, h1) == (sw, sh) else im.resize((w1, h1), Image.Resampling.LANCZOS))
+    out = {"w": w1, "h": h1, "px": px1, "w2": 0, "h2": 0, "px2": None, "src_w": sw, "src_h": sh}
+    if f1 < 1.0:
+        f2 = min(2.0 * f1, 1.0, FIGURE_ZOOM_MAX_W / sw, FIGURE_ZOOM_MAX_H / sh)
+        if sw * sh * f2 * f2 * 2 > FIGURE_ZOOM_MAX_BYTES:
+            f2 = math.sqrt(FIGURE_ZOOM_MAX_BYTES / (2.0 * sw * sh))
+        w2 = int(sw * f2)
+        h2 = int(sh * f2)
+        if w2 * h2 * 2 > FIGURE_ZOOM_MAX_BYTES:
+            w2 -= 1
+            h2 = int(sh * w2 / sw)
+        if w2 >= int(w1 * 1.25) and h2 >= int(h1 * 1.25):
+            out.update(w2=w2, h2=h2, px2=_rgb565le(im.resize((w2, h2), Image.Resampling.LANCZOS)))
+    return out
+
+
+def figure_caption(caption: str, alt: str, running: int):
+    """(number, short caption) for a marker line. The number comes from a
+    'Figure N' prefix of the caption (or alt text), else the running count."""
+    num = None
+    short = ""
+    for txt in (caption or "", alt or ""):
+        t = clean_text(txt)
+        if not t:
+            continue
+        m = _FIG_CAPTION_RE.match(t)
+        if m:
+            if num is None:
+                num = m.group(1)
+            t = m.group(2).strip()
+        if t and not short:
+            short = t
+    if num is None:
+        num = str(running)
+    if short:
+        first = split_sentences(short)
+        short = clean_text(first[0]) if first else short
+        if len(short) > FIGURE_CAPTION_CHARS:
+            cut = short[:FIGURE_CAPTION_CHARS]
+            sp = cut.rfind(" ")
+            if sp >= FIGURE_CAPTION_CHARS // 2:
+                cut = cut[:sp]
+            short = cut.rstrip(" ,;:.-\u2014\u2013") + "\u2026"
+        short = short.rstrip()
+    return num, short
+
+
+def figure_marker_line(num: str, short: str) -> str:
+    return ("[Figure %s] %s" % (num, short)).strip() if short else "[Figure %s]" % num
+
+
+def write_figure_files(pkg_dir: str, index: int, fig: dict) -> dict:
+    """Write images/fig-NNN.bin (+ -2x) and return the .figs row fields."""
+    img_dir = os.path.join(pkg_dir, "images")
+    os.makedirs(img_dir, exist_ok=True)
+    rel = "images/fig-%03d.bin" % index
+    with open(os.path.join(pkg_dir, rel), "wb") as f:
+        f.write(fig["px"])
+    row = {"file": rel, "w": fig["w"], "h": fig["h"], "file2x": "", "w2": 0, "h2": 0}
+    if fig.get("px2"):
+        rel2 = "images/fig-%03d-2x.bin" % index
+        with open(os.path.join(pkg_dir, rel2), "wb") as f:
+            f.write(fig["px2"])
+        row.update(file2x=rel2, w2=fig["w2"], h2=fig["h2"])
+    return row
+
+
+def format_figs(rows: list) -> str:
+    out = []
+    for r in rows:
+        cols = [r["text_id"], r["file"], str(r["w"]), str(r["h"])]
+        if r.get("file2x"):
+            cols += [r["file2x"], str(r["w2"]), str(r["h2"])]
+        out.append("\t".join(cols) + "\n")
+    return "".join(out)
+
+
+def figures_book_block(count: int) -> dict:
+    return {"format": "rgb565le", "count": count, "max_w": FIGURE_BOX_W, "max_h": FIGURE_BOX_H,
+            "zoom_max_bytes": FIGURE_ZOOM_MAX_BYTES}
+
+
 def _format_chapter_text(paragraphs: list) -> str:
     paras = []
     for para in paragraphs:
@@ -2310,6 +2521,52 @@ def _write_json(path: str, obj):
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(obj, f, ensure_ascii=False, indent=2)
         f.write("\n")
+
+
+def insert_figure_markers(doc_figures, paragraphs, read_image, state: dict, warnings: list, cid: str):
+    """Put one marker paragraph before each figure's paragraph.
+
+    read_image(path) -> bytes (KeyError/OSError when missing). state carries
+    the running figure number across chapters ("running") and the skip list.
+    Returns (new_paragraphs, [{"line", "image"}]) in reading order."""
+    out = [list(p) for p in paragraphs]
+    figs = []
+    used = set(normalize_text(s) for p in out for s in p)
+    shift = 0
+    for f in doc_figures:
+        src = f.get("path")
+        what = "chapter %s figure %r" % (cid, f.get("src"))
+        if len(figs) >= FIGURE_MAX_PER_CHAPTER:
+            state["skipped"].append({"chapter": cid, "src": f.get("src"), "reason": "more than %d figures in chapter" % FIGURE_MAX_PER_CHAPTER})
+            continue
+        if not src:
+            state["skipped"].append({"chapter": cid, "src": f.get("src"), "reason": "unsafe or external path"})
+            continue
+        try:
+            data = read_image(src)
+        except (KeyError, OSError, PackError):
+            state["skipped"].append({"chapter": cid, "src": src, "reason": "image not in EPUB"})
+            continue
+        try:
+            img = prepare_figure_image(data)
+        except PackError as exc:
+            state["skipped"].append({"chapter": cid, "src": src, "reason": str(exc)})
+            if "Pillow" in str(exc):
+                raise
+            continue
+        state["running"] += 1
+        num, short = figure_caption(f.get("caption", ""), f.get("alt", ""), state["running"])
+        line = figure_marker_line(num, short)
+        k = 2
+        while normalize_text(line) in used:
+            line = figure_marker_line(num, (short + " (%d)" % k).strip())
+            k += 1
+        used.add(normalize_text(line))
+        at = min(len(out), max(0, int(f.get("para", 0)) + shift))
+        out.insert(at, [line])
+        shift += 1
+        figs.append({"line": line, "image": img, "src": src})
+    return out, figs
 
 
 def cmd_pack(args) -> int:
@@ -2341,6 +2598,9 @@ def cmd_pack(args) -> int:
     chapter_map = load_chapter_map(args.chapter_map)
     warnings = []
     used_map_keys = set()
+    want_figures = getattr(args, "figures", True)
+    fig_state = {"running": 0, "skipped": []}
+    epub_zip = zipfile.ZipFile(epub_path)
 
     smil_cues = {}
     if mode_smil:
@@ -2396,6 +2656,11 @@ def cmd_pack(args) -> int:
             skip_reason = "not in alignment"
         sentences = list(item.doc.sentences)
         paragraphs_for_chapter = [list(p) for p in item.doc.paragraphs]
+        chapter_figs = []
+        if want_figures and item.doc.figures and skip_reason is None:
+            paragraphs_for_chapter, chapter_figs = insert_figure_markers(
+                item.doc.figures, paragraphs_for_chapter, epub_zip.read, fig_state, warnings, cid)
+            sentences = [s for p in paragraphs_for_chapter for s in p]
         duplicate_sentences = []
         if getattr(args, "dedupe_sentences", False):
             # Real trade EPUBs sometimes repeat an epigraph/attribution line in one
@@ -2518,6 +2783,7 @@ def cmd_pack(args) -> int:
                 "start_ms": ch_start,
                 "end_ms": ch_end,
                 "narrated": narrated,
+                "figures": chapter_figs,
             }
         )
 
@@ -2564,25 +2830,40 @@ def cmd_pack(args) -> int:
         )
 
     manifest_chapters = []
+    fig_total = 0
+    fig_report = []
     for c in pkg_chapters:
         text_rel = "chapters/%s.txt" % c["id"]
         cues_rel = "chapters/%s.cues" % c["id"]
         _write_text(os.path.join(out_dir, "chapters", "%s.txt" % c["id"]), _format_chapter_text(c["paragraphs"]))
         _write_text(os.path.join(out_dir, "chapters", "%s.cues" % c["id"]), _format_cues(c["rows"]))
-        manifest_chapters.append(
-            {
-                "id": c["id"],
-                "order": c["order"],
-                "title": c["title"],
-                "text": text_rel,
-                "cues": cues_rel,
-                "audio_id": audio_id,
-                "start_ms": c["start_ms"],
-                "end_ms": c["end_ms"],
-                "sentences": len(c["sentences"]),
-                "narrated_sentences": c["narrated"],
-            }
-        )
+        mc = {
+            "id": c["id"],
+            "order": c["order"],
+            "title": c["title"],
+            "text": text_rel,
+            "cues": cues_rel,
+            "audio_id": audio_id,
+            "start_ms": c["start_ms"],
+            "end_ms": c["end_ms"],
+            "sentences": len(c["sentences"]),
+            "narrated_sentences": c["narrated"],
+        }
+        if c.get("figures"):
+            rows_f = []
+            for fg in c["figures"]:
+                fig_total += 1
+                row = write_figure_files(out_dir, fig_total, fg["image"])
+                row["text_id"] = make_text_id(c["id"], fg["line"])
+                rows_f.append(row)
+                fig_report.append({"chapter": c["id"], "line": fg["line"], "source": fg["src"],
+                                   "w": row["w"], "h": row["h"], "w2": row["w2"], "h2": row["h2"]})
+            figs_rel = "chapters/%s.figs" % c["id"]
+            _write_text(os.path.join(out_dir, "chapters", "%s.figs" % c["id"]), format_figs(rows_f))
+            mc["figures"] = figs_rel
+            mc["figure_count"] = len(rows_f)
+        manifest_chapters.append(mc)
+    epub_zip.close()
 
     manifest = {
         "format": PACKAGE_FORMAT,
@@ -2596,6 +2877,10 @@ def cmd_pack(args) -> int:
         "chapters": manifest_chapters,
         "source": {"epub_sha256": epub_sha, "audio_sha256": audio_sha, "alignment": align_source},
     }
+    if fig_total:
+        manifest["book"]["figures"] = figures_book_block(fig_total)
+    for sk in fig_state["skipped"]:
+        warnings.append("figure skipped (%s %s): %s" % (sk["chapter"], sk["src"], sk["reason"]))
     _write_json(os.path.join(out_dir, "manifest.json"), manifest)
 
     glyphs = package_glyphs(out_dir, manifest)
@@ -2638,6 +2923,7 @@ def cmd_pack(args) -> int:
         "unmatched_epub": all_unm_epub,
         "unmatched_narration": all_unm_narr,
         "glyphs": glyphs,
+        "figures": {"count": fig_total, "figures": fig_report, "skipped": fig_state["skipped"]},
         "warnings": list(warnings),
     }
     _write_json(os.path.join(out_dir, "alignment-report.json"), report)
@@ -2844,6 +3130,75 @@ def package_glyphs(pkg_dir: str, manifest: dict) -> dict:
     return glyph_coverage(texts)
 
 
+def _validate_chapter_figures(pkg_dir: str, ch: dict, cctx: str, cid: str, sent_lines: dict, narrated_ids: set) -> int:
+    """F2 figures of one chapter: chapters/chNN.figs rows point at marker
+    lines of this chapter that have no text cue, at RGB565 files of exactly
+    w*h*2 bytes inside the viewer box, and figure_count matches."""
+    has_file = "figures" in ch
+    has_count = "figure_count" in ch
+    if not has_file and not has_count:
+        return 0
+    if has_file != has_count:
+        raise PackError("%s: 'figures' and 'figure_count' must be given together" % cctx)
+    count = _require_int(ch["figure_count"], cctx + " figure_count", 0)
+    rel = ch["figures"]
+    if not isinstance(rel, str) or not rel:
+        raise PackError("%s: 'figures' must be a path" % cctx)
+    parts = check_safe_rel_path(rel, cctx + " figures")
+    fpath = os.path.join(pkg_dir, *parts)
+    if not os.path.isfile(fpath):
+        raise PackError("%s: figures file not found: %r" % (cctx, rel))
+    try:
+        ftext = open(fpath, "rb").read().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PackError("%s: cannot read figures file %r: %s" % (cctx, rel, exc))
+    if "\r" in ftext:
+        raise PackError("%s: figures file %r contains CR characters" % (cctx, rel))
+    seen = set()
+    n = 0
+    for ln, line in enumerate(ftext.split("\n"), 1):
+        if line == "" or line.startswith("#"):
+            continue
+        rctx = "%s: figures file %r line %d" % (cctx, rel, ln)
+        cols = line.split("\t")
+        if len(cols) not in (4, 7):
+            raise PackError("%s: expected 4 or 7 tab-separated fields (text_id, file, w, h[, file2x, w2, h2]), got %d" % (rctx, len(cols)))
+        tid = cols[0]
+        if tid not in sent_lines:
+            raise PackError("%s: unknown text ID %r (not a line of chapter %r)" % (rctx, tid, cid))
+        if not FIGURE_MARKER_RE.match(sent_lines[tid].strip()):
+            raise PackError("%s: line %r is not a figure marker ('[Figure N] caption')" % (rctx, sent_lines[tid]))
+        if tid in narrated_ids:
+            raise PackError("%s: figure marker %r must not have a text cue" % (rctx, tid))
+        if tid in seen:
+            raise PackError("%s: duplicate figure row for %r" % (rctx, tid))
+        seen.add(tid)
+        specs = [(cols[1], cols[2], cols[3], FIGURE_BOX_W, FIGURE_BOX_H, FIGURE_BOX_W * FIGURE_BOX_H * 2)]
+        if len(cols) == 7:
+            specs.append((cols[4], cols[5], cols[6], FIGURE_ZOOM_MAX_W, FIGURE_ZOOM_MAX_H, FIGURE_ZOOM_MAX_BYTES))
+        for frel, ws, hs, mw, mh, mb in specs:
+            if not re.fullmatch(r"[0-9]+", ws) or not re.fullmatch(r"[0-9]+", hs):
+                raise PackError("%s: width/height must be decimal integers (got %r x %r)" % (rctx, ws, hs))
+            w, h = int(ws), int(hs)
+            if w <= 0 or h <= 0 or w > mw or h > mh or w * h * 2 > mb:
+                raise PackError("%s: image %dx%d outside the %dx%d / %d byte limit" % (rctx, w, h, mw, mh, mb))
+            fparts = check_safe_rel_path(frel, rctx + " file")
+            ipath = os.path.join(pkg_dir, *fparts)
+            if not os.path.isfile(ipath):
+                raise PackError("%s: figure image not found: %r" % (rctx, frel))
+            if len(frel) > 47:
+                raise PackError("%s: figure path %r longer than 47 bytes (device table)" % (rctx, frel))
+            size = os.path.getsize(ipath)
+            if size != w * h * 2:
+                raise PackError("%s: %r has %d bytes, expected %d (%dx%d RGB565)" % (rctx, frel, size, w * h * 2, w, h))
+        n += 1
+    if n != count:
+        raise PackError("%s: figure_count is %d but %r has %d rows" % (cctx, count, rel, n))
+    if n > FIGURE_MAX_PER_CHAPTER:
+        raise PackError("%s: %d figures exceed the device limit of %d per chapter" % (cctx, n, FIGURE_MAX_PER_CHAPTER))
+    return n
+
+
 def validate_package(pkg_dir: str) -> dict:
     """Validate a package against every rule in docs/package-format.md.
     Raises PackError with a clear message on the first violation. Returns a
@@ -2972,6 +3327,7 @@ def validate_package(pkg_dir: str) -> dict:
     ch_summaries = []
     ranges_by_audio = defaultdict(list)
     total_sentences = total_narrated = total_cues = total_unmatched = total_gaps = 0
+    total_figures = 0
     for k, ch in enumerate(chapters):
         cctx = "manifest.json: chapters[%d]" % k
         if not isinstance(ch, dict):
@@ -3037,6 +3393,7 @@ def validate_package(pkg_dir: str) -> dict:
         if not ttext.endswith("\n"):
             raise PackError("%s: text file %r must end with a newline" % (cctx, ch["text"]))
         sent_ids = {}
+        sent_lines = {}
         for ln, line in enumerate(ttext.split("\n")[:-1], 1):
             if line.strip(" \t") == "":
                 continue  # paragraph separator
@@ -3049,6 +3406,7 @@ def validate_package(pkg_dir: str) -> dict:
                     % (cctx, sid, ch["text"], ln, sent_ids[sid])
                 )
             sent_ids[sid] = ln
+            sent_lines[sid] = line
         if not sent_ids:
             raise PackError("%s: text file %r contains no sentences" % (cctx, ch["text"]))
 
@@ -3137,6 +3495,8 @@ def validate_package(pkg_dir: str) -> dict:
                 "%s: chapter has no cue rows so its range must be empty (start_ms == end_ms); got %d..%d ms"
                 % (cctx, start_ms, end_ms)
             )
+        n_figs = _validate_chapter_figures(pkg_dir, ch, cctx, cid, sent_lines, seen_text_ids)
+        total_figures += n_figs
         if sentences_decl != len(sent_ids):
             raise PackError("%s: manifest 'sentences' is %d but text file has %d sentences" % (cctx, sentences_decl, len(sent_ids)))
         if narrated_decl != len(seen_text_ids):
@@ -3165,8 +3525,19 @@ def validate_package(pkg_dir: str) -> dict:
                 "gap_cues": n_gap,
                 "text": ch["text"],
                 "cues": ch["cues"],
+                "figures": n_figs,
             }
         )
+
+    if "figures" in book:
+        fb = book["figures"]
+        if not isinstance(fb, dict) or fb.get("format") != "rgb565le":
+            raise PackError("manifest.json: book.figures must be an object with format 'rgb565le'")
+        cnt = _require_int(fb.get("count"), "manifest.json: book.figures.count", 0)
+        if cnt != total_figures:
+            raise PackError("manifest.json: book.figures.count is %d but chapters list %d figures" % (cnt, total_figures))
+    elif total_figures:
+        raise PackError("manifest.json: chapters have figures but book.figures is missing")
 
     # source.audio_sha256 must match the audio file used by the first chapter.
     first_audio = audio_by_id[chapters[0]["audio_id"]]
@@ -3198,6 +3569,7 @@ def validate_package(pkg_dir: str) -> dict:
         "text_cues": total_narrated,
         "unmatched_cues": total_unmatched,
         "gap_cues": total_gaps,
+        "figures": total_figures,
         "epub_sha256": source["epub_sha256"],
         "glyphs": package_glyphs(pkg_dir, manifest),
     }
@@ -3360,6 +3732,7 @@ def build_parser() -> argparse.ArgumentParser:
     pk.add_argument("--chapter-map", metavar="JSON", default=None, help="JSON mapping source paths to title overrides / skip")
     pk.add_argument("--duration-ms", type=int, default=None, help="audio duration in ms (required if ffprobe is unavailable)")
     pk.add_argument("--alignment-source", choices=list(ALIGNMENT_SOURCES), default="manual", help="manifest source.alignment value for --alignment mode (default: manual)")
+    pk.add_argument("--no-figures", dest="figures", action="store_false", default=True, help="do not extract EPUB figures (no markers, no images/)")
     pk.add_argument("--dedupe-sentences", action="store_true", default=False, help="skip later sentences whose normalized text repeats within a chapter (recorded in the report)")
     pk.set_defaults(func=cmd_pack)
 

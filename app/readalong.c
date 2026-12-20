@@ -32,6 +32,9 @@
 #include "ra_refill.h"
 #include "ra_theme.h"
 #include "ra_fonts.h"
+#include "ra_audio_out.h"
+#include "ra_figure.h"
+#include "hb_heap.h"
 
 #define PKG_ROOT       "/Data/ReadAlong"
 #define BOOKS_DIR      PKG_ROOT "/books"
@@ -41,7 +44,7 @@
 #define MAX_CHAPTERS   32
 #define MAX_BOOKS      12
 #define MOCK_FLAG      PKG_ROOT "/.mock_clock"
-#define SETTINGS_FILE  STATE_DIR "/settings.cfg"   /* global: theme=light|dark */
+#define SETTINGS_FILE  STATE_DIR "/settings.cfg"   /* global: theme=light|dark, figures=off */
 
 typedef struct {
     char id[RA_AUDIO_ID_CAP];
@@ -425,6 +428,7 @@ static int parse_chapter(jcur_t *c)
         else if (!strcmp(key, "title")) { if (!j_string(c, m.title, sizeof m.title)) return 0; }
         else if (!strcmp(key, "text")) { if (!j_string(c, m.text, sizeof m.text)) return 0; }
         else if (!strcmp(key, "cues")) { if (!j_string(c, m.cues, sizeof m.cues)) return 0; }
+        else if (!strcmp(key, "figures")) { if (!j_string(c, m.figs, sizeof m.figs)) return 0; }
         else if (!strcmp(key, "audio_id")) { if (!j_string(c, m.audio_id, sizeof m.audio_id)) return 0; }
         else if (!strcmp(key, "start_ms")) { if (!j_int(c, &v) || v < 0) return 0; m.start_ms = (uint32_t)v; }
         else if (!strcmp(key, "end_ms")) { if (!j_int(c, &v) || v < 0) return 0; m.end_ms = (uint32_t)v; }
@@ -518,6 +522,296 @@ static int load_manifest(void)
     return 1;
 }
 
+/* (F2 figure code below needs draw.frame_start: declared ahead.) */
+static struct {
+    uint32_t refresh_start, frame_start, window_start;
+    uint32_t full, part, max_full, max_part, frames, sum_us, max_us;
+    int flushed, full_area;
+} draw;
+
+/* ---- F2 figures: on-demand viewer ----------------------------------------
+ * Pixels stay on disk until a marker is tapped. Then one heap-checked OS block
+ * holds the RGB565 file, filled by a private sequential reader at most one
+ * 8 KiB read per frame and only while the frame has spent < 4 ms, so the
+ * audio refill in the same frame keeps its headroom. The zoomed view (one
+ * body-sized buffer) and the sharper -2x copy are allocated only when the
+ * reader zooms past Fit, each behind hb_os_heap_largest(). Back frees all. */
+#define FIG_RESERVE     (128u * 1024u)
+#define FIG_CHUNK       8192u
+#define FIG_FRAME_US    4000u
+
+static int s_figures_on = 1;
+
+static ra_figure_t *s_fig;
+static fig_meta_t s_fig_cur;
+static uint8_t *s_fig_px;           /* shown pixels (OS heap) */
+static uint32_t s_fig_px_bytes;
+static lv_image_dsc_t s_fig_dsc;
+static uint8_t *s_fig_load;         /* being filled */
+static uint32_t s_fig_need, s_fig_got;
+static int s_fig_load_detail;
+static void *s_fig_view;
+static lv_timer_t *s_fig_touch_timer;
+static uint32_t s_fig_touch_seq;
+static int s_fig_pinching;
+static int s_fig_pxy[4];
+static uint32_t s_fig_max_us;
+
+typedef void (*fig_fobj_open_fn) (void *o, const char *path, int a2, int a3,
+                                  uint32_t a4, uint32_t a5, void *a6);
+typedef void (*fig_fobj_close_fn)(void *o);
+typedef int  (*fig_fobj_ready_fn)(void *o);
+typedef int  (*fig_fobj_read_fn) (void *o, uint32_t n, void *buf, uint32_t *got);
+/* Same OS file-object calls as ra_audio.c's prefetch reader, on a separate
+ * static object + cache so the two never share state. */
+#define FIG_FOBJ_OPEN  ((fig_fobj_open_fn) (0x084137a8u | 1u))
+#define FIG_FOBJ_CLOSE ((fig_fobj_close_fn)(0x08423be0u | 1u))
+#define FIG_FOBJ_READY ((fig_fobj_ready_fn)(0x08417e18u | 1u))
+#define FIG_FOBJ_READ  ((fig_fobj_read_fn) (0x0841cddcu | 1u))
+static uint8_t s_fig_rd_obj[0x400] __attribute__((aligned(8)));
+static uint8_t s_fig_rd_cache[0x1010] __attribute__((aligned(32)));
+static int s_fig_rd_live;
+
+static void fig_rd_close(void)
+{
+    if (!s_fig_rd_live) return;
+    FIG_FOBJ_CLOSE(s_fig_rd_obj);
+    s_fig_rd_live = 0;
+}
+
+static int fig_rd_open(const char *path)
+{
+    fig_rd_close();
+    memset(s_fig_rd_cache, 0, sizeof s_fig_rd_cache);
+    FIG_FOBJ_OPEN(s_fig_rd_obj, path, 1, 0, 0x1000, 1, s_fig_rd_cache);
+    if (FIG_FOBJ_READY(s_fig_rd_obj)) { s_fig_rd_live = 1; return 1; }
+    FIG_FOBJ_CLOSE(s_fig_rd_obj);
+    return 0;
+}
+
+static int32_t fig_rd_read(void *buf, uint32_t n)
+{
+    if (!s_fig_rd_live) return -1;
+    uint64_t got64 = 0;
+    if (FIG_FOBJ_READ(s_fig_rd_obj, n, buf, (uint32_t *)&got64) != 0) return -1;
+    uint32_t got = (uint32_t)got64;
+    return got > n ? -1 : (int32_t)got;
+}
+
+static uint32_t fig_kb(uint32_t bytes) { return (bytes + 1023u) / 1024u; }
+
+static void fig_free_block(uint8_t **p, uint32_t *bytes)
+{
+    if (*p) {
+        hb_os_free(*p);
+        *p = 0;
+    }
+    if (bytes) *bytes = 0;
+}
+
+static void fig_stop_load(void)
+{
+    fig_rd_close();
+    if (s_fig_load) { hb_os_free(s_fig_load); s_fig_load = 0; }
+    s_fig_need = s_fig_got = 0;
+}
+
+/* Unload hook (also called on close): every OS block the figure path holds. */
+static void fig_free_all(void)
+{
+    fig_stop_load();
+    fig_free_block(&s_fig_px, &s_fig_px_bytes);
+    if (s_fig_view) { hb_os_free(s_fig_view); s_fig_view = 0; }
+}
+
+static int fig_start_load(const char *rel, uint32_t w, uint32_t h, int detail)
+{
+    uint32_t need = w * h * 2u;
+    uint32_t largest = hb_os_heap_largest();
+    if (largest < need + FIG_RESERVE) {
+        hb_trace_log("RAFIG", 0x04000000u | fig_kb(need), largest);
+        return -1;
+    }
+    char path[192];
+    if (!make_path(rel, path, sizeof path) || !fig_rd_open(path)) {
+        hb_trace_log("RAFIG", 0x0E000000u, 0);
+        return -2;
+    }
+    s_fig_load = (uint8_t *)hb_os_alloc(need);
+    if (!s_fig_load) {
+        fig_rd_close();
+        hb_trace_log("RAFIG", 0x04000000u | fig_kb(need), hb_os_heap_largest());
+        return -1;
+    }
+    s_fig_need = need;
+    s_fig_got = 0;
+    s_fig_load_detail = detail;
+    return 0;
+}
+
+static void fig_set_dsc(lv_image_dsc_t *d, uint8_t *px, uint32_t w, uint32_t h)
+{
+    memset(d, 0, sizeof *d);
+    d->header.magic = LV_IMAGE_HEADER_MAGIC;
+    d->header.cf = LV_COLOR_FORMAT_RGB565;
+    d->header.w = w;
+    d->header.h = h;
+    d->header.stride = w * 2u;
+    d->data = px;
+    d->data_size = w * h * 2u;
+}
+
+/* One bounded read per frame, called first thing in on_frame. */
+static void fig_pump(void)
+{
+    if (!s_fig || !s_fig_load || !s_fig_rd_live) return;
+    uint32_t t0 = hb_time_uptime_us();
+    if (t0 - draw.frame_start > FIG_FRAME_US) return;
+    uint32_t want = s_fig_need - s_fig_got;
+    if (want > FIG_CHUNK) want = FIG_CHUNK;
+    int32_t got = fig_rd_read(s_fig_load + s_fig_got, want);
+    uint32_t us = hb_time_uptime_us() - t0;
+    if (us > s_fig_max_us) s_fig_max_us = us;
+    if (got <= 0) {
+        int detail = s_fig_load_detail;
+        hb_trace_log("RAFIG", 0x0E000000u | s_fig_got, (uint32_t)got);
+        fig_stop_load();
+        if (!detail) ra_figure_set_message(s_fig, "Could not read this figure");
+        return;
+    }
+    s_fig_got += (uint32_t)got;
+    if (s_fig_got < s_fig_need) return;
+    fig_rd_close();
+    lv_image_dsc_t d;
+    if (s_fig_load_detail) {
+        fig_set_dsc(&d, s_fig_load, s_fig_cur.w2, s_fig_cur.h2);
+        static lv_image_dsc_t detail_dsc;
+        detail_dsc = d;
+        ra_figure_set_image(s_fig, &detail_dsc);      /* detaches the base first */
+        fig_free_block(&s_fig_px, &s_fig_px_bytes);
+        s_fig_dsc = detail_dsc;
+        ra_figure_set_image(s_fig, &s_fig_dsc);
+        hb_trace_log("RAFIG", 0x03000000u | fig_kb(s_fig_need), s_fig_max_us);
+    } else {
+        fig_set_dsc(&s_fig_dsc, s_fig_load, s_fig_cur.w, s_fig_cur.h);
+        ra_figure_set_image(s_fig, &s_fig_dsc);
+        hb_trace_log("RAFIG", 0x02000000u | fig_kb(s_fig_need), s_fig_max_us);
+    }
+    s_fig_px = s_fig_load;
+    s_fig_px_bytes = s_fig_need;
+    s_fig_load = 0;
+    s_fig_need = s_fig_got = 0;
+}
+
+/* Two-finger input: the resident copies every OS finger queue into
+ * hb_shared->touch_snap at each touch event. Read it at ~30 Hz only while
+ * the viewer is open; a torn copy (seq moved) is skipped. */
+static void fig_touch_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (!s_fig || !hb_shared || hb_shared->touch_snap.magic != HB_TOUCH_SNAP_MAGIC) return;
+    volatile hb_touch_snap_t *ts = &hb_shared->touch_snap;
+    uint32_t seq = ts->seq;
+    if (seq == s_fig_touch_seq) return;
+    int32_t f[8][4];
+    for (int q = 0; q < 8; q++)
+        for (int k = 0; k < 4; k++) f[q][k] = ts->finger[q][k];
+    if (ts->seq != seq) return;
+    s_fig_touch_seq = seq;
+    int n = 0, xy[4] = { 0, 0, 0, 0 };
+    for (int q = 0; q < 8; q++) {
+        int32_t st = f[q][1];
+        if (st != 0 && st != 2) continue;          /* down or move */
+        if (n < 2) { xy[n * 2] = f[q][2]; xy[n * 2 + 1] = f[q][3]; }
+        n++;
+    }
+    if (n >= 2) {
+        int phase = s_fig_pinching ? RA_FIG_PINCH_MOVE : RA_FIG_PINCH_BEGIN;
+        if (!s_fig_pinching) hb_trace_log("RAFIGT", 1u, (uint32_t)ra_figure_zoom(s_fig));
+        s_fig_pinching = 1;
+        memcpy(s_fig_pxy, xy, sizeof xy);
+        ra_figure_pinch(s_fig, phase, xy[0], xy[1], xy[2], xy[3]);
+    } else if (s_fig_pinching) {
+        s_fig_pinching = 0;
+        ra_figure_pinch(s_fig, RA_FIG_PINCH_END, s_fig_pxy[0], s_fig_pxy[1], s_fig_pxy[2], s_fig_pxy[3]);
+        hb_trace_log("RAFIGT", 2u, (uint32_t)ra_figure_zoom(s_fig) | (ra_figure_apply_count(s_fig) << 16));
+    }
+}
+
+static void fig_close_now(void)
+{
+    if (!s_fig) return;
+    if (s_fig_touch_timer) { lv_timer_delete(s_fig_touch_timer); s_fig_touch_timer = 0; }
+    uint32_t held = s_fig_px_bytes + s_fig_need + (s_fig_view ? (uint32_t)RA_FIG_VIEW_BYTES : 0u);
+    ra_figure_destroy(s_fig);            /* the image goes before its pixels */
+    s_fig = 0;
+    fig_free_all();
+    s_fig_pinching = 0;
+    memset(&s_fig_dsc, 0, sizeof s_fig_dsc);
+    if (s_ui) lv_obj_remove_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN);
+    hb_trace_log("RAFIG", 0x05000000u | fig_kb(held), hb_os_heap_largest());
+}
+
+static void fig_close_async(void *p) { (void)p; fig_close_now(); }
+static void fig_cb_close(void *ctx) { (void)ctx; lv_async_call(fig_close_async, NULL); }
+
+static void fig_cb_want_detail(void *ctx)
+{
+    (void)ctx;
+    if (!s_fig || !s_fig_cur.file2x[0] || s_fig_load) return;
+    fig_start_load(s_fig_cur.file2x, s_fig_cur.w2, s_fig_cur.h2, 1);
+}
+
+static void *fig_cb_view_alloc(void *ctx, uint32_t bytes)
+{
+    (void)ctx;
+    uint32_t largest = hb_os_heap_largest();
+    if (largest < bytes + FIG_RESERVE) {
+        hb_trace_log("RAFIG", 0x04000000u | fig_kb(bytes), largest);
+        return 0;
+    }
+    s_fig_view = hb_os_alloc(bytes);
+    hb_trace_log("RAFIG", 0x06000000u | fig_kb(bytes), hb_os_heap_largest());
+    return s_fig_view;
+}
+
+static void fig_cb_view_free(void *ctx, void *p)
+{
+    (void)ctx;
+    if (p && p == s_fig_view) { hb_os_free(p); s_fig_view = 0; }
+}
+
+static void fig_cb_status(void *ctx, const char *text) { (void)ctx; (void)text; }
+
+static void cb_open_figure(void *ctx, int slot, int sentence)
+{
+    (void)ctx;
+    if (!s_view || slot < 0 || slot >= s_view->fig_count) return;
+    if (s_fig) fig_close_now();
+    s_fig_cur = s_view->figs[slot];
+    ra_out_init();                        /* installs prepare_unload for fig_free_all */
+    ra_out_set_app_unload(fig_free_all);
+    ra_figure_cbs_t fc;
+    memset(&fc, 0, sizeof fc);
+    fc.close = fig_cb_close;
+    fc.want_detail = fig_cb_want_detail;
+    fc.status = fig_cb_status;
+    fc.view_alloc = fig_cb_view_alloc;
+    fc.view_free = fig_cb_view_free;
+    s_fig = ra_figure_create(lv_screen_active(), &fc, s_fig_cur.w, s_fig_cur.h);
+    if (!s_fig) return;
+    s_fig_max_us = 0;
+    if (s_ui) lv_obj_add_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN);
+    hb_trace_log("RAFIG", 0x01000000u | ((uint32_t)slot << 16) | (uint32_t)(sentence & 0xffff), hb_os_heap_largest());
+    int rc = fig_start_load(s_fig_cur.file, s_fig_cur.w, s_fig_cur.h, 0);
+    if (rc == -1) ra_figure_set_message(s_fig, "Not enough memory for this figure");
+    else if (rc != 0) ra_figure_set_message(s_fig, "Could not read this figure");
+    s_fig_touch_seq = (hb_shared && hb_shared->touch_snap.magic == HB_TOUCH_SNAP_MAGIC) ? hb_shared->touch_snap.seq : 0;
+    s_fig_pinching = 0;
+    s_fig_touch_timer = lv_timer_create(fig_touch_cb, 33, NULL);
+}
+
+
 /* Reserve only after audio has had first use of the OS heap. Keep a
  * stable second view for the lifetime of the UI. The resident owns its
  * release on Home or unload, including cached relaunch. */
@@ -548,6 +842,7 @@ static int prepare_chapter(int index, int synchronous)
             return -1;
         }
         chapter_begin(&s_loading, target, &s_pkg.chapters[index]);
+        s_loading.figures_on = s_figures_on;
         s_preparing = index;
         s_stage_max_us = 0;
     }
@@ -569,6 +864,8 @@ static void use_prepared_chapter(void)
     s_view = s_loading.view;
     s_chapter_index = s_preparing;
     s_preparing = s_failed_follow = -1;
+    if (s_view->fig_count || s_view->fig_dropped)
+        hb_trace_log("RAFIGS", (uint32_t)s_view->fig_count, (uint32_t)s_view->fig_dropped);
 }
 
 /* ---- persistence --------------------------------------------------------- */
@@ -1097,12 +1394,6 @@ static void ra_media_claim(int on)
 /* LVGL can run a refresh without drawing a pixel. Measure only refreshes
  * that flushed an area, including layout and the surface flush itself.
  * These counters do not measure panel scanout or the stock compositor. */
-static struct {
-    uint32_t refresh_start, frame_start, window_start;
-    uint32_t full, part, max_full, max_part, frames, sum_us, max_us;
-    int flushed, full_area;
-} draw;
-
 static void measure_display(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
@@ -1156,6 +1447,7 @@ static void on_frame(void)
 {
     draw.frame_start = hb_time_uptime_us();
     uint32_t now = hb_time_uptime_ms();
+    if (s_fig_load) fig_pump();
 
     if (s_audio_active && ra_keys_take(hb_shared, &s_ra_media_seq)) {
         ra_audio_state_t ma;
@@ -1296,7 +1588,8 @@ static void load_theme_setting(void)
     buf[n] = 0;
     int theme = ra_theme_parse(buf, (int)n, RA_THEME_LIGHT);
     ra_theme_set(theme);
-    hb_trace_log("RATHEME", (uint32_t)theme, n);
+    s_figures_on = ra_settings_parse_figures(buf, (int)n, 1);
+    hb_trace_log("RATHEME", (uint32_t)theme | ((uint32_t)!s_figures_on << 4), n);
 }
 
 /* F1: the book fonts are linked into the image (.rodata, no heap, no file
@@ -1320,12 +1613,25 @@ static void trace_fonts(void)
 static void lib_set_theme(void *ctx, int theme)
 {
     (void)ctx;
-    char buf[32];
-    int n = ra_theme_format(theme, buf, (int)sizeof buf);
+    char buf[48];
+    int n = ra_settings_format(theme, s_figures_on, buf, (int)sizeof buf);
     if (n > 0) hb_fs_write(SETTINGS_FILE, buf, (uint32_t)n);
     lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(ra_theme()->paper), 0);
     int writes = s_ui ? ra_ui_apply_theme(s_ui) : 0;
     hb_trace_log("RATHEME", (uint32_t)theme | 0x100u, (uint32_t)writes);
+}
+
+/* Library "Figures: On/Off": persisted with the theme; the next chapter load
+ * keeps or leaves out the marker lines. */
+static int lib_figures_on(void *ctx) { (void)ctx; return s_figures_on; }
+static void lib_set_figures(void *ctx, int on)
+{
+    (void)ctx;
+    s_figures_on = on ? 1 : 0;
+    char buf[48];
+    int n = ra_settings_format(ra_theme_get(), s_figures_on, buf, (int)sizeof buf);
+    if (n > 0) hb_fs_write(SETTINGS_FILE, buf, (uint32_t)n);
+    hb_trace_log("RAFIGSET", (uint32_t)s_figures_on, (uint32_t)n);
 }
 
 static ra_ui_callbacks_t make_reader_cbs(void)
@@ -1341,6 +1647,7 @@ static ra_ui_callbacks_t make_reader_cbs(void)
     cbs.switch_chapter = cb_switch_chapter;
     cbs.status = cb_status;
     cbs.exit_to_library = cb_exit_to_library;
+    cbs.open_figure = cb_open_figure;
     return cbs;
 }
 
@@ -1359,6 +1666,8 @@ static ra_library_cbs_t make_library_cbs(void)
     cbs.open_book = lib_open_book;
     cbs.status = lib_status;
     cbs.set_theme = lib_set_theme;
+    cbs.figures_on = lib_figures_on;
+    cbs.set_figures = lib_set_figures;
     return cbs;
 }
 
@@ -1376,6 +1685,7 @@ static void open_ui_for_chapter(int index, int32_t pos_ms, int playing, int foll
     o.media_ms = pos_ms;
     o.playing = playing ? 1 : 0;
     o.start_following = following ? 1 : 0;
+    o.figure_slot = s_view->fig_count ? s_view->fig_slot : NULL;
     ra_ui_open_chapter(s_ui, &s_view->chapter, s_view->lines, s_view->para, &o);
 }
 
@@ -1398,6 +1708,7 @@ static void cb_exit_to_library(void *ctx)
 {
     (void)ctx;
     hb_trace_log("RALIBX", (uint32_t)s_current_book, 0);
+    fig_close_now();
     if (s_current_book >= 0) save_position_file("library");
     if (s_audio_active) {
         ra_audio_state_t a;
@@ -1423,6 +1734,7 @@ static void open_book_index(int i)
         if (s_lib) ra_library_set_notice(s_lib, "Can't open this book");
         return;
     }
+    fig_close_now();
     /* stop any previous book audio */
     if (s_audio_active) { ra_refill_pause(); ra_refill_close(); s_audio_active = 0; }
     s_be.mock = 0;
