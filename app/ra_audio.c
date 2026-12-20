@@ -36,7 +36,7 @@
  *
  * Position is always: base_frame (PCM stream frame at the start of the current
  * output run) + completed block frames + in-block progress from the voice's
- * remaining-sample counter (voice+0x48), read via ra_audio_out.c. No
+ * remaining-source counter (voice+0x50), read via ra_audio_out.c. No
  * wall-clock playhead is used.
  */
 #include "hb_sdk.h"
@@ -52,6 +52,48 @@
 #define RESERVE_MARGIN  (128u * 1024u)
 #define PRIME_FRAMES    8u        /* full-decode frames kept before a fast-skip seek target */
 #define MAX_ZERO_FRAMES 16        /* consecutive no-PCM frames tolerated (reservoir priming) */
+
+/* ---- S2: chunked next-segment prefetch -----------------------------------
+ * Budget (22050 Hz, 48 kbps, 1280 frames/segment): a segment is ~200.6 KB and
+ * plays for 33.44 s; the output queue holds 640..960 ms of audio in steady
+ * state. The old path read a whole segment with one blocking hb_fs_read
+ * inside the audio tick at every crossing. Now, while playing, the NEXT
+ * segment is read into a second 256 KB buffer through a persistent read
+ * handle, PF_CHUNK bytes per tick (one OS read call per tick, never more):
+ *   8 KB/chunk -> 26 ticks (open + 25 reads) per segment, ~0.9 s at 30 fps,
+ *   ~2.6 s at 10 fps, against a 33 s window; average need is ~6 KB/s.
+ *   One 8 KB read is ~4 ms at 2 MB/s (+ per-call overhead), i.e. < 1% of
+ *   the 640 ms worst-phase lead; a whole segment was ~100+ ms in one tick.
+ * The crossing then only swaps buffers (no I/O) and decodes the P preroll
+ * frames. Prefetch I/O is skipped on ticks where the queued lead is under
+ * PF_LOW_WATER_FRAMES so decode always comes first. If the second buffer
+ * cannot be allocated, the reader fails, or the data does not validate,
+ * playback falls back to the old synchronous read (traced as RASEG). */
+#ifndef RA_SEG_PREFETCH
+#define RA_SEG_PREFETCH 1
+#endif
+#define PF_CHUNK            8192u   /* largest read per tick */
+#define PF_CHUNK_MIN        1024u   /* smallest read per tick */
+#define PF_CALL_BUDGET_US   6000u   /* adapt the chunk so one read stays under ~6 ms */
+#define PF_LOW_WATER_FRAMES 7056u   /* one 320 ms block */
+#define PF_MAX_FAILS        2       /* reader failures before prefetch is disabled */
+
+/* S3 trace cadence */
+#define PERF_PERIOD_US  5000000u    /* RAPERF every 5 s while playing */
+#define UND_PERIOD_US   5000000u    /* RAUND at most every 5 s (first one immediately) */
+
+/* RASEG kinds (v1 = kind << 24 | segment) */
+#define SEGK_SYNC_PLAY   0u   /* synchronous whole read at a play crossing (no prefetch) */
+#define SEGK_SYNC_SEEK   1u   /* synchronous whole read for start/seek/starve rebase */
+#define SEGK_PREFETCHED  2u   /* prefetch completed in chunks */
+#define SEGK_FINISHED    3u   /* crossing/seek reached a prefetch still reading: finished it synchronously */
+#define SEGK_PF_FAIL     4u   /* reader open/read failed or data did not validate */
+#define SEGK_PF_OFF      5u   /* second buffer not allocated (v2 = heap largest) */
+
+#define PF_IDLE    0
+#define PF_READING 1
+#define PF_READY   2
+#define PF_FAILED  3
 
 static struct {
     int ok;
@@ -84,6 +126,28 @@ static struct {
     uint64_t held_frame;               /* PCM frame position while held/paused/ended */
     int32_t  held_ms;                  /* ms position while held/paused/ended */
     int      dec_err_logged;
+
+    /* S2 prefetch */
+    void    *nxt_buf;                  /* second SEG_BUF_CAP buffer, 0 = no prefetch */
+    int      nxt_denied;               /* heap too small: never retry this open */
+    int      pf_state;
+    int      pf_k;                     /* segment being / already prefetched */
+    uint32_t pf_len;
+    uint32_t pf_max_us;                /* slowest single OS call for pf_k */
+    uint32_t pf_sum_us;                /* total OS time for pf_k */
+    uint32_t pf_chunk;                 /* current adaptive read size */
+    int      pf_finishing;             /* pf_take is finishing a read: full PF_CHUNK, no adapt */
+    int      pf_fails;
+
+    /* S3 perf window + cumulative */
+    int      perf_valid;               /* last tick was a playing tick */
+    uint32_t perf_last_us;             /* start of the previous playing tick */
+    uint32_t perf_win_start_us;
+    uint32_t win_max_loop_us, win_sum_loop_us, win_n, win_max_tick_us, win_min_lead;
+    uint32_t und_logged;               /* underruns + starves already traced */
+    uint32_t und_last_us;
+    int      und_any_logged;
+    ra_audio_perf_t perf;
 } s;
 
 /* ---- tiny helpers -------------------------------------------------------- */
@@ -241,18 +305,246 @@ static void seg_meta(int k)
     s.seg_frame = 0;
 }
 
-/* Load segment k into the heap buffer if it is not already there. */
-static int seg_ensure(int k)
+static uint32_t seg_expected_frames(int k)
+{
+    uint32_t fps = (uint32_t)s.info.frames_per_segment;
+    uint32_t total = (uint32_t)s.info.total_frames;
+    uint32_t start = (uint32_t)k * fps;
+    uint32_t pre = 0;
+    if (k > 0) {
+        pre = (uint32_t)s.info.preroll_frames;
+        if (pre > start) pre = start;
+    }
+    uint32_t real = total > start ? total - start : 0u;
+    if (real > fps) real = fps;
+    return pre + real;
+}
+
+static uint32_t us_now(void) { return hb_time_uptime_us(); }
+
+static uint32_t clamp16(uint32_t v) { return v > 0xffffu ? 0xffffu : v; }
+
+/* RASEG: v1 = kind << 24 | segment, v2 = (slowest OS call in 0.1 ms) << 16 |
+ * (total OS ms for this segment). About one per 33 s while playing. */
+static void seg_trace(uint32_t kind, int k, uint32_t max_us, uint32_t sum_us)
+{
+    hb_trace_log("RASEG", (kind << 24) | ((uint32_t)(k < 0 ? 0 : k) & 0xffffffu),
+                 (clamp16(max_us / 100u) << 16) | clamp16(sum_us / 1000u));
+}
+
+/* Header-only walk over a loaded segment buffer: every frame must be a
+ * Layer III frame with the stream's sample rate and the walk must cover at
+ * least the expected file frames. Integer header math only (~1300 frames,
+ * no decode). Catches a reader that returned wrong/duplicated data. */
+static int seg_validate(const uint8_t *p, uint32_t len, int k)
+{
+    static const uint16_t br1[16] = {0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0};
+    static const uint16_t br2[16] = {0,8,16,24,32,40,48,56,64,80,96,112,128,144,160,0};
+    static const uint32_t sr[3][3] = {{11025,12000,8000},{22050,24000,16000},{44100,48000,32000}};
+    uint32_t want = seg_expected_frames(k);
+    uint32_t pos = 0, n = 0;
+    while (pos + 4u <= len && n < want) {
+        if (p[pos] != 0xff || (p[pos + 1] & 0xe0) != 0xe0) return 0;
+        uint32_t ver = (p[pos + 1] >> 3) & 3u, layer = (p[pos + 1] >> 1) & 3u;
+        uint32_t bri = (p[pos + 2] >> 4) & 15u, sri = (p[pos + 2] >> 2) & 3u;
+        uint32_t pad = (p[pos + 2] >> 1) & 1u;
+        if (layer != 1u || ver == 1u || bri == 0u || bri == 15u || sri == 3u) return 0;
+        uint32_t vg = ver == 3u ? 2u : (ver == 2u ? 1u : 0u);
+        uint32_t rate = sr[vg][sri];
+        if (rate != (uint32_t)s.info.sample_rate) return 0;
+        uint32_t flen = vg == 2u ? (144000u * br1[bri]) / rate + pad
+                                 : (72000u * br2[bri]) / rate + pad;
+        if (flen < 24u || pos + flen > len) return 0;
+        pos += flen;
+        n++;
+    }
+    return n >= want;
+}
+
+/* ---- persistent sequential reader (prefetch only) ------------------------
+ * Same OS file object calls as NanoApps sdk/hb_fs.c (hb_fs_read_chunked
+ * proves FOBJ_READ continues sequentially on one open object), but on its own
+ * static object + cache so hb_fs_read/hb_fs_write (autosave) never share it.
+ * The host test pre-defines RA_FOBJ_* to stdio. */
+typedef void (*ra_fobj_open_fn) (void *o, const char *path, int a2, int a3,
+                                 uint32_t a4, uint32_t a5, void *a6);
+typedef void (*ra_fobj_close_fn)(void *o);
+typedef int  (*ra_fobj_ready_fn)(void *o);
+typedef int  (*ra_fobj_read_fn) (void *o, uint32_t n, void *buf, uint32_t *got);
+#ifndef RA_FOBJ_OPEN
+#define RA_FOBJ_OPEN  ((ra_fobj_open_fn) (0x084137a8u | 1u))
+#define RA_FOBJ_CLOSE ((ra_fobj_close_fn)(0x08423be0u | 1u))
+#define RA_FOBJ_READY ((ra_fobj_ready_fn)(0x08417e18u | 1u))
+#define RA_FOBJ_READ  ((ra_fobj_read_fn) (0x0841cddcu | 1u))
+#endif
+#define RD_OBJ_SIZE    0x400
+#define RD_CACHE_BYTES 0x1010
+static uint8_t s_rd_obj[RD_OBJ_SIZE] __attribute__((aligned(8)));
+static uint8_t s_rd_cache[RD_CACHE_BYTES] __attribute__((aligned(32)));
+static int     s_rd_live;
+
+static void rd_close(void)
+{
+    if (!s_rd_live) return;
+    RA_FOBJ_CLOSE(s_rd_obj);
+    s_rd_live = 0;
+}
+
+static int rd_open(const char *path)
+{
+    rd_close();
+    for (uint32_t i = 0; i < RD_CACHE_BYTES; i++) s_rd_cache[i] = 0;
+    RA_FOBJ_OPEN(s_rd_obj, path, 1 /* read */, 0 /* main volume */, 0x1000, 1, s_rd_cache);
+    if (RA_FOBJ_READY(s_rd_obj)) { s_rd_live = 1; return 1; }
+    RA_FOBJ_CLOSE(s_rd_obj);
+    return 0;
+}
+
+/* Bytes read (0 at EOF), or -1 on an OS error. */
+static int32_t rd_read(void *buf, uint32_t n)
+{
+    if (!s_rd_live) return -1;
+    uint64_t got64 = 0;   /* 64-bit slot, low word holds the count (hb_fs.c) */
+    if (RA_FOBJ_READ(s_rd_obj, n, buf, (uint32_t *)&got64) != 0) return -1;
+    uint32_t got = (uint32_t)got64;
+    if (got > n) return -1;
+    return (int32_t)got;
+}
+
+static void pf_cancel(void)
+{
+    rd_close();
+    s.pf_state = PF_IDLE;
+    s.pf_k = -1;
+    s.pf_len = 0;
+}
+
+static void pf_fail(void)
+{
+    rd_close();
+    s.pf_state = PF_FAILED;
+    s.perf.seg_prefetch_fail++;
+    if (++s.pf_fails >= PF_MAX_FAILS) s.perf.prefetch_enabled = 0;
+    seg_trace(SEGK_PF_FAIL, s.pf_k, s.pf_max_us, s.pf_sum_us);
+}
+
+static void pf_note(uint32_t us)
+{
+    if (us > s.pf_max_us) s.pf_max_us = us;
+    s.pf_sum_us += us;
+    if (us > s.perf.max_chunk_us) s.perf.max_chunk_us = us;
+}
+
+/* One bounded unit of prefetch work: open the next segment, or read one
+ * PF_CHUNK into the second buffer. Returns 1 if it did any OS call. */
+static int pf_step(void)
+{
+    if (!s.nxt_buf || !s.perf.prefetch_enabled) return 0;
+    if (s.pf_state == PF_IDLE) {
+        if (s.seg_k < 0) return 0;
+        int k = s.seg_k + 1;
+        if (k >= s.info.segment_count) return 0;
+        char path[256];
+        if (!build_seg_path(path, (int)sizeof path, k)) return 0;
+        s.pf_k = k;
+        s.pf_len = 0;
+        s.pf_max_us = 0;
+        s.pf_sum_us = 0;
+        uint32_t t0 = us_now();
+        int ok = rd_open(path);
+        pf_note(us_now() - t0);
+        if (!ok) { pf_fail(); return 1; }
+        s.pf_state = PF_READING;
+        return 1;
+    }
+    if (s.pf_state != PF_READING) return 0;
+
+    if (s.pf_chunk < PF_CHUNK_MIN || s.pf_chunk > PF_CHUNK) s.pf_chunk = PF_CHUNK;
+    uint32_t chunk = s.pf_finishing ? PF_CHUNK : s.pf_chunk;
+    uint32_t want = SEG_BUF_CAP - s.pf_len;
+    if (want > chunk) want = chunk;
+    int32_t got = 0;
+    if (want) {
+        uint32_t t0 = us_now();
+        got = rd_read((uint8_t *)s.nxt_buf + s.pf_len, want);
+        uint32_t dt = us_now() - t0;
+        pf_note(dt);
+        if (got < 0) { pf_fail(); return 1; }
+        s.pf_len += (uint32_t)got;
+        /* Slow storage: halve the read; fast: grow back to PF_CHUNK. A
+         * synchronous finish (pf_take) uses full chunks and does not adapt. */
+        if (s.pf_finishing) { /* keep the per-tick chunk */ }
+        else if (dt > PF_CALL_BUDGET_US && s.pf_chunk > PF_CHUNK_MIN) s.pf_chunk >>= 1;
+        else if (dt < PF_CALL_BUDGET_US / 3u && s.pf_chunk < PF_CHUNK) s.pf_chunk <<= 1;
+    }
+    if ((uint32_t)got < want || s.pf_len >= SEG_BUF_CAP) {
+        rd_close();
+        if (s.pf_len == 0 || !seg_validate((const uint8_t *)s.nxt_buf, s.pf_len, s.pf_k)) {
+            pf_fail();
+            return 1;
+        }
+        s.pf_state = PF_READY;
+        s.pf_fails = 0;
+    }
+    return 1;
+}
+
+/* Use the prefetched buffer for segment k if possible (finishing a read that
+ * is still in progress synchronously). Returns 1 when seg_buf now holds k. */
+static int pf_take(int k)
+{
+    if (s.pf_k != k || !s.nxt_buf) return 0;
+    uint32_t kind = SEGK_PREFETCHED;
+    if (s.pf_state == PF_READING) {
+        kind = SEGK_FINISHED;
+        /* Finish from pf_len (keep what is already read) with full PF_CHUNK
+         * reads, whatever the adaptive per-tick chunk has shrunk to: the
+         * remaining bytes cost at most one synchronous whole read (no open),
+         * so a crossing/seek here never blocks longer than the old path. The
+         * guard covers the remaining bytes + the EOF read. */
+        uint32_t guard = (SEG_BUF_CAP - s.pf_len) / PF_CHUNK + 4u;
+        s.pf_finishing = 1;
+        while (s.pf_state == PF_READING && guard--) pf_step();
+        s.pf_finishing = 0;
+    }
+    if (s.pf_state != PF_READY) { pf_cancel(); return 0; }
+    void *t = s.seg_buf;
+    s.seg_buf = s.nxt_buf;
+    s.nxt_buf = t;
+    s.seg_k = k;
+    s.seg_len = s.pf_len;
+    s.seg_pos = 0;
+    seg_meta(k);
+    if (kind == SEGK_PREFETCHED) s.perf.seg_prefetched++;
+    else s.perf.seg_prefetch_finished++;
+    seg_trace(kind, k, s.pf_max_us, s.pf_sum_us);
+    s.pf_state = PF_IDLE;
+    s.pf_k = -1;
+    s.pf_len = 0;
+    return 1;
+}
+
+/* Load segment k into the heap buffer if it is not already there: from the
+ * prefetch buffer when it holds k, else with one synchronous whole read
+ * (start/seek/starve, or prefetch unavailable). */
+static int seg_ensure(int k, uint32_t sync_kind)
 {
     if (k < 0 || k >= s.info.segment_count) return 0;
     if (s.seg_k == k && s.seg_len > 0) return 1;
+    if (pf_take(k)) return 1;
+    pf_cancel();
     s.seg_k = -1;
     s.seg_len = 0;
     s.seg_pos = 0;
     if (!s.seg_buf) return 0;
     char path[256];
     if (!build_seg_path(path, (int)sizeof path, k)) return 0;
+    uint32_t t0 = us_now();
     uint32_t n = hb_fs_read(path, s.seg_buf, SEG_BUF_CAP);
+    uint32_t dt = us_now() - t0;
+    if (dt > s.perf.max_sync_read_us) s.perf.max_sync_read_us = dt;
+    s.perf.seg_sync_reads++;
+    seg_trace(sync_kind, k, dt, dt);
     if (n == 0) return 0;
     s.seg_k = k;
     s.seg_len = n;
@@ -262,9 +554,9 @@ static int seg_ensure(int k)
 }
 
 /* Rewind the decoder to the start of segment k's file. */
-static int seg_rewind(int k)
+static int seg_rewind(int k, uint32_t sync_kind)
 {
-    if (!seg_ensure(k)) return 0;
+    if (!seg_ensure(k, sync_kind)) return 0;
     s.seg_pos = 0;
     seg_meta(k);
     return 1;
@@ -366,7 +658,7 @@ static int decoder_seek(uint64_t target)
     int seg = (int)(mp3_frame / (uint64_t)fps);
     uint32_t local = (uint32_t)(mp3_frame % (uint64_t)fps);
     if (seg >= s.info.segment_count) return 0;
-    if (!seg_rewind(seg)) return 0;
+    if (!seg_rewind(seg, SEGK_SYNC_SEEK)) return 0;
     if (local >= s.seg_real) return 0;
     mp3dec_init(&s.dec);
     s.pcm_len = 0;
@@ -416,7 +708,7 @@ static int advance_segment_for_play(void)
     if (s.seg_k < 0) return 0;
     int nextk = s.seg_k + 1;
     if (nextk >= s.info.segment_count) return 0;
-    if (!seg_rewind(nextk)) return 0;
+    if (!seg_rewind(nextk, SEGK_SYNC_PLAY)) return 0;
     mp3dec_init(&s.dec);
     s.pcm_len = 0;
     s.pcm_pos = 0;
@@ -563,6 +855,20 @@ static int player_play_from(uint64_t target)
     s.paused = 0;
     s.ended = 0;
     s.ever_played = 1;
+    s.perf_valid = 0;           /* do not count the gap before this start */
+    s.perf_win_start_us = us_now();
+#if RA_SEG_PREFETCH
+    /* Second segment buffer, allocated lazily after the PCM blocks so the
+     * output never loses its heap to the prefetch. Same largest-block guard. */
+    if (!s.nxt_buf && !s.nxt_denied) {
+        if (hb_os_heap_largest() >= SEG_BUF_CAP + RESERVE_MARGIN) s.nxt_buf = hb_os_alloc(SEG_BUF_CAP);
+        if (!s.nxt_buf) {
+            s.nxt_denied = 1;
+            s.perf.prefetch_enabled = 0;
+            hb_trace_log("RASEG", SEGK_PF_OFF << 24, hb_os_heap_largest());
+        }
+    }
+#endif
     s.held_frame = target;
     s.held_ms = frame_to_ms(target);
     if (s.held_ms > s.duration_ms) s.held_ms = s.duration_ms;
@@ -574,9 +880,14 @@ static int player_play_from(uint64_t target)
 
 static void player_unload_hook(void)
 {
+    pf_cancel();
     if (s.seg_buf) {
         hb_os_free(s.seg_buf);
         s.seg_buf = 0;
+    }
+    if (s.nxt_buf) {
+        hb_os_free(s.nxt_buf);
+        s.nxt_buf = 0;
     }
     s.ok = 0;
     s.playing = 0;
@@ -596,8 +907,12 @@ int ra_audio_open(const char *book_root, const ra_stream_info_t *info)
     if (s.ok) ra_audio_close();
     ra_out_init();
     ra_out_set_pre_unload(player_unload_hook);
+    pf_cancel();
     memset(&s, 0, sizeof s);
     s.seg_k = -1;
+    s.pf_k = -1;
+    s.perf.prefetch_enabled = RA_SEG_PREFETCH ? 1 : 0;
+    s.perf.min_lead_ms = 0xffffffffu;
 
     if (!book_root || !book_root[0] || !info || !info->present) {
         hb_trace_log("RAERR", 1, 0);
@@ -672,10 +987,16 @@ int ra_audio_open(const char *book_root, const ra_stream_info_t *info)
 void ra_audio_close(void)
 {
     if (s.ok) ra_out_close();     /* detaches the pull, silences, frees PCM when safe */
+    pf_cancel();
     if (s.seg_buf) {
         hb_os_free(s.seg_buf);
         s.seg_buf = 0;
     }
+    if (s.nxt_buf) {
+        hb_os_free(s.nxt_buf);
+        s.nxt_buf = 0;
+    }
+    s.nxt_denied = 0;
     if (s.ok) hb_trace_log("RACLOSE", (uint32_t)s.held_ms, (uint32_t)s.held_frame);
     s.ok = 0;
     s.playing = 0;
@@ -713,6 +1034,9 @@ int ra_audio_pause(void)
     if (f > total) f = total;
     finish_playback(f, 0, 1);
     ra_out_pause();
+    /* Keep a completed prefetch; do not hold a file open while paused. */
+    if (s.pf_state != PF_READY) pf_cancel();
+    s.perf_valid = 0;
     hb_trace_log("RAPAUS", (uint32_t)s.held_ms, p.hw_pos_valid ? 1u : 0u);
     return 1;
 }
@@ -752,14 +1076,90 @@ void ra_audio_stop(void)
         finish_playback(s.held_frame, 0, 1);
     }
     ra_out_stop();
+    pf_cancel();
+    s.perf_valid = 0;
     hb_trace_log("RASTOP", (uint32_t)s.held_ms, (uint32_t)s.held_frame);
+}
+
+static uint32_t frames_to_ms32(uint32_t frames)
+{
+    uint32_t rate = (uint32_t)s.info.sample_rate;
+    return rate ? (uint32_t)(((uint64_t)frames * 1000u) / rate) : 0u;
+}
+
+/* RAUND: v1 = cumulative underruns (chain ran dry), v2 = starves << 16 |
+ * position seconds. First event immediately, then at most every 5 s while
+ * the count keeps rising. */
+static void und_check(uint32_t now)
+{
+    ra_out_stats_t st;
+    ra_out_get_stats(&st);
+    s.perf.underruns = st.underruns;
+    s.perf.starves = st.starves;
+    s.perf.catchup_slices = st.catchup_slices;
+    uint32_t sum = st.underruns + st.starves;
+    if (sum == s.und_logged) return;
+    if (s.und_any_logged && now - s.und_last_us < UND_PERIOD_US) return;
+    s.und_logged = sum;
+    s.und_last_us = now;
+    s.und_any_logged = 1;
+    uint32_t pos_s = (uint32_t)(frame_to_ms(s.cur_frame) / 1000);
+    hb_trace_log("RAUND", st.underruns, (clamp16(st.starves) << 16) | clamp16(pos_s));
+}
+
+/* RAPERF every 5 s while playing:
+ *   v1 = max tick-to-tick interval ms << 16 | average interval ms
+ *        (the max interval IS the worst tick lateness the queue absorbed)
+ *   v2 = max ra_audio_tick cost in 0.1 ms << 16 | min queued lead ms */
+static void perf_account(uint32_t t0, uint32_t t1)
+{
+    uint32_t cost = t1 - t0;
+    if (!s.playing) { s.perf_valid = 0; return; }
+    uint32_t lead_ms = frames_to_ms32(ra_out_lead_frames());
+    if (s.perf_valid) {
+        uint32_t dt = t0 - s.perf_last_us;
+        if (dt > s.win_max_loop_us) s.win_max_loop_us = dt;
+        s.win_sum_loop_us += dt;
+        s.win_n++;
+        if (dt > s.perf.max_loop_us) s.perf.max_loop_us = dt;
+    } else {
+        s.perf_win_start_us = t0;
+        s.win_max_loop_us = s.win_sum_loop_us = s.win_n = s.win_max_tick_us = 0;
+        s.win_min_lead = 0xffffffffu;
+    }
+    if (cost > s.win_max_tick_us) s.win_max_tick_us = cost;
+    if (cost > s.perf.max_tick_us) s.perf.max_tick_us = cost;
+    /* Lead is only meaningful while the source still feeds the chain (at
+     * the end of the stream it drains to 0 by design). */
+    ra_out_stats_t os;
+    ra_out_get_stats(&os);
+    if (!os.source_done) {
+        if (lead_ms < s.win_min_lead) s.win_min_lead = lead_ms;
+        if (s.perf_valid && lead_ms < s.perf.min_lead_ms) s.perf.min_lead_ms = lead_ms;
+    }
+    s.perf_valid = 1;
+    s.perf_last_us = t0;
+    s.perf.ticks++;
+
+    if (t0 - s.perf_win_start_us >= PERF_PERIOD_US && s.win_n) {
+        uint32_t avg = s.win_sum_loop_us / s.win_n;
+        uint32_t minl = s.win_min_lead == 0xffffffffu ? 0u : s.win_min_lead;
+        hb_trace_log("RAPERF",
+                     (clamp16(s.win_max_loop_us / 1000u) << 16) | clamp16(avg / 1000u),
+                     (clamp16(s.win_max_tick_us / 100u) << 16) | clamp16(minl));
+        s.perf.perf_traces++;
+        s.perf_win_start_us = t0;
+        s.win_max_loop_us = s.win_sum_loop_us = s.win_n = s.win_max_tick_us = 0;
+        s.win_min_lead = 0xffffffffu;
+    }
 }
 
 void ra_audio_tick(void)
 {
+    uint32_t t0 = us_now();
     ra_out_tick();
     if (!s.ok) return;
-    if (!s.playing) return;
+    if (!s.playing) { s.perf_valid = 0; return; }
 
     /* A long UI stall dropped queued blocks: rebase the decoder on the frames
      * that actually completed so content and position stay together. */
@@ -786,6 +1186,43 @@ void ra_audio_tick(void)
     }
 
     sync_playing_end();
+    if (!s.playing) { s.perf_valid = 0; und_check(t0); return; }
+
+    /* S2: at most one prefetch OS call per tick, and none while the queue is
+     * low or the output is catching up (decode first). */
+    {
+        ra_out_stats_t os;
+        ra_out_get_stats(&os);
+        if (os.last_tick_slices <= 1u && ra_out_lead_frames() >= PF_LOW_WATER_FRAMES) pf_step();
+    }
+
+    und_check(t0);
+    perf_account(t0, us_now());
+}
+
+void ra_audio_get_perf(ra_audio_perf_t *out)
+{
+    if (!out) return;
+    ra_out_stats_t st;
+    ra_out_get_stats(&st);
+    s.perf.underruns = st.underruns;
+    s.perf.starves = st.starves;
+    s.perf.catchup_slices = st.catchup_slices;
+    *out = s.perf;
+    out->prefetch_ready = (s.pf_state == PF_READY) ? 1 : 0;
+}
+
+void ra_audio_reset_perf(void)
+{
+    ra_out_stats_t st;
+    ra_out_get_stats(&st);
+    int en = s.perf.prefetch_enabled;
+    memset(&s.perf, 0, sizeof s.perf);
+    s.perf.prefetch_enabled = en;
+    s.perf.min_lead_ms = 0xffffffffu;
+    /* underrun counters stay cumulative in the output layer; report deltas */
+    s.perf.underrun_base = st.underruns;
+    s.perf.starve_base = st.starves;
 }
 
 void ra_audio_get_state(ra_audio_state_t *out)

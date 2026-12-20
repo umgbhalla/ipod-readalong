@@ -140,6 +140,12 @@ struct ra_ui {
 
     int drawer_open;
 
+    /* S1 change-driven refresh: Contents row scrolled into view for this
+     * drawer opening (-1 = scroll on next refresh), and refresh stats. */
+    int scrolled_cur;
+    uint32_t stat_lv_sets;     /* LVGL setters actually issued by refresh */
+    uint32_t stat_refreshes;   /* ra_ui_refresh() calls */
+
     btn_ctx_t btn_ctx[RA_UI_BTN_COUNT];
     lv_obj_t *buttons[RA_UI_BTN_COUNT];
 };
@@ -527,6 +533,7 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     ui->built_page = -1;
     ui->built_serial = -1;
     ui->highlighted = -1;
+    ui->scrolled_cur = -1;
     ui->mock_badge = 1;
     ui->chapter_btn_count = 0;
 
@@ -611,6 +618,66 @@ int ra_ui_paginate(ra_chapter_t *ch, const char *const *texts,
     return ra_chapter_set_pages(ch, first, pages);
 }
 
+/* ---- Change-only LVGL setters (S1) --------------------------------------- *
+ * LVGL never compares on set: lv_label_set_text frees/mallocs/relayouts and
+ * every lv_obj_set_style_* invalidates the object, even for identical values.
+ * The refresh path therefore goes through these helpers, which compare with
+ * the widget's current label text / local style value / flag and only call
+ * LVGL on a real change. Each real write counts in ui->stat_lv_sets. */
+
+static void ui_set_text(ra_ui_t *ui, lv_obj_t *o, const char *text)
+{
+    if(o == NULL) return;
+    if(text == NULL) text = "";
+    const char *cur = lv_label_get_text(o);
+    if(cur != NULL && lv_strcmp(cur, text) == 0) return;
+    lv_label_set_text(o, text);
+    ui->stat_lv_sets++;
+}
+
+static int local_prop(lv_obj_t *o, lv_style_prop_t prop, lv_style_value_t *v)
+{
+    return lv_obj_get_local_style_prop(o, prop, v, LV_PART_MAIN | LV_STATE_DEFAULT) == LV_STYLE_RES_FOUND;
+}
+
+static void ui_set_text_color(ra_ui_t *ui, lv_obj_t *o, uint32_t hex)
+{
+    if(o == NULL) return;
+    lv_color_t c = COL_PAPER_HEX(hex);
+    lv_style_value_t v;
+    if(local_prop(o, LV_STYLE_TEXT_COLOR, &v) && lv_color_eq(v.color, c)) return;
+    lv_obj_set_style_text_color(o, c, 0);
+    ui->stat_lv_sets++;
+}
+
+static void ui_set_bg_color(ra_ui_t *ui, lv_obj_t *o, uint32_t hex)
+{
+    if(o == NULL) return;
+    lv_color_t c = COL_PAPER_HEX(hex);
+    lv_style_value_t v;
+    if(local_prop(o, LV_STYLE_BG_COLOR, &v) && lv_color_eq(v.color, c)) return;
+    lv_obj_set_style_bg_color(o, c, 0);
+    ui->stat_lv_sets++;
+}
+
+static void ui_set_bg_opa(ra_ui_t *ui, lv_obj_t *o, lv_opa_t opa)
+{
+    if(o == NULL) return;
+    lv_style_value_t v;
+    if(local_prop(o, LV_STYLE_BG_OPA, &v) && v.num == (int32_t)opa) return;
+    lv_obj_set_style_bg_opa(o, opa, 0);
+    ui->stat_lv_sets++;
+}
+
+static void ui_set_hidden(ra_ui_t *ui, lv_obj_t *o, int hidden)
+{
+    if(o == NULL) return;
+    if((lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) ? 1 : 0) == (hidden ? 1 : 0)) return;
+    if(hidden) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+    ui->stat_lv_sets++;
+}
+
 /* ---- Page rendering ------------------------------------------------------ */
 
 static void apply_highlight(ra_ui_t *ui)
@@ -625,9 +692,8 @@ static void apply_highlight(ra_ui_t *ui)
         page_label_t *pl = &ui->page_labels[i];
         int active = (pl->sentence == hi);
         if(active) shown = hi;
-        lv_obj_set_style_bg_opa(pl->obj, active ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_text_color(pl->obj,
-                                    COL_PAPER_HEX(active ? COL_INK : COL_INK_BODY), 0);
+        ui_set_bg_opa(ui, pl->obj, active ? LV_OPA_COVER : LV_OPA_TRANSP);
+        ui_set_text_color(ui, pl->obj, active ? COL_INK : COL_INK_BODY);
     }
     ui->highlighted = shown;
 }
@@ -725,16 +791,17 @@ static int wrong_audio(const ra_ui_t *ui)
 void ra_ui_refresh(ra_ui_t *ui)
 {
     if(ui == NULL) return;
+    ui->stat_refreshes++;
 
     ra_chapter_t *ch = ui->chapter;
     if(ch == NULL || ui->st.chapter == NULL) {
-        if(ui->chapter_label) lv_label_set_text(ui->chapter_label, "");
-        if(ui->demo_label) lv_label_set_text(ui->demo_label, "");
-        if(ui->status_label) lv_label_set_text(ui->status_label, "");
-        lv_label_set_text(ui->page_label, "0 / 0");
-        if(ui->chrome_play_label) lv_label_set_text(ui->chrome_play_label, "Paused");
-        if(ui->meta_label) lv_label_set_text(ui->meta_label, "");
-        if(ui->menu_label) lv_label_set_text(ui->menu_label, "Contents");
+        ui_set_text(ui, ui->chapter_label, "");
+        ui_set_text(ui, ui->demo_label, "");
+        ui_set_text(ui, ui->status_label, "");
+        ui_set_text(ui, ui->page_label, "0 / 0");
+        ui_set_text(ui, ui->chrome_play_label, "Paused");
+        ui_set_text(ui, ui->meta_label, "");
+        ui_set_text(ui, ui->menu_label, "Contents");
         return;
     }
 
@@ -750,20 +817,18 @@ void ra_ui_refresh(ra_ui_t *ui)
     apply_highlight(ui);
 
     /* Chapter position lives in the persistent top bar ("Ch N of M"). */
-    if(ui->chapter_label) lv_obj_add_flag(ui->chapter_label, LV_OBJ_FLAG_HIDDEN);
+    ui_set_hidden(ui, ui->chapter_label, 1);
 
     char buf[64];
     lv_snprintf(buf, sizeof(buf), "%d / %d", page + 1, pages);
-    lv_label_set_text(ui->page_label, buf);
+    ui_set_text(ui, ui->page_label, buf);
 
     /* Page controls are always visible; unavailable direction is dimmed,
      * never hidden, so back/forward affordances are always discoverable. */
-    lv_obj_remove_flag(ui->prev_btn, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_remove_flag(ui->next_btn, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_style_text_color(ui->prev_label,
-        COL_PAPER_HEX(page > 0 ? COL_INK_SOFT : COL_INK_FAINT), 0);
-    lv_obj_set_style_text_color(ui->next_label,
-        COL_PAPER_HEX(page < pages - 1 ? COL_INK_SOFT : COL_INK_FAINT), 0);
+    ui_set_hidden(ui, ui->prev_btn, 0);
+    ui_set_hidden(ui, ui->next_btn, 0);
+    ui_set_text_color(ui, ui->prev_label, page > 0 ? COL_INK_SOFT : COL_INK_FAINT);
+    ui_set_text_color(ui, ui->next_label, page < pages - 1 ? COL_INK_SOFT : COL_INK_FAINT);
 
     /* Status string (host/selftest API) and Follow affordance. */
     const char *status;
@@ -788,26 +853,21 @@ void ra_ui_refresh(ra_ui_t *ui)
         status = "Browsing";
         show_follow = 1;
     }
-    if(ui->status_label) {
-        lv_label_set_text(ui->status_label, status);
-        lv_obj_add_flag(ui->status_label, LV_OBJ_FLAG_HIDDEN);
-    }
+    ui_set_text(ui, ui->status_label, status);
+    ui_set_hidden(ui, ui->status_label, 1);
 
     /* Bottom-left cell: explicit state, also a tap target for Play/Pause. */
-    if(ui->chrome_play_label) {
-        lv_label_set_text(ui->chrome_play_label, ui->st.playing ? "Playing" : "Paused");
-        lv_obj_set_style_text_color(ui->chrome_play_label,
-            COL_PAPER_HEX(ui->st.playing ? COL_ACCENT : COL_INK_SOFT), 0);
-    }
+    ui_set_text(ui, ui->chrome_play_label, ui->st.playing ? "Playing" : "Paused");
+    ui_set_text_color(ui, ui->chrome_play_label, ui->st.playing ? COL_ACCENT : COL_INK_SOFT);
 
     /* Bottom-right cell: Follow while browsing, otherwise time left / notice. */
     if(show_follow) {
-        lv_obj_remove_flag(ui->follow_btn, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(ui->meta_label, LV_OBJ_FLAG_HIDDEN);
+        ui_set_hidden(ui, ui->follow_btn, 0);
+        ui_set_hidden(ui, ui->meta_label, 1);
     }
     else {
-        lv_obj_add_flag(ui->follow_btn, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(ui->meta_label, LV_OBJ_FLAG_HIDDEN);
+        ui_set_hidden(ui, ui->follow_btn, 1);
+        ui_set_hidden(ui, ui->meta_label, 0);
         const char *meta = "";
         uint32_t meta_color = COL_INK_SOFT;
         char tbuf[32];
@@ -833,8 +893,8 @@ void ra_ui_refresh(ra_ui_t *ui)
             lv_snprintf(buf, sizeof(buf), "%s left", tbuf);
             meta = buf;
         }
-        lv_label_set_text(ui->meta_label, meta);
-        lv_obj_set_style_text_color(ui->meta_label, COL_PAPER_HEX(meta_color), 0);
+        ui_set_text(ui, ui->meta_label, meta);
+        ui_set_text_color(ui, ui->meta_label, meta_color);
     }
 
     /* Top-right cell: chapter position; tapping it opens Contents. */
@@ -842,14 +902,12 @@ void ra_ui_refresh(ra_ui_t *ui)
     int total = ui->cbs.chapter_count ? ui->cbs.chapter_count(ui->cbs.ctx) : ui->chapter_btn_count;
     if(cur >= 0 && total > 0) lv_snprintf(buf, sizeof(buf), "Ch %d of %d", cur + 1, total);
     else lv_snprintf(buf, sizeof(buf), "Contents");
-    if(ui->menu_label) lv_label_set_text(ui->menu_label, buf);
+    ui_set_text(ui, ui->menu_label, buf);
 
     /* Legacy hidden labels (kept for host introspection). */
-    if(ui->demo_label) {
-        lv_label_set_text(ui->demo_label, "");
-        lv_obj_add_flag(ui->demo_label, LV_OBJ_FLAG_HIDDEN);
-    }
-    if(ui->badge) lv_obj_add_flag(ui->badge, LV_OBJ_FLAG_HIDDEN);
+    ui_set_text(ui, ui->demo_label, "");
+    ui_set_hidden(ui, ui->demo_label, 1);
+    ui_set_hidden(ui, ui->badge, 1);
 
     /* Contents list: current chapter in accent text with a subtle row tint,
      * no borders or separator lines. */
@@ -857,13 +915,18 @@ void ra_ui_refresh(ra_ui_t *ui)
         lv_obj_t *row = ui->chapter_btn[i];
         lv_obj_t *lab = ui->chapter_btn_label[i];
         int is_cur = (i == cur);
-        lv_obj_set_style_bg_color(row, COL_PAPER_HEX(COL_ROW_CURRENT), 0);
-        lv_obj_set_style_bg_opa(row, is_cur ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_text_color(lab, COL_PAPER_HEX(is_cur ? COL_ACCENT : COL_INK), 0);
+        ui_set_bg_color(ui, row, COL_ROW_CURRENT);
+        ui_set_bg_opa(ui, row, is_cur ? LV_OPA_COVER : LV_OPA_TRANSP);
+        ui_set_text_color(ui, lab, is_cur ? COL_ACCENT : COL_INK);
     }
 
-    if(ui->drawer_open && cur >= 0 && cur < ui->chapter_btn_count && ui->cbs.current_chapter) {
+    /* Scroll the current row into view once per drawer opening (or when the
+     * current chapter changes while open), not on every 10 Hz poll, so the
+     * list does not fight a user's own scroll. */
+    if(ui->drawer_open && cur >= 0 && cur < ui->chapter_btn_count && ui->cbs.current_chapter &&
+       ui->scrolled_cur != cur) {
         lv_obj_scroll_to_view(ui->chapter_btn[cur], LV_ANIM_OFF);
+        ui->scrolled_cur = cur;
     }
 }
 
@@ -1090,6 +1153,7 @@ void ra_ui_set_drawer_open(ra_ui_t *ui, int open)
 {
     if(ui == NULL || ui->drawer == NULL) return;
     ui->drawer_open = open ? 1 : 0;
+    ui->scrolled_cur = -1;
     if(ui->drawer_open) {
         lv_obj_remove_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_to_index(ui->drawer, -1);
@@ -1243,6 +1307,23 @@ const char *ra_ui_status_text(const ra_ui_t *ui)
 const char *ra_ui_notice_text(const ra_ui_t *ui)
 {
     return ui ? ui->notice : "";
+}
+
+uint32_t ra_ui_lv_set_count(const ra_ui_t *ui)
+{
+    return ui ? ui->stat_lv_sets : 0;
+}
+
+uint32_t ra_ui_refresh_count(const ra_ui_t *ui)
+{
+    return ui ? ui->stat_refreshes : 0;
+}
+
+void ra_ui_reset_counters(ra_ui_t *ui)
+{
+    if(ui == NULL) return;
+    ui->stat_lv_sets = 0;
+    ui->stat_refreshes = 0;
 }
 
 int ra_ui_chapter_button_count(const ra_ui_t *ui)

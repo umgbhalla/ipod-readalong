@@ -171,6 +171,14 @@ const char *ra_ui_status_text(const ra_ui_t *ui);
 const char *ra_ui_notice_text(const ra_ui_t *ui);
 int ra_ui_chapter_button_count(const ra_ui_t *ui);
 
+/* Refresh stats (S1 change-driven refresh). ra_ui_refresh() only calls an
+ * LVGL setter (label text, local text/bg color, bg opa, HIDDEN flag) when the
+ * displayed value actually changes; each real write bumps lv_set_count. A
+ * repeated refresh with unchanged state therefore adds 0. */
+uint32_t ra_ui_lv_set_count(const ra_ui_t *ui);
+uint32_t ra_ui_refresh_count(const ra_ui_t *ui);
+void ra_ui_reset_counters(ra_ui_t *ui);
+
 /* Root container (240x432) so the host can snapshot it. */
 lv_obj_t *ra_ui_root(const ra_ui_t *ui);
 

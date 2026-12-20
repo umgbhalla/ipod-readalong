@@ -79,6 +79,22 @@ void ra_out_set_pre_unload(ra_out_hook_fn fn);
 /* 1 while any OS voice still holds one of our descriptors. */
 int  ra_out_voices_busy(void);
 
+/* Frames queued ahead of the play cursor (queued block frames minus the
+ * head's progress). Scheduling/diagnostics only, never position. */
+uint32_t ra_out_lead_frames(void);
+
+typedef struct {
+    uint32_t underruns;       /* chain ran dry while playing and source not done */
+    uint32_t starves;         /* starve recovery dropped the queue (> 9 blocks without a tick) */
+    uint32_t catchup_slices;  /* extra 80 ms slices rendered while lead was low */
+    uint32_t queued;          /* blocks currently in the chain */
+    uint32_t last_tick_slices;/* slices the last ra_out_tick rendered (>1 = catching up) */
+    uint32_t source_done;     /* pull returned end-of-source (queue drains to the end) */
+} ra_out_stats_t;
+
+/* Cumulative counters since app start (never reset by start/stop). */
+void ra_out_get_stats(ra_out_stats_t *out);
+
 #ifdef __cplusplus
 }
 #endif

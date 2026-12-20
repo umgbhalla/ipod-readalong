@@ -109,6 +109,33 @@ typedef void *(*sfx_player_inst_t)(void);
 typedef void  (*sfx_player_play_t)(void *player, void *desc,
                                    void *cb, void *cbdata);
 
+/* Firmware access points. On the device these expand to exactly the direct
+ * fixed-address calls / 32-bit pointer stores used since the first build. The
+ * host test (app/tests, -DRA_HOST_TEST) pre-defines them to a simulated SFX
+ * voice engine so this file runs unchanged on a 64-bit Mac. Voice objects are
+ * only ever read (RA_VOICE_RD32): this file never writes a voice field. */
+#ifndef RA_SFX_CTOR
+#define RA_SFX_CTOR(d)           ((sfx_ctor_t)SFX_CTOR_ADDR)(d)
+#endif
+#ifndef RA_SFX_PLAYER_INST
+#define RA_SFX_PLAYER_INST()     ((sfx_player_inst_t)SFX_PLAYER_INST_ADDR)()
+#endif
+#ifndef RA_SFX_PLAY
+#define RA_SFX_PLAY(p, d)        ((sfx_player_play_t)SFX_PLAYER_PLAY_ADDR)((p), (d), (void *)0, (void *)0)
+#endif
+#ifndef RA_BUSY_WAIT_HOOK
+#define RA_BUSY_WAIT_HOOK()      ((void)0)
+#endif
+
+/* Catch-up rendering: when the queued lead falls under 1.5 blocks (480 ms at
+ * 22050) after a stall or a slow frame, render up to CATCHUP_SLICES extra
+ * 80 ms slices in the same tick, but stop as soon as the tick has spent
+ * CATCHUP_BUDGET_US. In steady state (>= ~13 fps) the lead stays between 640
+ * and 960 ms, so this never runs and each tick renders exactly one slice. */
+#define LEAD_LOW_FRAMES   (BLOCK_FRAMES + BLOCK_FRAMES / 2u)
+#define CATCHUP_SLICES    3
+#define CATCHUP_BUDGET_US 12000u
+
 /* ---- state --------------------------------------------------------------- */
 
 #define SLOT_FREE     0   /* unused, may be rendered into */
@@ -166,6 +193,12 @@ static bool     g_hwmiss_logged;
 static uint32_t g_hwpos_miss;
 static bool     g_unload_wait_logged;
 
+/* underrun / starve counters (cumulative since init; RAUND in ra_audio.c) */
+static uint32_t g_underruns;      /* chain ran dry while playing, source not done */
+static uint32_t g_starves;        /* starve recovery dropped the queue */
+static uint32_t g_catchup_slices; /* extra slices rendered by catch-up */
+static uint32_t g_tick_slices;    /* slices rendered by the last tick */
+
 /* ---- small helpers ------------------------------------------------------- */
 
 static uint32_t ms_to_frames(uint32_t ms)
@@ -219,14 +252,17 @@ static void desc_build(slot_t *s)
     /* The constructor allocates an OS helper. Re-running it per handoff
      * leaks that helper. Keep it until all voices have released the slot. */
     if (!s->constructed) {
-        ((sfx_ctor_t)SFX_CTOR_ADDR)(d);
+        RA_SFX_CTOR(d);
         s->constructed = true;
     }
     *(volatile uint32_t *)(d + SFX_OFF_TAKEN) = 0;  /* source frames on take */
+    /* setSource writes the voice pointer here when a voice takes the
+     * descriptor; start from 0 so retire_finished() can tell "played while
+     * we were not looking" from "not picked up yet". */
     *(volatile uint32_t *)(d + SFX_OFF_VOICE) = 0;
 
-    *(volatile uint32_t *)(d + SFX_OFF_BUF_A)    = (uint32_t)(uintptr_t)s->pcm;
-    *(volatile uint32_t *)(d + SFX_OFF_BUF_B)    = (uint32_t)(uintptr_t)s->pcm;
+    *(volatile uint32_t *)(d + SFX_OFF_BUF_A)    = RA_PTR32(s->pcm);
+    *(volatile uint32_t *)(d + SFX_OFF_BUF_B)    = RA_PTR32(s->pcm);
     *(volatile uint32_t *)(d + SFX_OFF_BUF_LEN)  = s->frames * 4u;
     d[SFX_OFF_TYPE] = SFX_TYPE_LPCM;
     *(volatile uint32_t *)(d + SFX_OFF_RATE)     = g_rate;
@@ -250,7 +286,7 @@ static bool desc_playing(const slot_t *s)
 static void desc_chain(slot_t *s, slot_t *next)
 {
     *(volatile uint32_t *)(s->desc + SFX_OFF_NEXT) =
-        next ? (uint32_t)(uintptr_t)next->desc : 0u;
+        next ? RA_PTR32(next->desc) : 0u;
 }
 
 /* ---- buffers (OS heap, guarded) ------------------------------------------ */
@@ -410,10 +446,9 @@ static bool play_slot(int idx)
     if (g_fade_in) { fade_in_head(b); g_fade_in = false; }
     desc_build(b);
 
-    void *player = ((sfx_player_inst_t)SFX_PLAYER_INST_ADDR)();
+    void *player = RA_SFX_PLAYER_INST();
     if (!player) return false;
-    ((sfx_player_play_t)SFX_PLAYER_PLAY_ADDR)(player, b->desc,
-                                              (void *)0, (void *)0);
+    RA_SFX_PLAY(player, b->desc);
     learn_rate(b);
     enqueue(idx);
     g_head_start_ms = hb_time_uptime_ms();
@@ -445,9 +480,13 @@ static void restart_head(uint32_t now)
 
     if (g_fade_in) { fade_in_head(b); g_fade_in = false; }
     desc_build(b);
-    void *player = ((sfx_player_inst_t)SFX_PLAYER_INST_ADDR)();
+    /* desc_build cleared NEXT: keep the blocks already queued behind the
+     * head linked, otherwise every following block would end up orphaned
+     * and restarted one by one (a gap + fade per block). */
+    if (g_qn > 1) desc_chain(b, &g_slot[g_q[1]]);
+    void *player = RA_SFX_PLAYER_INST();
     if (!player) return;
-    ((sfx_player_play_t)SFX_PLAYER_PLAY_ADDR)(player, b->desc, (void *)0, (void *)0);
+    RA_SFX_PLAY(player, b->desc);
     learn_rate(b);
     b->seen_playing = false;
     b->pending_quiet = false;
@@ -509,10 +548,9 @@ static void silence_now(void)
 
 static void play_quiet_direct(void)
 {
-    void *player = ((sfx_player_inst_t)SFX_PLAYER_INST_ADDR)();
+    void *player = RA_SFX_PLAYER_INST();
     if (!player) return;
-    ((sfx_player_play_t)SFX_PLAYER_PLAY_ADDR)(player, g_quiet.desc,
-                                              (void *)0, (void *)0);
+    RA_SFX_PLAY(player, g_quiet.desc);
     learn_rate(&g_quiet);
 }
 
@@ -617,7 +655,15 @@ static void retire_finished(uint32_t now)
             }
             break;
         }
-        if (!h->seen_playing) break;
+        if (!h->seen_playing) {
+            /* Flag clear and never seen set: either not picked up yet, or
+             * the whole block played during one stall longer than a block.
+             * A voice pointer in desc+0x48 (zeroed by desc_build) means a
+             * voice took it, so it has finished: retire it instead of letting
+             * the orphan check replay it. */
+            if (*(volatile const uint32_t *)(h->desc + SFX_OFF_VOICE) == 0u) break;
+            h->seen_playing = true;
+        }
 
         /* If the voice counter never read back for this block, count a miss
          * for the one-shot RAHWERR breadcrumb. */
@@ -640,6 +686,10 @@ static void retire_finished(uint32_t now)
         g_qn--;
         g_head_start_ms = now;
         g_head_enq_ms = now;
+        /* The voice finished its last queued block with nothing chained
+         * behind it while the source still has audio: the chain ran dry
+         * (audible gap until play_slot() restarts it). */
+        if (!g_qn && g_active && !g_paused && !s_source_done) g_underruns++;
     }
 }
 
@@ -720,6 +770,7 @@ static int find_free_slot_wait(void)
         for (int i = 0; i < SLOTS; i++)
             if (g_slot[i].state == SLOT_FREE && g_slot[i].pcm) return i;
         if (now - start > 450u) return -1;
+        RA_BUSY_WAIT_HOOK();
     }
 }
 
@@ -874,6 +925,7 @@ void ra_out_tick(void)
     uint32_t now = hb_time_uptime_ms();
     uint32_t since = g_last_tick_valid ? (now - g_last_tick_ms) : 0u;
     g_last_tick_ms = now;
+    g_tick_slices = 0;
     g_last_tick_valid = 1;
 
     reclaim_draining(now);
@@ -898,6 +950,7 @@ void ra_out_tick(void)
         drop_queue();
         g_fade_in = true;
         g_starved = true;
+        g_starves++;
         return;
     }
 
@@ -910,6 +963,9 @@ void ra_out_tick(void)
             (now - g_head_enq_ms) >= ORPHAN_GRACE_MS) {
             release_quiet();
             g_fade_in = true;
+            /* The voice ran out before this block was linked (or a quiet
+             * handoff was missed): an audible gap, count it. */
+            if (!h->pending_quiet) g_underruns++;
             restart_head(now);
         }
     }
@@ -920,23 +976,46 @@ void ra_out_tick(void)
     }
     if (!g_active) return;
 
-    /* Build one slice into whichever slot is free/building, then hand over
-     * anything READY. */
-    int ready = -1;
-    for (int i = 0; i < SLOTS; i++) {
-        if (g_slot[i].state == SLOT_READY) { ready = i; break; }
-        if (g_slot[i].state == SLOT_FREE || g_slot[i].state == SLOT_BUILD) {
-            if (build_step(i)) ready = i;
-            break;
+    /* Build one slice, then hand over anything READY. A part-built slot is
+     * always finished first: picking a lower-index FREE slot instead (the old
+     * first-match scan) would chain later audio ahead of the partial block
+     * whenever a block retired while another was still being rendered (slow
+     * frames, or a stall right after start). Extra catch-up slices run only
+     * while the queued lead is under LEAD_LOW_FRAMES and the tick is within
+     * CATCHUP_BUDGET_US. */
+    uint32_t t0_us = hb_time_uptime_us();
+    g_tick_slices = 0;
+    for (int pass = 0; pass <= CATCHUP_SLICES; pass++) {
+        if (pass > 0) {
+            if (!g_active || s_source_done) break;
+            if (ra_out_lead_frames() >= LEAD_LOW_FRAMES) break;
+            if (hb_time_uptime_us() - t0_us >= CATCHUP_BUDGET_US) break;
         }
-    }
-
-    if (ready >= 0) {
-        if (g_qn) {
-            chain_slot(ready);
-        } else {
-            release_quiet();
-            play_slot(ready);
+        int ready = -1, building = -1, freeslot = -1;
+        for (int i = 0; i < SLOTS; i++) {
+            if (g_slot[i].state == SLOT_READY && ready < 0) ready = i;
+            else if (g_slot[i].state == SLOT_BUILD && building < 0) building = i;
+            else if (g_slot[i].state == SLOT_FREE && g_slot[i].pcm && freeslot < 0) freeslot = i;
+        }
+        bool worked = false;
+        if (ready < 0) {
+            int b = building >= 0 ? building : freeslot;
+            if (b >= 0 && s_pull && !s_source_done) {
+                worked = true;
+                if (pass > 0) g_catchup_slices++;
+                g_tick_slices++;
+                if (build_step(b)) ready = b;
+            }
+        }
+        if (ready >= 0) {
+            if (g_qn) {
+                chain_slot(ready);
+            } else {
+                release_quiet();
+                play_slot(ready);
+            }
+        } else if (!worked) {
+            break;
         }
     }
 
@@ -989,4 +1068,33 @@ void ra_out_get_pos(ra_out_pos_t *out)
         g_hwpos_logged = true;
         hb_trace_log("RAHWPOS", prog, h->frames);
     }
+}
+
+uint32_t ra_out_lead_frames(void)
+{
+    if (!s_initialized || !g_qn) return 0;
+    uint32_t q = 0;
+    for (uint8_t i = 0; i < g_qn; i++) q += g_slot[g_q[i]].frames;
+    slot_t *h = &g_slot[g_q[0]];
+    uint32_t prog = 0;
+    if (h->seen_playing || desc_playing(h)) {
+        if (!head_hw_progress(h, &prog)) {
+            /* Scheduling estimate only (never position): wall time since the
+             * head was handed over, clamped to the block. */
+            prog = ms_to_frames(hb_time_uptime_ms() - g_head_start_ms);
+            if (prog > h->frames) prog = h->frames;
+        }
+    }
+    return q > prog ? q - prog : 0u;
+}
+
+void ra_out_get_stats(ra_out_stats_t *out)
+{
+    if (!out) return;
+    out->underruns = g_underruns;
+    out->starves = g_starves;
+    out->catchup_slices = g_catchup_slices;
+    out->queued = g_qn;
+    out->last_tick_slices = g_tick_slices;
+    out->source_done = (s_source_done || g_finished) ? 1u : 0u;
 }

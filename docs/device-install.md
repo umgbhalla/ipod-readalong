@@ -82,6 +82,59 @@ voice chain plays, and hardware-derived position advances. Audible quality,
 seek/pause responsiveness, chapter transitions, screen-off and headphone
 routing still need the user's ears / a second interactive pass.
 
+### Grading a trace (S4) and the emulator audio check (S6)
+
+`tools/trace_check.py TRACE` grades a trace: the `start trace N` text above,
+JSON lines, or a raw ring image. It exits 0 on pass, 1 on fail and 2 when the
+trace is unreadable or has too few playing `RAPOS` samples.
+
+- **A1 speed.** `RAPOS` v1 should advance 1000 ms per entry, within ±5%.
+  `RAPOS` has no timestamp. The app logs it on the first 100 ms poll at least
+  1000 ms after the last one, so the real interval is between 1000 and about
+  1100 ms. The report therefore gives a nominal rate and a slow bound. Once a
+  timestamped `RATICK` (uptime ms, pos ms) exists, the grader uses it instead.
+- **Stalls.** A `RAPOS` that does not advance while playing fails. Pauses
+  and seeks start a new run, so they do not count as stalls.
+- **Errors.** Any `RAERR` fails. `RAHWERR` or `RADEC` seen twice or more
+  fails; seen once, it only warns.
+- **Underruns.** Any `RAUND` count above 0 fails. Without S3 markers the
+  underrun count is reported as UNKNOWN; `--require-perf` turns that into a
+  failure. The worst `RAPERF` and `RASEG` values are printed when present.
+
+The excerpt above passes at a nominal rate of 1.013 (18 intervals). The result
+is inconclusive, though: with an 1100 ms interval the slow bound is 0.92. It
+also warns `quantized-320`, because 16 of 18 steps are whole 320 ms blocks,
+so in-block hardware position stopped contributing after the first blocks.
+Underruns are UNKNOWN.
+
+```
+python3 tools/trace_check.py evidence/device/trace-20261220-launch-audio.txt
+python3 -m unittest tools/test_trace_check.py -v
+```
+
+`tools/emu_audio_check.py` runs the same grading in NanoEmu, emulator only.
+It does the following:
+
+1. Builds a segmented-stream copy of the fixture in a temp work dir.
+2. Stages a private disk with no demo clock and `.autoopen` set.
+3. Boots the kit headless with `PCM=<work>/pcm.wav`.
+4. Drives the run with `tools/emu_audio_check.cjs`: opens ReadAlong, plays
+   `--play-s` seconds and optionally runs a Pause/Play test.
+5. Polls the trace ring out of guest RAM over QMP. The ring pointer is
+   boot-report word `0x086c9b84+0x150`, with a DRAM scan as the fallback. The
+   ring is never written to the staged disk, so RAM is the only source.
+6. Grades three things: digital-silence gaps of 20 ms or more, the PCM
+   bytes-per-guest-second rate, and `trace_check.py` on the merged ring.
+
+It exits 0 on pass, 1 on fail, 2 on a setup error and 3 when no I2S audio
+was captured at all.
+
+```
+python3 tools/emu_audio_check.py --dry-run                  # package + staging only
+python3 tools/emu_audio_check.py --play-s 20 --pause-test   # full run
+python3 tools/emu_audio_check.py --analyze OUT_DIR          # re-grade a run
+```
+
 ## What to expect when using ReadAlong on the nano
 
 - Launch shows the **Library** with real covers for both books. Tap a book to

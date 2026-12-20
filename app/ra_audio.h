@@ -87,6 +87,32 @@ void ra_audio_tick(void);
 /* Fill *out with the authoritative snapshot; safe to call every frame. */
 void ra_audio_get_state(ra_audio_state_t *out);
 
+/* Diagnostics (S3). Times are microseconds from hb_time_uptime_us(); never
+ * used for position. Counters are since ra_audio_open() or the last
+ * ra_audio_reset_perf(); underruns/starves are cumulative output-layer
+ * counters (subtract underrun_base/starve_base for deltas). */
+typedef struct {
+    uint32_t underruns, starves;        /* voice chain ran dry / starve recoveries */
+    uint32_t underrun_base, starve_base;/* values at the last reset */
+    uint32_t catchup_slices;            /* extra render slices while lead was low */
+    uint32_t ticks;                     /* playing ticks */
+    uint32_t max_tick_us;               /* slowest ra_audio_tick while playing */
+    uint32_t max_loop_us;               /* longest gap between playing ticks */
+    uint32_t min_lead_ms;               /* lowest queued lead seen (0xffffffff = none) */
+    uint32_t seg_sync_reads;            /* synchronous whole-segment reads */
+    uint32_t seg_prefetched;            /* crossings/seeks served by a finished prefetch */
+    uint32_t seg_prefetch_finished;     /* prefetch still reading at use: finished synchronously */
+    uint32_t seg_prefetch_fail;         /* reader/validation failures (fell back) */
+    uint32_t max_chunk_us;              /* slowest single prefetch OS call */
+    uint32_t max_sync_read_us;          /* slowest synchronous whole-segment read */
+    uint32_t perf_traces;               /* RAPERF entries emitted */
+    int      prefetch_enabled;          /* 0: heap short, reader failing, or built without */
+    int      prefetch_ready;            /* next segment already in memory */
+} ra_audio_perf_t;
+
+void ra_audio_get_perf(ra_audio_perf_t *out);
+void ra_audio_reset_perf(void);
+
 #ifdef __cplusplus
 }
 #endif

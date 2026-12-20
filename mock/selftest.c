@@ -1313,7 +1313,54 @@ static void step_on_demand_chrome(st_t *st, const app_opts_t *base)
     st_check(st, mock_backend_seek_count(app_backend(app)) == 0, "chrome interaction must not seek");
     st_shot(st, app, "17_back_to_reading_mode");
 
-    st_step_end(st, id, fb, app, "seek: none; bars always visible; Contents opens full-screen and closes; highlight untouched");
+    /* S1 change-driven refresh: a repeated refresh with unchanged state, and
+     * idle 10 Hz polls while paused, must issue zero LVGL setters. */
+    ra_ui_refresh(ui);
+    ra_ui_reset_counters(ui);
+    ra_ui_refresh(ui);
+    st_check(st, ra_ui_refresh_count(ui) == 1 && ra_ui_lv_set_count(ui) == 0,
+             "S1: second refresh with unchanged state must do 0 LVGL sets (sets=%u)",
+             (unsigned)ra_ui_lv_set_count(ui));
+    ra_ui_reset_counters(ui);
+    advance_ms(st, app, 1000);
+    uint32_t idle_refr = ra_ui_refresh_count(ui), idle_sets = ra_ui_lv_set_count(ui);
+    st_check(st, idle_refr >= 9, "S1: paused 1 s must still poll ~10x (refreshes=%u)", (unsigned)idle_refr);
+    st_check(st, idle_sets == 0, "S1: paused idle polls must do 0 LVGL sets (sets=%u over %u refreshes)",
+             (unsigned)idle_sets, (unsigned)idle_refr);
+
+    if(contents != NULL) {
+        do_click(st, contents, "Contents");
+        lv_timer_handler();
+    }
+    ra_ui_refresh(ui);
+    ra_ui_reset_counters(ui);
+    advance_ms(st, app, 500);
+    st_check(st, ra_ui_lv_set_count(ui) == 0,
+             "S1: idle polls with Contents open must do 0 LVGL sets (sets=%u)", (unsigned)ra_ui_lv_set_count(ui));
+    if(done != NULL) {
+        do_click(st, done, "Back");
+        lv_timer_handler();
+    }
+
+    /* Playing while following: sets stay small (highlight moves, "m:ss left"
+     * changes about once a second). */
+    ra_ui_follow(ui);
+    ra_ui_on_play_pause(ui);
+    advance_ms(st, app, 300);
+    ra_ui_reset_counters(ui);
+    advance_ms(st, app, 1000);
+    uint32_t play_refr = ra_ui_refresh_count(ui), play_sets = ra_ui_lv_set_count(ui);
+    st_out(st, "  S1 metric: paused %u sets / %u refreshes; playing %u sets / %u refreshes (%.2f sets/poll)",
+           (unsigned)idle_sets, (unsigned)idle_refr, (unsigned)play_sets, (unsigned)play_refr,
+           play_refr ? (double)play_sets / (double)play_refr : 0.0);
+    st_check(st, play_refr >= 9 && play_sets <= 2u * play_refr,
+             "S1: playing polls must do few LVGL sets (sets=%u over %u refreshes)",
+             (unsigned)play_sets, (unsigned)play_refr);
+    ra_ui_on_play_pause(ui);
+    lv_timer_handler();
+
+    st_step_end(st, id, fb, app, "seek: none; bars always visible; Contents opens full-screen and closes; highlight untouched; S1 idle sets=%u",
+                (unsigned)idle_sets);
     app_destroy(app);
 }
 

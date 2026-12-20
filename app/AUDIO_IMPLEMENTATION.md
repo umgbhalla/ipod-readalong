@@ -6,7 +6,8 @@ nano 7 (RetailOS 1.1.2, 39A10023) through the OS SFX voice engine:
 
 ```
 <book_root>/audio/seg/sNNNN.mp3   (CBR 22050 Hz mono, 48 kbps, ~200 KB)
-        │  hb_fs_read one whole segment into a 256 KB OS-heap buffer
+        │  start/seek: hb_fs_read the target segment into a 256 KB OS-heap buffer
+        │  playing:    prefetch the NEXT segment into a 2nd buffer, ≤8 KB per tick
         ▼
 minimp3 (in-app decode, MP3-only, no SIMD)  ->  mono int16 PCM
         │  duplicated to interleaved stereo
@@ -113,6 +114,114 @@ segment; pause/resume at captured position; held seek; stop/seek/restart;
 validation, heap guard, missing segment 0/mid-stream/seek-target, and a
 truncated segment.
 
+## Segment prefetch, per-tick budget (S2)
+
+The old path did one blocking `hb_fs_read` of a whole ~200.6 KB segment
+inside the audio tick at every crossing (every 33.44 s), plus at
+start/seek. The tick now does bounded work only:
+
+- **Second buffer**: `nxt_buf` (256 KB) is allocated lazily on the first
+  play, after the PCM blocks, under the same `largest >= size + 128 KiB`
+  guard. If it does not fit, prefetch is off (`RASEG` kind 5) and the old
+  synchronous read is used. Compile with `-DRA_SEG_PREFETCH=0` to get the
+  old path.
+- **Persistent reader**: its own static file object + 0x1010 cache, the
+  same `FOBJ_OPEN/READY/READ/CLOSE` calls as NanoApps `sdk/hb_fs.c`
+  (`hb_fs_read_chunked` proves that `FOBJ_READ` continues sequentially on
+  one open object). It never shares `hb_fs`'s one-shot object, so the 5 s
+  autosave `hb_fs_write` cannot clobber it. Used only for prefetch.
+- **Per tick**: at most one OS call: the open, or one read of the adaptive
+  chunk (8 KB, halved while a read takes > 6 ms, down to 1 KB, and grown back
+  when reads are fast). None while the queued lead is < 320 ms or the output
+  is catching up. At 8 KB that is 26 ticks per segment: ~0.9 s at 30 fps and
+  ~2.6 s at 10 fps, against a 33 s segment. One 8 KB read is about 5 ms at
+  2 MB/s, under 1% of the 640 ms worst-phase lead.
+- **Validation**: when the read finishes, a header-only walk checks that the
+  buffer holds the expected number of Layer III frames at the stream rate.
+  If it does not (for example a reader that is not sequential), or open/read
+  fails, the result is `RASEG` kind 4 and the synchronous fallback is used.
+  Prefetch is disabled after 2 failures in a row.
+- **Crossing**: `advance_segment_for_play` swaps buffers (no I/O), then
+  decodes the P preroll frames as before. If the prefetch is still reading,
+  it finishes the rest synchronously (kind 3), continuing from the bytes
+  already read with full 8 KB reads (not the adaptive per-tick chunk, which
+  slow storage can shrink to 1 KB), so the finish never costs more than one
+  synchronous whole read. Seek/start reuse the current
+  or prefetched buffer when the target segment matches, otherwise one
+  synchronous read (kind 1). The PCM-sample timeline, preroll and
+  `PRIME_FRAMES` seek rules are unchanged.
+- **Pause** keeps a finished prefetch and closes a reader that is still open.
+  Stop, close and `prepare_unload` close the reader and free `nxt_buf`.
+- **Output catch-up** (`ra_out_tick`): one 80 ms slice per tick as before.
+  When the queued lead is under 1.5 blocks (480 ms) after a stall or a slow
+  frame, up to 3 extra slices run in the same tick while the tick has used
+  less than 12 ms. A part-built slot is always finished before a FREE slot
+  is started. The old first-match scan could chain later audio ahead of a
+  partial block when a block retired while another was being rendered.
+
+Engine fixes found by the host test:
+
+- **Overrun heuristic**: removed together with the stated duration. The
+  320 ms RAPOS steps in `evidence/device/trace-20261220-launch-audio.txt`
+  came from `g_duration_bad` disabling the voice counter. Descriptor +0x34
+  now stays 0 and position follows source consumption at `voice+0x50`, so
+  there is no duration or overrun logic left to misfire.
+- **Block played during one long stall**: `desc_build` zeroes
+  `desc+0x48`, and setSource writes the voice pointer there. A head whose
+  flag was never seen set but whose voice pointer is non-zero has played,
+  so it is retired. Before, it stayed in the queue and the orphan check
+  replayed it (duplicate audio, wrong position).
+- **restart_head** keeps the blocks queued behind the head chained. Before,
+  every following block was orphaned and restarted one by one.
+
+### Host test (S5): `make -C app test-host`
+
+`app/tests/test_audio_host.c` compiles the real `ra_audio.c` +
+`ra_audio_out.c` + minimp3 against `app/tests/stubs`. The firmware access
+points are macros (`RA_SFX_CTOR/DTOR/PLAYER_INST/PLAY`, `RA_PTR32`, `RA_VOICE_RD32`,
+`RA_FOBJ_*`) that expand to the original fixed-address code on the device
+and are pre-defined by `app/tests/host_hooks.h` on the host.
+
+The simulation has:
+
+- a virtual µs clock;
+- voices that follow the `+0x54` chain, set/clear `+0x64`, write the
+  voice pointer to `+0x48`, latch the source frame count in `+0x40`, point
+  `voice+0x78` at the descriptor and count down `voice+0x50` per consumed
+  source frame; a non-zero `+0x34` fails the test, and `RA_SFX_DTOR` on a
+  descriptor a voice still holds fails it too. The voice is read-only;
+- charged device costs: 1.5 ms per MP3 frame decode, 15 ms per open, 2 MB/s,
+  1 ms per read call;
+- a 30 fps UI with an 8 ms poll every 100 ms;
+- injected stalls at sweeping phases and right after every crossing tick.
+
+The fixture is `fixture/src/narration.mp3` looped to 146 s and cut with
+`tools/stream_prep.py` two ways: 5 segments of 1280 frames, and 59
+segments of 96 frames. The test asserts:
+
+- zero underruns and exactly one voice per run;
+- every played sample bit-exact against a continuous minimp3 decode;
+- `pos_ms` equal to the played samples at every poll;
+- ticks of 30 ms or less;
+- one `RASEG` kind 2 per crossing;
+- `RAPERF` every 5 s;
+- `RAUND` on a forced 1.2 s stall and on a starve.
+
+It covers stalls of 50/100/150 ms, 10 fps frames, slow storage, playing seeks
+across segment boundaries (both packages), held seek + quiet-handoff
+resume, and reader failure fallbacks. A `-DRA_SEG_PREFETCH=0` build prints
+the old path as a baseline:
+
+| scenario (big package) | old: max tick | S2: max tick | S2 underruns |
+|---|---|---|---|
+| 30 fps, no stall | 127 ms | 25.5 ms | 0 |
+| 30 fps, stalls 150 ms + crossing stall | 132 ms | 25.5 ms | 0 |
+| 10 fps + stalls 150 ms | 132 ms | 25.5 ms | 0 |
+| slow storage 0.4 MB/s + stalls 150 ms | 555 ms (underrun) | 50.5 ms (the 40 ms open) | 0 |
+
+The costs are modelled, not measured. The device numbers come from
+`RASEG`/`RAPERF`.
+
 ## Output layer (`app/ra_audio_out.c`)
 
 Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
@@ -206,6 +315,9 @@ if two completed blocks never produced a valid counter read.
 | `RAHWERR` | learned mixer out rate | missed blocks |
 | `RADEC` | segment index | 2/3/4 decode/advance/zero-frame failure |
 | `RAUNLD` | 0 busy → 1 freed | 0 |
+| `RASEG` | `kind << 24 \| segment`; kind 0 sync read at a crossing (no prefetch), 1 sync read for start/seek/starve, 2 prefetch used, 3 prefetch finished synchronously, 4 reader/validation failure, 5 prefetch off (v2 = heap largest) | `(slowest OS call in 0.1 ms) << 16 \| total OS ms for that segment` |
+| `RAPERF` | every 5 s while playing: `max tick-to-tick interval ms << 16 \| average interval ms` (the max interval is the worst tick lateness) | `max ra_audio_tick cost in 0.1 ms << 16 \| min queued lead ms` (while the source still feeds) |
+| `RAUND` | cumulative underruns: the chain ran dry, or a late link was restarted by the orphan check | `starves << 16 \| position s`; first event at once, then at most every 5 s while the count rises |
 
 ## Hardware assumptions (from `/tmp/research-claude-audio.md`) and risks to verify
 
@@ -247,3 +359,9 @@ source-counter and descriptor-lifetime changes still need a physical run.
 9. **Tiny races**: slot NEXT clearing vs the audio task's completion handler
    is lock-free (single 32-bit stores); the draining-slot grace and orphan
    restart are designed to recover, but verify seek/pause stress on hardware.
+10. **Prefetch reader (S2)**: the in-app `FOBJ_*` reader is copied from
+   NanoApps `hb_fs.c` and runs only on the host so far. It is not yet
+   verified that two OS file objects can be open at once (prefetch together
+   with the autosave write). Failures fall back to the synchronous read and
+   show as `RASEG` kind 4. Heap use rises by 256 KB (`RASEG` kind 5 if it
+   does not fit).

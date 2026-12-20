@@ -17,6 +17,20 @@ pages, open Contents, sleep or wake the screen, and cross chapters.
 | S4 | Trace grader | `tools/trace_check.py TRACE` grades A1 (playhead speed, underruns, stalls) and exits non-zero on failure |
 | S5 | Host stall test | A host test feeds the audio engine worst-case UI stalls and asserts that the queue never runs dry |
 
+## Split
+
+- **claude builds** the parts that can be made exactly right once: scaffold, harnesses, features (S*, F1, F2, F4).
+- **codex hill-climbs** anything with a number: pick the metric, measure, change one thing, re-measure, keep it only if better, log each step in docs/research/<ID>.md. The harnesses are `tools/trace_check.py`, `tools/emu_audio_check`, the S5 host stall test and the mock refresh counter.
+
+| Metric | Command | Direction |
+| --- | --- | --- |
+| Worst stall vs. queued audio margin | S5 host test, `tools/trace_check.py` RAPERF | margin ↑ |
+| Underruns per 10 min | `tools/emu_audio_check`, device trace | → 0 |
+| LVGL sets/invalidated px per poll | mock refresh counter | ↓ |
+| Narrated coverage, wrong-match rate | `tools/duet_pack.py` report | coverage ↑, wrong → 0 |
+| CPU per second of audio | RAPERF on the device | ↓ |
+| Font + figure heap bytes | build size, `hb_os_heap_largest` | ↓ |
+
 ## Ambitious goals (codex, `codex/work`). Push until solved or proven impossible
 
 | ID | Goal | Done when |
@@ -29,6 +43,32 @@ pages, open Contents, sleep or wake the screen, and cross chapters.
 | G6 | Alignment coverage | Narrated coverage goes from 3,104/3,354 and 4,485/5,217 to ≥ 98%, with no wrong matches (packer side, `tools/duet_pack.py`) |
 | G7 | Memory and heap safety | Long sessions (≥ 2 h) don't fragment the OS heap. `hb_os_heap_largest()` stays flat in the trace |
 | G8 | Battery/CPU | Measure CPU load while playing. Cut it by lowering the poll rate, idling the decoder ahead, and skipping LVGL frames |
+
+## Features (queued after the scaffold)
+
+| ID | Goal | Owner | Done when |
+| --- | --- | --- | --- |
+| F1 | Book fonts | claude | Fonts compiled with lv_font_conv for the book's real glyph set (curly quotes, dashes, accents, ellipsis, math symbols found in the packaged books), regular, italic and bold, at body and heading sizes. The packer reports glyphs with no coverage. No tofu boxes on the device |
+| F2 | Images in books | claude | The packer extracts EPUB figures to RGB565 (sized for 240 wide) and the reader shows an inline marker or thumbnail. A tap opens the figure full screen. Images are optional (a setting), loaded on demand, and freed after |
+| F3 | Zoom and pan | codex → claude | Find out whether the nano 7 touch driver reports multi-touch to NanoApps/LVGL. If it does, pinch zooms and drag pans in the figure viewer. If not, double-tap zoom steps and drag pan. Evidence in docs/research/F3.md |
+| F4 | Dark theme | claude | A Light/Dark toggle in the Library (main menu) is saved globally and applied to the reader, Contents and figure viewer. Highlight contrast is checked in both themes |
+
+## Unknowns backlog (codex digs, condenses to docs/research/U<N>.md, posts -k goal)
+
+| ID | Question |
+| --- | --- |
+| U1 | Does the app keep running and keep the SFX chain fed with the screen off? Which event fires on sleep and on wake? |
+| U2 | Headphone unplug, volume keys, and the stock Music app starting mid-play: what happens to our voice chain? |
+| U3 | Which output sample rates does the SFX path take natively? Cost of 22050 → native resampling vs. packing at native rate |
+| U4 | Bluetooth audio route (see ../ipod-nano7-repos/danfragoso__n7airpods): can our PCM reach BT headphones? |
+| U5 | FAT read throughput and latency on the device, per chunk size. Is there a file-count or path-length limit for 1,400 segments? |
+| U6 | OS heap size, largest free block over time, fragmentation pattern from repeated segment buffers |
+| U7 | Display: real refresh rate, tearing, cost of a full-screen LVGL redraw vs. a partial one, cost of a theme switch |
+| U8 | Clean exit and crash recovery: the exit rendezvous at 0x0802b70c, what the resident does after a crash, no wedge on relaunch |
+| U9 | Trace pull without unplugging: can the trace be read while the app runs (USB disk mode vs. a running app)? |
+| U10 | Emulator fidelity: does NanoEmu emulate SFX timing and PCM output closely enough to trust its gap check? |
+| U11 | Content edge cases: footnotes, tables, math, sidebars, figures inside paragraphs. How should each paginate on 240 px? |
+| U12 | Physical button event path: a real hook instead of polling, without stealing keys from the stock UI |
 
 ## Rules
 

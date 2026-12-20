@@ -1,0 +1,16 @@
+{"t_ms":1,"kind":"start","guest_us":240433,"pcm_bytes":44}
+{"t_ms":16172,"kind":"nav_done","guest_us":16392718,"pcm_bytes":44}
+{"t_ms":16175,"kind":"ring_found","guest_us":16395971,"pcm_bytes":44,"addr":"0x097334d0","how":"boot-report"}
+{"t_ms":36282,"kind":"audio_not_flowing","guest_us":36500525,"pcm_bytes":44,"waited_ms":20000}
+{"t_ms":36284,"kind":"play_begin","guest_us":36505187,"pcm_bytes":44}
+{"t_ms":37286,"kind":"sample","guest_us":37506997,"pcm_bytes":44}
+{"t_ms":38289,"kind":"sample","guest_us":38510272,"pcm_bytes":44}
+{"t_ms":39302,"kind":"sample","guest_us":39521874,"pcm_bytes":44}
+{"t_ms":40304,"kind":"sample","guest_us":40525134,"pcm_bytes":44}
+{"t_ms":41307,"kind":"sample","guest_us":41528072,"pcm_bytes":44}
+{"t_ms":42331,"kind":"sample","guest_us":42550844,"pcm_bytes":44}
+{"t_ms":54949,"kind":"sample","guest_us":null,"pcm_bytes":44}
+{"t_ms":56003,"kind":"sample","guest_us":56223531,"pcm_bytes":44}
+{"t_ms":57004,"kind":"sample","guest_us":57225349,"pcm_bytes":44}
+{"t_ms":57010,"kind":"play_end","guest_us":57230667,"pcm_bytes":44}
+{"t_ms":57102,"kind":"done","guest_us":57322693,"pcm_bytes":44,"ring_polls":4,"ring_lost":0,"entries":314}

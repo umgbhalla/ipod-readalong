@@ -1,0 +1,15 @@
+trace_check: /Users/zeus/hub/ipod-readalong-claude/evidence/emulator/nanoemu-stable-20261221/trace.txt  (254 entries)
+  A1 speed: cadence-inferred (RAPOS every 1000 ms, +100 ms slack)
+    rate 0.000 over 51 intervals (0 ms of position); slow bound 0.000 (inconclusive)
+    step ms: min 0 median 0 p95 0 max 0 (n=51)
+    run @182: 52 samples, rate 0.000
+  stalls: 51  jumps: 0
+  errors: RAERR 0  RAHWERR 0  RADEC 0
+  underruns: 443  starves: 0
+  RAPERF (10): worst loop 46 ms (avg 9), worst tick 28.6 ms, min lead 320 ms
+  RASEG (1): slowest OS call 21.7 ms (seg 0, 21 ms total), max total 21 ms; kinds {'sync-seek': 1}
+  WARN  no RAHWPOS: hardware in-block position never read (position is block-quantized)
+  FAIL  A1 speed 0.000 outside 1.00 +- 0.05 (cadence-inferred (RAPOS every 1000 ms, +100 ms slack))
+  FAIL  stall: 51 RAPOS sample(s) did not advance while playing (first at entry 183, pos 0 ms)
+  FAIL  RAUND: 443 underrun(s) (first at entry 171)
+RESULT: FAIL
