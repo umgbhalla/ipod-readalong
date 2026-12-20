@@ -59,6 +59,14 @@ typedef struct {
     ra_cue_t cues[RA_MAX_CUES];
 } ra_chapter_t;
 
+/* Scratch for a page map in progress. The published chapter stays
+ * readable until its entire replacement map is ready. */
+typedef struct {
+    int sentence, rows, page, used_px, max_px;
+    uint32_t byte_offset;
+    uint16_t starts[RA_MAX_SENTENCES];
+} ra_pagination_t;
+
 typedef struct {
     ra_chapter_t *chapter;   /* borrowed; NULL means no chapter loaded */
     int32_t media_ms;        /* last authoritative position observed */

@@ -97,6 +97,13 @@ void chapter_begin(chapter_load_t *job, chapter_view_t *view, const chapter_meta
     job->cursor = NULL;
 }
 
+static void start_pages(chapter_load_t *job)
+{
+    job->cursor = NULL;
+    memset(&job->pagination, 0, sizeof job->pagination);
+    job->phase = CH_PAGES;
+}
+
 void chapter_settings_changed(chapter_load_t *job, int figures_on, int font_changed)
 {
     if (job->phase == CH_FAILED || !job->meta || !job->view) return;
@@ -107,7 +114,8 @@ void chapter_settings_changed(chapter_load_t *job, int figures_on, int font_chan
             chapter_begin(job, job->view, job->meta);
         job->figures_on = figures_on;
     }
-    if (font_changed && job->phase == CH_READY) job->phase = CH_PAGES;
+    if (font_changed && (job->phase == CH_READY || job->phase == CH_PAGES))
+        start_pages(job);
 }
 
 static char *next_line(char **cursor)
@@ -177,12 +185,15 @@ int chapter_step(chapter_load_t *job, chapter_read_fn read, chapter_pages_fn pag
     case CH_FINISH:
         if (ra_chapter_finish(ch) < 0) break;
         if (!job->figures_on) v->fig_count = 0;
-        job->phase = CH_PAGES;
+        start_pages(job);
         return 0;
-    case CH_PAGES:
-        if (pages(ch, v->lines, v->para, NULL) < 0) break;
+    case CH_PAGES: {
+        int more = pages(ch, v->lines, v->para, &job->pagination);
+        if (more < 0) break;
+        if (more) return 0;
         job->phase = CH_READY;
         return 1;
+    }
     case CH_READY:
         return 1;
     case CH_FAILED:

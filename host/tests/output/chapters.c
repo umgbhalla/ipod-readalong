@@ -6,7 +6,7 @@
 
 static chapter_load_t job;
 static chapter_view_t showing, staging;
-static int reads, layouts, reject_layout;
+static int reads, layouts, reject_layout, split_layout;
 static const char *text, *rows, *figs;
 
 static int read_file(const char *file, char *dst, int cap)
@@ -19,11 +19,15 @@ static int read_file(const char *file, char *dst, int cap)
 }
 
 static int paginate(ra_chapter_t *ch, const char *const *lines,
-                    const uint8_t *para, int *unused)
+                    const uint8_t *para, ra_pagination_t *p)
 {
-    (void)unused;
     ++layouts;
     assert(lines[0] && para[0]);
+    if (split_layout && !p->rows) {
+        p->rows = 64;
+        p->byte_offset = 91;
+        return 1;
+    }
     uint16_t start = 0;
     return reject_layout ? -1 : ra_chapter_set_pages(ch, &start, 1);
 }
@@ -131,6 +135,15 @@ int main(void)
         chapter_settings_changed(&job, 1, 1);
         assert(job.phase == CH_PAGES && finish() > 0);
         assert(reads == prior_reads && layouts == prior_layouts + 1);
+        split_layout = 1;
+        chapter_settings_changed(&job, 1, 1);
+        assert(!chapter_step(&job, read_file, paginate));
+        assert(job.phase == CH_PAGES && job.pagination.rows == 64);
+        chapter_settings_changed(&job, 1, 1);
+        assert(!job.pagination.rows && !job.pagination.byte_offset);
+        assert(!chapter_step(&job, read_file, paginate));
+        assert(chapter_step(&job, read_file, paginate) == 1 && reads == prior_reads);
+        split_layout = 0;
         chapter_settings_changed(&job, 0, 0);
         assert(job.phase == CH_FIGS && !job.figures_on && reads == prior_reads);
         assert(finish() > 0);

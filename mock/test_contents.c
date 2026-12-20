@@ -187,8 +187,24 @@ static void check_line_count(int family)
         assert(!ra_ui_paginate(&chapter, &cases[i], NULL, &height));
         assert(chapter.page_count == (rows + fit - 1) / fit);
         assert(height == (rows < fit ? rows : fit) * pitch - RA_UI_TEXT_LINE_SPACE + padding);
-        if(cases[i] == long_item) assert(yields >= 10);
-        else assert(yields == 0);
+        if(cases[i] != long_item) {
+            assert(yields == 0);
+            continue;
+        }
+        assert(yields >= 10);
+        int count = chapter.page_count;
+        chapter.page_count = 2;
+        chapter.sentence_page[0] = 1;
+        ra_pagination_t pending = {0};
+        unsigned steps = 0;
+        int rc;
+        while((rc = ra_ui_paginate_step(&chapter, &cases[i], NULL, &pending)) > 0) {
+            assert(chapter.page_count == 2 && chapter.sentence_page[0] == 1);
+            assert(pending.sentence == 0 && pending.byte_offset > 0);
+            assert(++steps <= yields);
+        }
+        assert(!rc && steps == yields && pending.max_px == height);
+        assert(chapter.page_count == count && !chapter.sentence_page[0]);
     }
     ra_font_set_yield(NULL);
 }

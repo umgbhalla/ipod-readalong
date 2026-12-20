@@ -182,6 +182,10 @@ void ra_ui_destroy(ra_ui_t *ui);
  * *out_max_used_px (optional) receives the tallest page content height. */
 int ra_ui_paginate(ra_chapter_t *ch, const char *const *texts,
                    const uint8_t *para_start, int *out_max_used_px);
+/* Same page map, one slice per call. Zero scratch at the start and after
+ * a font or text change. Returns 1 for more, 0 on success, negative on error. */
+int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
+                        const uint8_t *para_start, ra_pagination_t *scratch);
 
 /* Includes continuation pages of a tall sentence. Returns -1 for an invalid page. */
 int ra_ui_first_sentence_on_page(const ra_chapter_t *ch, int page);

@@ -45,17 +45,22 @@ typedef struct {
     char *cursor;
     int paragraph;
     int figures_on;   /* 0: drop "[Figure N]" marker lines listed in .figs */
-    char cues[36864]; /* scratch, never borrowed by the UI */
+    /* Parsing copies all cues before the first layout slice. */
+    union {
+        char cues[36864];
+        ra_pagination_t pagination;
+    };
 } chapter_load_t;
 
 typedef int (*chapter_read_fn)(const char *, char *, int);
-typedef int (*chapter_pages_fn)(ra_chapter_t *, const char *const *, const uint8_t *, int *);
+/* Positive while more slices remain, zero on publication, negative on failure. */
+typedef int (*chapter_pages_fn)(ra_chapter_t *, const char *const *, const uint8_t *, ra_pagination_t *);
 
 /* Starts with figures on; set job->figures_on after this to drop markers. */
 void chapter_begin(chapter_load_t *, chapter_view_t *, const chapter_meta_t *);
 /* Update only the off-screen view. Leave all I/O and layout to chapter_step. */
 void chapter_settings_changed(chapter_load_t *, int figures_on, int font_changed);
-/* A step reads one file, parses up to 24 lines, validates, or paginates.
+/* A step reads one file, parses up to 24 lines, validates, or lays out a slice.
  * Return 1 when ready, 0 if more work remains, -1 on error. */
 int chapter_step(chapter_load_t *, chapter_read_fn, chapter_pages_fn);
 int chapter_at(const chapter_meta_t *chapters, int count, int current, int32_t media_ms);

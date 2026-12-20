@@ -525,9 +525,11 @@ static int prepare_chapter(int index, int synchronous)
     int status;
     do {
         uint32_t start = hb_time_uptime_us();
-        status = chapter_step(&s_loading, read_pkg_file, ra_ui_paginate);
+        status = chapter_step(&s_loading, read_pkg_file, ra_ui_paginate_step);
         uint32_t cost = hb_time_uptime_us() - start;
         if (cost > s_stage_max_us) s_stage_max_us = cost;
+        if (synchronous && !status && s_loading.phase == CH_PAGES)
+            ra_refill_checkpoint();
     } while (synchronous && status == 0);
     if (status) hb_trace_log(status < 0 ? "RACHERR" : "RACHRDY", index, s_stage_max_us);
     return status;

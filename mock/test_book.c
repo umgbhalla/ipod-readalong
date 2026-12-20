@@ -92,7 +92,7 @@ static void show_chapter(ra_ui_t *ui, chapter_view_t *view, int pos)
 static int step(void)
 {
     int phase = load.phase;
-    int rc = chapter_step(&load, read_text, ra_ui_paginate);
+    int rc = chapter_step(&load, read_text, ra_ui_paginate_step);
     if (rc < 0) fprintf(stderr, "Failed to prepare %s at phase %d\n", load.meta->id, phase);
     return rc;
 }
