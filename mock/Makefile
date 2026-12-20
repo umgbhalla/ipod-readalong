@@ -140,6 +140,24 @@ run: $(BIN)
 $(BUILD)/test-contents: $(OBJ)/test_contents.o $(CORE_OBJS) $(UI_OBJS) $(LVLIB)
 	$(CC) $^ -lm -o $@
 
+# Optional full-book replay. Use an existing segmented package, never a device.
+SPEED ?= 100
+APP_DIR := $(REPO_DIR)/app
+BOOK_FLAGS := $(APP_CFLAGS) -ffp-contract=off -I$(APP_DIR)/tests/stubs -I$(APP_DIR)/tests \
+              -I$(APP_DIR) -I$(REPO_DIR)/third_party
+BOOK_OBJS := $(addprefix $(OBJ)/book_,ra_audio.o ra_audio_out.o minimp3_impl.o ra_tempo.o ra_chapter.o ra_manifest.o)
+$(OBJ)/book_ra_audio.o $(OBJ)/book_ra_audio_out.o: BOOK_FLAGS += -DRA_HOST_TEST -include host_hooks.h
+$(OBJ)/book_%.o: $(APP_DIR)/%.c
+	@mkdir -p $(dir $@) $(DEPS)
+	$(CC) $(BOOK_FLAGS) -MMD -MP -MF $(DEPS)/book_$*.d -c $< -o $@
+$(OBJ)/test_book.o: APP_CFLAGS := $(BOOK_FLAGS)
+$(BUILD)/test-book: $(OBJ)/test_book.o $(BOOK_OBJS) $(CORE_OBJS) $(UI_OBJS) $(LVLIB)
+	$(CC) $^ -lm -o $@
+
+.PHONY: book-soak
+book-soak: $(BUILD)/test-book
+	@cd "$(PKG)" && "$(BUILD)/test-book" "$(SPEED)"
+
 selftest: $(BIN) $(BUILD)/test-contents
 	$(BUILD)/test-contents
 	@mkdir -p "$(SANDBOX)" "$(MOCK_DIR)/evidence/raw"
