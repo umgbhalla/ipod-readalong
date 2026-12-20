@@ -179,6 +179,14 @@ uint32_t ra_ui_lv_set_count(const ra_ui_t *ui);
 uint32_t ra_ui_refresh_count(const ra_ui_t *ui);
 void ra_ui_reset_counters(ra_ui_t *ui);
 
+/* Theme (ui/ra_theme.h). Recolour the existing widget tree from the palette
+ * it was painted with to the current ra_theme(), once. Returns the number of
+ * style writes (0 when already current). ra_ui_refresh() calls it on its own
+ * when the theme changed, so a host may also just refresh. Never part of the
+ * idle poll cost: after one apply, refreshes add 0 sets again. */
+int ra_ui_apply_theme(ra_ui_t *ui);
+uint32_t ra_ui_theme_apply_count(const ra_ui_t *ui);
+
 /* Root container (240x432) so the host can snapshot it. */
 lv_obj_t *ra_ui_root(const ra_ui_t *ui);
 

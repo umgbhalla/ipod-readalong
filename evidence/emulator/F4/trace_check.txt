@@ -1,0 +1,13 @@
+trace_check: /Users/zeus/hub/NanoEmu/runs/ra-lgja4x5x/trace.txt  (254 entries)
+  A1 speed: timestamped (RATICK)
+    rate 1.000 over 21 intervals (21849 ms of position)
+    step ms: min 999 median 1030 p95 1089 max 1112 (n=21)
+    run @69: 3 samples, rate 1.000
+    run @95: 15 samples, rate 1.000
+    run @237: 6 samples, rate 1.000
+  stalls: 0  jumps: 0
+  errors: RAERR 0  RAHWERR 0  RADEC 0
+  underruns: 0  starves: 0
+  RAPERF (4): worst loop 58 ms (avg 13), worst tick 37.7 ms, min lead 204 ms
+  RASEG (3): slowest OS call 32.2 ms (seg 0, 32 ms total), max total 32 ms; kinds {'sync-seek': 3}
+RESULT: PASS

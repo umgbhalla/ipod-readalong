@@ -15,27 +15,24 @@
  * lv_strlcpy and allocation through lv_malloc_zeroed / lv_free.
  */
 
-/* ---- Palette (iOS reading-app paper + muted slate accent) ----------------- */
-/* Guidance from the Claude design consult: paper / ink / hairline / warm
- * marker highlight / one slate accent; no heavy brick-red blocks or web pills. */
-#define COL_PAPER         0xF6F0E4u  /* page background: warm paper             */
-#define COL_PAPER_HOVER   0xEADDC3u  /* pressed / hover fill on transparent btns */
-#define COL_CHROME        0xEDE4D4u  /* on-demand top/bottom bars               */
-#define COL_DRAWER        0xF1E9DAu  /* bottom sheet                            */
-#define COL_CARD          0xF7F0E2u  /* outline rows                            */
-#define COL_ROW_CURRENT   0xE6DAC2u  /* current chapter row                     */
-#define COL_INK           0x2A2520u  /* primary text: dark warm ink             */
-#define COL_INK_BODY      0x332C25u  /* inactive body text (slightly soft)      */
-#define COL_INK_SOFT      0x8C8170u  /* secondary text                          */
-#define COL_INK_FAINT     0xC5B9A4u  /* disabled arrows                         */
-#define COL_HAIR          0xDCCFB8u  /* hairlines / borders                     */
-#define COL_HILITE        0xEBDABAu  /* active-sentence warm marker             */
-#define COL_ACCENT        0x4A5E73u  /* muted slate: Follow / progress / chrome */
-#define COL_ACCENT_DARK   0x394A5Cu  /* pressed accent                          */
-#define COL_CREAM         0xFFF9EEu  /* text on accent                          */
-#define COL_TRACK         0xE3D6BEu  /* progress track / handle                 */
-#define COL_BADGE         0xE8DCC6u  /* MOCK badge                              */
-#define COL_BADGE_INK     0x7A6E5Au
+/* ---- Palette ------------------------------------------------------------ */
+/* Paper / ink / one slate accent, read from the current global theme
+ * (ui/ra_theme.h). Each name resolves at call time, so widgets built after a
+ * theme switch pick up the new palette; ra_ui_apply_theme() recolours the
+ * widgets that already exist, once per switch. */
+#include "ra_theme.h"
+#define COL_PAPER         (ra_theme()->paper)
+#define COL_PAPER_HOVER   (ra_theme()->paper_hover)
+#define COL_ROW_CURRENT   (ra_theme()->row_current)
+#define COL_INK           (ra_theme()->ink)
+#define COL_INK_BODY      (ra_theme()->ink_body)
+#define COL_INK_SOFT      (ra_theme()->ink_soft)
+#define COL_INK_FAINT     (ra_theme()->ink_faint)
+#define COL_HILITE        (ra_theme()->hilite)
+#define COL_INK_ACTIVE    (ra_theme()->ink_active)
+#define COL_ACCENT        (ra_theme()->accent)
+#define COL_BADGE         (ra_theme()->badge)
+#define COL_BADGE_INK     (ra_theme()->badge_ink)
 
 #define COL_PAPER_HEX(c)  lv_color_hex(c)
 
@@ -52,6 +49,9 @@ typedef struct {
 
 struct ra_ui {
     ra_ui_callbacks_t cbs;
+
+    /* Palette the existing widgets were painted with (see ra_ui_apply_theme). */
+    const ra_palette_t *pal;
 
     ra_state_t st;
 
@@ -145,6 +145,8 @@ struct ra_ui {
     int scrolled_cur;
     uint32_t stat_lv_sets;     /* LVGL setters actually issued by refresh */
     uint32_t stat_refreshes;   /* ra_ui_refresh() calls */
+    uint32_t stat_theme_applies; /* real recolours (theme switches) */
+    uint32_t stat_theme_writes;
 
     btn_ctx_t btn_ctx[RA_UI_BTN_COUNT];
     lv_obj_t *buttons[RA_UI_BTN_COUNT];
@@ -536,6 +538,7 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     ui->scrolled_cur = -1;
     ui->mock_badge = 1;
     ui->chapter_btn_count = 0;
+    ui->pal = ra_theme();
 
     /* Paint the parent with paper too so the window edge matches. */
     lv_obj_set_style_bg_color(parent, COL_PAPER_HEX(COL_PAPER), 0);
@@ -693,7 +696,7 @@ static void apply_highlight(ra_ui_t *ui)
         int active = (pl->sentence == hi);
         if(active) shown = hi;
         ui_set_bg_opa(ui, pl->obj, active ? LV_OPA_COVER : LV_OPA_TRANSP);
-        ui_set_text_color(ui, pl->obj, active ? COL_INK : COL_INK_BODY);
+        ui_set_text_color(ui, pl->obj, active ? COL_INK_ACTIVE : COL_INK_BODY);
     }
     ui->highlighted = shown;
 }
@@ -776,6 +779,30 @@ static void rebuild_page(ra_ui_t *ui)
     apply_highlight(ui);
 }
 
+/* ---- Theme ---------------------------------------------------------------- */
+
+int ra_ui_apply_theme(ra_ui_t *ui)
+{
+    if(ui == NULL || ui->root == NULL) return 0;
+    const ra_palette_t *to = ra_theme();
+    if(ui->pal == to) return 0;
+    int writes = ra_theme_recolor_tree(ui->root, ui->pal, to);
+    lv_obj_t *parent = lv_obj_get_parent(ui->root);
+    if(parent != NULL) {
+        lv_obj_set_style_bg_color(parent, COL_PAPER_HEX(to->paper), 0);
+        writes++;
+    }
+    ui->pal = to;
+    ui->stat_theme_applies++;
+    ui->stat_theme_writes += (uint32_t)writes;
+    return writes;
+}
+
+uint32_t ra_ui_theme_apply_count(const ra_ui_t *ui)
+{
+    return ui ? ui->stat_theme_applies : 0;
+}
+
 /* ---- Refresh ------------------------------------------------------------- */
 
 static int notice_active(const ra_ui_t *ui)
@@ -792,6 +819,8 @@ void ra_ui_refresh(ra_ui_t *ui)
 {
     if(ui == NULL) return;
     ui->stat_refreshes++;
+    /* One pointer compare per poll; the recolour itself runs once per switch. */
+    if(ui->pal != ra_theme()) ra_ui_apply_theme(ui);
 
     ra_chapter_t *ch = ui->chapter;
     if(ch == NULL || ui->st.chapter == NULL) {

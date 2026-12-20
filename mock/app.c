@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "ra_library.h"
+#include "ra_theme.h"
 
 #define APP_MAX_BOOKS 12
 
@@ -49,6 +50,7 @@ struct app {
     int library_mode;
     char library_dir[RA_PKG_PATH_CAP];
     char state_dir[RA_PKG_PATH_CAP];
+    char settings_path[RA_PKG_PATH_CAP + 32];
     ra_library_t *lib;
     mock_book_t books[APP_MAX_BOOKS];
     int book_count;
@@ -662,6 +664,74 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
     return 0;
 }
 
+/* ---- Global settings (theme) ---------------------------------------------- */
+
+static void mock_settings_path(app_t *a)
+{
+    if(a->state_dir[0]) {
+        snprintf(a->settings_path, sizeof(a->settings_path), "%s/settings.cfg", a->state_dir);
+    }
+    else {
+        const char *tmp = getenv("TMPDIR");
+        if(tmp == NULL || tmp[0] == '\0') tmp = "/tmp";
+        size_t tl = strlen(tmp);
+        snprintf(a->settings_path, sizeof(a->settings_path), "%s%sreadalong-settings.cfg",
+                 tmp, tmp[tl - 1] == '/' ? "" : "/");
+    }
+}
+
+/* Missing or unreadable file: light. --theme overrides the file (not saved). */
+static void mock_load_theme(app_t *a)
+{
+    int theme = RA_THEME_LIGHT;
+    FILE *f = fopen(a->settings_path, "rb");
+    if(f != NULL) {
+        char buf[256];
+        size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        buf[n] = '\0';
+        theme = ra_theme_parse(buf, (int)n, RA_THEME_LIGHT);
+    }
+    if(a->opts.theme == APP_THEME_DARK) theme = RA_THEME_DARK;
+    else if(a->opts.theme == APP_THEME_LIGHT) theme = RA_THEME_LIGHT;
+    ra_theme_set(theme);
+    app_log(a, "theme: %s (settings %s%s)", ra_theme_name(theme), a->settings_path,
+            f != NULL ? "" : ", missing");
+}
+
+/* Library toggle: the widget already switched the theme and restyled
+ * itself; persist it and restyle a live reader (none in the mock Library,
+ * but the device keeps one). Written only here, never per poll. */
+static void lib_cb_set_theme(void *ctx, int theme)
+{
+    app_t *a = (app_t *)ctx;
+    char buf[32];
+    int n = ra_theme_format(theme, buf, (int)sizeof(buf));
+    FILE *f = fopen(a->settings_path, "wb");
+    int ok = 0;
+    if(f != NULL) {
+        ok = (fwrite(buf, 1, (size_t)n, f) == (size_t)n);
+        ok = (fclose(f) == 0) && ok;
+    }
+    if(a->ui != NULL) ra_ui_apply_theme(a->ui);
+    app_log(a, "theme: %s -> %s %s", ra_theme_name(theme), a->settings_path, ok ? "saved" : "SAVE FAILED");
+}
+
+const char *app_settings_path(const app_t *app)
+{
+    return app ? app->settings_path : "";
+}
+
+lv_obj_t *app_library_theme_button(const app_t *app)
+{
+    return (app && app->lib) ? ra_library_theme_button(app->lib) : NULL;
+}
+
+const ra_library_t *app_library(const app_t *app)
+{
+    return app ? app->lib : NULL;
+}
+
 app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
 {
     if(err && err_cap) err[0] = '\0';
@@ -704,6 +774,10 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
     if(a->library_mode) {
         copy_str(a->library_dir, sizeof(a->library_dir), opts->library_dir);
         if(opts->state_dir) copy_str(a->state_dir, sizeof(a->state_dir), opts->state_dir);
+        /* Global settings (theme) live next to the per-book state files and
+         * are read before any widget is built. */
+        mock_settings_path(a);
+        mock_load_theme(a);
         mock_scan_library(a);
         ra_library_cbs_t lcbs;
         memset(&lcbs, 0, sizeof(lcbs));
@@ -718,12 +792,15 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
         lcbs.book_cover = lib_cb_cover;
         lcbs.open_book = lib_cb_open;
         lcbs.status = lib_cb_status;
+        lcbs.set_theme = lib_cb_set_theme;
         a->lib = ra_library_create(lv_screen_active(), &lcbs);
         if(a->lib == NULL) { set_err(err, err_cap, "cannot create library UI"); app_destroy(a); return NULL; }
         a->in_library = 1;
         app_log(a, "library mode: %d book(s) from %s", a->book_count, a->library_dir);
     }
     else {
+        if(a->opts.theme == APP_THEME_DARK) ra_theme_set(RA_THEME_DARK);
+        else if(a->opts.theme == APP_THEME_LIGHT) ra_theme_set(RA_THEME_LIGHT);
         if(load_book_into_reader(a, opts->package_dir, opts->state_path, opts->fresh, err, err_cap) != 0) {
             app_destroy(a);
             return NULL;

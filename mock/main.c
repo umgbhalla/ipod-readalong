@@ -40,6 +40,7 @@ static void usage(FILE *f)
         "  --package DIR       ReadAlong v1 package folder (or first positional arg)\n"
         "  --library DIR       Multi-book folder containing one package folder per book\n"
         "  --state-dir DIR     Per-book state folder used with --library (default $TMPDIR)\n"
+        "  --theme dark|light  Start in this theme (overrides settings.cfg, not saved)\n"
         "  --state FILE        Position state file (default $TMPDIR/readalong-mock-<bookid>.pos)\n"
         "  --fresh             Ignore any saved position on launch\n"
         "  --paused            Start paused (default: MOCK clock plays on launch)\n"
@@ -82,6 +83,7 @@ typedef struct {
     int quiet;
     int selftest;
     int window;
+    int theme;
 } cli_opts_t;
 
 static int parse_cli(int argc, char **argv, cli_opts_t *o)
@@ -121,6 +123,12 @@ static int parse_cli(int argc, char **argv, cli_opts_t *o)
             if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
             o->sandbox_dir = argv[i];
         }
+        else if(strcmp(a, "--theme") == 0) {
+            if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
+            if(strcmp(argv[i], "dark") == 0) o->theme = APP_THEME_DARK;
+            else if(strcmp(argv[i], "light") == 0) o->theme = APP_THEME_LIGHT;
+            else { fprintf(stderr, "--theme takes dark or light\n"); return -1; }
+        }
         else if(strcmp(a, "--fresh") == 0) o->fresh = 1;
         else if(strcmp(a, "--paused") == 0) o->paused = 1;
         else if(strcmp(a, "--autoplay") == 0) o->paused = 0;
@@ -152,6 +160,7 @@ static int run_interactive(const cli_opts_t *o)
     ao.headless = o->headless;
     ao.create_ui = 1;
     ao.quiet = o->quiet;
+    ao.theme = o->theme;
 
     char err[512];
     app_t *app = app_create(&ao, err, sizeof(err));

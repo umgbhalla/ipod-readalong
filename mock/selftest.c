@@ -19,6 +19,10 @@
 #include "mock_backend.h"
 #include "ra_package.h"
 #include "ra_ui.h"
+#include "ra_library.h"
+#include "ra_theme.h"
+
+#include <math.h>
 
 #include <errno.h>
 #include <stdarg.h>
@@ -1534,6 +1538,263 @@ static void step_library(st_t *st, const app_opts_t *base)
     app_destroy(app);
 }
 
+
+/* ======================================================================== *
+ *  Phase H: F4 global Light/Dark theme                                      *
+ * ======================================================================== */
+
+static double th_lum(uint32_t hex)
+{
+    double c[3];
+    for(int k = 0; k < 3; k++) {
+        double v = (double)((hex >> (16 - 8 * k)) & 0xFFu) / 255.0;
+        c[k] = (v <= 0.03928) ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
+    }
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+
+static double th_ratio(uint32_t a, uint32_t b)
+{
+    double x = th_lum(a), y = th_lum(b);
+    if(x < y) { double t = x; x = y; y = t; }
+    return (x + 0.05) / (y + 0.05);
+}
+
+static int th_bg_is(lv_obj_t *o, uint32_t hex)
+{
+    return o != NULL && lv_color_eq(lv_obj_get_style_bg_color(o, LV_PART_MAIN), lv_color_hex(hex));
+}
+
+static int th_text_is(lv_obj_t *o, uint32_t hex)
+{
+    return o != NULL && lv_color_eq(lv_obj_get_style_text_color(o, LV_PART_MAIN), lv_color_hex(hex));
+}
+
+static const char *th_button_text(lv_obj_t *btn)
+{
+    lv_obj_t *l = (btn != NULL && lv_obj_get_child_count(btn) > 0) ? lv_obj_get_child(btn, 0) : NULL;
+    return l ? lv_label_get_text(l) : "";
+}
+
+static int th_read_file(const char *path, char *buf, size_t cap)
+{
+    FILE *f = fopen(path, "rb");
+    if(f == NULL) { buf[0] = '\0'; return -1; }
+    size_t n = fread(buf, 1, cap - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    return (int)n;
+}
+
+static void th_palette_checks(st_t *st)
+{
+    for(int t = 0; t < 2; t++) {
+        const ra_palette_t *p = ra_theme_palette(t);
+        const char *nm = ra_theme_name(t);
+        double body = th_ratio(p->ink_body, p->paper);
+        double ink = th_ratio(p->ink, p->paper);
+        double act = th_ratio(p->ink_active, p->hilite);
+        double mark = th_ratio(p->hilite, p->paper);
+        double acc = th_ratio(p->accent, p->paper);
+        double soft = th_ratio(p->ink_soft, p->paper);
+        double toast = th_ratio(p->toast_ink, p->toast_bg);
+        st_out(st, "    contrast %-5s body/paper %.2f ink/paper %.2f active/marker %.2f marker/paper %.2f accent %.2f soft %.2f toast %.2f",
+               nm, body, ink, act, mark, acc, soft, toast);
+        st_check(st, body >= 7.0, "%s: body text on paper must be >= 7:1 (%.2f)", nm, body);
+        st_check(st, ink >= 7.0, "%s: ink on paper must be >= 7:1 (%.2f)", nm, ink);
+        st_check(st, act >= 7.0, "%s: active sentence text on the marker must be >= 7:1 (%.2f)", nm, act);
+        st_check(st, mark >= 3.0, "%s: highlight marker vs page must be >= 3:1 (%.2f)", nm, mark);
+        st_check(st, acc >= 4.5, "%s: accent controls on paper must be >= 4.5:1 (%.2f)", nm, acc);
+        st_check(st, soft >= 3.0, "%s: secondary text on paper must be >= 3:1 (%.2f)", nm, soft);
+        st_check(st, toast >= 7.0, "%s: notice text on its box must be >= 7:1 (%.2f)", nm, toast);
+        /* The reader recolour maps fields by value: they must be unique. */
+        const uint32_t *f = (const uint32_t *)p;
+        int dup = 0;
+        for(int i = 0; i < RA_THEME_RECOLOR_FIELDS; i++)
+            for(int j = i + 1; j < RA_THEME_RECOLOR_FIELDS; j++)
+                if(f[i] == f[j]) dup++;
+        st_check(st, dup == 0, "%s: reader-set colours must be unique for the recolour walk (%d duplicates)", nm, dup);
+    }
+
+    const char *s1 = "theme=dark\n";
+    const char *s2 = "# ReadAlong settings\nimages=on\n  theme = light \r\n";
+    const char *s3 = "theme=blue\n";
+    st_check(st, ra_theme_parse(s1, (int)strlen(s1), RA_THEME_LIGHT) == RA_THEME_DARK, "parse 'theme=dark'");
+    st_check(st, ra_theme_parse(s2, (int)strlen(s2), RA_THEME_DARK) == RA_THEME_LIGHT, "parse spaced 'theme = light' after other keys");
+    st_check(st, ra_theme_parse(s3, (int)strlen(s3), RA_THEME_LIGHT) == RA_THEME_LIGHT, "unknown theme value keeps the fallback");
+    st_check(st, ra_theme_parse("", 0, RA_THEME_LIGHT) == RA_THEME_LIGHT, "empty settings mean light");
+    char fb[32];
+    int fl = ra_theme_format(RA_THEME_DARK, fb, (int)sizeof(fb));
+    st_check(st, fl == 11 && strcmp(fb, "theme=dark\n") == 0, "format dark -> 'theme=dark\\n' (got '%s')", fb);
+    st_check(st, ra_theme_parse(fb, fl, RA_THEME_LIGHT) == RA_THEME_DARK, "format/parse round trip");
+}
+
+static void step_theme(st_t *st, const app_opts_t *base)
+{
+    const char *id = "18";
+    int fb = st_step_begin(st, id, "F4 global Light/Dark theme (contrast, Library toggle, persisted settings.cfg, reader + Contents restyle once)");
+
+    th_palette_checks(st);
+
+    char booksdir[1500], statedir[1400], settings[1600], buf[256];
+    snprintf(booksdir, sizeof(booksdir), "%s/library/books", st->sandbox);
+    snprintf(statedir, sizeof(statedir), "%s/theme-state", st->sandbox);
+    snprintf(settings, sizeof(settings), "%s/settings.cfg", statedir);
+    st_rm_rf_sandbox(statedir);
+    mkdir(statedir, 0755);
+    ra_theme_set(RA_THEME_LIGHT);
+
+    app_opts_t ao = *base;
+    ao.package_dir = NULL;
+    ao.library_dir = booksdir;
+    ao.state_dir = statedir;
+    ao.state_path = NULL;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.theme = APP_THEME_FILE;
+    ao.headless = st->o->use_window ? 0 : 1;
+
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "theme library app failed: %s", err)) return;
+    lv_timer_handler();
+    const ra_palette_t *L = ra_theme_palette(RA_THEME_LIGHT);
+    const ra_palette_t *D = ra_theme_palette(RA_THEME_DARK);
+    ra_library_t *lib = (ra_library_t *)app_library(app);
+    lv_obj_t *toggle = app_library_theme_button(app);
+
+    st_check(st, ra_theme_get() == RA_THEME_LIGHT, "no settings file must start light");
+    st_check(st, strcmp(app_settings_path(app), settings) == 0, "settings path must be <state_dir>/settings.cfg (%s)", app_settings_path(app));
+    st_check(st, toggle != NULL, "Library header must show the theme toggle");
+    st_check(st, strcmp(th_button_text(toggle), "Dark") == 0, "light Library toggle must read 'Dark' (got '%s')", th_button_text(toggle));
+    st_check(st, toggle != NULL && lv_obj_get_width(toggle) >= 72 && lv_obj_get_height(toggle) >= 40,
+             "theme toggle must be a real tap target (>= 72x40)");
+    st_check(st, th_bg_is(ra_library_root(lib), L->paper), "light Library background");
+    st_check(st, ra_library_overflow_px(lib) == 0, "light Library header/rows must not overflow (%d)", ra_library_overflow_px(lib));
+    st_check(st, access(settings, F_OK) != 0, "settings file must not be written before a toggle");
+    st_shot(st, app, "22_theme_library_light");
+
+    /* Tap "Dark". */
+    do_click(st, toggle, "theme toggle (Dark)");
+    lv_timer_handler();
+    th_read_file(settings, buf, sizeof(buf));
+    st_check(st, ra_theme_get() == RA_THEME_DARK, "tapping 'Dark' must switch the global theme");
+    st_check(st, strcmp(buf, "theme=dark\n") == 0, "settings.cfg must hold 'theme=dark' (got '%s')", buf);
+    st_check(st, strcmp(th_button_text(toggle), "Light") == 0, "dark Library toggle must read 'Light' (got '%s')", th_button_text(toggle));
+    st_check(st, th_bg_is(ra_library_root(lib), D->paper), "dark Library background");
+    st_check(st, th_bg_is(lv_screen_active(), D->paper), "screen behind the Library must turn dark too");
+    st_check(st, ra_library_overflow_px(lib) == 0, "dark Library must not overflow (%d)", ra_library_overflow_px(lib));
+    st_check(st, ra_library_row_count(lib) == 2, "dark Library must rebuild both rows (got %d)", ra_library_row_count(lib));
+    st_check(st, ra_library_apply_theme(lib) == 0, "a second Library apply must be a no-op");
+    st_shot(st, app, "23_theme_library_dark");
+
+    /* Open the first book in dark. */
+    lv_obj_t *row0 = app_library_row(app, 0);
+    if(row0 != NULL) {
+        do_click(st, row0, "dark library row 0");
+        lv_timer_handler();
+    }
+    ra_ui_t *ui = ui_of(app);
+    if(!st_check(st, ui != NULL, "reader must open from the dark Library")) {
+        app_destroy(app);
+        ra_theme_set(RA_THEME_LIGHT);
+        return;
+    }
+    st_check(st, th_bg_is(ra_ui_root(ui), D->paper), "dark reader page background");
+    lv_obj_t *play = ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE);
+    do_click(st, play, "dark reader play");
+    advance_ms(st, app, 3000);
+    app_poll_now(app);
+    int hi = ra_ui_highlighted_sentence(ui);
+    lv_obj_t *hw = hi >= 0 ? ra_ui_sentence_widget(ui, hi) : NULL;
+    st_check(st, hw != NULL, "a sentence must be highlighted while playing in dark");
+    st_check(st, th_bg_is(hw, D->hilite) && lv_obj_get_style_bg_opa(hw, LV_PART_MAIN) == LV_OPA_COVER,
+             "dark highlight must use the dark marker colour, fully opaque");
+    st_check(st, th_text_is(hw, D->ink_active), "dark active sentence text colour");
+    lv_obj_t *other = NULL;
+    const ra_chapter_t *ch = ch_of(app);
+    for(int s = 0; ch != NULL && s < ch->sentence_count && other == NULL; s++) {
+        if(s != hi) other = ra_ui_sentence_widget(ui, s);
+    }
+    st_check(st, th_text_is(other, D->ink_body), "dark inactive body text colour");
+    lv_obj_t *prev = ra_ui_button(ui, RA_UI_BTN_PAGE_PREV);
+    lv_obj_t *prev_l = prev ? lv_obj_get_child(prev, 0) : NULL;
+    int page = ra_ui_built_page(ui);
+    st_check(st, th_text_is(prev_l, page > 0 ? D->ink_soft : D->ink_faint), "dark Prev control colour (dimmed on page 1)");
+    st_check(st, th_text_is(lv_obj_get_child(ra_ui_chrome_library(ui), 0), D->accent), "dark '< Library' accent");
+    st_check(st, ra_ui_layout_overflow_px(ui) == 0, "dark page must not overflow");
+    st_shot(st, app, "24_theme_reader_dark");
+
+    /* S1: idle paused polls after a theme switch stay at 0 sets. */
+    do_click(st, play, "dark reader pause");
+    advance_ms(st, app, 300);
+    ra_ui_reset_counters(ui);
+    uint32_t applies0 = ra_ui_theme_apply_count(ui);
+    advance_ms(st, app, 1000);
+    st_check(st, ra_ui_refresh_count(ui) >= 9 && ra_ui_lv_set_count(ui) == 0,
+             "S1: dark idle polls must do 0 LVGL sets (sets=%u over %u refreshes)",
+             (unsigned)ra_ui_lv_set_count(ui), (unsigned)ra_ui_refresh_count(ui));
+    st_check(st, ra_ui_theme_apply_count(ui) == applies0, "polls must never re-apply the theme");
+
+    /* Contents in dark. */
+    open_drawer(st, app);
+    int cur = app_chapter_index(app);
+    lv_obj_t *crow = ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE + (cur >= 0 ? cur : 0));
+    st_check(st, crow != NULL && th_bg_is(crow, D->row_current), "dark Contents current row tint");
+    st_check(st, crow != NULL && th_text_is(lv_obj_get_child(crow, 0), D->accent), "dark Contents current row text");
+    st_shot(st, app, "25_theme_contents_dark");
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), "Contents Back");
+    lv_timer_handler();
+
+    /* A live reader across a switch (the device keeps its reader hidden
+     * while the Library shows): one recolour, then nothing. */
+    do_click(st, play, "dark reader play again");
+    advance_ms(st, app, 400);
+    ra_theme_set(RA_THEME_LIGHT);
+    int writes = ra_ui_apply_theme(ui);
+    st_check(st, writes > 20, "live reader recolour must restyle the existing widgets (%d writes)", writes);
+    st_check(st, ra_ui_apply_theme(ui) == 0, "second apply with the same theme must write nothing");
+    st_check(st, th_bg_is(ra_ui_root(ui), L->paper), "live switch: light page background");
+    hi = ra_ui_highlighted_sentence(ui);
+    hw = hi >= 0 ? ra_ui_sentence_widget(ui, hi) : NULL;
+    st_check(st, th_bg_is(hw, L->hilite) && th_text_is(hw, L->ink_active), "live switch: light marker + active text");
+    advance_ms(st, app, 600);
+    st_shot(st, app, "26_theme_reader_light");
+    ra_theme_set(RA_THEME_DARK);
+    uint32_t a1 = ra_ui_theme_apply_count(ui);
+    ra_ui_refresh(ui);
+    st_check(st, ra_ui_theme_apply_count(ui) == a1 + 1 && th_bg_is(ra_ui_root(ui), D->paper),
+             "ra_ui_refresh must apply a pending theme change exactly once");
+
+    app_show_library(app);
+    lv_timer_handler();
+    st_check(st, th_bg_is(ra_library_root(lib), D->paper), "Library stays dark after the reader");
+    app_destroy(app);
+    app = NULL;
+
+    /* Relaunch: the saved theme is read before any widget is built. */
+    ra_theme_set(RA_THEME_LIGHT);
+    app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "theme relaunch failed: %s", err)) { ra_theme_set(RA_THEME_LIGHT); return; }
+    lv_timer_handler();
+    lib = (ra_library_t *)app_library(app);
+    toggle = app_library_theme_button(app);
+    st_check(st, ra_theme_get() == RA_THEME_DARK, "relaunch must restore the saved dark theme");
+    st_check(st, th_bg_is(ra_library_root(lib), D->paper), "relaunched Library is dark from the first frame");
+    st_check(st, strcmp(th_button_text(toggle), "Light") == 0, "relaunched toggle reads 'Light'");
+    do_click(st, toggle, "theme toggle (Light)");
+    lv_timer_handler();
+    th_read_file(settings, buf, sizeof(buf));
+    st_check(st, ra_theme_get() == RA_THEME_LIGHT && strcmp(buf, "theme=light\n") == 0,
+             "tapping 'Light' must switch back and save 'theme=light' (got '%s')", buf);
+    st_check(st, th_bg_is(ra_library_root(lib), L->paper), "Library back to light");
+
+    st_step_end(st, id, fb, app, "theme: settings %s | light/dark contrast ok; toggle persists; reader/Contents restyle once", settings);
+    app_destroy(app);
+    ra_theme_set(RA_THEME_LIGHT);
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -1637,6 +1898,9 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* ---------------- Phase G: multi-book library ---------------- */
     step_library(&st, &base);
+
+    /* ---------------- Phase H: F4 Light/Dark theme ---------------- */
+    step_theme(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);
