@@ -2744,6 +2744,21 @@ static void step_swipes(st_t *st, const app_opts_t *base)
                           ra_ui_button(ui, RA_UI_BTN_PAGE_PREV), ra_ui_button(ui, RA_UI_BTN_PAGE_NEXT) };
         const char *nm[] = { "Library", "Ch/page", "Settings", "status strip", "prev margin", "next margin" };
         sw_check_targets(st, t, nm, 6, 4);
+        /* The tap-to-seek sentences are targets too: 8 px clear of both
+         * page-turn margins, so a tap near the seam is never ambiguous. */
+        int nsent = 0;
+        for(int s = 0; s < ch->sentence_count; s++) {
+            lv_obj_t *sl = ra_ui_sentence_widget(ui, s);
+            if(sl == NULL || lv_obj_has_flag(sl, LV_OBJ_FLAG_HIDDEN)) continue;
+            lv_obj_update_layout(sl);
+            nsent++;
+            for(int m = 4; m < 6; m++) {
+                int g = t[m] ? sw_gap(sl, t[m]) : 99;
+                st_check(st, g >= RA_UI_TARGET_GAP, "sentence %d and %s must be >= %d px apart (gap %d)", s, nm[m],
+                         RA_UI_TARGET_GAP, g);
+            }
+        }
+        st_check(st, nsent > 0, "page shows sentence targets");
         lv_obj_t *strip = t[3];
         st_check(st, strip && lv_obj_get_width(strip) == RA_UI_W && lv_obj_get_height(strip) >= 48,
                  "status strip must span the full width and be >= 48 px tall");
@@ -2803,6 +2818,45 @@ static void step_swipes(st_t *st, const app_opts_t *base)
              (int)seeks0, (int)mock_backend_seek_count(app_backend(app)));
     st_check(st, app_state(app)->playing == 1 && mock_backend_playing(app_backend(app)), "narration keeps playing through page swipes");
     st_check(st, lv_anim_count_running() == 0, "no animation runs after swipes while audio plays (%d)", (int)lv_anim_count_running());
+
+    /* 3b. Slow drags (>= 30 px, over 600 ms, too slow for LVGL's gesture):
+     * not a swipe, and never a tap on what they started on either. */
+    {
+        int pgd = ra_ui_built_page(ui);
+        int pl0 = app_state(app)->playing;
+        int32_t sk0 = mock_backend_seek_count(app_backend(app));
+        lv_obj_t *s0 = NULL;
+        for(int s = 0; s < ch->sentence_count && s0 == NULL; s++) s0 = ra_ui_sentence_widget(ui, s);
+        int sx = 120, sy = 150;
+        if(s0) { lv_area_t a; lv_obj_get_coords(s0, &a); sx = (a.x1 + a.x2) / 2; sy = (a.y1 + a.y2) / 2; }
+        ptr_swipe(app, sx, sy, sx - 60, sy + 2, 40, 20);           /* 800 ms on a sentence */
+        st_check(st, mock_backend_seek_count(app_backend(app)) == sk0,
+                 "a slow drag starting on a sentence must not seek (seeks %d -> %d)", (int)sk0,
+                 (int)mock_backend_seek_count(app_backend(app)));
+        st_check(st, ra_ui_built_page(ui) == pgd, "a drag over 600 ms is not a page swipe");
+        ptr_swipe(app, 60, RA_UI_STRIP_Y + 24, 140, RA_UI_STRIP_Y + 24, 40, 20);   /* on the strip */
+        advance_ms(st, app, 100);
+        st_check(st, app_state(app)->playing == pl0, "a slow drag starting on the strip must not toggle play/pause");
+        ptr_swipe(app, 150, 22, 150, 90, 40, 20);                  /* on the Ch button */
+        st_check(st, !ra_ui_drawer_open(ui) && !ra_ui_settings_open(ui), "a slow drag from the Ch button opens nothing");
+        ptr_swipe(app, RA_UI_W - 22, 22, RA_UI_W - 90, 30, 40, 20); /* on the gear */
+        st_check(st, !ra_ui_settings_open(ui) && !ra_ui_drawer_open(ui), "a slow drag from the gear opens nothing");
+        ptr_swipe(app, 22, 22, 22, 100, 40, 20);                   /* on Library */
+        st_check(st, app_library_in_library(app) == 0, "a slow drag from Library stays in the reader");
+        /* A tap with a little jitter is still a tap. */
+        int pl1 = app_state(app)->playing;
+        ptr_step(app, 120, RA_UI_STRIP_Y + 24, 1, 0);
+        ptr_step(app, 126, RA_UI_STRIP_Y + 27, 1, 30);
+        ptr_step(app, 128, RA_UI_STRIP_Y + 28, 0, 30);
+        lv_timer_handler();
+        advance_ms(st, app, 100);
+        st_check(st, app_state(app)->playing != pl1, "a strip tap with 8 px of jitter still toggles");
+        if(app_state(app)->playing != pl0) {
+            ptr_tap(app, 120, RA_UI_STRIP_Y + 24);
+            advance_ms(st, app, 100);
+        }
+        st_check(st, app_state(app)->playing == pl0, "strip restored");
+    }
 
     /* 4. Margin taps (fallback for page turns). */
     int pg = ra_ui_built_page(ui);
@@ -2907,7 +2961,17 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     ra_ui_set_sleep_test_ms(ui, 600);    /* stand-in for 15 minutes */
     advance_ms(st, app, 1000);
     st_check(st, app_state(app)->playing == 0 && !mock_backend_playing(app_backend(app)), "the sleep timer pauses narration");
-    st_check(st, strcmp(ra_ui_notice_text(ui), "Sleep timer") == 0, "sleep timer pause says 'Sleep timer' (is '%s')", ra_ui_notice_text(ui));
+    st_check(st, strstr(ra_ui_notice_text(ui), "Paused") != NULL && strstr(ra_ui_notice_text(ui), "Sleep timer") != NULL &&
+                 strstr(ra_ui_strip_text(ui), "Paused") != NULL,
+             "sleep timer pause: strip reads '\xE2\x96\xB6 Paused \xC2\xB7 Sleep timer' (is '%s')", ra_ui_strip_text(ui));
+    ra_ui_set_sleep_test_ms(ui, 0);
+    ra_ui_set_settings_open(ui, 0);
+    ptr_tap(app, 120, RA_UI_STRIP_Y + 24);
+    advance_ms(st, app, 100);
+    st_check(st, app_state(app)->playing == 1, "tapping the sleep-timer strip plays again");
+    st_check(st, strstr(ra_ui_strip_text(ui), "Playing") != NULL, "after the sleep-timer resume the strip reads Playing (is '%s')",
+             ra_ui_strip_text(ui));
+    ra_ui_set_settings_open(ui, 1);
     ra_ui_set_sleep_test_ms(ui, 0);
     do_click(st, ra_ui_button(ui, RA_UI_BTN_SET_SLEEP_OFF), "sleep off");
     st_check(st, !sw_file_has(cfg, "sleep="), "sleep off removes the line");

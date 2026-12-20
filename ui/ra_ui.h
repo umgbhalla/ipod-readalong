@@ -30,12 +30,13 @@ extern "C" {
  *   top bar      0..44   "‹ Library" | "Ch N · p/n" (Contents) | gear (Settings)
  *   text        52..376  page text; the outer 24 px left/right are page-turn
  *                        margins (tap = prev/next page), the column sits between
+ *                        them with an 8 px dead gap on each side (32..208)
  *   status strip 384..432 one full-width target: play/pause, or Follow
  * Every tappable control is at least 44 x 44 with 8 px between neighbours. */
 #define RA_UI_HEADER_H          44
-#define RA_UI_TEXT_COL_X        24
+#define RA_UI_TEXT_COL_X        32    /* RA_UI_MARGIN_W + RA_UI_TARGET_GAP */
 #define RA_UI_TEXT_COL_Y        52
-#define RA_UI_TEXT_COL_W        192
+#define RA_UI_TEXT_COL_W        176   /* 240 - 2 * 32 */
 #define RA_UI_TEXT_COL_H        324   /* 52 .. 376 */
 #define RA_UI_STRIP_Y           384
 #define RA_UI_STRIP_H           48
@@ -46,7 +47,8 @@ extern "C" {
  * navigates (left edge rightwards: Library; bottom edge upwards: Contents;
  * top edge downwards: Settings); any other horizontal swipe turns the page.
  * Recognised from LVGL gesture events and, as a fallback, from the
- * press/release delta (>= RA_UI_SWIPE_MIN_PX within RA_UI_SWIPE_MAX_MS). */
+ * press/release delta (>= RA_UI_SWIPE_MIN_PX within RA_UI_SWIPE_MAX_MS).
+ * Any press that travels >= RA_UI_SWIPE_MIN_PX is never a click. */
 #define RA_UI_EDGE_PX           20
 #define RA_UI_SWIPE_MIN_PX      30
 #define RA_UI_SWIPE_MAX_MS      600

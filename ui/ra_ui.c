@@ -129,6 +129,7 @@ struct ra_ui {
         int down;
         int done;
         int32_t x0, y0, x, y;
+        int32_t moved;      /* farthest the finger got from (x0, y0), px */
         uint32_t t0;
     } sw;
     ra_ui_swipe_stats_t swipe_stats;
@@ -340,6 +341,9 @@ static void btn_event_cb(lv_event_t *e);
 static void sentence_event_cb(lv_event_t *e);
 static void root_event_cb(lv_event_t *e);
 static void notice_timer_cb(lv_timer_t *t);
+
+/* Strip notice when the sleep timer pauses: keeps the play affordance. */
+#define SLEEP_NOTICE LV_SYMBOL_PLAY "  Paused \xC2\xB7 Sleep timer"
 
 static void wire_button(ra_ui_t *ui, lv_obj_t *btn, int id)
 {
@@ -1064,6 +1068,11 @@ void ra_ui_refresh(ra_ui_t *ui)
     }
 
     int wrong = wrong_audio(ui);
+    /* The sleep-timer notice says "Paused": drop it as soon as play resumes. */
+    if(ui->st.playing && lv_strcmp(ui->notice, SLEEP_NOTICE) == 0) {
+        ui->notice[0] = '\0';
+        if(ui->notice_timer) lv_timer_pause(ui->notice_timer);
+    }
     int notice = notice_active(ui);
     int pages = page_count_of(ui) > 0 ? (int)page_count_of(ui) : 1;
     int page = clamp_i32((int)ui->st.page, 0, pages - 1);
@@ -1156,6 +1165,8 @@ void ra_ui_refresh(ra_ui_t *ui)
         }
         if(!ui->st.playing) strip_color = COL_INK_SOFT;
     }
+    /* A notice owns the strip: its tap is play/pause, never a hidden Follow. */
+    if(notice || wrong || !ui->st.has_audio) show_follow = 0;
     ui->strip_follow = show_follow;
     ui_set_text(ui, ui->strip_label, strip);
     ui_set_text_color(ui, ui->strip_label, strip_color);
@@ -1284,7 +1295,8 @@ static void sleep_check(ra_ui_t *ui)
     ui_status(ui, "sleep timer: pause");
     if(ui->cbs.set_playing) ui->cbs.set_playing(ui->cbs.ctx, 0);
     if(ui->cbs.save_position) ui->cbs.save_position(ui->cbs.ctx, "pause");
-    ra_ui_set_notice(ui, "Sleep timer");
+    /* The strip keeps the play affordance: its tap plays again. */
+    ra_ui_set_notice(ui, SLEEP_NOTICE);
 }
 
 int32_t ra_ui_sleep_left_ms(const ra_ui_t *ui)
@@ -1648,7 +1660,10 @@ void ra_ui_swipe_stats(const ra_ui_t *ui, ra_ui_swipe_stats_t *out)
  *    fast touch poll), so on release a move of >= RA_UI_SWIPE_MIN_PX within
  *    RA_UI_SWIPE_MAX_MS counts too.
  * Whichever fires first acts once per press, and the press then produces
- * no click (no tap-to-seek or button action at the end of a swipe). */
+ * no click (no tap-to-seek or button action at the end of a swipe).
+ * Click suppression depends on movement, not time: a press whose finger
+ * travelled >= RA_UI_SWIPE_MIN_PX is never a tap, however slow, even when
+ * it is too slow to count as a swipe. */
 static void root_event_cb(lv_event_t *e)
 {
     ra_ui_t *ui = lv_event_get_user_data(e);
@@ -1667,10 +1682,19 @@ static void root_event_cb(lv_event_t *e)
             ui->sw.done = 0;
             ui->sw.x0 = ui->sw.x = p.x;
             ui->sw.y0 = ui->sw.y = p.y;
+            ui->sw.moved = 0;
             ui->sw.t0 = lv_tick_get();
             break;
         case LV_EVENT_PRESSING:
-            if(ui->sw.down) { ui->sw.x = p.x; ui->sw.y = p.y; }
+            if(ui->sw.down) {
+                ui->sw.x = p.x;
+                ui->sw.y = p.y;
+                int32_t mx = p.x - ui->sw.x0, my = p.y - ui->sw.y0;
+                if(mx < 0) mx = -mx;
+                if(my < 0) my = -my;
+                if(mx > ui->sw.moved) ui->sw.moved = mx;
+                if(my > ui->sw.moved) ui->sw.moved = my;
+            }
             break;
         case LV_EVENT_PRESS_LOST:
             ui->sw.down = 0;
@@ -1694,11 +1718,16 @@ static void root_event_cb(lv_event_t *e)
             int dx = (int)(p.x - ui->sw.x0);
             int dy = (int)(p.y - ui->sw.y0);
             int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+            int moved = (int)ui->sw.moved;
+            if(ax > moved) moved = ax;
+            if(ay > moved) moved = ay;
+            if(moved < RA_UI_SWIPE_MIN_PX) break;           /* a tap: let it click */
+            ui->sw.done = 1;
+            /* The finger moved: stop LVGL before it sends CLICKED to the
+             * pressed widget, whether or not this counts as a swipe. */
+            lv_indev_reset(indev, NULL);
             if(lv_tick_elaps(ui->sw.t0) > RA_UI_SWIPE_MAX_MS) break;
             if(ax < RA_UI_SWIPE_MIN_PX && ay < RA_UI_SWIPE_MIN_PX) break;
-            ui->sw.done = 1;
-            /* Stop LVGL before it sends CLICKED to the pressed widget. */
-            lv_indev_reset(indev, NULL);
             ra_ui_on_swipe(ui, ui->sw.x0, ui->sw.y0, dx, dy, RA_UI_SWIPE_PATH_DELTA);
             break;
         }
