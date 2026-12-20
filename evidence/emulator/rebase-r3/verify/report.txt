@@ -1,0 +1,30 @@
+Round 3 verification of claude/work e6b5663 (main cb2c7f0 is an ancestor; no rebase in progress; tree clean).
+main includes codex 7064137, b33542a, 6f0219a.
+
+Serial suites (trochia run, nice -n 10, make -j2):
+  make -C core test                                  rc=0  890 checks passed, 0 failed            (r6fac06)
+  python3 -m unittest discover -s host/tests         rc=0  64 tests OK                           (r9eaf8b)
+  python3 -m unittest discover -s tools              rc=0  35 tests OK                           (r050555)
+  make -C app test-host                              rc=0  246 checks, 0 failed; SFX 64 ctor/64 dtor (r45d2c9)
+      info-only stalls: 300ms und=1 bad=0, 450ms und=2 bad=0, 600ms und=25 bad=9794 (not asserted)
+  make -C mock                                       rc=0                                        (r2f7e31)
+  make -C mock selftest PKG=fixture/dist/the-lantern-keeper  rc=0  257 checks, 0 failures, 17 steps (r5a5b06)
+  app/build_nanoapp.sh (device build)                rc=0  (r7523c2); rebuilt zip contents identical to
+      committed dist/ReadAlong.zip (unzip + diff -r), committed zip restored and used for the emulator run.
+
+NanoEmu smoke (r1ccd15): NANO7_SFX=1 /Users/zeus/hub/NanoEmu/emulator/tools/readalong.py readalong-smoke.json
+  --app dist/ReadAlong.zip --repo <this worktree>
+  --qemu /Users/zeus/hub/NanoEmu-codex/emulator/vendor/qemu-9.1.2/build/qemu-system-arm (read-only; NanoEmu's own
+  qemu build predates the SFX model and lacks NANO7_SFX). Runner rc=0, PASS (all steps + FAT readback).
+  boot.err: [nano7-i2s] 1899292 bytes = 10.8 s of 44100 Hz s16 stereo, peak 23734/32767, 0 dropped
+
+sfx_check.py out.wav (and --allow-end): rc=1
+  frames 474823, 10766.961 ms, 33 completions, issues: one empty chain + one 2048-frame (46.4 ms) gap at frame 211680
+  (guest 23.683 s). It follows RASEEK 0x1d40 (RAPOS 3900 -> 7488 ms) triggered by the pinch step and the
+  synchronous seek read (RASEG sync-seek 34 ms). Same seek-induced drain as round 3 (2619 frames, 59 ms there).
+  No other gaps; every other block take/complete is back-to-back.
+
+trace_check.py --require-perf trace.txt: rc=0 PASS
+  A1 RATICK rate 1.000 over 5 intervals (5315 ms), step ms median 1054 max 1130; stalls 0 jumps 0;
+  RAERR/RAHWERR/RADEC 0; underruns 0, starves 0 (no RAUND entries);
+  RAPERF worst loop 348 ms avg 16, worst tick 35.2 ms, min lead 199 ms.
