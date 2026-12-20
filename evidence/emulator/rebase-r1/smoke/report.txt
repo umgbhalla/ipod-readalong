@@ -1,0 +1,20 @@
+sfx_check.py --allow-end out.wav
+{"frames": 474545, "duration_ms": 10760.658, "completed": 33, "issues": [{"guest_ns": "23704799460", "frame": "211680", "event": "empty", "descriptor": "0x00000000", "frames": "0"}, {"guest_ns": "23704799460", "frame": "211680", "event": "gap", "descriptor": "0x00000000", "frames": "1613"}]}
+rc=1
+trace_check.py --require-perf trace.txt
+trace_check: ./trace.txt  (254 entries)
+  A1 speed: cadence-inferred (RAPOS every 1000 ms, +100 ms slack)
+    rate 1.032 over 5 intervals (5159 ms of position); slow bound 0.938 (inconclusive)
+    step ms: min 987 median 1029 p95 1096 max 1096 (n=5)
+    run @237: 3 samples, rate 1.000
+    run @243: 4 samples, rate 1.053
+  stalls: 0  jumps: 0
+  errors: RAERR 0  RAHWERR 0  RADEC 0
+  underruns: 0  starves: 0
+  RAPERF (1): worst loop 334 ms (avg 16), worst tick 35.2 ms, min lead 218 ms
+  RASEG (1): slowest OS call 35.8 ms (seg 0, 35 ms total), max total 35 ms; kinds {'sync-seek': 1}
+  WARN  A1 speed 1.032 at 1000 ms cadence but 0.938 at 1100 ms: RAPOS has no timestamp, so the grade is not conclusive (S3 should add a timestamped tag)
+RESULT: PASS
+rc=0
+boot.err
+[nano7-i2s] summary: 1898180 bytes = 10.8 s of 44100 Hz s16 stereo, peak 23734 / 32767, 0 dropped
