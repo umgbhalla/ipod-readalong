@@ -1067,8 +1067,67 @@ static void ra_media_claim(int on)
     hb_trace_log("RAKEY", present ? (on ? 1u : 0u) : 2u, s_ra_media_seq);
 }
 
+/* LVGL can run a refresh without drawing a pixel. Measure only refreshes
+ * that flushed an area, including layout and the surface flush itself.
+ * These counters do not measure panel scanout or the stock compositor. */
+static struct {
+    uint32_t refresh_start, frame_start, window_start;
+    uint32_t full, part, max_full, max_part, frames, sum_us, max_us;
+    int flushed, full_area;
+} draw;
+
+static void measure_display(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_REFR_START) {
+        draw.refresh_start = hb_time_uptime_us();
+        draw.flushed = draw.full_area = 0;
+    } else if (code == LV_EVENT_FLUSH_START) {
+        const lv_area_t *area = lv_event_get_param(e);
+        if (!area) return;
+        draw.flushed = 1;
+        if (area->x1 == 0 && area->y1 == 0 && area->x2 == 239 && area->y2 == 431)
+            draw.full_area = 1;
+    } else if (code == LV_EVENT_REFR_READY && draw.flushed) {
+        uint32_t cost = hb_time_uptime_us() - draw.refresh_start;
+        if (draw.full_area) {
+            ++draw.full;
+            if (cost > draw.max_full) draw.max_full = cost;
+        } else {
+            ++draw.part;
+            if (cost > draw.max_part) draw.max_part = cost;
+        }
+    }
+}
+
+static void after_frame(void)
+{
+    if (!s_audio_active) {
+        draw.frames = 0;
+        return;
+    }
+    uint32_t end = hb_time_uptime_us();
+    if (!draw.frames) {
+        draw.window_start = draw.frame_start;
+        draw.sum_us = draw.max_us = 0;
+    }
+    uint32_t us = end - draw.frame_start;
+    ++draw.frames;
+    draw.sum_us += us;
+    if (us > draw.max_us) draw.max_us = us;
+    uint32_t span = end - draw.window_start;
+    if (span < 5000000u) return;
+    hb_trace_log("RAUI", draw.max_us, draw.sum_us / draw.frames);
+    hb_trace_log("RACAD", draw.frames, span);
+    /* Keep lifetime maxima and counts visible after trace wrap. */
+    hb_trace_log("RADRAW", draw.max_full, draw.max_part);
+    hb_trace_log("RAFLUSH", draw.full, draw.part);
+    draw.frames = 0;
+}
+
 static void on_frame(void)
 {
+    draw.frame_start = hb_time_uptime_us();
     uint32_t now = hb_time_uptime_ms();
 
     if (s_audio_active && ra_keys_take(hb_shared, &s_ra_media_seq)) {
@@ -1093,6 +1152,8 @@ static void on_frame(void)
     memset(&a, 0, sizeof a);
     ra_audio_get_state(&a);
 
+    uint32_t snapshot_ms = hb_time_uptime_ms();
+
     /* Follow across chapter boundaries while playing or paused. */
     if (s_current_book >= 0 && s_chapter_index >= 0 && a.audio_ok) {
         int ci = chapter_for_media(a.pos_ms);
@@ -1109,6 +1170,7 @@ static void on_frame(void)
     apply_backend_snapshot();
     if (now - s_last_pos_trace_ms >= 1000u) {
         s_last_pos_trace_ms = now;
+        if (a.playing) hb_trace_log("RATICK", snapshot_ms, (uint32_t)a.pos_ms);
         hb_trace_log("RAPOS", (uint32_t)a.pos_ms, (uint32_t)a.playing);
     }
 
@@ -1414,7 +1476,9 @@ HB_APP_ENTRY(payload_entry)
 
     s_last_poll_ms = hb_time_uptime_ms();
     s_last_autosave_ms = s_last_poll_ms;
+    lv_display_add_event_cb(lv_display_get_default(), measure_display, LV_EVENT_ALL, NULL);
     hb_lv_set_frame_cb(on_frame);
+    hb_lv_set_post_cb(after_frame);
     if (hb_fs_exists(PKG_ROOT "/.autoopen") && s_book_count > 0) {
         char sel[16];
         uint32_t n = hb_fs_read(PKG_ROOT "/.autoopen", sel, sizeof sel - 1);
