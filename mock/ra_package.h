@@ -47,12 +47,20 @@ typedef struct {
 } ra_chapter_meta_t;
 
 typedef struct {
+    int present;
+    char hero[RA_PKG_PATH_CAP];
+    char thumb[RA_PKG_PATH_CAP];
+    int width, height, thumb_width, thumb_height;
+} ra_cover_meta_t;
+
+typedef struct {
     char format[32];
     int version;
     char book_id[RA_BOOK_ID_CAP];
     char title[RA_TITLE_CAP];
     char author[RA_AUTHOR_CAP];
     char language[16];
+    ra_cover_meta_t cover;
     int chapter_count;
     ra_chapter_meta_t chapters[RA_PKG_MAX_CHAPTERS];
     int audio_count;

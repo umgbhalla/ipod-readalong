@@ -1,83 +1,85 @@
+/Users/zeus/hub/ipod-readalong/mock/build/readalong-mock --selftest --package "/Users/zeus/hub/ipod-readalong/fixture/dist/the-lantern-keeper" --evidence-dir "/Users/zeus/hub/ipod-readalong/mock/evidence/raw" --sandbox "/Users/zeus/hub/ipod-readalong/mock/build/sandbox"
 [selftest] ReadAlong mock frontend selftest
 [selftest] package : /Users/zeus/hub/ipod-readalong/fixture/dist/the-lantern-keeper
 [selftest] sandbox : /Users/zeus/hub/ipod-readalong/mock/build/sandbox
 [selftest] mode    : headless LVGL display + virtual clock (synthetic LVGL clicks)
-[selftest] backend : MOCK in-memory clock (ra_player_t, RA_CAP_ALL); evidence: /Users/zeus/hub/ipod-readalong/mock/evidence
+[selftest] backend : MOCK in-memory clock (ra_player_t, RA_CAP_ALL); evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw
 [readalong-mock] state: --fresh given, ignoring any saved position
 [readalong-mock] MOCK backend ready: audio_id='main', duration=48624ms, clock=0ms, paused
-[readalong-mock] book='The Lantern Keeper' id=the-lantern-keeper chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=4 (tallest page 255/292 px)
+[readalong-mock] book='The Lantern Keeper' id=the-lantern-keeper chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=2 (tallest page 260/332 px)
 [readalong-mock] state file: /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseA.state
-[selftest] chapter : ch01 'The Light on the Point' sentences=5 pages=4 (tallest page 255/292 px)
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/00_initial_paused.bmp
+[selftest] chapter : ch01 'The Light on the Point' sentences=5 pages=2 (tallest page 260/332 px)
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/00_initial_paused.bmp
 [selftest] STEP 01  start narration (Open drawer -> Play -> Done; MOCK clock advances)
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/01_drawer_playback_paused.bmp
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/01_drawer_playback_paused.bmp
 [readalong-mock] transport: play (MOCK clock, audio_id=main)
-[selftest]   01 PASS | Play via drawer; no seek; MOCK clock 0 -> 300 ms in 300 ms (+300) | media_ms=300 active=0 highlight=0 page=1/4(built=0) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Narrating'
+[selftest]   01 PASS | Play via drawer; no seek; MOCK clock 0 -> 300 ms in 300 ms (+300) | media_ms=300 active=0 highlight=0 page=1/2(built=0) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Narrating'
 [selftest] STEP 02  follow across a page boundary (no seek; gaps must not turn the page)
 [readalong-mock] ui: chrome auto-hide
-[readalong-mock] state change [CUE|HIGHLIGHT|PAGE]: page=2/4 follow=1 active_sentence=1 media_ms=7500
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/02_follow_page_turn.bmp
-[selftest]   02 PASS | seek: none (auto page turn); page 1 -> 2 after +7190 ms at media_ms=7500; 1 gap/unmatched highlight clear(s) | media_ms=7500 active=1 highlight=1 page=2/4(built=1) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Narrating'
+[readalong-mock] state change [CUE|HIGHLIGHT|PAGE]: page=2/2 follow=1 active_sentence=3 media_ms=16000
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/02_follow_page_turn.bmp
+[selftest]   02 PASS | seek: none (auto page turn); page 1 -> 2 after +15690 ms at media_ms=16000; 3 gap/unmatched highlight clear(s) | media_ms=16000 active=3 highlight=3 page=2/2(built=1) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Narrating'
 [selftest] STEP 03  pause for 1 s (Pause via drawer -> state saved on pause; clock and highlight freeze)
 [readalong-mock] transport: pause (MOCK clock, audio_id=main)
-[readalong-mock] state save [pause] ok: book=the-lantern-keeper chapter=ch01 text=ch01-64053380 audio=main media_ms=7500 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseA.state
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/03_drawer_paused.bmp
-[selftest]   03 PASS | seek: none; paused at 7500 ms; still 7500 ms after 1000 ms; state file saved on pause (media_ms=7500, text=ch01-64053380) | media_ms=7500 active=1 highlight=1 page=2/4(built=1) follow=1(ui=1) playing=0 audio_ok=1 audio_id=main status='Paused'
+[readalong-mock] state save [pause] ok: book=the-lantern-keeper chapter=ch01 text=ch01-d3587a25 audio=main media_ms=16000 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseA.state
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/03_drawer_paused.bmp
+[selftest]   03 PASS | seek: none; paused at 16000 ms; still 16000 ms after 1000 ms; state file saved on pause (media_ms=16000, text=ch01-d3587a25) | media_ms=16000 active=3 highlight=3 page=2/2(built=1) follow=1(ui=1) playing=0 audio_ok=1 audio_id=main status='Paused'
 [selftest] STEP 04  resume (Play in the still-open drawer; clock advances from the paused position)
 [readalong-mock] transport: play (MOCK clock, audio_id=main)
-[selftest]   04 PASS | Play via drawer; no seek; MOCK clock 7500 -> 8000 ms (+500 in 500 ms) | media_ms=8000 active=1 highlight=1 page=2/4(built=1) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Narrating'
+[selftest]   04 PASS | Play via drawer; no seek; MOCK clock 16000 -> 16500 ms (+500 in 500 ms) | media_ms=16500 active=3 highlight=3 page=2/2(built=1) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Narrating'
 [selftest] STEP 05  wake / re-anchor (MOCK clock jumps without seek_ms; highlight + page re-anchor to snapshot)
-[readalong-mock] wake/re-anchor: MOCK clock jumps to 11778ms without seek_ms (seek_serial -> 1)
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/04_after_wake_reanchor.bmp
-[selftest]   05 PASS | seek: none (wake jump 8000 -> 11778 ms, seek_serial 0 -> 1); active re-anchored to 2 | media_ms=11778 active=2 highlight=2 page=2/4(built=1) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Narrating'
+[readalong-mock] wake/re-anchor: MOCK clock jumps to 21427ms without seek_ms (seek_serial -> 1)
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/04_after_wake_reanchor.bmp
+[selftest]   05 PASS | seek: none (wake jump 16500 -> 21427 ms, seek_serial 0 -> 1); active re-anchored to 4 | media_ms=21427 active=4 highlight=4 page=2/2(built=1) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Narrating'
 [selftest] STEP 06  tap another sentence (synthetic click on its LVGL label -> seek to cue start -> readback)
-[readalong-mock] seek requested=7488ms actual=7488ms (clamped to 0..48624, seek_serial 1->2, MOCK clock)
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/05_after_tap_sentence.bmp
-[selftest]   06 PASS | seek requested=7488 ms actual=7488 ms (cue start; seek_serial 1 -> 2); active 2 -> 1 (page 2 -> 2) | media_ms=7488 active=1 highlight=1 page=2/4(built=1) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Narrating'
+[readalong-mock] seek requested=15996ms actual=15996ms (clamped to 0..48624, seek_serial 1->2, MOCK clock)
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/05_after_tap_sentence.bmp
+[selftest]   06 PASS | seek requested=15996 ms actual=15996 ms (cue start; seek_serial 1 -> 2); active 4 -> 3 (page 2 -> 2) | media_ms=15996 active=3 highlight=3 page=2/2(built=1) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Narrating'
 [selftest] STEP 07  browse ahead (tap right page zone -> follow=0, Follow button shown, no seek, no clock change)
+[readalong-mock] ui: browse prev
 [readalong-mock] ui: browse next
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/06_browsing_follow_affordance.bmp
-[selftest]   07 PASS | browse 2 -> 3 (tap right page zone); seek: none (backend stays 7488 ms, seek_count=1); Follow button shown | media_ms=7488 active=1 highlight=-1 page=3/4(built=2) follow=0(ui=0) playing=1 audio_ok=1 audio_id=main status='Browsing'
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/06_browsing_follow_affordance.bmp
+[selftest]   07 PASS | browse 2 (after one step back from last page) -> 2 (tap right page zone); seek: none (backend stays 15996 ms, seek_count=1); Follow button shown | media_ms=15996 active=3 highlight=3 page=2/2(built=1) follow=0(ui=0) playing=1 audio_ok=1 audio_id=main status='Browsing'
 [selftest] STEP 08  Follow (tap the Follow button -> jump to playhead page, follow=1, highlight restored)
 [readalong-mock] ui: follow
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/07_after_follow.bmp
-[selftest]   08 PASS | browse page 3 -> follow page 2; seek: none (seek_count=1); active=1 | media_ms=7488 active=1 highlight=1 page=2/4(built=1) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Narrating'
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/07_after_follow.bmp
+[selftest]   08 PASS | browse page 2 -> follow page 2; seek: none (seek_count=1); active=3 | media_ms=15996 active=3 highlight=3 page=2/2(built=1) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Narrating'
 [selftest] STEP 09  rewind 15 s (Open drawer -> Rewind 15s -> seek requested vs actual -> readback highlight/page)
-[readalong-mock] seek requested=0ms actual=0ms (clamped to 0..48624, seek_serial 2->3, MOCK clock)
-[readalong-mock] state change [CUE|HIGHLIGHT|PAGE]: page=1/4 follow=1 active_sentence=0 media_ms=0
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/08_after_rewind15_drawer.bmp
-[selftest]   09 PASS | seek requested=0 ms actual=0 ms (from media_ms=7488; seek_serial 2 -> 3); active=0 | media_ms=0 active=0 highlight=0 page=1/4(built=0) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Narrating'
+[readalong-mock] seek requested=996ms actual=996ms (clamped to 0..48624, seek_serial 2->3, MOCK clock)
+[readalong-mock] state change [CUE|HIGHLIGHT|PAGE]: page=1/2 follow=1 active_sentence=0 media_ms=996
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/08_after_rewind15_drawer.bmp
+[selftest]   09 PASS | seek requested=996 ms actual=996 ms (from media_ms=15996; seek_serial 2 -> 3); active=0 | media_ms=996 active=0 highlight=0 page=1/2(built=0) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Narrating'
 [selftest] STEP 10  bookmark (Save listening position -> verify state file contents + notice)
-[readalong-mock] state save [bookmark] ok: book=the-lantern-keeper chapter=ch01 text=ch01-d6676374 audio=main media_ms=0 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseA.state
+[readalong-mock] state save [bookmark] ok: book=the-lantern-keeper chapter=ch01 text=ch01-d6676374 audio=main media_ms=996 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseA.state
 [readalong-mock] ui: bookmark
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/09_drawer_bookmark_saved.bmp
-[selftest]   10 PASS | seek: none; saved book=the-lantern-keeper chapter=ch01 text=ch01-d6676374 audio=main media_ms=0 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseA.state | media_ms=0 active=0 highlight=0 page=1/4(built=0) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Position saved'
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/09_drawer_bookmark_saved.bmp
+[selftest]   10 PASS | seek: none; saved book=the-lantern-keeper chapter=ch01 text=ch01-d6676374 audio=main media_ms=996 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseA.state | media_ms=996 active=0 highlight=0 page=1/2(built=0) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Position saved'
 [selftest] STEP 11  quit (save position on quit, verify file, close the app)
-[readalong-mock] state save [quit] ok: book=the-lantern-keeper chapter=ch01 text=ch01-d6676374 audio=main media_ms=0 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseA.state
-[selftest]   11 PASS | seek: none; saved on quit media_ms=0 active=0 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseA.state | media_ms=0 active=0 highlight=0 page=1/4(built=0) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Position saved'
+[readalong-mock] state save [quit] ok: book=the-lantern-keeper chapter=ch01 text=ch01-d6676374 audio=main media_ms=996 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseA.state
+[selftest]   11 PASS | seek: none; saved on quit media_ms=996 active=0 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseA.state | media_ms=996 active=0 highlight=0 page=1/2(built=0) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Position saved'
 [selftest] STEP 12  relaunch / resume (same package + state file, --fresh NOT set: confirm book+chapter+audio, restore position)
-[readalong-mock] state: restored /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseA.state -> chapter=ch01 media_ms=0 (saved 0, clamped into [0,27975)) text=ch01-d6676374
-[readalong-mock] MOCK backend ready: audio_id='main', duration=48624ms, clock=0ms, paused
-[readalong-mock] book='The Lantern Keeper' id=the-lantern-keeper chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=4 (tallest page 255/292 px)
+[readalong-mock] state: restored /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseA.state -> chapter=ch01 media_ms=996 (saved 996, clamped into [0,27975)) text=ch01-d6676374
+[readalong-mock] MOCK backend ready: audio_id='main', duration=48624ms, clock=996ms, paused
+[readalong-mock] book='The Lantern Keeper' id=the-lantern-keeper chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=2 (tallest page 260/332 px)
 [readalong-mock] state file: /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseA.state
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/10_relaunched_restored_paused.bmp
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/10_relaunched_restored_paused.bmp
 [readalong-mock] transport: play (MOCK clock, audio_id=main)
-[selftest]   12 PASS | restored chapter=ch01 media_ms=0 (saved 0) active=0; then Play -> MOCK clock 0 -> 600 ms after 600 ms; seek: none on restore | media_ms=600 active=0 highlight=0 page=1/4(built=0) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Narrating'
-[readalong-mock] state save [quit] ok: book=the-lantern-keeper chapter=ch01 text=ch01-d6676374 audio=main media_ms=600 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseA.state
+[selftest]   12 PASS | restored chapter=ch01 media_ms=996 (saved 996) active=0; then Play -> MOCK clock 996 -> 1596 ms after 600 ms; seek: none on restore | media_ms=1596 active=0 highlight=0 page=1/2(built=0) follow=1(ui=1) playing=1 audio_ok=1 audio_id=main status='Narrating'
+[readalong-mock] state save [quit] ok: book=the-lantern-keeper chapter=ch01 text=ch01-d6676374 audio=main media_ms=1596 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseA.state
 [selftest] STEP 13  wrong audio (--wrong-audio: follow disabled, highlight cleared, warning shown, taps do not seek)
 [readalong-mock] state: --fresh given, ignoring any saved position
 [readalong-mock] MOCK backend ready: audio_id='other' (--wrong-audio), duration=48624ms, clock=0ms, playing
-[readalong-mock] book='The Lantern Keeper' id=the-lantern-keeper chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=4 (tallest page 255/292 px)
+[readalong-mock] book='The Lantern Keeper' id=the-lantern-keeper chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=2 (tallest page 260/332 px)
 [readalong-mock] state file: /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseC.state
 [readalong-mock] ui: tap refused: wrong audio
 [readalong-mock] ui: follow refused: wrong audio
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/11_wrong_audio_warning.bmp
-[selftest]   13 PASS | audio_id='other' (chapter expects 'main'); 500 ms of wrong-track play: clock 0 -> 500 ms, engine stayed 0 ms; tap/Follow issued no seek (seek_count=0) | media_ms=0 active=-1 highlight=-1 page=1/4(built=0) follow=0(ui=0) playing=1 audio_ok=0 audio_id=other status='Wrong audio'
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/11_wrong_audio_warning.bmp
+[selftest]   13 PASS | audio_id='other' (chapter expects 'main'); 500 ms of wrong-track play: clock 0 -> 500 ms, engine stayed 0 ms; tap/Follow issued no seek (seek_count=0) | media_ms=0 active=-1 highlight=-1 page=1/2(built=0) follow=0(ui=0) playing=1 audio_ok=0 audio_id=other status='Wrong audio'
 [readalong-mock] state save [quit] ok: book=the-lantern-keeper chapter=ch01 text=(gap) audio=other media_ms=0 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseC.state
 [selftest] STEP 14  chapter list switch + un-narrated sentence (seek to chapter start, 'Not narrated' with no seek, in-session resume)
 [readalong-mock] state: --fresh given, ignoring any saved position
 [readalong-mock] MOCK backend ready: audio_id='main', duration=48624ms, clock=0ms, paused
-[readalong-mock] book='The Lantern Keeper' id=the-lantern-keeper chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=4 (tallest page 255/292 px)
+[readalong-mock] book='The Lantern Keeper' id=the-lantern-keeper chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=2 (tallest page 260/332 px)
 [readalong-mock] state file: /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseD.state
 [readalong-mock] transport: play (MOCK clock, audio_id=main)
 [readalong-mock] transport: pause (MOCK clock, audio_id=main)
@@ -85,38 +87,64 @@
 [readalong-mock] state save [chapter_change] ok: book=the-lantern-keeper chapter=ch01 text=ch01-d6676374 audio=main media_ms=500 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseD.state
 [readalong-mock] chapter switch ch01 -> ch02 ('A Storm on the Water'): resume=28475ms, seek requested=28475ms actual=28475ms (seek_serial 0->1)
 [readalong-mock] state save [chapter_change] ok: book=the-lantern-keeper chapter=ch02 text=ch02-c7944c81 audio=main media_ms=28475 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseD.state
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/12_chapter_switched.bmp
-[readalong-mock] ui: browse next
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/12_chapter_switched.bmp
 [readalong-mock] ui: tap: not narrated (no seek)
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/13_not_narrated_status.bmp
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/13_not_narrated_status.bmp
 [readalong-mock] state save [chapter_change] ok: book=the-lantern-keeper chapter=ch02 text=ch02-c7944c81 audio=main media_ms=28475 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseD.state
 [readalong-mock] chapter switch ch02 -> ch01 ('The Light on the Point'): resume=500ms, seek requested=500ms actual=500ms (seek_serial 1->2)
 [readalong-mock] state save [chapter_change] ok: book=the-lantern-keeper chapter=ch01 text=ch01-d6676374 audio=main media_ms=500 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseD.state
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/14_chapter_resume.bmp
-[selftest]   14 PASS | chapter ch01 -> ch02: seek requested=28475 actual=28475 ms (start); un-narrated tap: seek delta=0 (status 'Not narrated'); back -> ch01: seek requested=500 actual=500 ms (resume 500 ms) | media_ms=500 active=0 highlight=0 page=1/4(built=0) follow=1(ui=1) playing=0 audio_ok=1 audio_id=main status='Paused'
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/14_chapter_resume.bmp
+[selftest]   14 PASS | chapter ch01 -> ch02: seek requested=28475 actual=28475 ms (start); un-narrated tap: seek delta=0 (status 'Not narrated'); back -> ch01: seek requested=500 actual=500 ms (resume 500 ms) | media_ms=500 active=0 highlight=0 page=1/2(built=0) follow=1(ui=1) playing=0 audio_ok=1 audio_id=main status='Paused'
 [readalong-mock] state save [quit] ok: book=the-lantern-keeper chapter=ch01 text=ch01-d6676374 audio=main media_ms=500 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseD.state
 [selftest] STEP 15  state validation (saved state is ignored when audio id or book id does not match)
 [readalong-mock] state: ignoring /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseBad.state (saved audio 'not-the-chapter' != chapter audio 'main')
 [readalong-mock] MOCK backend ready: audio_id='main', duration=48624ms, clock=0ms, paused
-[readalong-mock] book='The Lantern Keeper' id=the-lantern-keeper chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=4 (tallest page 255/292 px)
+[readalong-mock] book='The Lantern Keeper' id=the-lantern-keeper chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=2 (tallest page 260/332 px)
 [readalong-mock] state file: /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseBad.state
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/15_state_mismatch_fresh_start.bmp
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/15_state_mismatch_fresh_start.bmp
 [readalong-mock] state save [quit] ok: book=the-lantern-keeper chapter=ch01 text=ch01-d6676374 audio=main media_ms=0 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseBad.state
 [readalong-mock] state: ignoring /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseBad.state (book id 'some-other-book' != 'the-lantern-keeper')
 [readalong-mock] MOCK backend ready: audio_id='main', duration=48624ms, clock=0ms, paused
-[readalong-mock] book='The Lantern Keeper' id=the-lantern-keeper chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=4 (tallest page 255/292 px)
+[readalong-mock] book='The Lantern Keeper' id=the-lantern-keeper chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=2 (tallest page 260/332 px)
 [readalong-mock] state file: /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseBad.state
 [readalong-mock] state save [quit] ok: book=the-lantern-keeper chapter=ch01 text=ch01-d6676374 audio=main media_ms=0 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseBad.state
 [selftest]   15 PASS | seek: none | audio mismatch rejected=1, book mismatch rejected=1 (bogus saved media_ms=4567 ignored; fresh start at chapter start)
 [selftest] STEP 16  on-demand chrome (reading mode hides chrome; tap top strip reveals; Done hides; no seek)
 [readalong-mock] state: --fresh given, ignoring any saved position
 [readalong-mock] MOCK backend ready: audio_id='main', duration=48624ms, clock=0ms, paused
-[readalong-mock] book='The Lantern Keeper' id=the-lantern-keeper chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=4 (tallest page 255/292 px)
+[readalong-mock] book='The Lantern Keeper' id=the-lantern-keeper chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=2 (tallest page 260/332 px)
 [readalong-mock] state file: /Users/zeus/hub/ipod-readalong/mock/build/sandbox/phaseC.state
 [readalong-mock] ui: chrome show
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/16_on_demand_chrome_visible.bmp
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/16_on_demand_chrome_visible.bmp
 [readalong-mock] ui: chrome hide
-[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/17_back_to_reading_mode.bmp
-[selftest]   16 PASS | seek: none; chrome hidden -> revealed via top strip -> dismissed via Done; highlight untouched | media_ms=0 active=0 highlight=0 page=1/4(built=0) follow=1(ui=1) playing=0 audio_ok=1 audio_id=main status='Paused'
-[selftest] evidence screenshots written (BMP): 18
-[selftest] RESULT: PASS (231 checks, 0 failures, 16 steps)
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/17_back_to_reading_mode.bmp
+[selftest]   16 PASS | seek: none; chrome hidden -> revealed via top strip -> dismissed via strip; highlight untouched | media_ms=0 active=0 highlight=0 page=1/2(built=0) follow=1(ui=1) playing=0 audio_ok=1 audio_id=main status='Paused'
+[selftest] STEP 17  multi-book library (two books, open/switch/progress, Library button, per-book resume)
+[readalong-mock] library mode: 2 book(s) from /Users/zeus/hub/ipod-readalong/mock/build/sandbox/library/books
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/18_library_two_books.bmp
+[readalong-mock] library: open book
+[readalong-mock] state: no saved position at /Users/zeus/hub/ipod-readalong/mock/build/sandbox/library-state/the-lantern-keeper.pos
+[readalong-mock] MOCK backend ready: audio_id='main', duration=48624ms, clock=0ms, paused
+[readalong-mock] book='The Lantern Keeper' id=the-lantern-keeper chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=2 (tallest page 260/332 px)
+[readalong-mock] state file: /Users/zeus/hub/ipod-readalong/mock/build/sandbox/library-state/the-lantern-keeper.pos
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/19_library_book_opened.bmp
+[readalong-mock] transport: play (MOCK clock, audio_id=main)
+[readalong-mock] ui: chrome show
+[readalong-mock] ui: library
+[readalong-mock] state save [library] ok: book=the-lantern-keeper chapter=ch01 text=ch01-d6676374 audio=main media_ms=3200 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/library-state/the-lantern-keeper.pos
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/20_library_with_progress.bmp
+[readalong-mock] library: open book
+[readalong-mock] state: no saved position at /Users/zeus/hub/ipod-readalong/mock/build/sandbox/library-state/the-tide-almanac.pos
+[readalong-mock] MOCK backend ready: audio_id='main', duration=48624ms, clock=0ms, paused
+[readalong-mock] book='The Tide Almanac' id=the-tide-almanac chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=2 (tallest page 260/332 px)
+[readalong-mock] state file: /Users/zeus/hub/ipod-readalong/mock/build/sandbox/library-state/the-tide-almanac.pos
+[readalong-mock] state save [library] ok: book=the-tide-almanac chapter=ch01 text=ch01-d6676374 audio=main media_ms=0 -> /Users/zeus/hub/ipod-readalong/mock/build/sandbox/library-state/the-tide-almanac.pos
+[readalong-mock] library: open book
+[readalong-mock] state: restored /Users/zeus/hub/ipod-readalong/mock/build/sandbox/library-state/the-lantern-keeper.pos -> chapter=ch01 media_ms=3200 (saved 3200, clamped into [0,27975)) text=ch01-d6676374
+[readalong-mock] MOCK backend ready: audio_id='main', duration=48624ms, clock=3200ms, paused
+[readalong-mock] book='The Lantern Keeper' id=the-lantern-keeper chapters=2 | chapter=ch01 'The Light on the Point' sentences=5 pages=2 (tallest page 260/332 px)
+[readalong-mock] state file: /Users/zeus/hub/ipod-readalong/mock/build/sandbox/library-state/the-lantern-keeper.pos
+[selftest]     evidence: /Users/zeus/hub/ipod-readalong/mock/evidence/raw/21_library_resumed_book.bmp
+[selftest]   17 PASS | seek: none (mock) | 2 books discovered; row tap opens; Library button returns; per-book progress and resume isolated | media_ms=3200 active=0 highlight=0 page=1/2(built=0) follow=1(ui=1) playing=0 audio_ok=1 audio_id=main status='Paused'
+[selftest] evidence screenshots written (BMP): 22
+[selftest] RESULT: PASS (250 checks, 0 failures, 17 steps)

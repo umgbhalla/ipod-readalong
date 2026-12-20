@@ -6,11 +6,35 @@
 #include "app.h"
 
 #include <SDL2/SDL.h>
+#include <dirent.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#include "ra_library.h"
+
+#define APP_MAX_BOOKS 12
+
+typedef struct {
+    char package_dir[RA_PKG_PATH_CAP];
+    char state_path[RA_PKG_PATH_CAP];
+    char book_id[RA_BOOK_ID_CAP];
+    char title[RA_TITLE_CAP];
+    char author[RA_AUTHOR_CAP];
+    int broken;
+    int chapter_count;
+    int32_t duration_ms;
+    int progress;       /* -1 = new */
+    int finished;
+    int has_cover_thumb;
+    int has_cover_hero;
+    uint8_t *cover_thumb_px;
+    uint8_t *cover_hero_px;
+    lv_image_dsc_t cover_thumb_dsc;
+    lv_image_dsc_t cover_hero_dsc;
+} mock_book_t;
 
 struct app {
     app_opts_t opts;
@@ -20,6 +44,16 @@ struct app {
     ra_saved_pos_t saved;
     int saved_loaded;
     int restored;
+    char current_package_dir[RA_PKG_PATH_CAP];
+
+    int library_mode;
+    char library_dir[RA_PKG_PATH_CAP];
+    char state_dir[RA_PKG_PATH_CAP];
+    ra_library_t *lib;
+    mock_book_t books[APP_MAX_BOOKS];
+    int book_count;
+    int current_book;
+    int in_library;
 
     int chapter_index;
     int32_t chapter_pos[RA_PKG_MAX_CHAPTERS];
@@ -174,6 +208,12 @@ static void cb_status(void *ctx, const char *text)
     if(a != NULL) app_log(a, "ui: %s", text);
 }
 
+static void cb_exit_to_library(void *ctx)
+{
+    app_t *a = (app_t *)ctx;
+    if(a != NULL) app_show_library(a);
+}
+
 /* ---- Snapshot polling at 10 Hz ------------------------------------------- */
 
 static const char *change_str(uint32_t ch, char *buf, size_t cap)
@@ -282,7 +322,199 @@ int app_save_position(app_t *app, const char *reason)
     return rc;
 }
 
-/* ---- Creation -------------------------------------------------------------- */
+/* ---- Creation / reader lifecycle ---------------------------------------- */
+
+static void mock_destroy_reader(app_t *a)
+{
+    if(a == NULL) return;
+    if(a->poll_timer == NULL) {
+        /* keep poll timer; it is owned by the app */
+    }
+    if(a->ui != NULL) {
+        ra_ui_destroy(a->ui);
+        a->ui = NULL;
+    }
+    if(a->backend != NULL) {
+        mock_backend_destroy(a->backend);
+        a->backend = NULL;
+    }
+    if(a->loaded != NULL) {
+        ra_chapter_unload(a->loaded);
+        free(a->loaded);
+        a->loaded = NULL;
+    }
+    memset(&a->player, 0, sizeof(a->player));
+    memset(&a->last_media, 0, sizeof(a->last_media));
+    a->last_change = 0;
+}
+
+static int mock_title_cmp(const char *x, const char *y)
+{
+    for(;; x++, y++) {
+        int cx = *x, cy = *y;
+        if(cx >= 'A' && cx <= 'Z') cx += 32;
+        if(cy >= 'A' && cy <= 'Z') cy += 32;
+        if(cx != cy) return cx - cy;
+        if(!cx) return 0;
+    }
+}
+
+static void mock_free_book_covers(app_t *a)
+{
+    for(int i = 0; i < APP_MAX_BOOKS; i++) {
+        if(a->books[i].cover_thumb_px) { free(a->books[i].cover_thumb_px); a->books[i].cover_thumb_px = NULL; }
+        if(a->books[i].cover_hero_px) { free(a->books[i].cover_hero_px); a->books[i].cover_hero_px = NULL; }
+        a->books[i].has_cover_thumb = 0;
+        a->books[i].has_cover_hero = 0;
+    }
+}
+
+static int mock_load_cover_img(const char *pkg, const char *rel, int w, int h,
+                               lv_image_dsc_t *dsc, uint8_t **px_out)
+{
+    if(!pkg || !rel || !rel[0] || w <= 0 || h <= 0) return 0;
+    char path[RA_PKG_PATH_CAP * 2];
+    snprintf(path, sizeof(path), "%s/%s", pkg, rel);
+    FILE *f = fopen(path, "rb");
+    if(f == NULL) return 0;
+    size_t need = (size_t)w * (size_t)h * 2u;
+    uint8_t *px = (uint8_t *)malloc(need);
+    if(px == NULL) { fclose(f); return 0; }
+    size_t got = fread(px, 1, need, f);
+    fclose(f);
+    if(got != need) { free(px); return 0; }
+    memset(dsc, 0, sizeof(*dsc));
+    dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
+    dsc->header.cf = LV_COLOR_FORMAT_RGB565;
+    dsc->header.flags = 0;
+    dsc->header.w = (uint32_t)w;
+    dsc->header.h = (uint32_t)h;
+    dsc->header.stride = (uint32_t)(w * 2);
+    dsc->data_size = (uint32_t)need;
+    dsc->data = px;
+    *px_out = px;
+    return 1;
+}
+
+static void mock_scan_library(app_t *a)
+{
+    mock_free_book_covers(a);
+    a->book_count = 0;
+    DIR *d = opendir(a->library_dir);
+    if(d == NULL) return;
+    struct dirent *de;
+    while((de = readdir(d)) != NULL && a->book_count < APP_MAX_BOOKS) {
+        const char *name = de->d_name;
+        if(name[0] == '.') continue;
+        char pkg[RA_PKG_PATH_CAP];
+        snprintf(pkg, sizeof(pkg), "%s/%s", a->library_dir, name);
+        struct stat st;
+        if(stat(pkg, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        char mp[RA_PKG_PATH_CAP + 32];
+        snprintf(mp, sizeof(mp), "%s/manifest.json", pkg);
+        if(access(mp, R_OK) != 0) continue;
+        mock_book_t *b = &a->books[a->book_count];
+        memset(b, 0, sizeof(*b));
+        copy_str(b->package_dir, sizeof(b->package_dir), pkg);
+        ra_manifest_t m;
+        char e[256];
+        if(ra_manifest_load(pkg, &m, e, sizeof(e)) == 0) {
+            copy_str(b->book_id, sizeof(b->book_id), m.book_id);
+            copy_str(b->title, sizeof(b->title), m.title);
+            copy_str(b->author, sizeof(b->author), m.author);
+            b->chapter_count = m.chapter_count;
+            b->duration_ms = 0;
+            for(int i = 0; i < m.audio_count; i++)
+                if(m.audios[i].duration_ms) { b->duration_ms = (int32_t)m.audios[i].duration_ms; break; }
+            if(b->duration_ms <= 0 && m.chapter_count > 0)
+                b->duration_ms = (int32_t)m.chapters[m.chapter_count - 1].end_ms;
+            if(a->state_dir[0])
+                snprintf(b->state_path, sizeof(b->state_path), "%s/%s.pos", a->state_dir, b->book_id);
+            else
+                ra_state_default_path(&m, NULL, b->state_path, sizeof(b->state_path));
+            b->progress = -1;
+            if(m.cover.present) {
+                b->has_cover_thumb = mock_load_cover_img(pkg, m.cover.thumb, m.cover.thumb_width,
+                                                         m.cover.thumb_height, &b->cover_thumb_dsc,
+                                                         &b->cover_thumb_px);
+                b->has_cover_hero = mock_load_cover_img(pkg, m.cover.hero, m.cover.width,
+                                                        m.cover.height, &b->cover_hero_dsc,
+                                                        &b->cover_hero_px);
+            }
+            ra_saved_pos_t sp;
+            if(ra_state_load(b->state_path, &sp) == 0 && strcmp(sp.book_id, b->book_id) == 0) {
+                int pct = b->duration_ms > 0 ? (int)((int64_t)sp.media_ms * 1000 / b->duration_ms) : 0;
+                if(pct < 0) pct = 0;
+                if(pct > 1000) pct = 1000;
+                b->progress = pct;
+                b->finished = pct >= 1000;
+            }
+        }
+        else {
+            b->broken = 1;
+            copy_str(b->book_id, sizeof(b->book_id), name);
+            copy_str(b->title, sizeof(b->title), name);
+            copy_str(b->author, sizeof(b->author), "Can't open");
+            b->progress = -1;
+        }
+        a->book_count++;
+    }
+    closedir(d);
+    for(int i = 1; i < a->book_count; i++) {
+        mock_book_t k = a->books[i];
+        int j = i - 1;
+        while(j >= 0 && mock_title_cmp(a->books[j].title, k.title) > 0) {
+            a->books[j + 1] = a->books[j];
+            j--;
+        }
+        a->books[j + 1] = k;
+    }
+}
+
+static int lib_cb_count(void *ctx) { return ((app_t *)ctx)->book_count; }
+static const char *lib_cb_id(void *ctx, int i)
+{
+    app_t *a = (app_t *)ctx;
+    return (a && i >= 0 && i < a->book_count) ? a->books[i].book_id : "";
+}
+static const char *lib_cb_title(void *ctx, int i)
+{
+    app_t *a = (app_t *)ctx;
+    return (a && i >= 0 && i < a->book_count) ? a->books[i].title : "";
+}
+static const char *lib_cb_author(void *ctx, int i)
+{
+    app_t *a = (app_t *)ctx;
+    return (a && i >= 0 && i < a->book_count) ? a->books[i].author : "";
+}
+static int lib_cb_progress(void *ctx, int i)
+{
+    app_t *a = (app_t *)ctx;
+    return (a && i >= 0 && i < a->book_count) ? a->books[i].progress : -1;
+}
+static int lib_cb_state(void *ctx, int i)
+{
+    app_t *a = (app_t *)ctx;
+    if(!a || i < 0 || i >= a->book_count) return RA_LIB_STATE_BROKEN;
+    if(a->books[i].broken) return RA_LIB_STATE_BROKEN;
+    if(a->books[i].finished) return RA_LIB_STATE_FINISHED;
+    if(a->books[i].progress > 0) return RA_LIB_STATE_READING;
+    return RA_LIB_STATE_NEW;
+}
+static const char *lib_cb_meta(void *ctx, int i) { (void)ctx; (void)i; return NULL; }
+static const lv_image_dsc_t *lib_cb_cover(void *ctx, int i, int hero)
+{
+    app_t *a = (app_t *)ctx;
+    if(!a || i < 0 || i >= a->book_count) return NULL;
+    if(hero) return a->books[i].has_cover_hero ? &a->books[i].cover_hero_dsc : NULL;
+    return a->books[i].has_cover_thumb ? &a->books[i].cover_thumb_dsc : NULL;
+}
+static void lib_cb_open(void *ctx, int i) { app_open_library_book((app_t *)ctx, i); }
+static void lib_cb_status(void *ctx, const char *text)
+{
+    app_t *a = (app_t *)ctx;
+    if(a) app_log(a, "library: %s", text);
+}
 
 static ra_ui_callbacks_t make_callbacks(app_t *a)
 {
@@ -297,61 +529,27 @@ static ra_ui_callbacks_t make_callbacks(app_t *a)
     cbs.current_chapter = cb_current_chapter;
     cbs.switch_chapter = cb_switch_chapter;
     cbs.status = cb_status;
+    cbs.exit_to_library = cb_exit_to_library;
     return cbs;
 }
 
-app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
+static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *state_override,
+                                 int fresh, char *err, size_t err_cap)
 {
-    if(err && err_cap) err[0] = '\0';
-    if(opts == NULL || opts->package_dir == NULL) {
-        set_err(err, err_cap, "no package directory given");
-        return NULL;
-    }
+    mock_destroy_reader(a);
 
-    app_t *a = (app_t *)calloc(1, sizeof(*a));
-    if(a == NULL) { set_err(err, err_cap, "out of memory"); return NULL; }
-    a->opts = *opts;
-    for(int i = 0; i < RA_PKG_MAX_CHAPTERS; i++) a->chapter_pos[i] = -1;
+    if(ra_manifest_load(pkg_dir, &a->manifest, err, err_cap) != 0) return -1;
+    copy_str(a->current_package_dir, sizeof(a->current_package_dir), pkg_dir);
 
-    /* 1. LVGL + display. Headless uses a plain LVGL display with a tiny
-     *    partial draw buffer (no SDL at all); windowed uses LVGL's SDL2
-     *    driver at exactly 240x432. */
-    lv_init();
-    if(a->opts.headless) {
-        a->disp = lv_display_create(RA_UI_W, RA_UI_H);
-        if(a->disp == NULL) { set_err(err, err_cap, "lv_display_create failed"); app_destroy(a); return NULL; }
-        a->draw_buf_size = (size_t)RA_UI_W * 48 * 4;
-        a->draw_buf = malloc(a->draw_buf_size);
-        if(a->draw_buf == NULL) { set_err(err, err_cap, "out of memory"); app_destroy(a); return NULL; }
-        lv_display_set_buffers(a->disp, a->draw_buf, NULL, (uint32_t)a->draw_buf_size,
-                               LV_DISPLAY_RENDER_MODE_PARTIAL);
-        lv_display_set_flush_cb(a->disp, headless_flush_cb);
-    }
-    else {
-        a->disp = lv_sdl_window_create(RA_UI_W, RA_UI_H);
-        if(a->disp == NULL) {
-            set_err(err, err_cap, "cannot create SDL window (is a display available? try SDL_VIDEODRIVER=dummy SDLRENDER=software for headless)");
-            app_destroy(a); return NULL;
-        }
-        lv_sdl_window_set_title(a->disp, "ReadAlong - MOCK frontend (240x432)");
-        lv_display_add_event_cb(a->disp, display_delete_event_cb, LV_EVENT_DELETE, a);
-        SDL_AddEventWatch(sdl_quit_watch, a);
-        a->sdl_watch_installed = 1;
-    }
+    if(state_override != NULL && state_override[0] != '\0')
+        copy_str(a->state_path, sizeof(a->state_path), state_override);
+    else
+        ra_state_default_path(&a->manifest, a->opts.state_path, a->state_path, sizeof(a->state_path));
 
-    /* 2. Manifest. */
-    if(ra_manifest_load(a->opts.package_dir, &a->manifest, err, err_cap) != 0) {
-        app_destroy(a);
-        return NULL;
-    }
-
-    /* 3. Saved listening position (unless --fresh). Restore only after
-     *    confirming book id, chapter id and audio id all match. */
-    ra_state_default_path(&a->manifest, a->opts.state_path, a->state_path, sizeof(a->state_path));
     int start_index = 0;
     int32_t saved_ms = -1;
     a->restored = 0;
-    if(a->opts.fresh) {
+    if(fresh) {
         app_log(a, "state: --fresh given, ignoring any saved position");
     }
     else if(ra_state_load(a->state_path, &a->saved) == 0) {
@@ -380,19 +578,18 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
     a->chapter_index = start_index;
     const ra_chapter_meta_t *cm = &a->manifest.chapters[start_index];
 
-    /* 4. Load only the current chapter + page it with LVGL text metrics. */
     a->loaded = (ra_loaded_chapter_t *)calloc(1, sizeof(*a->loaded));
-    if(a->loaded == NULL) { set_err(err, err_cap, "out of memory"); app_destroy(a); return NULL; }
-    if(ra_chapter_load(a->opts.package_dir, cm, a->loaded, err, err_cap) != 0) {
-        app_destroy(a);
-        return NULL;
+    if(a->loaded == NULL) { set_err(err, err_cap, "out of memory"); return -1; }
+    if(ra_chapter_load(pkg_dir, cm, a->loaded, err, err_cap) != 0) {
+        ra_loaded_chapter_t *tmp = a->loaded; a->loaded = NULL;
+        ra_chapter_unload(tmp); free(tmp);
+        return -1;
     }
     int rc = ra_ui_paginate(&a->loaded->ch, (const char *const *)a->loaded->texts,
                             a->loaded->para_start, &a->loaded->max_page_used_px);
     if(rc != 0) {
         set_err(err, err_cap, "chapter %s: pagination failed (%d pages?)", cm->id, rc);
-        app_destroy(a);
-        return NULL;
+        return -1;
     }
 
     int32_t start_pos;
@@ -406,7 +603,6 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
         start_pos = (int32_t)cm->start_ms;
     }
 
-    /* 5. MOCK audio backend (RA_CAP_ALL, in-memory clock). */
     mock_backend_opts_t bo;
     memset(&bo, 0, sizeof(bo));
     bo.duration_ms = (int32_t)cm->audio_duration_ms;
@@ -421,7 +617,7 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
     if(a->opts.afplay) {
         const ra_audio_meta_t *am = ra_manifest_audio(&a->manifest, cm->audio_id);
         if(am != NULL && am->file[0] != '\0') {
-            snprintf(audio_path, sizeof(audio_path), "%s/%s", a->opts.package_dir, am->file);
+            snprintf(audio_path, sizeof(audio_path), "%s/%s", pkg_dir, am->file);
             if(access(audio_path, R_OK) == 0) {
                 bo.audio_path = audio_path;
                 bo.enable_afplay = 1;
@@ -430,23 +626,18 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
         if(!bo.enable_afplay) app_log(a, "--afplay: no readable audio file declared in manifest; using silent MOCK clock");
     }
     a->backend = mock_backend_create(&bo);
-    if(a->backend == NULL) { set_err(err, err_cap, "cannot create mock backend"); app_destroy(a); return NULL; }
+    if(a->backend == NULL) { set_err(err, err_cap, "cannot create mock backend"); return -1; }
     a->player = mock_backend_player(a->backend);
-    a->chapter_pos[start_index] = start_pos;
 
-    /* 6. Shared UI + 10 Hz poll timer. */
     ra_ui_callbacks_t cbs = make_callbacks(a);
     a->ui = ra_ui_create(lv_screen_active(), &cbs);
-    if(a->ui == NULL) { set_err(err, err_cap, "cannot create UI"); app_destroy(a); return NULL; }
-    a->poll_timer = lv_timer_create(poll_timer_cb, 100, a);
+    if(a->ui == NULL) { set_err(err, err_cap, "cannot create UI"); return -1; }
 
-    /* 7. Open the chapter at the authoritative mock snapshot. */
     ra_media_t m;
     memset(&m, 0, sizeof(m));
     if(a->player.snapshot(a->player.ctx, &m) != RA_PLAYER_OK) {
         set_err(err, err_cap, "mock snapshot failed");
-        app_destroy(a);
-        return NULL;
+        return -1;
     }
     a->last_media = m;
     ra_ui_open_opts_t uo;
@@ -468,7 +659,127 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
             cm->id, cm->title, a->loaded->ch.sentence_count, a->loaded->ch.page_count,
             a->loaded->max_page_used_px, RA_UI_PAGE_BUDGET);
     app_log(a, "state file: %s", a->state_path);
+    return 0;
+}
+
+app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
+{
+    if(err && err_cap) err[0] = '\0';
+    if(opts == NULL || (opts->package_dir == NULL && opts->library_dir == NULL)) {
+        set_err(err, err_cap, "no package directory or library given");
+        return NULL;
+    }
+
+    app_t *a = (app_t *)calloc(1, sizeof(*a));
+    if(a == NULL) { set_err(err, err_cap, "out of memory"); return NULL; }
+    a->opts = *opts;
+    a->current_book = -1;
+    for(int i = 0; i < RA_PKG_MAX_CHAPTERS; i++) a->chapter_pos[i] = -1;
+
+    /* 1. LVGL + display. */
+    lv_init();
+    if(a->opts.headless) {
+        a->disp = lv_display_create(RA_UI_W, RA_UI_H);
+        if(a->disp == NULL) { set_err(err, err_cap, "lv_display_create failed"); app_destroy(a); return NULL; }
+        a->draw_buf_size = (size_t)RA_UI_W * 48 * 4;
+        a->draw_buf = malloc(a->draw_buf_size);
+        if(a->draw_buf == NULL) { set_err(err, err_cap, "out of memory"); app_destroy(a); return NULL; }
+        lv_display_set_buffers(a->disp, a->draw_buf, NULL, (uint32_t)a->draw_buf_size,
+                               LV_DISPLAY_RENDER_MODE_PARTIAL);
+        lv_display_set_flush_cb(a->disp, headless_flush_cb);
+    }
+    else {
+        a->disp = lv_sdl_window_create(RA_UI_W, RA_UI_H);
+        if(a->disp == NULL) {
+            set_err(err, err_cap, "cannot create SDL window (is a display available? try SDL_VIDEODRIVER=dummy SDLRENDER=software for headless)");
+            app_destroy(a); return NULL;
+        }
+        lv_sdl_window_set_title(a->disp, "ReadAlong - MOCK frontend (240x432)");
+        lv_display_add_event_cb(a->disp, display_delete_event_cb, LV_EVENT_DELETE, a);
+        SDL_AddEventWatch(sdl_quit_watch, a);
+        a->sdl_watch_installed = 1;
+    }
+
+    a->library_mode = (opts->library_dir != NULL && opts->library_dir[0] != '\0') ? 1 : 0;
+    if(a->library_mode) {
+        copy_str(a->library_dir, sizeof(a->library_dir), opts->library_dir);
+        if(opts->state_dir) copy_str(a->state_dir, sizeof(a->state_dir), opts->state_dir);
+        mock_scan_library(a);
+        ra_library_cbs_t lcbs;
+        memset(&lcbs, 0, sizeof(lcbs));
+        lcbs.ctx = a;
+        lcbs.book_count = lib_cb_count;
+        lcbs.book_id = lib_cb_id;
+        lcbs.book_title = lib_cb_title;
+        lcbs.book_author = lib_cb_author;
+        lcbs.book_progress = lib_cb_progress;
+        lcbs.book_state = lib_cb_state;
+        lcbs.book_meta = lib_cb_meta;
+        lcbs.book_cover = lib_cb_cover;
+        lcbs.open_book = lib_cb_open;
+        lcbs.status = lib_cb_status;
+        a->lib = ra_library_create(lv_screen_active(), &lcbs);
+        if(a->lib == NULL) { set_err(err, err_cap, "cannot create library UI"); app_destroy(a); return NULL; }
+        a->in_library = 1;
+        app_log(a, "library mode: %d book(s) from %s", a->book_count, a->library_dir);
+    }
+    else {
+        if(load_book_into_reader(a, opts->package_dir, opts->state_path, opts->fresh, err, err_cap) != 0) {
+            app_destroy(a);
+            return NULL;
+        }
+        a->in_library = 0;
+    }
+    a->poll_timer = lv_timer_create(poll_timer_cb, 100, a);
     return a;
+}
+
+int app_library_book_count(const app_t *app) { return app ? app->book_count : 0; }
+lv_obj_t *app_library_row(const app_t *app, int index)
+{
+    return (app && app->lib) ? ra_library_row(app->lib, index) : NULL;
+}
+int app_library_in_library(const app_t *app) { return app ? app->in_library : 0; }
+
+int app_open_library_book(app_t *app, int index)
+{
+    if(app == NULL || !app->library_mode || index < 0 || index >= app->book_count) return -1;
+    mock_book_t *b = &app->books[index];
+    if(b->broken) {
+        if(app->lib) ra_library_set_notice(app->lib, "Can't open this book");
+        return -1;
+    }
+    if(app->ui != NULL) app_save_position(app, "switch");
+    if(app->lib) ra_library_show(app->lib, 0);
+    char err[512];
+    err[0] = '\0';
+    if(load_book_into_reader(app, b->package_dir, b->state_path, 0, err, sizeof(err)) != 0) {
+        app_log(app, "open book %s failed: %s", b->title, err[0] ? err : "unknown");
+        if(app->lib) {
+            ra_library_show(app->lib, 1);
+            ra_library_set_notice(app->lib, "Can't open this book");
+        }
+        app->in_library = 1;
+        return -1;
+    }
+    app->current_book = index;
+    app->in_library = 0;
+    return 0;
+}
+
+int app_show_library(app_t *app)
+{
+    if(app == NULL || !app->library_mode || app->lib == NULL) return -1;
+    if(app->ui != NULL) {
+        app_save_position(app, "library");
+        mock_destroy_reader(app);
+    }
+    mock_scan_library(app);
+    ra_library_show(app->lib, 1);
+    ra_library_refresh(app->lib);
+    app->in_library = 1;
+    app->current_book = -1;
+    return 0;
 }
 
 void app_destroy(app_t *app)
@@ -489,6 +800,11 @@ void app_destroy(app_t *app)
             ra_ui_destroy(app->ui);
             app->ui = NULL;
         }
+        if(app->lib) {
+            ra_library_destroy(app->lib);
+            app->lib = NULL;
+        }
+        mock_free_book_covers(app);
         lv_display_t *d = app->disp;
         app->disp = NULL;
         lv_display_delete(d);
@@ -533,7 +849,7 @@ int app_switch_chapter(app_t *app, int index)
     e[0] = '\0';
     int ok = 0;
     if(next != NULL) {
-        if(ra_chapter_load(app->opts.package_dir, cm, next, e, sizeof(e)) == 0) {
+        if(ra_chapter_load(app->current_package_dir, cm, next, e, sizeof(e)) == 0) {
             int rc = ra_ui_paginate(&next->ch, (const char *const *)next->texts,
                                     next->para_start, &next->max_page_used_px);
             if(rc == 0) ok = 1;
@@ -632,7 +948,7 @@ static void put_le32(unsigned char *p, uint32_t v)
 
 int app_screenshot(app_t *app, const char *path)
 {
-    if(app == NULL || app->ui == NULL || path == NULL) return -1;
+    if(app == NULL || path == NULL) return -1;
     lv_obj_t *scr = lv_screen_active();
     if(scr == NULL) return -1;
 
@@ -679,7 +995,7 @@ int app_screenshot(app_t *app, const char *path)
 
 const ra_manifest_t *app_manifest(const app_t *app) { return app ? &app->manifest : NULL; }
 const ra_ui_t *app_ui(const app_t *app) { return app ? app->ui : NULL; }
-const ra_state_t *app_state(const app_t *app) { return app ? ra_ui_state(app->ui) : NULL; }
+const ra_state_t *app_state(const app_t *app) { return (app && app->ui) ? ra_ui_state(app->ui) : NULL; }
 ra_loaded_chapter_t *app_loaded(app_t *app) { return app ? app->loaded : NULL; }
 mock_backend_t *app_backend(app_t *app) { return app ? app->backend : NULL; }
 int app_chapter_index(const app_t *app) { return app ? app->chapter_index : -1; }

@@ -1,9 +1,17 @@
 # Real book sync: built from leaf-duet parity (local only)
 
-The local test book is **Thinking in Systems: A Primer** by Donella H. Meadows
-(EPUB + one 354 MB MP3, 6h 26m 27.7s). It is not redistributed; the package and
-transcripts live under `private/` (git-ignored). The copy currently installed
-on the connected iPod is `/Data/ReadAlong` (15 chapters, 3,147 cue rows).
+Two local books are packed under `private/` (git-ignored, never redistributed):
+
+1. **Thinking in Systems: A Primer** by Donella H. Meadows (EPUB + one 354 MB
+   MP3, 6h 26m 27.7s) — 15 chapters, 3,104/3,354 sentences narrated.
+2. **The Art of Doing Science and Engineering: Learning to Learn** by Richard
+   W. Hamming (EPUB + a 704 MiB M4B, 12h 54m 55s) — 32 chapters,
+   4,485/5,217 sentences narrated.
+
+Each package is installed under `/Data/ReadAlong/books/<book-id>/`. Packages
+built now carry a segmented on-device MP3 stream (`audio/seg/sNNNN.mp3`,
+`.stream` in the manifest) and pre-rendered RGB565 Library covers
+(`images/cover*.bin`, `book.cover` in the manifest).
 
 ## Mac is only the sync/pack step
 
@@ -57,15 +65,21 @@ EPUB="$BOOK/Donella H. Meadows - Thinking in Systems_ A Primer (2008)-Chelsea Gr
 python3 tools/duet_pack.py \
   --duet-json "$HOME/.local/share/leaf-duet/book.json" \
   --audio "$AUDIO" --epub "$EPUB" \
-  --out private/thinking-in-systems/package \
+  --out private/thinking-in-systems/package-stream \
   --book-id thinking-in-systems --title "Thinking in Systems: A Primer" \
-  --author "Donella H. Meadows" --copy-audio
+  --author "Donella H. Meadows"
 
-python3 host/readalong_pack.py validate private/thinking-in-systems/package
-python3 host/readalong_pack.py inspect private/thinking-in-systems/package
+python3 host/readalong_pack.py validate private/thinking-in-systems/package-stream
+python3 host/readalong_pack.py inspect private/thinking-in-systems/package-stream
 ```
 
-## Result (`private/thinking-in-systems/package`)
+`duet_pack.py` transcodes the source to mono 22.05 kHz 48 kbps CBR MP3 and cuts
+it on frame boundaries (1280 frames ≈ 33 s per segment, 4 preroll frames) via
+`tools/stream_prep.py`; it never copies the 354 MB source into the package.
+`tools/cover_prep.py` extracts the EPUB cover into 120×168 and 52×72 RGB565
+little-endian files for the Library screen.
+
+## Result (`private/thinking-in-systems/package-stream`)
 
 - 15 chapters, **3,104 / 3,354 unique sentences narrated (92.5%)**
 - 8,261 leaf-duet cues -> **3,147 package rows**: 3,120 text rows (includes 71
@@ -75,7 +89,10 @@ python3 host/readalong_pack.py inspect private/thinking-in-systems/package
   portions of boxes/figure text/captions, etc.) and are listed in
   `alignment-report.json` rather than given invented timings
 - cue/chapter ranges verified non-overlapping within the 23,187,631 ms audio
-- audio copied at `audio/Thinking in Systems A Primer.mp3` (355 MB package)
+- segmented stream: 887,654 frames in 694 files under `audio/seg` (~200 KB
+  each, 138.5 MB total; package 140 MB), stream duration 23,187,696 ms
+- cover: `images/cover.bin` (120×168) + `images/cover_thumb.bin` (52×72) from
+  the EPUB cover; the original 354 MB MP3 is not in the package
 
 Chapter ranges (ms):
 
@@ -97,6 +114,33 @@ Chapter ranges (ms):
 | ch14 | Leverage Points— Places to Intervene in a System | 17,144,240 | 20,308,600 | 407/418 |
 | ch15 | Living in a World of Systems | 20,308,600 | 23,187,120 | 397/404 |
 
+## Second book: The Art of Doing Science and Engineering
+
+- Audiobook: DRM-free AAC M4B (44.1 kHz stereo, 12:54:55, 35 embedded chapter
+  markers, ffprobe decodes cleanly). EPUB: the Hamming 1997/2004 edition
+  (310 JPEGs, mostly inline equation images).
+- Transcription: leaf-duet's `transcribe.py` (whisper base, ten-minute chunks,
+  79 SRT chunks under `private/art-of-doing-science/captions/`); index written
+  to `private/art-of-doing-science/book.json` (not overwriting the first book's
+  `~/.local/share/leaf-duet/book.json`).
+- `private/art-of-doing-science/make_pack_json.py` derives `book.pack.json`
+  from that index: the audiobook has a Foreword absent from the EPUB and the
+  opening credits mention the book title, so leaf-duet anchored 8 pre-foreword
+  cues to title/Preface/Introduction (overlapping ranges). Those 8 cues become
+  `unmatched` and section 0 loses its `t`; no timings were invented.
+- Packed result: **32 chapters, 4,485/5,217 sentences narrated (86.0%)**,
+  4,506 rows (4,485 text, 10 unmatched, 0 gap), 14,829 leaf-duet cues
+  (14,412 match, 132 near, 10 aside, 275 audio), 15 duplicate sentences
+  skipped. The 732 unnarrated sentences are mostly equation/figure material
+  the audiobook omits. Chapter 1 `Preface` spans 0..1341.28 s and contains the
+  opening credits + Foreword as one unmatched span.
+- Stream: 1,779,907 frames in 1,391 segment files (~200 KB each, 279.8 MB;
+  package 280.7 MB), stream duration 46,495,530 ms (+55 ms frame quantization).
+- Validation: `valid: art-of-doing-science - 32 chapter(s), 4485/5217 sentences
+  narrated, 4506 cue row(s) (4485 text, 10 unmatched, 0 gap), 1 audio file(s)`.
+- Cover: extracted from `cover.jpeg` into `images/cover.bin` and
+  `images/cover_thumb.bin`.
+
 ## Accuracy and honesty
 
 - Timings come from leaf-duet's parity index, which is an estimate built from
@@ -108,8 +152,10 @@ Chapter ranges (ms):
   sentences, boxes and figure captions.
 - The 500 ms sentence-start target is verified only on the synthetic fixture in
   the macOS mock; it has not been measured on hardware.
-- No hardware audio-sync test has been run; the device app's stock backend still
-  reports track identity/position/seek unsupported until Phase 0 is verified.
+- The device app now has its own in-app audio engine (minimp3 decode of the
+  segmented MP3 stream into the RetailOS SFX PCM chain; see
+  `app/AUDIO_IMPLEMENTATION.md`). Its playback/seek/position accuracy on the
+  physical nano is being tested; the stock-player backend was not used.
 
 ## Earlier whisper fallback (kept for reference, not used for the installed package)
 

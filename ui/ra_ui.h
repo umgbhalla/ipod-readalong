@@ -25,24 +25,26 @@ extern "C" {
 #define RA_UI_W 240
 #define RA_UI_H 432
 
-/* Geometry shared between pagination and widget layout. */
-#define RA_UI_HEADER_H          72
+/* Geometry shared between pagination and widget layout.
+ * Compact heading + Montserrat 16 body uses nearly the whole panel:
+ * heading y12..36, text 46..382, footer controls + progress 384..432. */
+#define RA_UI_HEADER_H          42
 #define RA_UI_TEXT_COL_X        16
-#define RA_UI_TEXT_COL_Y        74
+#define RA_UI_TEXT_COL_Y        48
 #define RA_UI_TEXT_COL_W        208
-#define RA_UI_TEXT_COL_H        296   /* 74 .. 370 (progress strip starts at 372) */
+#define RA_UI_TEXT_COL_H        336   /* 48 .. 384 (clean footer controls below) */
 #define RA_UI_COL_PAD_V         2
 #define RA_UI_PAGE_BUDGET       (RA_UI_TEXT_COL_H - 2 * RA_UI_COL_PAD_V)
-#define RA_UI_SENT_PAD_H        6
-#define RA_UI_SENT_PAD_V        5
+#define RA_UI_SENT_PAD_H        5
+#define RA_UI_SENT_PAD_V        4
 #define RA_UI_SENT_TEXT_W       (RA_UI_TEXT_COL_W - 2 * RA_UI_SENT_PAD_H)
-#define RA_UI_SENT_GAP          3
-#define RA_UI_PARA_EXTRA        6
-#define RA_UI_SENT_RADIUS       7
-#define RA_UI_TEXT_LINE_SPACE   4
-#define RA_UI_PAGE_ZONE_W       18
+#define RA_UI_SENT_GAP          2
+#define RA_UI_PARA_EXTRA        5
+#define RA_UI_SENT_RADIUS       6
+#define RA_UI_TEXT_LINE_SPACE   3
+#define RA_UI_PAGE_ZONE_W       16
 
-#define RA_UI_MAX_CHAPTER_BUTTONS 20
+#define RA_UI_MAX_CHAPTER_BUTTONS 32
 
 typedef struct {
     void *ctx;
@@ -72,6 +74,9 @@ typedef struct {
 
     /* Optional trace/log hook. */
     void (*status)(void *ctx, const char *text);
+
+    /* Optional: top-bar "Library" button in on-demand chrome. */
+    void (*exit_to_library)(void *ctx);
 } ra_ui_callbacks_t;
 
 typedef enum {
@@ -83,6 +88,7 @@ typedef enum {
     RA_UI_BTN_REWIND15,
     RA_UI_BTN_BOOKMARK,
     RA_UI_BTN_DRAWER_DONE,
+    RA_UI_BTN_LIBRARY,
     RA_UI_BTN_CHAPTER_BASE,
     RA_UI_BTN_COUNT = RA_UI_BTN_CHAPTER_BASE + RA_UI_MAX_CHAPTER_BUTTONS
 } ra_ui_button_id_t;
@@ -175,7 +181,9 @@ lv_obj_t *ra_ui_root(const ra_ui_t *ui);
 void ra_ui_set_chrome_open(ra_ui_t *ui, int open);
 int ra_ui_chrome_open(const ra_ui_t *ui);
 lv_obj_t *ra_ui_chrome_strip(const ra_ui_t *ui);   /* tap target: toggles chrome */
-lv_obj_t *ra_ui_chrome_done(const ra_ui_t *ui);    /* Done in the top bar */
+lv_obj_t *ra_ui_chrome_library(const ra_ui_t *ui); /* Library button in top bar */
+/* Show/hide the honest MOCK badge (default shown; real audio hides it). */
+void ra_ui_set_mock_badge(ra_ui_t *ui, int on);
 
 #ifdef __cplusplus
 }

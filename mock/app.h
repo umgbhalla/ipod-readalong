@@ -29,7 +29,9 @@ extern "C" {
 typedef struct app app_t;
 
 typedef struct {
-    const char *package_dir;   /* ReadAlong v1 package folder (required) */
+    const char *package_dir;   /* ReadAlong v1 package folder (required unless library_dir) */
+    const char *library_dir;   /* --library DIR: multi-book folder containing book packages */
+    const char *state_dir;     /* per-book state folder for --library (NULL => $TMPDIR) */
     const char *state_path;    /* --state FILE; NULL => $TMPDIR/readalong-mock-<book>.pos */
     int fresh;                 /* --fresh: ignore any saved state on launch */
     int wrong_audio;           /* --wrong-audio: mock reports audio_id "other" */
@@ -89,6 +91,13 @@ const ra_media_t *app_last_media(const app_t *app);
 uint32_t app_last_change(const app_t *app);
 int app_poll_count(const app_t *app);
 int app_ui_enabled(const app_t *app);
+/* Multi-book library mode (--library): returns library widget, book count, and
+ * opens a book by index through the same path as a row tap. */
+int app_library_book_count(const app_t *app);
+lv_obj_t *app_library_row(const app_t *app, int index);
+int app_library_in_library(const app_t *app);
+int app_open_library_book(app_t *app, int index);
+int app_show_library(app_t *app);
 
 /* Logging helper: prints "[readalong-mock] ..." to stdout unless quiet. */
 void app_log(app_t *app, const char *fmt, ...);

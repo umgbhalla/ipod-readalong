@@ -117,6 +117,8 @@ SDL_VIDEODRIVER=dummy ./mock/build/readalong-mock \
 | option | meaning |
 |---|---|
 | `--package DIR` (or first positional arg) | ReadAlong v1 package folder (`manifest.json`, `chapters/`, optional `audio/`) |
+| `--library DIR` | multi-book Library mode: DIR contains one package folder per book |
+| `--state-dir DIR` | per-book state folder used with `--library` (default `$TMPDIR`) |
 | `--state FILE` | position state file (default `$TMPDIR/readalong-mock-<bookid>.pos`, `/tmp` if `TMPDIR` unset) |
 | `--fresh` | ignore any saved position on launch (file is not deleted) |
 | `--paused` / `--autoplay` | launch paused / playing (default: playing) |
@@ -131,32 +133,35 @@ SDL_VIDEODRIVER=dummy ./mock/build/readalong-mock \
 | `--sandbox DIR` | with `--selftest`: where the scripted phase state files live |
 | `--help` | usage |
 
-### Reading mode and on-demand chrome
+### Library, reading mode and on-demand chrome
 
-The default screen is a clean iOS-style reading page: warm paper, chapter
-heading as page typography, paged body text in Montserrat 20, the active
-sentence marked by a soft warm tint (`#EBDABA`, ink text) instead of a heavy
-brick block, a 2 px hairline progress rule, tiny `page x / y`, and a quiet
-disclosure/notice/warning line (`Demo - mock audio`, `Wrong audio - follow
-off`, `Not narrated`, etc.). There is no permanent app bar, transport row or
-Menu pill.
+With `--library DIR` the app opens on a scrollable **Library**: real EPUB covers
+(RGB565 `book.cover` images when present; generated colour/monogram cover as
+fallback), title/author, progress (`New`, `7% read`, `Finished`, etc.), empty
+state (0 books) and a 1-book hero (cover + title + author + meta, no big CTA
+button; tap the cover/title to open). Each book keeps its own state file.
 
-Tap the **top or bottom page margin** (transparent strips outside the text
-column) to reveal the on-demand chrome:
+The reader is a clean iOS-style reading page: compact one/two-line chapter
+heading (Montserrat 16), body text in anti-aliased **Montserrat 16** using the
+full column y46..382, the active sentence marked by a soft warm tint (`#EBDABA`,
+ink text), a 2 px hairline progress rule, tiny centered `page x / y`, a quiet
+disclosure/notice/warning line, and bottom-left/right page arrows that are only
+shown when there is a page in that direction. Text is paged at the real
+Montserrat 16 metrics; labels are checked to never overflow the text budget.
 
-- top bar: **Chapters** (opens the chapter/transport sheet), centered **MOCK**
-  badge, **Done**
+Tap the **top page margin** (transparent strip) to reveal the on-demand chrome:
+
+- top bar: **‹ Library**, centered **MOCK** badge, **Contents**
 - bottom toolbar: **-15s**, **Play/Pause** accent pill, **Bookmark**
-- **Done**, tapping outside or a sentence tap dismisses chrome; it also
-  auto-hides after 3 s while playing and the sheet is closed (it stays visible
-  while paused or while the sheet is open)
-- the chapter heading is hidden while the top bar overlays it, so its first
-  line is never clipped
+- tapping the strip again or a sentence tap dismisses chrome; it auto-hides
+  after 3 s while playing and the sheet is closed (it stays visible while
+  paused or while the sheet is open)
+- the chapter heading is hidden while the top bar overlays it
 
 The **Follow** pill floats above the page only while browsing with valid
-audio; it is not permanent. The Claude design consult recommended the palette,
-single-tap sentence seek, gutter reveal, 3 s auto-hide, and avoiding web-like
-cards/permanent chrome; the paged flex-column implementation is unchanged.
+audio; it is not permanent. A reader-only book (no linked audio) shows
+`Reader only - audio not linked` and disables Follow/seek rather than calling it
+wrong audio.
 
 ### Controls (pointer/touch only — no physical buttons)
 
@@ -182,22 +187,22 @@ always visible so the backend is never mistaken for real audio readback.
 
 ### What the reader UI does
 
-* 240×432 layout: book title + MOCK badge, chapter heading (bottom-aligned
-  above a hairline; wraps to two lines with ellipsis when needed), paged text
-  (one clickable `lv_label` per sentence in a flex column), narrow chapter
-  progress bar + `page x / y`, status line, Follow and Menu pills, bottom-sheet
-  drawer with transport, scrollable chapter list, bookmark button and MOCK time.
-* Warm paper palette (`#F4ECD9` background, `#2B2620` ink, terracotta `#8C3F2C`
-  highlight/primary actions, cream text on accent). Fonts are Montserrat 14/20/24
-  from LVGL's built-in set. Typographic Unicode punctuation in titles/text
-  (curly quotes, dashes, ellipsis, NBSP) is folded to ASCII for display only;
-  the core still hashes the original UTF-8 sentence for text IDs.
+* 240×432 layout: compact chapter heading (Montserrat 16), paged text
+  (one clickable `lv_label` per sentence in a flex column; Montserrat 16),
+  bottom hairline progress rule, centered `page x / y`, bottom-left/right page
+  arrows shown only when needed, quiet footer line, floating Follow pill, and
+  the on-demand chrome/drawer.
+* Warm paper palette (`#F6F0E4` background, `#2A2520` ink, warm marker
+  `#EBDABA`, muted slate accent `#4A5E73`, cream text on accent). Fonts are
+  Montserrat 14/16/20 from LVGL's built-in anti-aliased set. Typographic
+  Unicode punctuation in titles/text is folded to ASCII for display only; the
+  core still hashes the original UTF-8 sentence for text IDs.
 * **Pagination** (`ra_ui_paginate`): measured with `lv_text_get_size` at the
-  real label metrics (montserrat 20, text width 196 px, line space 4, 5 px
-  vertical padding, 6 px extra for paragraph starts, 3 px row gap, 2 px column
-  padding). Budget is 292 px of the 296 px text area (y 74..370). After LVGL lays
-  a page out, `ra_ui_layout_overflow_px()` asserts no label extends past the
-  budget; the selftest checks it is 0 at every inspected state.
+  real label metrics (Montserrat 16, text width 198 px, line space 3, 4 px
+  vertical padding, 5 px extra for paragraph starts, 2 px row gap, 2 px column
+  padding). Budget is 332 px of the 336 px text area (y 46..382). After LVGL
+  lays a page out, `ra_ui_layout_overflow_px()` asserts no label extends past
+  the budget; the selftest checks it is 0 at every inspected state.
 * **Page turns**: `ra_state_update` drives `st.page` only in follow mode when
   the active sentence is on another page; gaps/unmatched cues clear the
   highlight and leave the page unchanged. The UI rebuilds labels only when
@@ -212,8 +217,8 @@ always visible so the backend is never mistaken for real audio readback.
   cleared; the UI shows `Wrong audio` in the header line/status, turns the
   MOCK badge terracotta, hides Follow and refuses sentence taps, Follow, Play
   and Rewind. The wrong track's clock is never adopted as the playhead.
-* **Chapter list** is capped at `RA_UI_MAX_CHAPTER_BUTTONS` = 12 rows (scrolls
-  when more than two); packages with more than 12 chapters show the first 12.
+* **Chapter list** is capped at `RA_UI_MAX_CHAPTER_BUTTONS` = 32 rows (scrolls
+  when more than two); packages with more than 32 chapters show the first 32.
 
 ### Persistence
 
@@ -252,14 +257,14 @@ cd /Users/zeus/hub/ipod-readalong
     --package fixture/dist/the-lantern-keeper \
     --evidence-dir mock/evidence/raw \
     --sandbox mock/build/sandbox
-# -> mock/evidence/selftest.log, 16 BMPs in mock/evidence/raw/
+# -> mock/evidence/selftest.log, 22 BMPs in mock/evidence/raw/
 # (make -C mock selftest does the same with the fixture package)
 ```
 
 Result on the repository fixture (full log in `evidence/selftest.log`):
 
 ```
-[selftest] RESULT: PASS (231 checks, 0 failures, 16 steps)
+[selftest] RESULT: PASS (250 checks, 0 failures, 17 steps)
 ```
 
 Steps and the checks performed (each step logs requested vs actual seek, media
@@ -282,6 +287,8 @@ position, active/highlighted sentence, page, follow state, status):
 | 13 | wrong audio | `--wrong-audio`: `audio_id="other"`, audio_ok=0, follow=0, highlight=-1, status `Wrong audio`; 500 ms of wrong-track play does not move the engine clock; tap/Follow issue no seek |
 | 14 | chapter switch + un-narrated sentence | chapters drawer: ch01 -> ch02 seeks requested 28475 / actual 28475 ms (chapter start); tapping the un-narrated sentence shows `Not narrated` with seek delta 0; switching back to ch01 seeks 500 ms (in-session resume) |
 | 15 | state validation | state files with a mismatched audio id or book id are rejected and the reader starts fresh at the chapter start |
+| 16 | on-demand chrome | reading mode starts with chrome hidden; tapping the top strip reveals it; tapping the strip again dismisses it; highlight untouched; no seek |
+| 17 | multi-book library | two-book library discovers both packages, row tap opens the book, Library button returns, per-book progress and resume are isolated |
 
 Options: `--package PATH` (required), `--evidence-dir DIR`, `--sandbox DIR`
 (default `$TMPDIR/readalong-mock-selftest`, removed/recreated state files per
@@ -299,7 +306,7 @@ em dash in a title, un-narrated sentence in ch02):
 python3 mock/tools/make_test_package.py --out "$TMPDIR/readalong-mock-pkg"
 ./mock/build/readalong-mock --selftest --package "$TMPDIR/readalong-mock-pkg" \
     --evidence-dir /tmp/ra-evidence --sandbox /tmp/ra-sandbox
-# RESULT: PASS (231 checks, 0 failures, 16 steps)
+# RESULT: PASS (250 checks, 0 failures, 17 steps)
 ```
 
 ---

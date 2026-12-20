@@ -455,6 +455,31 @@ int ra_manifest_load(const char *package_dir, ra_manifest_t *out,
     copy_cap(out->book_id, sizeof(out->book_id), book_id);
     display_sanitize(book_title, out->title, sizeof(out->title));
     if(jstr(book, "author", &s) == 0) display_sanitize(s, out->author, sizeof(out->author));
+    {
+        const jval_t *cov = jget(book, "cover");
+        if(cov != NULL && cov->type == J_OBJ) {
+            const char *hero = NULL, *thumb = NULL, *fmt = NULL;
+            if(jstr(cov, "hero", &hero) == 0 && jstr(cov, "thumb", &thumb) == 0 &&
+               (jstr(cov, "format", &fmt) != 0 || strcmp(fmt, "rgb565le") == 0)) {
+                const jval_t *w = jget(cov, "width");
+                const jval_t *hh = jget(cov, "height");
+                const jval_t *tw = jget(cov, "thumb_width");
+                const jval_t *th = jget(cov, "thumb_height");
+                if(w && hh && tw && th && w->type == J_NUM && hh->type == J_NUM &&
+                   tw->type == J_NUM && th->type == J_NUM && w->num > 0 && hh->num > 0 &&
+                   tw->num > 0 && th->num > 0 && w->num <= 1024 && hh->num <= 1024 &&
+                   tw->num <= 1024 && th->num <= 1024) {
+                    out->cover.present = 1;
+                    copy_cap(out->cover.hero, sizeof(out->cover.hero), hero);
+                    copy_cap(out->cover.thumb, sizeof(out->cover.thumb), thumb);
+                    out->cover.width = (int)w->num;
+                    out->cover.height = (int)hh->num;
+                    out->cover.thumb_width = (int)tw->num;
+                    out->cover.thumb_height = (int)th->num;
+                }
+            }
+        }
+    }
     if(jstr(book, "language", &s) == 0) copy_cap(out->language, sizeof(out->language), s);
 
     const jval_t *audio = jget(root, "audio");

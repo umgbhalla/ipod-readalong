@@ -1,0 +1,85 @@
+/*
+ * ra_audio_out.h — minimal RetailOS SFX PCM chain output for ReadAlong.
+ *
+ * Adapted from entrain's platform/audio_device.c (proven on hardware): three
+ * 7056-frame LPCM blocks + a 7056-frame quiet block, chained by descriptor
+ * NEXT pointers, paused by fading in place and looping the quiet block.
+ *
+ * Not part of the public player API (see ra_audio.h). ra_audio.c is the only
+ * intended caller; everything here runs on the main/UI thread.
+ */
+#ifndef RA_AUDIO_OUT_H
+#define RA_AUDIO_OUT_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Pull callback: fill up to `frames` interleaved stereo int16 frames into dst.
+ * Returns the number of frames filled; 0 means the source is exhausted (or
+ * failed) and the output should finish after the blocks already queued. */
+typedef uint32_t (*ra_out_pull_fn)(int16_t *dst, uint32_t frames, void *ctx);
+
+typedef struct {
+    uint32_t rate;              /* descriptor rate (frames per second) */
+    uint64_t completed_frames;  /* frames of blocks the OS finished playing */
+    uint32_t in_block_frames;   /* progress in the sounding block (0..frames) */
+    int      hw_pos_valid;      /* 1 if in_block_frames came from voice+0x48 */
+    int      has_head;          /* 1 if a block is queued/sounding */
+} ra_out_pos_t;
+
+typedef void (*ra_out_hook_fn)(void);
+
+/* Install the hb_shared->prepare_unload hook. Safe to call repeatedly. */
+int  ra_out_init(void);
+
+/* Allocate the four PCM blocks (OS heap, with largest-block guard) for
+ * `sample_rate` and reuse them if already allocated. Returns 1 on success. */
+int  ra_out_acquire(uint32_t sample_rate);
+
+/* Fade out whatever is playing, reset completion counters, pull the first
+ * full block from `pull` and start playback (handing over from the looping
+ * quiet block if the output was paused). Returns 1 on success. */
+int  ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
+                  int fade_in);
+
+/* Fade the sounding block to silence, drop the queue, hold position and arm
+ * the quiet loop so the voice chain / DAC stays alive. */
+void ra_out_pause(void);
+
+/* Fade out, drop the queue and let the quiet voice finish (idle, DAC free). */
+void ra_out_stop(void);
+
+/* Like ra_out_stop, then free the PCM buffers once no voice holds them. */
+void ra_out_close(void);
+
+/* Pump the chain: reclaim slots, retire finished blocks, render one slice and
+ * hand it to the OS. Call every UI frame (and while idle to finish frees). */
+void ra_out_tick(void);
+
+/* Authoritative output position: completed block frames + in-block progress
+ * from voice+0x48. Never uses wall-clock time for position. */
+void ra_out_get_pos(ra_out_pos_t *out);
+
+/* 1 once the pull returned end-of-source and every queued block has played. */
+int  ra_out_finished(void);
+
+/* After a long UI stall dropped queued blocks (starve recovery), returns 1
+ * once, with the number of completed frames since the last start/reset, and
+ * resets the output's completed-frame counter to zero so the player can
+ * re-base its decoder on base + completed. */
+int  ra_out_take_starved(uint64_t *completed_frames);
+
+/* Optional hook called first from prepare_unload so the player can drop its
+ * own buffers/state before the output layer frees the PCM blocks. */
+void ra_out_set_pre_unload(ra_out_hook_fn fn);
+
+/* 1 while any OS voice still holds one of our descriptors. */
+int  ra_out_voices_busy(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* RA_AUDIO_OUT_H */

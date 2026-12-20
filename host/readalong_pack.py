@@ -2672,6 +2672,96 @@ def check_safe_rel_path(p, what: str) -> list:
     return parts
 
 
+def _validate_cover(pkg_dir: str, cover) -> dict:
+    """Validate the optional pre-rendered RGB565 Library cover block."""
+    ctx = "manifest.json: book.cover"
+    if not isinstance(cover, dict):
+        raise PackError("%s: must be an object" % ctx)
+    if cover.get("format") != "rgb565le":
+        raise PackError("%s: format must be 'rgb565le'" % ctx)
+    ints = {}
+    for key in ("width", "height", "thumb_width", "thumb_height"):
+        if key not in cover:
+            raise PackError("%s: missing required key %r" % (ctx, key))
+        ints[key] = _require_int(cover[key], ctx + "." + key)
+        if ints[key] <= 0 or ints[key] > 1024:
+            raise PackError("%s: %s out of range" % (ctx, key))
+    for key, wkey, hkey in (("hero", "width", "height"), ("thumb", "thumb_width", "thumb_height")):
+        rel = cover.get(key)
+        if not isinstance(rel, str) or not rel:
+            raise PackError("%s: missing %r path" % (ctx, key))
+        parts = check_safe_rel_path(rel, ctx + "." + key)
+        path = os.path.join(pkg_dir, *parts)
+        if not os.path.isfile(path):
+            raise PackError("%s: cover file not found: %r" % (ctx, rel))
+        expect = ints[wkey] * ints[hkey] * 2
+        actual = os.path.getsize(path)
+        if actual != expect:
+            raise PackError("%s: %r has %d bytes, expected %d (%dx%d RGB565)" % (
+                ctx, rel, actual, expect, ints[wkey], ints[hkey]))
+    return dict(ints, format=cover["format"], hero=cover["hero"], thumb=cover["thumb"])
+
+
+def _validate_stream(pkg_dir: str, stream, ctx: str) -> dict:
+    """Validate the optional segmented-audio block (audio.files[].stream)."""
+    if not isinstance(stream, dict):
+        raise PackError("%s: must be an object" % ctx)
+    if stream.get("format") != "mp3-cbr-segments":
+        raise PackError("%s: unsupported format %r (expected 'mp3-cbr-segments')" % (ctx, stream.get("format")))
+    if stream.get("codec") != "mp3":
+        raise PackError("%s: codec must be 'mp3'" % ctx)
+    ints = {}
+    for key in ("sample_rate", "channels", "bitrate_kbps", "frame_samples",
+                "frames_per_segment", "preroll_frames", "total_frames",
+                "segment_count", "duration_ms"):
+        if key not in stream:
+            raise PackError("%s: missing required key %r" % (ctx, key))
+        v = _require_int(stream[key], ctx + "." + key)
+        ints[key] = v
+    if ints["sample_rate"] not in (11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000):
+        raise PackError("%s: unsupported sample_rate %d" % (ctx, ints["sample_rate"]))
+    if ints["channels"] not in (1, 2):
+        raise PackError("%s: channels must be 1 or 2" % ctx)
+    if ints["bitrate_kbps"] <= 0 or ints["frame_samples"] <= 0:
+        raise PackError("%s: bitrate_kbps and frame_samples must be positive" % ctx)
+    if ints["frames_per_segment"] < 32:
+        raise PackError("%s: frames_per_segment must be >= 32" % ctx)
+    if ints["preroll_frames"] < 0 or ints["preroll_frames"] > ints["frames_per_segment"] or ints["preroll_frames"] > 32:
+        raise PackError("%s: preroll_frames out of range" % ctx)
+    if ints["total_frames"] <= 0 or ints["segment_count"] <= 0 or ints["duration_ms"] <= 0:
+        raise PackError("%s: total_frames, segment_count and duration_ms must be positive" % ctx)
+    expect_count = (ints["total_frames"] + ints["frames_per_segment"] - 1) // ints["frames_per_segment"]
+    if ints["segment_count"] != expect_count:
+        raise PackError("%s: segment_count %d does not match total_frames/frames_per_segment (%d)"
+                        % (ctx, ints["segment_count"], expect_count))
+    decl_dir = stream.get("dir")
+    if not isinstance(decl_dir, str) or not decl_dir:
+        raise PackError("%s: 'dir' must be a non-empty relative path" % ctx)
+    dir_parts = check_safe_rel_path(decl_dir, ctx + ".dir")
+    pattern = stream.get("pattern")
+    if not isinstance(pattern, str) or pattern.count("%04d") != 1 or not pattern.lower().endswith(".mp3"):
+        raise PackError("%s: 'pattern' must contain one %%04d and end with .mp3" % ctx)
+    seg_dir = os.path.join(pkg_dir, *dir_parts)
+    if not os.path.isdir(seg_dir):
+        raise PackError("%s: segment directory not found: %r" % (ctx, decl_dir))
+    total_bytes = 0
+    for k in range(ints["segment_count"]):
+        name = pattern % k
+        if "/" in name or "\\" in name or name.startswith("."):
+            raise PackError("%s: bad segment name %r" % (ctx, name))
+        p = os.path.join(seg_dir, name)
+        if not os.path.isfile(p):
+            raise PackError("%s: missing audio segment %r" % (ctx, decl_dir + "/" + name))
+        size = os.path.getsize(p)
+        if size == 0:
+            raise PackError("%s: empty audio segment %r" % (ctx, decl_dir + "/" + name))
+        total_bytes += size
+    out = dict(ints)
+    out.update({"format": stream["format"], "codec": stream["codec"], "dir": decl_dir,
+                "pattern": pattern, "total_bytes": total_bytes})
+    return out
+
+
 def validate_package(pkg_dir: str) -> dict:
     """Validate a package against every rule in docs/package-format.md.
     Raises PackError with a clear message on the first violation. Returns a
@@ -2709,6 +2799,8 @@ def validate_package(pkg_dir: str) -> dict:
         raise PackError("manifest.json: 'book.id' may only contain letters, digits, '.', '_' or '-' (got %r)" % book["id"])
     if len(book["id"].encode("utf-8")) > 63:
         raise PackError("manifest.json: 'book.id' exceeds 63 bytes")
+    if "cover" in book:
+        _validate_cover(pkg_dir, book["cover"])
 
     # ---- source ----
     source = manifest["source"]
@@ -2779,7 +2871,11 @@ def validate_package(pkg_dir: str) -> dict:
                     "%s: SHA-256 mismatch for %r: manifest has %s, file has %s"
                     % (fctx, decl_file, f["sha256"], actual)
                 )
-        audio_by_id[aid] = {"id": aid, "sha256": f["sha256"], "duration_ms": dur, "file": decl_file, "present": file_present}
+        stream_info = None
+        if "stream" in f:
+            stream_info = _validate_stream(pkg_dir, f["stream"], fctx + ".stream")
+        audio_by_id[aid] = {"id": aid, "sha256": f["sha256"], "duration_ms": dur, "file": decl_file,
+                            "present": file_present, "stream": stream_info}
         audio_details.append(audio_by_id[aid])
 
     # ---- chapters ----
@@ -3047,6 +3143,10 @@ def cmd_inspect(args) -> int:
     summary = validate_package(args.dir)
     b = summary["book"]
     print("Book: %s (%s) by %s [%s]" % (b["title"], b["id"], b["author"], b["language"]))
+    cv = b.get("cover")
+    if cv:
+        print("Cover: %s (%dx%d), %s (%dx%d), RGB565 little-endian" % (
+            cv["hero"], cv["width"], cv["height"], cv["thumb"], cv["thumb_width"], cv["thumb_height"]))
     for af in summary["audio_files"]:
         if af["file"]:
             st = "file present, sha256 ok" if af["present"] else "no file declared"
@@ -3056,6 +3156,14 @@ def cmd_inspect(args) -> int:
             )
         else:
             print("Audio: id=%s  no file declared  duration_ms=%d  sha256=%s" % (af["id"], af["duration_ms"], af["sha256"][:16] + "..."))
+        st = af.get("stream")
+        if st:
+            print(
+                "  stream: %s  %d Hz x %d  %d kbps  %d frames in %d segments (%d frames/seg, %d preroll)  %.1f MB  %.0f ms"
+                % (st["format"], st["sample_rate"], st["channels"], st["bitrate_kbps"],
+                   st["total_frames"], st["segment_count"], st["frames_per_segment"], st["preroll_frames"],
+                   st["total_bytes"] / 1048576.0, st["duration_ms"])
+            )
     print(
         "Source: alignment=%s  epub_sha256=%s  audio_sha256=%s"
         % (summary["source"]["alignment"], summary["epub_sha256"][:16] + "...", summary["source"]["audio_sha256"][:16] + "...")

@@ -24,20 +24,25 @@
 #include "readalong.h"
 #include "readalong_player.h"
 #include "ra_ui.h"
+#include "ra_library.h"
+#include "ra_audio.h"
 
 #define PKG_ROOT       "/Data/ReadAlong"
+#define BOOKS_DIR      PKG_ROOT "/books"
+#define STATE_DIR      PKG_ROOT "/state"
 #define MANIFEST_MAX   24576
 #define TEXT_MAX       98304
 #define CUES_MAX       36864
 #define MAX_FILES      4
 #define MAX_CHAPTERS   32
+#define MAX_BOOKS      12
 #define MOCK_FLAG      PKG_ROOT "/.mock_clock"
-#define STATE_PATH     PKG_ROOT "/state.pos"
 
 typedef struct {
     char id[RA_AUDIO_ID_CAP];
     char file[64];
     uint32_t duration_ms;
+    ra_stream_info_t stream;
 } audio_file_t;
 
 typedef struct {
@@ -59,6 +64,10 @@ typedef struct {
     int file_count;
     chapter_meta_t chapters[MAX_CHAPTERS];
     int chapter_count;
+    int cover_present;
+    char cover_hero[64];
+    char cover_thumb[64];
+    int32_t cover_w, cover_h, cover_tw, cover_th;
 } package_t;
 
 typedef struct {
@@ -74,9 +83,41 @@ static uint8_t s_para[RA_MAX_SENTENCES];
 static ra_chapter_t s_chapter;
 static package_t s_pkg;
 static int s_chapter_index = -1;
-static char s_root[64] = PKG_ROOT;
+static char s_root[96] = PKG_ROOT;
 static ra_ui_t *s_ui;
+static ra_library_t *s_lib;
+static int s_reader_ready;
 static uint32_t s_last_poll_ms;
+static uint32_t s_last_autosave_ms;
+static uint32_t s_last_pos_trace_ms;
+
+typedef struct {
+    int broken;
+    char id[RA_BOOK_ID_CAP];
+    char title[RA_TITLE_CAP];
+    char author[RA_AUTHOR_CAP];
+    char rel_dir[48];
+    int chapter_count;
+    int32_t duration_ms;
+    int has_stream;
+    int32_t saved_ms;
+    int progress;          /* 0..1000, -1 = never opened */
+    int finished;
+    int cover_ok;
+    char cover_hero[64];
+    uint8_t cover_px[52 * 72 * 2];
+    lv_image_dsc_t cover_dsc;
+} book_entry_t;
+
+static book_entry_t s_books[MAX_BOOKS];
+static int s_book_count;
+static int s_current_book = -1;
+static int s_audio_active;      /* real PCM engine owns the book audio */
+static int s_pending_resume;    /* start audio after opening a new book? */
+static uint32_t s_audio_serial;
+static uint8_t s_hero_px[120 * 168 * 2];
+static lv_image_dsc_t s_hero_dsc;
+static int s_hero_loaded_idx = -1;
 
 static int parse_u32(const char *s, uint32_t *out)
 {
@@ -224,6 +265,35 @@ static int j_int(jcur_t *c, int32_t *out)
 
 /* ---- manifest parsing ---------------------------------------------------- */
 
+static int parse_cover(jcur_t *c)
+{
+    if (!j_take(c, '{')) return 0;
+    if (j_take(c, '}')) return 0;
+    char format[16];
+    format[0] = 0;
+    s_pkg.cover_present = 1;
+    for (;;) {
+        char key[24];
+        if (!j_string(c, key, sizeof key) || !j_take(c, ':')) return 0;
+        int32_t v = 0;
+        if (!strcmp(key, "hero")) { if (!j_string(c, s_pkg.cover_hero, sizeof s_pkg.cover_hero)) return 0; }
+        else if (!strcmp(key, "thumb")) { if (!j_string(c, s_pkg.cover_thumb, sizeof s_pkg.cover_thumb)) return 0; }
+        else if (!strcmp(key, "format")) { if (!j_string(c, format, sizeof format)) return 0; }
+        else if (!strcmp(key, "width")) { if (!j_int(c, &v)) return 0; s_pkg.cover_w = v; }
+        else if (!strcmp(key, "height")) { if (!j_int(c, &v)) return 0; s_pkg.cover_h = v; }
+        else if (!strcmp(key, "thumb_width")) { if (!j_int(c, &v)) return 0; s_pkg.cover_tw = v; }
+        else if (!strcmp(key, "thumb_height")) { if (!j_int(c, &v)) return 0; s_pkg.cover_th = v; }
+        else if (!j_skip(c)) return 0;
+        if (j_take(c, '}')) break;
+        if (!j_take(c, ',')) return 0;
+    }
+    if (strcmp(format, "rgb565le") || !s_pkg.cover_hero[0] || !s_pkg.cover_thumb[0] ||
+        s_pkg.cover_w != 120 || s_pkg.cover_h != 168 ||
+        s_pkg.cover_tw != 52 || s_pkg.cover_th != 72)
+        s_pkg.cover_present = 0;
+    return 1;
+}
+
 static int parse_book(jcur_t *c)
 {
     if (!j_take(c, '{')) return 0;
@@ -234,10 +304,41 @@ static int parse_book(jcur_t *c)
         if (!strcmp(key, "id")) { if (!j_string(c, s_pkg.book_id, sizeof s_pkg.book_id)) return 0; }
         else if (!strcmp(key, "title")) { if (!j_string(c, s_pkg.title, sizeof s_pkg.title)) return 0; }
         else if (!strcmp(key, "author")) { if (!j_string(c, s_pkg.author, sizeof s_pkg.author)) return 0; }
+        else if (!strcmp(key, "cover")) { if (!parse_cover(c)) return 0; }
         else if (!j_skip(c)) return 0;
         if (j_take(c, '}')) return 1;
         if (!j_take(c, ',')) return 0;
     }
+}
+
+static int parse_stream(jcur_t *c, ra_stream_info_t *st)
+{
+    if (!j_take(c, '{')) return 0;
+    if (j_take(c, '}')) return 0;
+    for (;;) {
+        char key[24];
+        if (!j_string(c, key, sizeof key) || !j_take(c, ':')) return 0;
+        int32_t v = 0;
+        if (!strcmp(key, "format")) { if (!j_string(c, st->format, sizeof st->format)) return 0; }
+        else if (!strcmp(key, "codec")) { if (!j_string(c, st->codec, sizeof st->codec)) return 0; }
+        else if (!strcmp(key, "dir")) { if (!j_string(c, st->dir, sizeof st->dir)) return 0; }
+        else if (!strcmp(key, "pattern")) { if (!j_string(c, st->pattern, sizeof st->pattern)) return 0; }
+        else if (!strcmp(key, "sample_rate")) { if (!j_int(c, &v) || v < 0) return 0; st->sample_rate = v; }
+        else if (!strcmp(key, "channels")) { if (!j_int(c, &v) || v < 0) return 0; st->channels = v; }
+        else if (!strcmp(key, "bitrate_kbps")) { if (!j_int(c, &v) || v < 0) return 0; st->bitrate_kbps = v; }
+        else if (!strcmp(key, "frame_samples")) { if (!j_int(c, &v) || v < 0) return 0; st->frame_samples = v; }
+        else if (!strcmp(key, "frames_per_segment")) { if (!j_int(c, &v) || v < 0) return 0; st->frames_per_segment = v; }
+        else if (!strcmp(key, "preroll_frames")) { if (!j_int(c, &v) || v < 0) return 0; st->preroll_frames = v; }
+        else if (!strcmp(key, "total_frames")) { if (!j_int(c, &v) || v < 0) return 0; st->total_frames = v; }
+        else if (!strcmp(key, "segment_count")) { if (!j_int(c, &v) || v < 0) return 0; st->segment_count = v; }
+        else if (!strcmp(key, "duration_ms")) { if (!j_int(c, &v) || v < 0) return 0; st->duration_ms = v; }
+        else if (!j_skip(c)) return 0;
+        if (j_take(c, '}')) break;
+        if (!j_take(c, ',')) return 0;
+    }
+    st->present = st->sample_rate > 0 && st->total_frames > 0 && st->segment_count > 0 &&
+                  st->frames_per_segment > 0 && st->dir[0] && st->pattern[0];
+    return 1;
 }
 
 static int parse_audio_file(jcur_t *c)
@@ -253,6 +354,7 @@ static int parse_audio_file(jcur_t *c)
         else if (!strcmp(key, "file")) { if (!j_string(c, f.file, sizeof f.file)) return 0; }
         else if (!strcmp(key, "duration_ms")) { int32_t v; if (!j_int(c, &v) || v < 0) return 0; f.duration_ms = (uint32_t)v; }
         else if (!strcmp(key, "sha256")) { char tmp[72]; if (!j_string(c, tmp, sizeof tmp)) return 0; }
+        else if (!strcmp(key, "stream")) { if (!parse_stream(c, &f.stream)) return 0; }
         else if (!j_skip(c)) return 0;
         if (j_take(c, '}')) break;
         if (!j_take(c, ',')) return 0;
@@ -376,7 +478,7 @@ static int make_path(const char *rel, char *out, int cap)
 
 static int read_pkg_file(const char *rel, char *buf, int cap)
 {
-    char path[160];
+    char path[192];
     if (!make_path(rel, path, sizeof path)) return -1;
     int n = (int)hb_fs_read(path, buf, (uint32_t)(cap - 1));
     buf[n < 0 ? 0 : n] = 0;
@@ -458,50 +560,284 @@ static int load_chapter(int index)
 
 /* ---- persistence --------------------------------------------------------- */
 
-static void save_position_file(const char *reason)
+static void state_path_for(const char *book_id, char *out, int cap)
 {
-    if (!s_ui || s_chapter_index < 0) return;
-    ra_position_t pos;
-    if (ra_state_position(ra_ui_state(s_ui), &pos) < 0) return;
-    char buf[160];
     int n = 0;
-#define APPEND_STR(s) do { const char *_s=(s); while (*_s && n < (int)sizeof(buf)-2) buf[n++]=*_s++; buf[n++]='\n'; } while(0)
-    APPEND_STR(s_pkg.book_id);
-    APPEND_STR(s_chapter.id);
-    APPEND_STR(pos.text_id);
-    char num[16]; int k = 0; int32_t v = pos.media_ms < 0 ? 0 : pos.media_ms;
-    if (v == 0) num[k++] = '0';
-    while (v > 0) { num[k++] = (char)('0' + v % 10); v /= 10; }
-    while (k > 0 && n < (int)sizeof(buf) - 2) buf[n++] = num[--k];
-    buf[n++] = '\n';
-#undef APPEND_STR
-    hb_fs_write(STATE_PATH, buf, (uint32_t)n);
-    (void)reason;
+    const char *pre = STATE_DIR "/";
+    for (const char *p = pre; *p && n < cap - 1; p++) out[n++] = *p;
+    for (const char *p = book_id; *p && n < cap - 8; p++) {
+        char c = *p;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')) c = '_';
+        out[n++] = c;
+    }
+    const char *suf = ".pos";
+    for (const char *p = suf; *p && n < cap - 1; p++) out[n++] = *p;
+    out[n] = 0;
 }
 
-static int load_position_file(char *chapter_id, int cap, int32_t *media_ms)
+static int parse_i32_line(const char *s, int32_t *out)
 {
-    char buf[192];
-    int n = (int)hb_fs_read(STATE_PATH, buf, sizeof buf - 1);
-    if (n <= 0) return 0;
-    buf[n] = 0;
-    char *lines[4]; int nl = 0; char *p = buf;
-    while (*p && nl < 4) {
-        lines[nl++] = p;
-        while (*p && *p != '\n') p++;
-        if (*p == '\n') *p++ = 0;
-    }
-    if (nl < 4 || strcmp(lines[0], s_pkg.book_id)) return 0;
-    int k = 0;
-    for (; lines[1][k] && k < cap - 1; k++) chapter_id[k] = lines[1][k];
-    chapter_id[k] = 0;
     long v = 0;
-    for (const char *q = lines[3]; *q >= '0' && *q <= '9'; q++) v = v * 10 + (*q - '0');
-    *media_ms = (int32_t)v;
+    int any = 0;
+    int neg = 0;
+    if (*s == '-') { neg = 1; s++; }
+    for (; *s >= '0' && *s <= '9'; s++) { v = v * 10 + (*s - '0'); any = 1; if (v > 0x7fffffffL) return 0; }
+    if (!any) return 0;
+    *out = (int32_t)(neg ? -v : v);
     return 1;
 }
 
-/* ---- audio backends ------------------------------------------------------ */
+/* State file: book_id \n chapter_id \n text_id \n media_ms \n percent \n */
+static int load_position_file_for(const char *want_book, char *chapter_id, int cap,
+                                  int32_t *media_ms, int *percent)
+{
+    char path[128], buf[224];
+    state_path_for(want_book, path, sizeof path);
+    int n = (int)hb_fs_read(path, buf, sizeof buf - 1);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    char *lines[6];
+    int nl = 0;
+    char *p = buf;
+    while (nl < 6) {
+        lines[nl++] = p;
+        while (*p && *p != '\n') p++;
+        if (*p == '\n') { *p = 0; p++; }
+        else break;
+    }
+    if (nl < 4 || strcmp(lines[0], want_book)) return 0;
+    int k = 0;
+    for (; lines[1][k] && k < cap - 1; k++) chapter_id[k] = lines[1][k];
+    chapter_id[k] = 0;
+    if (!parse_i32_line(lines[3], media_ms)) return 0;
+    int pct = -1;
+    if (nl >= 5) {
+        int32_t v = 0;
+        if (parse_i32_line(lines[4], &v)) pct = (int)v;
+    }
+    if (percent) *percent = pct;
+    return 1;
+}
+
+static void save_position_file(const char *reason)
+{
+    if (!s_ui || s_chapter_index < 0 || s_current_book < 0 || s_current_book >= s_book_count) return;
+    ra_position_t pos;
+    if (ra_state_position(ra_ui_state(s_ui), &pos) < 0) return;
+    char buf[256];
+    int n = 0;
+    book_entry_t *be = &s_books[s_current_book];
+    int32_t dur = be->duration_ms > 0 ? be->duration_ms : (int32_t)s_chapter.audio_duration_ms;
+    int32_t v = pos.media_ms < 0 ? 0 : pos.media_ms;
+    int pct = 0;
+    if (dur > 0) {
+        int64_t p1000 = (int64_t)v * 1000 / dur;
+        if (p1000 < 0) p1000 = 0;
+        if (p1000 > 1000) p1000 = 1000;
+        pct = (int)p1000;
+    }
+    if (be->finished) pct = 1000;
+#define APPEND_LINE(str) do { const char *_s=(str); while (*_s && n < (int)sizeof(buf)-2) buf[n++]=*_s++; buf[n++]='\n'; } while(0)
+    APPEND_LINE(be->id);
+    APPEND_LINE(s_chapter.id);
+    APPEND_LINE(pos.has_text ? pos.text_id : "");
+    char num[16]; int k = 0;
+    if (v == 0) num[k++] = '0';
+    while (v > 0 && k < 15) { num[k++] = (char)('0' + v % 10); v /= 10; }
+    while (k > 0 && n < (int)sizeof(buf) - 2) buf[n++] = num[--k];
+    buf[n++] = '\n';
+    k = 0;
+    if (pct == 0) num[k++] = '0';
+    while (pct > 0 && k < 15) { num[k++] = (char)('0' + pct % 10); pct /= 10; }
+    while (k > 0 && n < (int)sizeof(buf) - 2) buf[n++] = num[--k];
+    buf[n++] = '\n';
+#undef APPEND_LINE
+    char path[128];
+    state_path_for(be->id, path, sizeof path);
+    hb_fs_write(path, buf, (uint32_t)n);
+    (void)reason;
+}
+
+/* ---- library scan -------------------------------------------------------- */
+
+static int lower_ch(char c) { return (c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c; }
+
+static int title_cmp(const char *a, const char *b)
+{
+    /* ignore a leading English article for sorting */
+    const char *arts[] = { "the ", "a ", "an " };
+    for (int k = 0; k < 3; k++) {
+        const char *art = arts[k];
+        int i = 0;
+        while (art[i] && lower_ch(a[i]) == art[i]) i++;
+        if (!art[i] && a[i]) a += i;
+    }
+    for (int k = 0; k < 3; k++) {
+        const char *art = arts[k];
+        int i = 0;
+        while (art[i] && lower_ch(b[i]) == art[i]) i++;
+        if (!art[i] && b[i]) b += i;
+    }
+    for (;; a++, b++) {
+        int ca = lower_ch(*a), cb = lower_ch(*b);
+        if (ca != cb) return ca - cb;
+        if (!ca) return 0;
+    }
+}
+
+static int build_root_for(const char *rel_dir, char *out, int cap)
+{
+    int n = 0;
+    const char *pre = PKG_ROOT;
+    for (const char *p = pre; *p && n < cap - 1; p++) out[n++] = *p;
+    if (rel_dir && rel_dir[0]) {
+        if (n >= cap - 2) return 0;
+        out[n++] = '/';
+        for (const char *p = rel_dir; *p && n < cap - 1; p++) out[n++] = *p;
+    }
+    out[n] = 0;
+    return 1;
+}
+
+static void scan_one_book(const char *rel_dir, const char *fallback)
+{
+    if (s_book_count >= MAX_BOOKS) return;
+    char root[96];
+    if (!build_root_for(rel_dir, root, sizeof root)) return;
+    char mcheck[160];
+    {
+        int n = 0;
+        for (const char *p = root; *p && n < (int)sizeof(mcheck) - 32; p++) mcheck[n++] = *p;
+        const char *sfx = "/manifest.json";
+        for (const char *p = sfx; *p && n < (int)sizeof(mcheck) - 1; p++) mcheck[n++] = *p;
+        mcheck[n] = 0;
+    }
+    if (!hb_fs_exists(mcheck)) return;
+    int n = 0;
+    for (const char *p = root; *p && n < (int)sizeof(s_root) - 1; p++) s_root[n++] = *p;
+    s_root[n] = 0;
+    book_entry_t *be = &s_books[s_book_count];
+    memset(be, 0, sizeof *be);
+    int cap = 0;
+    const char *name = fallback ? fallback : "Book";
+    for (const char *p = rel_dir ? rel_dir : ""; *p; p++) if (*p == '/') name = p + 1;
+    int ok = load_manifest();
+    if (!ok) {
+        be->broken = 1;
+        strcpy(be->id, name);
+        strcpy(be->title, name);
+        strcpy(be->rel_dir, rel_dir ? rel_dir : "");
+        be->progress = -1;
+        s_book_count++;
+        return;
+    }
+    be->broken = 0;
+    int k = 0;
+    for (; s_pkg.book_id[k] && k < (int)sizeof(be->id)-1; k++) be->id[k] = s_pkg.book_id[k];
+    be->id[k] = 0;
+    k = 0;
+    for (; s_pkg.title[k] && k < (int)sizeof(be->title)-1; k++) be->title[k] = s_pkg.title[k];
+    be->title[k] = 0;
+    k = 0;
+    for (; s_pkg.author[k] && k < (int)sizeof(be->author)-1; k++) be->author[k] = s_pkg.author[k];
+    be->author[k] = 0;
+    if (!be->title[0]) { strcpy(be->title, name); }
+    if (!be->author[0]) { strcpy(be->author, "Unknown author"); }
+    k = 0;
+    for (; rel_dir && rel_dir[k] && k < (int)sizeof(be->rel_dir)-1; k++) be->rel_dir[k] = rel_dir[k];
+    be->rel_dir[k] = 0;
+    cap = s_pkg.chapter_count;
+    be->chapter_count = cap;
+    be->duration_ms = 0;
+    for (int f = 0; f < s_pkg.file_count; f++) {
+        if (s_pkg.files[f].duration_ms) { be->duration_ms = (int32_t)s_pkg.files[f].duration_ms; break; }
+    }
+    if (be->duration_ms <= 0 && s_pkg.chapter_count > 0)
+        be->duration_ms = (int32_t)s_pkg.chapters[s_pkg.chapter_count - 1].end_ms;
+    for (int f = 0; f < s_pkg.file_count; f++) if (s_pkg.files[f].stream.present) be->has_stream = 1;
+    be->cover_ok = 0;
+    if (s_pkg.cover_present) {
+        char path[192];
+        int m = 0;
+        for (const char *q = root; *q && m < (int)sizeof(path) - 1; q++) path[m++] = *q;
+        path[m++] = '/';
+        for (const char *q = s_pkg.cover_thumb; *q && m < (int)sizeof(path) - 1; q++) path[m++] = *q;
+        path[m] = 0;
+        uint32_t need = (uint32_t)sizeof(be->cover_px);
+        if (hb_fs_read(path, be->cover_px, need) == need) {
+            memset(&be->cover_dsc, 0, sizeof(be->cover_dsc));
+            be->cover_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+            be->cover_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+            be->cover_dsc.header.flags = 0;
+            be->cover_dsc.header.w = 52;
+            be->cover_dsc.header.h = 72;
+            be->cover_dsc.header.stride = 52 * 2;
+            be->cover_dsc.data_size = need;
+            be->cover_dsc.data = be->cover_px;
+            be->cover_ok = 1;
+            int h = 0;
+            for (; s_pkg.cover_hero[h] && h < (int)sizeof(be->cover_hero) - 1; h++) be->cover_hero[h] = s_pkg.cover_hero[h];
+            be->cover_hero[h] = 0;
+        }
+    }
+    char ch_id[RA_CHAPTER_ID_CAP];
+    int32_t ms = 0;
+    int pct = -1;
+    be->progress = -1;
+    if (load_position_file_for(be->id, ch_id, sizeof ch_id, &ms, &pct)) {
+        be->saved_ms = ms;
+        if (pct < 0) {
+            if (be->duration_ms > 0) {
+                int64_t p1000 = (int64_t)ms * 1000 / be->duration_ms;
+                if (p1000 < 0) p1000 = 0;
+                if (p1000 > 1000) p1000 = 1000;
+                pct = (int)p1000;
+            } else pct = 0;
+        }
+        be->progress = pct;
+        be->finished = pct >= 1000 ? 1 : 0;
+    }
+    s_book_count++;
+}
+
+static void scan_library(void)
+{
+    s_book_count = 0;
+    scan_one_book("", "ReadAlong");
+    hb_dir_t d;
+    if (hb_fs_dir_open(&d, BOOKS_DIR, false)) {
+        char name[128];
+        bool is_dir = false;
+        while (hb_fs_dir_next(&d, name, (int)sizeof(name), &is_dir)) {
+            if (!is_dir || name[0] == '.') continue;
+            char rel[48];
+            int n = 0;
+            const char *pre = "books/";
+            for (const char *p = pre; *p && n < (int)sizeof(rel) - 2; p++) rel[n++] = *p;
+            for (const char *p = name; *p && n < (int)sizeof(rel) - 1; p++) rel[n++] = *p;
+            rel[n] = 0;
+            scan_one_book(rel, name);
+            if (s_book_count >= MAX_BOOKS) break;
+        }
+        hb_fs_dir_close(&d);
+    }
+    /* sort by title (insertion sort; tiny N) */
+    for (int i = 1; i < s_book_count; i++) {
+        book_entry_t key = s_books[i];
+        int j = i - 1;
+        while (j >= 0 && title_cmp(s_books[j].title, key.title) > 0) {
+            s_books[j + 1] = s_books[j];
+            j--;
+        }
+        s_books[j + 1] = key;
+    }
+    for (int i = 0; i < s_book_count; i++)
+        if (s_books[i].cover_ok) s_books[i].cover_dsc.data = s_books[i].cover_px;
+    s_hero_loaded_idx = -1;
+}
+
+/* ---- audio backends / helpers -------------------------------------------- */
 
 typedef struct {
     int mock;
@@ -513,6 +849,25 @@ typedef struct {
 } backend_t;
 
 static backend_t s_be;
+
+static const audio_file_t *book_audio_file(const chapter_meta_t *m)
+{
+    for (int i = 0; i < s_pkg.file_count; i++)
+        if (!strcmp(s_pkg.files[i].id, m->audio_id)) return &s_pkg.files[i];
+    return s_pkg.file_count > 0 ? &s_pkg.files[0] : 0;
+}
+
+static int chapter_for_media(int32_t media_ms)
+{
+    if (s_pkg.chapter_count <= 0) return -1;
+    for (int i = 0; i < s_pkg.chapter_count; i++) {
+        if (media_ms >= (int32_t)s_pkg.chapters[i].start_ms &&
+            media_ms < (int32_t)s_pkg.chapters[i].end_ms)
+            return i;
+    }
+    if (media_ms < (int32_t)s_pkg.chapters[0].start_ms) return 0;
+    return s_pkg.chapter_count - 1;
+}
 
 static ra_player_result_t be_snapshot(void *ctx, ra_media_t *out)
 {
@@ -547,7 +902,7 @@ static void be_tick(backend_t *b, uint32_t now_ms)
 {
     if (!b->mock) return;
     uint32_t dt = now_ms - b->last_tick_ms;
-    if (dt > 5000) dt = 5000;   /* wake/relaunch gap is not played audio */
+    if (dt > 5000) dt = 5000;
     b->last_tick_ms = now_ms;
     if (b->playing && dt > 0) {
         int64_t np = (int64_t)b->pos_ms + (int64_t)dt;
@@ -564,30 +919,76 @@ static void be_tick(backend_t *b, uint32_t now_ms)
 static void apply_backend_snapshot(void)
 {
     if (!s_ui) return;
-    ra_media_t m;
-    memset(&m, 0, sizeof m);
-    if (be_snapshot(&s_be, &m) == RA_PLAYER_OK)
-        ra_ui_update(s_ui, m.audio_id, m.position_ms, m.playing);
+    if (s_be.mock) {
+        ra_media_t m;
+        memset(&m, 0, sizeof m);
+        if (be_snapshot(&s_be, &m) == RA_PLAYER_OK)
+            ra_ui_update(s_ui, m.audio_id, m.position_ms, m.playing);
+        return;
+    }
+    if (s_audio_active) {
+        ra_audio_state_t a;
+        memset(&a, 0, sizeof a);
+        ra_audio_get_state(&a);
+        const char *aid = (s_chapter_index >= 0 && s_chapter_index < s_pkg.chapter_count)
+                          ? s_pkg.chapters[s_chapter_index].audio_id : NULL;
+        ra_ui_update(s_ui, aid, a.pos_ms, a.playing);
+        return;
+    }
+    ra_ui_refresh(s_ui);   /* no audio linked: keep reader-only state */
 }
 
 static void cb_seek(void *ctx, int32_t target_ms)
 {
     (void)ctx;
-    if (be_seek(&s_be, target_ms) == RA_PLAYER_OK)
+    hb_trace_log("RASEEK", (uint32_t)target_ms, s_audio_active ? 1u : 0u);
+    if (s_be.mock) {
+        if (be_seek(&s_be, target_ms) == RA_PLAYER_OK) apply_backend_snapshot();
+        return;
+    }
+    if (s_audio_active) {
+        if (!ra_audio_seek(target_ms)) {
+            ra_ui_set_notice(s_ui, "Seek unavailable");
+            return;
+        }
         apply_backend_snapshot();
-    else
-        ra_ui_set_notice(s_ui, "Seek unavailable: no verified stock-player API");
+        return;
+    }
+    ra_ui_set_notice(s_ui, "Audio not linked");
 }
 
 static void cb_set_playing(void *ctx, int playing)
 {
     (void)ctx;
+    hb_trace_log("RAPLAY", playing ? 1u : 0u, s_audio_active ? 1u : 0u);
     if (s_be.mock) {
         be_set_playing(&s_be, playing);
         apply_backend_snapshot();
-    } else {
-        ra_ui_set_notice(s_ui, "Audio transport stays with the stock player");
+        return;
     }
+    if (s_audio_active) {
+        ra_audio_state_t a;
+        memset(&a, 0, sizeof a);
+        ra_audio_get_state(&a);
+        if (playing) {
+            int32_t target = a.pos_ms;
+            if (a.ended || (a.duration_ms > 0 && target >= a.duration_ms - 50)) {
+                target = (s_chapter_index >= 0 && s_chapter_index < s_pkg.chapter_count)
+                         ? (int32_t)s_pkg.chapters[s_chapter_index].start_ms : 0;
+            }
+            if (!ra_audio_start_at(target)) {
+                ra_ui_set_notice(s_ui, "Audio unavailable");
+                return;
+            }
+            apply_backend_snapshot();
+        } else {
+            ra_audio_pause();
+            apply_backend_snapshot();
+            save_position_file("pause");
+        }
+        return;
+    }
+    ra_ui_set_notice(s_ui, "Audio not linked");
 }
 
 static void cb_save_position(void *ctx, const char *reason)
@@ -604,39 +1005,49 @@ static const char *cb_chapter_title(void *ctx, int i)
 }
 static int cb_current_chapter(void *ctx) { (void)ctx; return s_chapter_index; }
 
+static void open_ui_for_chapter(int index, int32_t pos_ms, int playing, int following);
+
 static void cb_switch_chapter(void *ctx, int index)
 {
     (void)ctx;
     if (index < 0 || index >= s_pkg.chapter_count || index == s_chapter_index) return;
     save_position_file("chapter_change");
-    if (!load_chapter(index)) {
-        ra_ui_set_notice(s_ui, "Could not load chapter");
+    if (s_be.mock) {
+        const chapter_meta_t *m = &s_pkg.chapters[index];
+        if (!load_chapter(index)) { ra_ui_set_notice(s_ui, "Could not load chapter"); return; }
+        int used = 0;
+        if (ra_ui_paginate(&s_chapter, s_lines, s_para, &used) < 0) {
+            ra_ui_set_notice(s_ui, "Chapter is too long for the reader");
+            return;
+        }
+        s_be.duration_ms = (int32_t)m->audio_duration_ms;
+        s_be.pos_ms = (int32_t)m->start_ms;
+        s_be.playing = 1;
+        s_be.last_tick_ms = hb_time_uptime_ms();
+        int k = 0;
+        for (; m->audio_id[k] && k < (int)sizeof(s_be.audio_id)-1; k++) s_be.audio_id[k] = m->audio_id[k];
+        s_be.audio_id[k] = 0;
+        open_ui_for_chapter(index, s_be.pos_ms, 1, 1);
         return;
     }
+    if (!load_chapter(index)) { ra_ui_set_notice(s_ui, "Could not load chapter"); return; }
     int used = 0;
     if (ra_ui_paginate(&s_chapter, s_lines, s_para, &used) < 0) {
         ra_ui_set_notice(s_ui, "Chapter is too long for the reader");
         return;
     }
-    const chapter_meta_t *m = &s_pkg.chapters[index];
-    if (s_be.mock) {
-        s_be.duration_ms = (int32_t)m->audio_duration_ms;
-        s_be.pos_ms = (int32_t)m->start_ms;
-        s_be.playing = 1;
-        s_be.last_tick_ms = hb_time_uptime_ms();
-        int k = 0; for (; m->audio_id[k] && k < (int)sizeof(s_be.audio_id)-1; k++) s_be.audio_id[k] = m->audio_id[k];
-        s_be.audio_id[k] = 0;
+    int32_t start_ms = (int32_t)s_pkg.chapters[index].start_ms;
+    if (s_audio_active) {
+        ra_audio_state_t before;
+        memset(&before, 0, sizeof before);
+        ra_audio_get_state(&before);
+        int was_playing = before.playing;
+        ra_audio_seek(start_ms);
+        if (was_playing) ra_audio_start_at(start_ms);
+        open_ui_for_chapter(index, start_ms, was_playing, 1);
+    } else {
+        open_ui_for_chapter(index, start_ms, 0, 1);
     }
-    ra_ui_open_opts_t o;
-    memset(&o, 0, sizeof o);
-    o.book_title = s_pkg.title;
-    o.chapter_id = m->id;
-    o.audio_id = s_be.mock ? m->audio_id : 0;
-    o.media_ms = s_be.mock ? s_be.pos_ms : 0;
-    o.playing = s_be.mock ? s_be.playing : 0;
-    o.start_following = s_be.mock ? 1 : 0;
-    ra_ui_open_chapter(s_ui, &s_chapter, s_lines, s_para, &o);
-    apply_backend_snapshot();
 }
 
 static void cb_status(void *ctx, const char *text)
@@ -645,75 +1056,140 @@ static void cb_status(void *ctx, const char *text)
     hb_trace_log("RALOG", (uint32_t)(uintptr_t)text, 0);
 }
 
-static const char *s_last_notice = "";
+static void cb_exit_to_library(void *ctx);
 
 static void on_frame(void)
 {
     uint32_t now = hb_time_uptime_ms();
+    if (s_be.mock) {
+        if (now - s_last_poll_ms < 100) return;
+        s_last_poll_ms = now;
+        be_tick(&s_be, now);
+        apply_backend_snapshot();
+        return;
+    }
+    if (!s_audio_active) return;
+    ra_audio_tick();
     if (now - s_last_poll_ms < 100) return;
     s_last_poll_ms = now;
-    be_tick(&s_be, now);
-    if (!s_be.mock) return;
-    ra_media_t m;
-    memset(&m, 0, sizeof m);
-    if (be_snapshot(&s_be, &m) == RA_PLAYER_OK)
-        ra_ui_update(s_ui, m.audio_id, m.position_ms, m.playing);
+    ra_audio_state_t a;
+    memset(&a, 0, sizeof a);
+    ra_audio_get_state(&a);
+
+    /* Follow across chapter boundaries while playing or paused. */
+    if (s_current_book >= 0 && s_chapter_index >= 0 && a.audio_ok) {
+        int ci = chapter_for_media(a.pos_ms);
+        if (ci >= 0 && ci != s_chapter_index) {
+            save_position_file("chapter_change");
+            if (load_chapter(ci)) {
+                int used = 0;
+                if (ra_ui_paginate(&s_chapter, s_lines, s_para, &used) >= 0) {
+                    open_ui_for_chapter(ci, a.pos_ms, a.playing, 1);
+                }
+            }
+        }
+    }
+    apply_backend_snapshot();
+    if (now - s_last_pos_trace_ms >= 1000u) {
+        s_last_pos_trace_ms = now;
+        hb_trace_log("RAPOS", (uint32_t)a.pos_ms, (uint32_t)a.playing);
+    }
+
+    if (a.playing && now - s_last_autosave_ms >= 5000u) {
+        s_last_autosave_ms = now;
+        save_position_file("auto");
+    }
+    if (a.ended && s_current_book >= 0 && s_current_book < s_book_count) {
+        hb_trace_log("RAEND", (uint32_t)a.pos_ms, (uint32_t)s_current_book);
+        if (!s_books[s_current_book].finished) {
+            s_books[s_current_book].finished = 1;
+            s_books[s_current_book].progress = 1000;
+            save_position_file("end");
+        }
+    }
 }
 
-HB_APP_ENTRY(payload_entry)
+/* ---- library callbacks --------------------------------------------------- */
+
+static int lib_book_count(void *ctx) { (void)ctx; return s_book_count; }
+static const char *lib_book_id(void *ctx, int i)
 {
-    hb_trace_init();
-    hb_fs_mkdir("/Data");
-    hb_fs_mkdir(PKG_ROOT);
+    (void)ctx;
+    return (i >= 0 && i < s_book_count) ? s_books[i].id : "";
+}
+static const char *lib_book_title(void *ctx, int i)
+{
+    (void)ctx;
+    return (i >= 0 && i < s_book_count) ? s_books[i].title : "";
+}
+static const char *lib_book_author(void *ctx, int i)
+{
+    (void)ctx;
+    return (i >= 0 && i < s_book_count) ? s_books[i].author : "";
+}
+static int lib_book_progress(void *ctx, int i)
+{
+    (void)ctx;
+    return (i >= 0 && i < s_book_count) ? s_books[i].progress : -1;
+}
+static int lib_book_state(void *ctx, int i)
+{
+    (void)ctx;
+    if (i < 0 || i >= s_book_count) return RA_LIB_STATE_BROKEN;
+    if (s_books[i].broken) return RA_LIB_STATE_BROKEN;
+    if (s_books[i].finished) return RA_LIB_STATE_FINISHED;
+    if (s_books[i].progress > 0) return RA_LIB_STATE_READING;
+    return RA_LIB_STATE_NEW;
+}
+static const char *lib_book_meta(void *ctx, int i) { (void)ctx; (void)i; return NULL; }
 
-    lv_obj_t *scr = lv_screen_active();
-    lv_obj_set_style_bg_color(scr, lv_color_hex(0xf5f0e0), 0);
-    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
-
-    if (!load_manifest()) {
-        lv_obj_t *l = lv_label_create(scr);
-        lv_label_set_text(l, "ReadAlong\n\nNo package at\n/Data/ReadAlong\n\nCopy a ReadAlong v1 book folder there:\nmanifest.json\nchapters/*.txt\nchapters/*.cues");
-        lv_obj_set_width(l, 212);
-        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_color(l, lv_color_hex(0x2a2622), 0);
-        lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
-        lv_obj_center(l);
-        return;
+static const lv_image_dsc_t *lib_book_cover(void *ctx, int i, int hero)
+{
+    (void)ctx;
+    if (i < 0 || i >= s_book_count) return NULL;
+    book_entry_t *be = &s_books[i];
+    if (!hero) return be->cover_ok ? &be->cover_dsc : NULL;
+    if (!be->cover_ok || !be->cover_hero[0]) return NULL;
+    if (s_hero_loaded_idx != i) {
+        char path[192];
+        int m = 0;
+        const char *pre = PKG_ROOT "/";
+        for (const char *q = pre; *q && m < (int)sizeof(path) - 1; q++) path[m++] = *q;
+        for (const char *q = be->rel_dir; *q && m < (int)sizeof(path) - 1; q++) path[m++] = *q;
+        if (m > 0 && be->rel_dir[0] && m < (int)sizeof(path) - 1) path[m++] = '/';
+        for (const char *q = be->cover_hero; *q && m < (int)sizeof(path) - 1; q++) path[m++] = *q;
+        path[m] = 0;
+        uint32_t need = (uint32_t)sizeof(s_hero_px);
+        if (hb_fs_read(path, s_hero_px, need) != need) return NULL;
+        memset(&s_hero_dsc, 0, sizeof(s_hero_dsc));
+        s_hero_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+        s_hero_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+        s_hero_dsc.header.flags = 0;
+        s_hero_dsc.header.w = 120;
+        s_hero_dsc.header.h = 168;
+        s_hero_dsc.header.stride = 120 * 2;
+        s_hero_dsc.data_size = need;
+        s_hero_dsc.data = s_hero_px;
+        s_hero_loaded_idx = i;
     }
+    return &s_hero_dsc;
+}
 
-    /* Choose starting chapter: saved chapter if present, else first chapter. */
-    char saved_ch[RA_CHAPTER_ID_CAP]; strcpy(saved_ch, "");
-    int32_t saved_ms = 0;
-    int has_saved = load_position_file(saved_ch, sizeof saved_ch, &saved_ms);
-    int start = 0;
-    if (has_saved) {
-        for (int i = 0; i < s_pkg.chapter_count; i++)
-            if (!strcmp(s_pkg.chapters[i].id, saved_ch)) { start = i; break; }
-    }
-    if (!load_chapter(start)) {
-        lv_obj_t *l = lv_label_create(scr);
-        lv_label_set_text(l, "ReadAlong\n\nPackage manifest loaded, but the first chapter is missing or invalid.");
-        lv_obj_set_width(l, 212);
-        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_color(l, lv_color_hex(0x2a2622), 0);
-        lv_obj_center(l);
-        return;
-    }
+static void open_book_index(int i);
 
-    s_be.mock = hb_fs_exists(MOCK_FLAG);
-    memset(&s_be, 0, sizeof s_be);
-    s_be.mock = hb_fs_exists(MOCK_FLAG);
-    const chapter_meta_t *m = &s_pkg.chapters[start];
-    if (s_be.mock) {
-        s_be.playing = 1;
-        s_be.pos_ms = (has_saved && !strcmp(saved_ch, m->id)) ? saved_ms : (int32_t)m->start_ms;
-        if (s_be.pos_ms < (int32_t)m->start_ms) s_be.pos_ms = (int32_t)m->start_ms;
-        s_be.duration_ms = (int32_t)m->audio_duration_ms;
-        int k = 0; for (; m->audio_id[k] && k < (int)sizeof(s_be.audio_id)-1; k++) s_be.audio_id[k] = m->audio_id[k];
-        s_be.audio_id[k] = 0;
-        s_be.last_tick_ms = hb_time_uptime_ms();
-    }
+static void lib_open_book(void *ctx, int i)
+{
+    (void)ctx;
+    open_book_index(i);
+}
+static void lib_status(void *ctx, const char *text)
+{
+    (void)ctx;
+    hb_trace_log("RALIB", (uint32_t)(uintptr_t)text, 0);
+}
 
+static ra_ui_callbacks_t make_reader_cbs(void)
+{
     static ra_ui_callbacks_t cbs;
     memset(&cbs, 0, sizeof cbs);
     cbs.seek = cb_seek;
@@ -724,27 +1200,208 @@ HB_APP_ENTRY(payload_entry)
     cbs.current_chapter = cb_current_chapter;
     cbs.switch_chapter = cb_switch_chapter;
     cbs.status = cb_status;
+    cbs.exit_to_library = cb_exit_to_library;
+    return cbs;
+}
 
-    s_ui = ra_ui_create(scr, &cbs);
-    if (!s_ui) return;
+static ra_library_cbs_t make_library_cbs(void)
+{
+    ra_library_cbs_t cbs;
+    memset(&cbs, 0, sizeof cbs);
+    cbs.book_count = lib_book_count;
+    cbs.book_id = lib_book_id;
+    cbs.book_title = lib_book_title;
+    cbs.book_author = lib_book_author;
+    cbs.book_progress = lib_book_progress;
+    cbs.book_state = lib_book_state;
+    cbs.book_meta = lib_book_meta;
+    cbs.book_cover = lib_book_cover;
+    cbs.open_book = lib_open_book;
+    cbs.status = lib_status;
+    return cbs;
+}
 
+/* ---- opening books / switching screens ---------------------------------- */
+
+static void open_ui_for_chapter(int index, int32_t pos_ms, int playing, int following)
+{
+    if (!s_ui || index < 0 || index >= s_pkg.chapter_count) return;
+    const chapter_meta_t *m = &s_pkg.chapters[index];
+    ra_ui_open_opts_t o;
+    memset(&o, 0, sizeof o);
+    o.book_title = s_pkg.title;
+    o.chapter_id = m->id;
+    o.audio_id = (s_be.mock || s_audio_active) ? m->audio_id : NULL;
+    o.media_ms = pos_ms;
+    o.playing = playing ? 1 : 0;
+    o.start_following = following ? 1 : 0;
+    ra_ui_open_chapter(s_ui, &s_chapter, s_lines, s_para, &o);
+}
+
+static void show_reader(void)
+{
+    if (s_lib) ra_library_show(s_lib, 0);
+    if (s_ui) lv_obj_remove_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN);
+}
+
+static void show_library_screen(void)
+{
+    if (s_ui) lv_obj_add_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN);
+    if (s_lib) {
+        ra_library_show(s_lib, 1);
+        ra_library_refresh(s_lib);
+    }
+}
+
+static void cb_exit_to_library(void *ctx)
+{
+    (void)ctx;
+    hb_trace_log("RALIBX", (uint32_t)s_current_book, 0);
+    if (s_current_book >= 0) save_position_file("library");
+    if (s_audio_active) {
+        ra_audio_state_t a;
+        memset(&a, 0, sizeof a);
+        ra_audio_get_state(&a);
+        if (a.playing) ra_audio_pause();
+        ra_audio_close();
+        s_audio_active = 0;
+    }
+    if (s_be.mock) s_be.mock = 0;
+    s_current_book = -1;
+    s_chapter_index = -1;
+    scan_library();
+    show_library_screen();
+}
+
+static void open_book_index(int i)
+{
+    if (i < 0 || i >= s_book_count) return;
+    book_entry_t *be = &s_books[i];
+    if (be->broken) {
+        if (s_lib) ra_library_set_notice(s_lib, "Can't open this book");
+        return;
+    }
+    /* stop any previous book audio */
+    if (s_audio_active) { ra_audio_pause(); ra_audio_close(); s_audio_active = 0; }
+    s_be.mock = 0;
+    char root[96];
+    if (!build_root_for(be->rel_dir, root, sizeof root)) return;
+    int n = 0;
+    for (const char *p = root; *p && n < (int)sizeof(s_root) - 1; p++) s_root[n++] = *p;
+    s_root[n] = 0;
+    if (!load_manifest()) {
+        if (s_lib) ra_library_set_notice(s_lib, "Can't open this book");
+        return;
+    }
+    char saved_ch[RA_CHAPTER_ID_CAP];
+    strcpy(saved_ch, "");
+    int32_t saved_ms = 0;
+    int has_saved = load_position_file_for(be->id, saved_ch, sizeof saved_ch, &saved_ms, NULL);
+    int start = 0;
+    if (has_saved) {
+        for (int c = 0; c < s_pkg.chapter_count; c++)
+            if (!strcmp(s_pkg.chapters[c].id, saved_ch)) { start = c; break; }
+    }
+    if (!load_chapter(start)) {
+        if (s_lib) ra_library_set_notice(s_lib, "Chapter missing or invalid");
+        return;
+    }
+    if (!s_ui) {
+        ra_ui_callbacks_t cbs = make_reader_cbs();
+        s_ui = ra_ui_create(lv_screen_active(), &cbs);
+        if (!s_ui) return;
+        s_reader_ready = 1;
+    }
     int used = 0;
     if (ra_ui_paginate(&s_chapter, s_lines, s_para, &used) < 0) {
         ra_ui_set_notice(s_ui, "Chapter is too long for the reader");
         return;
     }
-    ra_ui_open_opts_t o;
-    memset(&o, 0, sizeof o);
-    o.book_title = s_pkg.title;
-    o.chapter_id = m->id;
-    o.audio_id = s_be.mock ? m->audio_id : 0;
-    o.media_ms = s_be.mock ? s_be.pos_ms : 0;
-    o.playing = s_be.mock ? 1 : 0;
-    o.start_following = s_be.mock ? 1 : 0;
-    ra_ui_open_chapter(s_ui, &s_chapter, s_lines, s_para, &o);
-    apply_backend_snapshot();
+    const chapter_meta_t *m = &s_pkg.chapters[start];
+    int32_t start_pos;
+    if (has_saved) {
+        start_pos = saved_ms;
+        if (start_pos < (int32_t)m->start_ms) start_pos = (int32_t)m->start_ms;
+        if (m->end_ms > m->start_ms && start_pos >= (int32_t)m->end_ms) start_pos = (int32_t)m->end_ms - 1;
+    } else {
+        start_pos = (int32_t)m->start_ms;
+    }
+    s_current_book = i;
+    s_chapter_index = start;
+    hb_trace_log("RAOPEN", (uint32_t)i, (uint32_t)start_pos);
+    s_be.mock = hb_fs_exists(MOCK_FLAG);
+    int audio_id_present = 0;
+    int playing = 0;
+    if (s_be.mock) {
+        memset(&s_be, 0, sizeof s_be);
+        s_be.mock = 1;
+        s_be.duration_ms = (int32_t)m->audio_duration_ms;
+        s_be.pos_ms = start_pos;
+        s_be.playing = 1;
+        s_be.last_tick_ms = hb_time_uptime_ms();
+        int k = 0; for (; m->audio_id[k] && k < (int)sizeof(s_be.audio_id)-1; k++) s_be.audio_id[k] = m->audio_id[k];
+        s_be.audio_id[k] = 0;
+        audio_id_present = 1;
+        playing = 1;
+    } else {
+        const audio_file_t *af = book_audio_file(m);
+        if (af && af->stream.present) {
+            if (ra_audio_open(s_root, &af->stream)) {
+                s_audio_active = 1;
+                ra_audio_seek(start_pos);
+                hb_trace_log("RAAUD", (uint32_t)start_pos, (uint32_t)af->stream.total_frames);
+                audio_id_present = 1;
+                playing = 0;   /* open paused; user taps Play */
+            }
+        }
+    }
+    if (s_ui) ra_ui_set_mock_badge(s_ui, s_be.mock);
+    open_ui_for_chapter(start, start_pos, playing, 1);
+    if (s_audio_active) {
+        ra_audio_state_t a;
+        memset(&a, 0, sizeof a);
+        ra_audio_get_state(&a);
+        ra_ui_update(s_ui, m->audio_id, a.pos_ms, a.playing);
+    }
+    if (!has_saved && !s_be.mock) ra_ui_set_chrome_open(s_ui, 1);
+    if (!has_saved && s_be.mock) ra_ui_set_chrome_open(s_ui, 0);
+    s_last_poll_ms = hb_time_uptime_ms();
+    s_last_autosave_ms = s_last_poll_ms;
+    show_reader();
+    (void)audio_id_present;
+}
+
+HB_APP_ENTRY(payload_entry)
+{
+    hb_trace_init();
+    hb_fs_mkdir("/Data");
+    hb_fs_mkdir(PKG_ROOT);
+    hb_fs_mkdir(BOOKS_DIR);
+    hb_fs_mkdir(STATE_DIR);
+
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_set_style_bg_color(scr, lv_color_hex(0xf6f0e4), 0);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+
+    scan_library();
+    ra_library_cbs_t lcbs = make_library_cbs();
+    s_lib = ra_library_create(scr, &lcbs);
+    if (!s_lib) return;
+    show_library_screen();
 
     s_last_poll_ms = hb_time_uptime_ms();
+    s_last_autosave_ms = s_last_poll_ms;
     hb_lv_set_frame_cb(on_frame);
-    (void)s_last_notice;
+    if (hb_fs_exists(PKG_ROOT "/.autoopen") && s_book_count > 0) {
+        char sel[16];
+        uint32_t n = hb_fs_read(PKG_ROOT "/.autoopen", sel, sizeof sel - 1);
+        sel[n < sizeof sel ? n : sizeof sel - 1] = 0;
+        int idx = 0, any = 0;
+        for (const char *q = sel; *q >= '0' && *q <= '9'; q++) { idx = idx * 10 + (*q - '0'); any = 1; if (idx >= MAX_BOOKS) break; }
+        if (!any) idx = 0;
+        if (idx >= s_book_count) idx = 0;
+        hb_trace_log("RAAUTO", (uint32_t)idx, (uint32_t)s_book_count);
+        open_book_index(idx);
+        if (s_audio_active) cb_set_playing(NULL, 1);
+    }
 }

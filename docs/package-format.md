@@ -14,8 +14,12 @@ manifest, one chapter text file and one cue table at a time.
     ch01.cues
     ch02.txt
     ch02.cues
-  audio/                 # optional copy of DRM-free audio (not required in Git)
+  audio/                 # either a copy of the DRM-free audio (v1 legacy) ...
     book.m4a
+  audio/seg/             # ... or the on-device segmented MP3 stream:
+    s0000.mp3
+    s0001.mp3
+    ...
 ```
 
 `manifest.json` is UTF-8 JSON:
@@ -68,6 +72,54 @@ All paths are relative to the package folder and may not contain `..`.
 DRM-free file into `audio/`, or omit the `file` key and supply only `id`,
 `sha256` and `duration_ms`). On-device playback addresses an audio file by its
 `id`; the manifest is the single source of truth for audio identity.
+
+### Segmented on-device audio stream (optional)
+
+A package built for the in-app player omits `file` and carries a `stream`
+object instead. It describes compact, independently decodable MP3 segments
+that the device reads one file at a time (there is no random-access file read
+in the NanoApps SDK):
+
+```json
+"audio": {
+  "files": [
+    {
+      "id": "main",
+      "original_file": "book.m4b",
+      "sha256": "<sha256 of the original source audio>",
+      "duration_ms": 23187631,
+      "stream": {
+        "format": "mp3-cbr-segments",
+        "codec": "mp3",
+        "sample_rate": 22050,
+        "channels": 1,
+        "bitrate_kbps": 48,
+        "frame_samples": 576,
+        "frames_per_segment": 1280,
+        "preroll_frames": 4,
+        "total_frames": 887654,
+        "segment_count": 694,
+        "dir": "audio/seg",
+        "pattern": "s%04d.mp3",
+        "duration_ms": 23187696
+      }
+    }
+  ]
+}
+```
+
+The Mac packer
+(`tools/duet_pack.py` / `tools/stream_prep.py`) transcodes the source audio to
+mono 22.05 kHz 48 kbps CBR MP3 with ffmpeg and cuts it on MP3 frame
+boundaries. Segment `k` contains frames
+`[k*frames_per_segment - preroll_frames, (k+1)*frames_per_segment)`, clipped
+at 0: the extra leading frames prime the MP3 bit reservoir so a decoder can
+start at any segment boundary and seek to any frame. `segment_count` must
+equal `ceil(total_frames / frames_per_segment)`, and every
+`dir/pattern % k` file must exist and be non-empty. `duration_ms` in the
+stream block is the decoded frame duration; the outer `duration_ms` remains
+the source audio duration used by cues/chapters. The source audio is not
+copied into the package.
 
 Chapter order is strictly increasing by `order`. Chapter time ranges lie
 within the referenced audio file and do not overlap within one audio file.

@@ -1798,6 +1798,120 @@ class ValidateRulesTests(PackerTestBase):
         self.assertEqual(rc, 0, se)
 
 
+class StreamValidationTests(PackerTestBase):
+    """Optional audio.files[].stream (segmented MP3 for the on-device player)."""
+
+    def setUp(self):
+        super().setUp()
+        self.pkg = self.make_valid_package()
+
+    def make_stream_pkg(self, name="stream-pkg", total_frames=1280 * 2 + 7, seg_count=3, preroll=4):
+        pkg = self.copy_pkg(self.pkg, name)
+        p = pkg / "manifest.json"
+        m = json.loads(p.read_text(encoding="utf-8"))
+        f = m["audio"]["files"][0]
+        f.pop("file", None)
+        f["stream"] = {
+            "format": "mp3-cbr-segments", "codec": "mp3", "sample_rate": 22050,
+            "channels": 1, "bitrate_kbps": 48, "frame_samples": 576,
+            "frames_per_segment": 1280, "preroll_frames": preroll,
+            "total_frames": total_frames, "segment_count": seg_count,
+            "dir": "audio/seg", "pattern": "s%04d.mp3", "duration_ms": 1000,
+        }
+        p.write_text(json.dumps(m, indent=2), encoding="utf-8")
+        seg = pkg / "audio" / "seg"
+        seg.mkdir(parents=True, exist_ok=True)
+        for k in range(seg_count):
+            (seg / ("s%04d.mp3" % k)).write_bytes(b"frame" * (k + 1))
+        return pkg
+
+    def edit_stream(self, pkg, fn):
+        p = pkg / "manifest.json"
+        m = json.loads(p.read_text(encoding="utf-8"))
+        fn(m["audio"]["files"][0]["stream"])
+        p.write_text(json.dumps(m, indent=2), encoding="utf-8")
+
+    def test_valid_stream_package(self):
+        pkg = self.make_stream_pkg()
+        rc, so, se = run_cli("validate", pkg)
+        self.assertEqual(rc, 0, se)
+        self.assertIn("1 audio file(s)", so)
+        rc, so, se = run_cli("inspect", pkg)
+        self.assertEqual(rc, 0, se)
+        self.assertIn("mp3-cbr-segments", so)
+        self.assertIn("3 segments", so)
+
+    def test_stream_missing_segment_file(self):
+        pkg = self.make_stream_pkg("missing-seg")
+        (pkg / "audio" / "seg" / "s0001.mp3").unlink()
+        rc, so, se = run_cli("validate", pkg)
+        self.assert_fails(rc, se, "missing audio segment")
+
+    def test_stream_empty_segment_file(self):
+        pkg = self.make_stream_pkg("empty-seg")
+        (pkg / "audio" / "seg" / "s0002.mp3").write_bytes(b"")
+        rc, so, se = run_cli("validate", pkg)
+        self.assert_fails(rc, se, "empty audio segment")
+
+    def test_stream_bad_count_format_and_preroll(self):
+        pkg = self.make_stream_pkg("bad-count")
+        self.edit_stream(pkg, lambda s: s.__setitem__("segment_count", 4))
+        rc, so, se = run_cli("validate", pkg)
+        self.assert_fails(rc, se, "segment_count")
+
+        pkg = self.make_stream_pkg("bad-format")
+        self.edit_stream(pkg, lambda s: s.__setitem__("format", "wav"))
+        rc, so, se = run_cli("validate", pkg)
+        self.assert_fails(rc, se, "unsupported format")
+
+        pkg = self.make_stream_pkg("bad-preroll")
+        self.edit_stream(pkg, lambda s: s.__setitem__("preroll_frames", 99))
+        rc, so, se = run_cli("validate", pkg)
+        self.assert_fails(rc, se, "preroll")
+
+
+class CoverValidationTests(PackerTestBase):
+    """Optional book.cover pre-rendered RGB565 Library covers."""
+
+    def setUp(self):
+        super().setUp()
+        self.pkg = self.make_valid_package()
+
+    def add_cover(self, pkg, hero_size=None, thumb_size=None):
+        img = pkg / "images"
+        img.mkdir(exist_ok=True)
+        (img / "cover.bin").write_bytes(b"\x00" * (hero_size or 120 * 168 * 2))
+        (img / "cover_thumb.bin").write_bytes(b"\x00" * (thumb_size or 52 * 72 * 2))
+        p = pkg / "manifest.json"
+        m = json.loads(p.read_text(encoding="utf-8"))
+        m["book"]["cover"] = {
+            "hero": "images/cover.bin", "thumb": "images/cover_thumb.bin",
+            "format": "rgb565le", "width": 120, "height": 168,
+            "thumb_width": 52, "thumb_height": 72,
+        }
+        p.write_text(json.dumps(m, indent=2), encoding="utf-8")
+
+    def test_valid_cover(self):
+        pkg = self.copy_pkg(self.pkg, "cover-ok")
+        self.add_cover(pkg)
+        rc, so, se = run_cli("validate", pkg)
+        self.assertEqual(rc, 0, se)
+        rc, so, se = run_cli("inspect", pkg)
+        self.assertEqual(rc, 0, se)
+        self.assertIn("Cover: images/cover.bin (120x168)", so)
+
+    def test_cover_bad_size_and_missing_file(self):
+        pkg = self.copy_pkg(self.pkg, "cover-bad-size")
+        self.add_cover(pkg, hero_size=10)
+        rc, so, se = run_cli("validate", pkg)
+        self.assert_fails(rc, se, "expected")
+        pkg = self.copy_pkg(self.pkg, "cover-missing")
+        self.add_cover(pkg)
+        (pkg / "images" / "cover_thumb.bin").unlink()
+        rc, so, se = run_cli("validate", pkg)
+        self.assert_fails(rc, se, "cover file not found")
+
+
 @unittest.skipUnless((FIXTURE_SRC / "the-lantern-keeper.epub").is_file(), "delivered fixture not present")
 class DeliveredFixtureTests(PackerTestBase):
     """Integration checks against fixture/src (if delivered)."""

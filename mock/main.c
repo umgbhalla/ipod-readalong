@@ -32,11 +32,14 @@ static void usage(FILE *f)
         "\n"
         "Usage:\n"
         "  readalong-mock --package DIR [options]\n"
+        "  readalong-mock --library DIR [--state-dir DIR] [options]\n"
         "  readalong-mock DIR [options]\n"
         "  readalong-mock --selftest --package DIR [selftest options]\n"
         "\n"
         "Reader options:\n"
         "  --package DIR       ReadAlong v1 package folder (or first positional arg)\n"
+        "  --library DIR       Multi-book folder containing one package folder per book\n"
+        "  --state-dir DIR     Per-book state folder used with --library (default $TMPDIR)\n"
         "  --state FILE        Position state file (default $TMPDIR/readalong-mock-<bookid>.pos)\n"
         "  --fresh             Ignore any saved position on launch\n"
         "  --paused            Start paused (default: MOCK clock plays on launch)\n"
@@ -65,6 +68,8 @@ static void usage(FILE *f)
 
 typedef struct {
     const char *package_dir;
+    const char *library_dir;
+    const char *state_dir;
     const char *state_path;
     const char *screenshot;
     const char *evidence_dir;
@@ -91,6 +96,14 @@ static int parse_cli(int argc, char **argv, cli_opts_t *o)
         else if(strcmp(a, "--package") == 0 || strcmp(a, "-p") == 0) {
             if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
             o->package_dir = argv[i];
+        }
+        else if(strcmp(a, "--library") == 0) {
+            if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
+            o->library_dir = argv[i];
+        }
+        else if(strcmp(a, "--state-dir") == 0) {
+            if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
+            o->state_dir = argv[i];
         }
         else if(strcmp(a, "--state") == 0) {
             if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
@@ -129,6 +142,8 @@ static int run_interactive(const cli_opts_t *o)
     app_opts_t ao;
     memset(&ao, 0, sizeof(ao));
     ao.package_dir = o->package_dir;
+    ao.library_dir = o->library_dir;
+    ao.state_dir = o->state_dir;
     ao.state_path = o->state_path;
     ao.fresh = o->fresh;
     ao.wrong_audio = o->wrong_audio;
@@ -194,7 +209,7 @@ int main(int argc, char **argv)
     cli_opts_t o;
     int pr = parse_cli(argc, argv, &o);
     if(pr == 1) return 0;
-    if(pr < 0 || o.package_dir == NULL) {
+    if(pr < 0 || (o.package_dir == NULL && o.library_dir == NULL)) {
         usage(stderr);
         return 2;
     }

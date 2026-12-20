@@ -3,10 +3,11 @@
 A native C/LVGL read-along reader for the 240 × 432 iPod nano 7 screen, plus a
 Mac-side packer for DRM-free EPUB + audiobook pairs.
 
-**Status in one line:** the reader, packer, fixture and macOS mock backend are
-built and tested; the NanoApps `.nanoapp` launches and renders in NanoEmu; real
-**hardware audio integration is blocked on the Phase 0 probe** (no physical
-iPod was connected, written or reflashed).
+**Status in one line:** multi-book Library + reader, on-device audio engine
+(minimp3 decode → RetailOS SFX PCM chain), segmented-MP3 packer, real EPUB
+covers, macOS mock and two real-book packages are built and tested. The new
+build is ready to install on the physical nano (the earlier reader-only build
+was installed on 2026-12-20; hardware audio playback is being verified).
 
 ## What is verified (and where)
 
@@ -16,26 +17,29 @@ iPod was connected, written or reflashed).
 | Phase 0 stock audio API | **No** documented/verified track ID, authoritative elapsed position, duration or arbitrary seek. `hb_media_state()` calls a bool helper and cannot truthfully report paused vs stopped. Full 37-opcode task table mapped; candidate internal getters are unverified. | `docs/phase0-audio-backend.md` §2 |
 | Phase 0 hardware probe | **NOT RUN** — no nano connected. Five-check probe procedure and blocker decision tree written. | `docs/phase0-audio-backend.md` §3–4 |
 | Core engine | **890 checks pass** (cue boundaries, gaps, backwards seeks, wrong audio, end of chapter, resume, browse/Follow, tap, rewind, re-anchor, idempotence, repeated-sentence cues for moved passages) | `make -C core test` |
-| Host packer | **54 tests pass**; EPUB extraction, words/whisper/Storyteller/SRT alignment, SMIL overlays, pack, validate (missing files, wrong edition/SHA, bad/overlapping/backwards cues), deterministic repack | `python3 -m unittest discover -s host/tests -v` |
+| Host packer | **60 tests pass**; EPUB extraction, words/whisper/Storyteller/SRT alignment, SMIL overlays, pack, validate (missing files, wrong edition/SHA, bad/overlapping/backwards cues), segmented audio stream validation, RGB565 cover validation, deterministic repack | `python3 -m unittest discover -s host/tests -v` |
 | Redistributable fixture | "The Lantern Keeper" (CC0, two chapters, synthesized narration, valid EPUB3 Media Overlays, word + Storyteller timings, deliberate unmatched narration + unmatched EPUB sentence) | `fixture/src/`, `fixture/dist/the-lantern-keeper/` |
-| macOS mock reader | LVGL 9 + SDL2, 240 × 432, **iOS-style reading surface with on-demand chrome**, 16-step scripted selftest **PASS (231 checks, 0 failures)** | `mock/`, `evidence/mock/selftest.log`, `evidence/mock/mock-flow-sheet.png` |
-| NanoApps app | Builds to `dist/ReadAlong.zip` (260,008-byte `.hbapp`, HRL1 entry `0x3ce0`); launches and renders in NanoEmu; installed on the connected real iPod on 2026-12-20 | `app/`, `evidence/emulator/readalong-emulator.png`, `docs/device-install.md` |
-| Real book (local only) | "Thinking in Systems" packed from **leaf-duet's parity index** under `private/thinking-in-systems/package`: 15 chapters, **3,104 / 3,354 sentences narrated (92.5%)**, 8,261 leaf-duet cues merged into 3,147 rows (27 unmatched), validates; installed at `/Data/ReadAlong` on the iPod. Kept out of Git. | `docs/real-book.md`, `tools/duet_pack.py` |
+| macOS mock reader | LVGL 9 + SDL2, 240 × 432, **multi-book Library + Montserrat 16 reading surface + on-demand chrome**, 17-step scripted selftest **PASS (250 checks, 0 failures)** | `mock/`, `evidence/mock/selftest.log`, `evidence/mock/mock-flow-sheet.png`, `evidence/mock/library-flow-sheet.png` |
+| NanoApps app | Builds to `dist/ReadAlong.zip` (`301,092`-byte `.hbapp`, HRL1 entry `0xaeb4`, image `294,204`, span `1,333,412`, relocs `1,739`); in-app minimp3→SFX PCM audio engine, multi-book Library, real covers; launches/renders in NanoEmu | `app/`, `app/AUDIO_IMPLEMENTATION.md`, `docs/device-install.md` |
+| Real books (local only) | 1) **Thinking in Systems**: 15 chapters, **3,104/3,354 narrated**, 3,147 rows, 694-stream-segment package 140 MB. 2) **The Art of Doing Science and Engineering**: 32 chapters, **4,485/5,217 narrated**, 4,506 rows, 1,391 stream segments, package 267.7 MB. Both validate with segmented audio streams + EPUB RGB565 covers. Kept out of Git. | `docs/real-book.md`, `tools/duet_pack.py`, `tools/stream_prep.py`, `tools/cover_prep.py` |
 
 ## Architecture
 
 ```
 EPUB + DRM-free audio
-        │  host/readalong_pack.py (Mac: parse, align, validate, pack)
+        │  host/readalong_pack.py / tools/duet_pack.py (Mac: align, pack, validate)
+        │  tools/stream_prep.py (segmented CBR MP3) + tools/cover_prep.py (RGB565 cover)
         ▼
-ReadAlong v1 package: manifest.json + chapters/*.txt + chapters/*.cues + audio
+ReadAlong package: manifest.json + chapters/*.txt + chapters/*.cues
+                  + audio/seg/sNNNN.mp3 + images/cover*.bin
         │
         ├── core/readalong.c  (pure C state engine; authoritative media clock only)
-        │        ├── ui/ra_ui.c  (shared LVGL 9 UI, 240 × 432, no OS/file I/O)
+        │        ├── ui/ra_ui.c + ui/ra_library.c  (shared LVGL 9 UI, 240 × 432)
         │        │       ├── mock/  macOS SDL2 app + MOCK player contract (full follow + seek)
-        │        │       └── app/   NanoApps LVGL surface app + stock/demo-clock backends
+        │        │       └── app/   NanoApps LVGL app: ra_audio.c (minimp3 decode) +
+        │        │                  ra_audio_out.c (RetailOS SFX PCM chain)
         │        └── core/tests/  host tests
-        └── device: /Data/ReadAlong/ + Apps/ReadAlong.nanoapp
+        └── device: /Data/ReadAlong/books/<book-id>/ + /Data/ReadAlong/state/ + Apps/ReadAlong.nanoapp
 ```
 
 - **Package format:** `docs/package-format.md` (v1). Each chapter text line is
@@ -47,14 +51,16 @@ ReadAlong v1 package: manifest.json + chapters/*.txt + chapters/*.cues + audio
 - **Audio backend boundary:** `core/readalong_player.h`. The engine never uses a
   wall clock. A backend either returns an authoritative media snapshot
   (`audio_id`, `position_ms`, `playing`) or reports `RA_PLAYER_UNSUPPORTED`.
-- **NanoApps app audio policy:** stock backend reports unsupported until a
-  hardware probe verifies identity/position/seek, so on a real nano the app is
-  currently **reader-only** with follow/tap-to-seek disabled and a visible
-  reason. `/Data/ReadAlong/.mock_clock` enables a clearly labelled in-app
-  **demo clock** (used only in the emulator; plays no sound).
-- **Stock player ownership preserved:** no second Play/Pause handler, no app
-  wake-lock; physical Play/Pause, volume, Home, headphone routing and screen-off
-  playback stay with RetailOS.
+- **In-app audio engine:** the app plays each book itself. `app/ra_audio.c`
+  decodes the package's segmented MP3 stream with minimp3 and feeds PCM into
+  the RetailOS SFX voice chain (`app/ra_audio_out.c`, adapted from entrain's
+  hardware-proven chained LPCM descriptors). Position comes from real
+  consumed audio frames + the voice's remaining-sample counter, never a wall
+  clock; tap-to-seek re-seeks the decoder and restarts the chain at the target.
+  `.mock_clock` still enables the clearly labelled emulator demo clock.
+- **Stock player untouched:** no second Play/Pause handler or stock-player
+  hook; physical Play/Pause/volume/Home remain with RetailOS (they do not
+  drive the in-app voice until a stock-player backend is verified).
 
 ## Run it
 
@@ -92,17 +98,20 @@ make -C mock selftest PKG="$PWD/fixture/dist/the-lantern-keeper"
 ./mock/build/readalong-mock --package "$PWD/fixture/dist/the-lantern-keeper" --fresh
 ```
 
-The default screen is clean reading mode (chapter heading, paged body, warm
-marker highlight, hairline progress, quiet footer, no permanent toolbar). Tap
-the top or bottom margin strip to reveal iOS-style on-demand chrome (Chapters,
-MOCK badge, Done; bottom `-15s` / `Play|Pause` / `Bookmark`); it auto-hides
-after 3 s while playing. Tap a sentence = seek to its narration; faint
-left/right edge zones (or drag) = browse pages without seeking; **Follow**
-floats above the page only while browsing; **Chapters** opens the sheet with
-chapter list, transport and Save position. State persists in
-`$TMPDIR/readalong-mock-<bookid>.pos`; `--fresh` ignores it, `--wrong-audio`
-shows the wrong-track state. The media clock is explicitly **MOCK** (not device
-readback). See `mock/README.md` for build notes and selftest flags.
+The default screen is clean reading mode: compact chapter heading, body in
+anti-aliased Montserrat 16 using the full text column, warm marker highlight,
+centered page count with bottom arrows shown only when a page exists that way,
+no separator rules or permanent footer clutter. Tap the top margin strip to
+reveal iOS-style on-demand chrome (**‹ Library**, MOCK badge, **Contents**;
+bottom `-15s` / `Play|Pause` / `Bookmark**); it auto-hides after 3 s while
+playing. Tap a sentence = seek to its narration; drag (or bottom arrows) =
+browse pages without seeking; **Follow** sits in the footer only while
+browsing. Multi-book mode: `--library DIR --state-dir DIR` opens the Library
+with real EPUB covers, generated fallbacks, progress and per-book resume.
+State persists in `$TMPDIR/readalong-mock-<bookid>.pos`; `--fresh` ignores it,
+`--wrong-audio` shows the wrong-track state. The media clock is explicitly
+**MOCK** (not device readback). See `mock/README.md` for build notes and
+selftest flags.
 
 ### 4. Build the NanoApps `.nanoapp`
 
@@ -113,9 +122,10 @@ NANOAPPS=/Users/zeus/hub/ipod-nano7-repos/nfzerox__NanoApps app/build_nanoapp.sh
 # -> dist/ReadAlong.zip (ReadAlong.nanoapp/manifest.napp, app.hbapp, icon.bin)
 ```
 
-On a real NanoApps device: unzip `dist/ReadAlong.zip` into `Apps/` and copy a
-package (`manifest.json`, `chapters/`) into `Data/ReadAlong/`. Do not copy
-`.mock_clock`. **Do not flash anything from this repository.**
+On a real NanoApps device: unzip `dist/ReadAlong.zip` into `Apps/`, place book
+packages under `Data/ReadAlong/books/<book-id>/`, and create
+`Data/ReadAlong/state/`. Do not copy `.mock_clock`. **Do not flash anything
+from this repository.**
 
 ### 5. NanoEmu demo (emulator only)
 

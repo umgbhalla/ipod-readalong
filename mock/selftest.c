@@ -612,7 +612,11 @@ static void step_browse_ahead(st_t *st, app_t *app)
     st_check(st, s->media_ms == media_before, "browsing must not change media_ms (%d -> %d)", (int)media_before, (int)s->media_ms);
     st_check(st, mock_backend_position(app_backend(app)) == pos_before, "browsing must not move the MOCK clock");
     st_check(st, mock_backend_seek_count(app_backend(app)) == seeks_before, "browsing must not issue a seek");
-    st_check(st, ra_ui_highlighted_sentence(ui) == -1, "the playing sentence is not on this page, so nothing is highlighted here");
+    int active_on_page = (s->active_sentence >= 0 &&
+                          (int)ch->sentence_page[s->active_sentence] == (int)s->page);
+    st_check(st, ra_ui_highlighted_sentence(ui) == (active_on_page ? active_before : -1),
+             "highlighted sentence (%d) must match whether the playhead sentence (%d) is on page %d",
+             ra_ui_highlighted_sentence(ui), active_before, (int)s->page + 1);
     st_check(st, follow_btn_visible(app), "Follow button should be visible while browsing");
     st_check(st, strcmp(ra_ui_status_text(ui), "Browsing") == 0, "status should read 'Browsing' (got '%s')", ra_ui_status_text(ui));
     st_check(st, ra_ui_layout_overflow_px(ui) == 0, "page labels must fit (overflow=%d px)", ra_ui_layout_overflow_px(ui));
@@ -1274,8 +1278,8 @@ static void step_on_demand_chrome(st_t *st, const app_opts_t *base)
 
     st_check(st, ra_ui_chrome_open(ui) == 0, "reading mode must start with chrome hidden");
     lv_obj_t *strip = ra_ui_chrome_strip(ui);
-    lv_obj_t *done = ra_ui_chrome_done(ui);
-    st_check(st, strip != NULL && done != NULL, "chrome strip and Done widgets must exist");
+    lv_obj_t *library = ra_ui_chrome_library(ui);
+    st_check(st, strip != NULL && library != NULL, "chrome strip and Library widgets must exist");
     st_check(st, ra_ui_layout_overflow_px(ui) == 0, "reading-mode text must fit (overflow=%d px)", ra_ui_layout_overflow_px(ui));
 
     if(strip != NULL) {
@@ -1285,17 +1289,184 @@ static void step_on_demand_chrome(st_t *st, const app_opts_t *base)
     st_check(st, ra_ui_chrome_open(ui) == 1, "tapping the top strip must reveal on-demand chrome");
     st_shot(st, app, "16_on_demand_chrome_visible");
 
-    if(done != NULL) {
-        st_check(st, do_click(st, done, "chrome Done") == 0, "tap on chrome Done failed");
+    if(strip != NULL) {
+        st_check(st, do_click(st, strip, "top chrome strip again") == 0, "second tap on top strip failed");
         lv_timer_handler();
     }
-    st_check(st, ra_ui_chrome_open(ui) == 0, "Done must dismiss chrome back to reading mode");
+    st_check(st, ra_ui_chrome_open(ui) == 0, "second strip tap must dismiss chrome back to reading mode");
     st_check(st, ra_ui_highlighted_sentence(ui) == app_state(app)->active_sentence,
              "chrome toggle must not disturb the highlighted sentence");
     st_check(st, mock_backend_seek_count(app_backend(app)) == 0, "showing/hiding chrome must not seek");
     st_shot(st, app, "17_back_to_reading_mode");
 
-    st_step_end(st, id, fb, app, "seek: none; chrome hidden -> revealed via top strip -> dismissed via Done; highlight untouched");
+    st_step_end(st, id, fb, app, "seek: none; chrome hidden -> revealed via top strip -> dismissed via strip; highlight untouched");
+    app_destroy(app);
+}
+
+/* ======================================================================== *
+ *  Phase G: multi-book library (--library mode)                             *
+ * ======================================================================== */
+
+static int st_write_text(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "wb");
+    if(f == NULL) return -1;
+    fwrite(text, 1, strlen(text), f);
+    return fclose(f) == 0 ? 0 : -1;
+}
+
+static int st_replace_in_file(const char *path, const char *from, const char *to)
+{
+    FILE *f = fopen(path, "rb");
+    if(f == NULL) return -1;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if(sz <= 0 || sz > 1024 * 1024) { fclose(f); return -1; }
+    char *buf = (char *)malloc((size_t)sz + 1);
+    if(buf == NULL) { fclose(f); return -1; }
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[got] = '\0';
+    size_t fl = strlen(from), tl = strlen(to);
+    char *out = (char *)malloc((size_t)sz * (tl + 2) / (fl + 1) + 64);
+    if(out == NULL) { free(buf); return -1; }
+    size_t o = 0;
+    char *p = buf;
+    while(*p) {
+        char *hit = strstr(p, from);
+        if(hit == NULL) { size_t n = strlen(p); memcpy(out + o, p, n); o += n; break; }
+        size_t pre = (size_t)(hit - p);
+        memcpy(out + o, p, pre); o += pre;
+        memcpy(out + o, to, tl); o += tl;
+        p = hit + fl;
+    }
+    out[o] = '\0';
+    int rc = st_write_text(path, out);
+    free(buf);
+    free(out);
+    return rc;
+}
+
+static void st_rm_rf_sandbox(const char *path)
+{
+    char cmd[1500];
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", path);
+    int rc = system(cmd);
+    (void)rc;
+}
+
+static void step_library(st_t *st, const app_opts_t *base)
+{
+    const char *id = "17";
+    int fb = st_step_begin(st, id, "multi-book library (two books, open/switch/progress, Library button, per-book resume)");
+
+    char libdir[1400], statedir[1400], booksdir[1500], b1[1500], b2[1500], tmp[1600];
+    snprintf(libdir, sizeof(libdir), "%s/library", st->sandbox);
+    snprintf(statedir, sizeof(statedir), "%s/library-state", st->sandbox);
+    snprintf(booksdir, sizeof(booksdir), "%s/books", libdir);
+    snprintf(b1, sizeof(b1), "%s/books/the-lantern-keeper", libdir);
+    snprintf(b2, sizeof(b2), "%s/books/the-tide-almanac", libdir);
+    st_rm_rf_sandbox(libdir);
+    st_rm_rf_sandbox(statedir);
+    mkdir(libdir, 0755);
+    mkdir(statedir, 0755);
+    mkdir(booksdir, 0755);
+    char cmd[3000];
+    snprintf(cmd, sizeof(cmd), "cp -R '%s' '%s' && cp -R '%s' '%s'", st->o->package_dir, b1, st->o->package_dir, b2);
+    if(st_check(st, system(cmd) == 0, "could not stage two-book library under %s", libdir)) {
+        snprintf(tmp, sizeof(tmp), "%s/manifest.json", b2);
+        st_replace_in_file(tmp, "the-lantern-keeper", "the-tide-almanac");
+        st_replace_in_file(tmp, "The Lantern Keeper", "The Tide Almanac");
+        st_replace_in_file(tmp, "ReadAlong Fixture Authors", "Another Author");
+    }
+
+    app_opts_t ao = *base;
+    ao.package_dir = NULL;
+    ao.library_dir = booksdir;
+    ao.state_dir = statedir;
+    ao.state_path = NULL;
+    ao.fresh = 1;
+    ao.wrong_audio = 0;
+    ao.start_playing = 0;
+    ao.headless = st->o->use_window ? 0 : 1;
+
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "library app failed: %s", err)) {
+        st_out(st, "  %s FAIL | seek: none | (no app)", id);
+        return;
+    }
+    lv_timer_handler();
+    st_check(st, app_library_book_count(app) == 2, "library must discover 2 books (got %d)", app_library_book_count(app));
+    st_check(st, app_library_in_library(app) == 1, "app must start on the Library screen");
+    st_check(st, app_ui(app) == NULL, "reader UI must not be created until a book is opened");
+    st_shot(st, app, "18_library_two_books");
+
+    lv_obj_t *row0 = app_library_row(app, 0);
+    lv_obj_t *row1 = app_library_row(app, 1);
+    st_check(st, row0 != NULL && row1 != NULL, "library rows must exist for both books");
+    if(row0 != NULL) {
+        st_check(st, do_click(st, row0, "library row 0") == 0, "tap row 0 failed");
+        lv_timer_handler();
+    }
+    st_check(st, app_library_in_library(app) == 0, "tapping a row must leave the Library");
+    st_check(st, app_ui(app) != NULL, "reader UI must exist after opening a book");
+    st_check(st, app_manifest(app) != NULL && strcmp(app_manifest(app)->book_id, "the-lantern-keeper") == 0,
+             "row 0 should open The Lantern Keeper (got '%s')", app_manifest(app) ? app_manifest(app)->book_id : "?");
+    st_shot(st, app, "19_library_book_opened");
+
+    /* Play a little, then return to Library through the chrome Library button. */
+    ra_ui_t *ui = (ra_ui_t *)app_ui(app);
+    lv_obj_t *strip = ui ? ra_ui_chrome_strip(ui) : NULL;
+    lv_obj_t *lib_btn = ui ? ra_ui_chrome_library(ui) : NULL;
+    if(ui != NULL) {
+        lv_obj_t *play = ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE);
+        if(play != NULL) do_click(st, play, "library reader play");
+        advance_ms(st, app, 3200);
+        app_poll_now(app);
+    }
+    st_check(st, mock_backend_position(app_backend(app)) > 2000,
+             "mock clock should have advanced after Play (pos=%d)", (int)mock_backend_position(app_backend(app)));
+    if(strip != NULL && lib_btn != NULL) {
+        do_click(st, strip, "chrome strip to reveal Library");
+        lv_timer_handler();
+        do_click(st, lib_btn, "chrome Library button");
+        lv_timer_handler();
+    }
+    st_check(st, app_library_in_library(app) == 1, "Library button must return to the Library screen");
+    st_check(st, app_ui(app) == NULL, "reader UI must be destroyed while in the Library");
+    st_shot(st, app, "20_library_with_progress");
+
+    /* Open the second book; it must start fresh at its own chapter. */
+    row1 = app_library_row(app, 1);
+    if(row1 != NULL) {
+        do_click(st, row1, "library row 1");
+        lv_timer_handler();
+    }
+    st_check(st, app_manifest(app) != NULL && strcmp(app_manifest(app)->book_id, "the-tide-almanac") == 0,
+             "row 1 should open The Tide Almanac (got '%s')", app_manifest(app) ? app_manifest(app)->book_id : "?");
+    st_check(st, mock_backend_position(app_backend(app)) < 1000,
+             "second book must start at its own beginning (pos=%d)", (int)mock_backend_position(app_backend(app)));
+    st_check(st, app_restored_from_state(app) == 0, "second book must not inherit the first book's state");
+
+    /* Back to Library, then reopen the first book: saved position must restore. */
+    app_show_library(app);
+    lv_timer_handler();
+    row0 = app_library_row(app, 0);
+    if(row0 != NULL) {
+        do_click(st, row0, "library row 0 again");
+        lv_timer_handler();
+    }
+    st_check(st, app_restored_from_state(app) == 1, "reopening the first book must restore its saved position");
+    st_check(st, mock_backend_position(app_backend(app)) > 2000,
+             "restored position should be the saved listening position (pos=%d)", (int)mock_backend_position(app_backend(app)));
+    st_check(st, strstr(app_state_path(app), "the-lantern-keeper") != NULL,
+             "each book must use its own state file (%s)", app_state_path(app));
+    st_shot(st, app, "21_library_resumed_book");
+
+    st_step_end(st, id, fb, app, "seek: none (mock) | 2 books discovered; row tap opens; Library button returns; per-book progress and resume isolated");
     app_destroy(app);
 }
 
@@ -1399,6 +1570,9 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* ---------------- Phase F: on-demand chrome ---------------- */
     step_on_demand_chrome(&st, &base);
+
+    /* ---------------- Phase G: multi-book library ---------------- */
+    step_library(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);

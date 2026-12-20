@@ -41,6 +41,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "host"))
 import readalong_pack as hp  # noqa: E402
+import stream_prep  # noqa: E402
+import cover_prep  # noqa: E402
 
 TOKEN = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
 
@@ -87,6 +89,16 @@ def main(argv=None):
     ap.add_argument("--audio-file-name", default=None)
     ap.add_argument("--copy-audio", dest="copy_audio", action="store_true", default=True)
     ap.add_argument("--no-audio-copy", dest="copy_audio", action="store_false")
+    ap.add_argument("--stream", dest="stream", action="store_true", default=True,
+                    help="transcode audio to segmented MP3 for the on-device player (default)")
+    ap.add_argument("--no-stream", dest="stream", action="store_false",
+                    help="do not build the segmented stream (legacy single-file package)")
+    ap.add_argument("--stream-rate", type=int, default=22050)
+    ap.add_argument("--stream-bitrate", type=int, default=48)
+    ap.add_argument("--frames-per-segment", type=int, default=1280)
+    ap.add_argument("--preroll-frames", type=int, default=4)
+    ap.add_argument("--no-cover", dest="cover", action="store_false", default=True,
+                    help="do not extract the EPUB cover image for Library covers")
     ap.add_argument("--max-chapters", type=int, default=32)
     args = ap.parse_args(argv)
 
@@ -252,14 +264,35 @@ def main(argv=None):
         final_chapters.append({**ch, "cid": cid, "rows": rows, "narrated": narrated})
 
     audio_sha = sha256_file(audio)
-    if args.copy_audio:
+    stream_meta = None
+    if args.stream:
+        stream_meta = stream_prep.prepare(
+            audio, out / "audio", rate=args.stream_rate,
+            bitrate_kbps=args.stream_bitrate,
+            frames_per_segment=args.frames_per_segment,
+            preroll_frames=args.preroll_frames)
+    elif args.copy_audio:
         (out / "audio").mkdir(parents=True, exist_ok=True)
         shutil.copyfile(audio, out / audio_rel)
     epub_sha = sha256_file(Path(args.epub)) if args.epub and Path(args.epub).is_file() else None
+    audio_entry = {"id": args.audio_id, "sha256": audio_sha, "duration_ms": duration_ms}
+    if stream_meta is not None:
+        audio_entry["original_file"] = audio_name
+        audio_entry["stream"] = stream_meta
+    else:
+        audio_entry["file"] = audio_rel
+    book_entry = {"id": book_id, "title": title, "author": author, "language": args.language}
+    cover_meta = None
+    if args.cover and args.epub and Path(args.epub).is_file():
+        try:
+            cover_meta = cover_prep.prepare_cover(Path(args.epub), out)
+            book_entry["cover"] = cover_meta
+        except Exception as exc:
+            print(f"warning: cover not prepared: {exc}", file=sys.stderr)
     manifest = {
         "format": hp.PACKAGE_FORMAT, "version": hp.PACKAGE_VERSION,
-        "book": {"id": book_id, "title": title, "author": author, "language": args.language},
-        "audio": {"files": [{"id": args.audio_id, "file": audio_rel, "sha256": audio_sha, "duration_ms": duration_ms}]},
+        "book": book_entry,
+        "audio": {"files": [audio_entry]},
         "chapters": manifest_chapters,
         "source": {"audio_sha256": audio_sha, "alignment": "leaf-duet"},
     }
@@ -275,6 +308,8 @@ def main(argv=None):
         kind_counts[r["dkind"]] = kind_counts.get(r["dkind"], 0) + 1
     report = {
         "version": 1, "book_id": book_id, "source": "leaf-duet",
+        "stream": stream_meta,
+        "cover": cover_meta,
         "duet_stats": duet.get("stats", {}),
         "summary": {
             "leaf_duet_cues": len(cues), "merged_rows": len(all_rows),
