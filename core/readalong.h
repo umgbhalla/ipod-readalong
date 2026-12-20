@@ -19,6 +19,7 @@ extern "C" {
 #define RA_MAX_SENTENCES       768
 #define RA_MAX_CUES           1536
 #define RA_MAX_PAGES           384
+#define RA_MAX_CHAPTERS        128
 #define RA_CHAPTER_ID_CAP       16
 #define RA_TEXT_ID_CAP          24
 #define RA_AUDIO_ID_CAP         16

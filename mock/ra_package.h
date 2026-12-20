@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define RA_PKG_MAX_CHAPTERS 64
+#define RA_PKG_MAX_CHAPTERS RA_MAX_CHAPTERS
 #define RA_PKG_MAX_AUDIO    16
 #define RA_PKG_PATH_CAP     512
 #define RA_PKG_ERR_CAP      256

@@ -23,6 +23,7 @@
 #include "ra_key_nav.h"
 #include "hb_heap.h"
 #include "ra_chapter.h"
+#include "ra_manifest.h"
 #include "lvgl/lvgl.h"
 #include <string.h>
 #include "readalong.h"
@@ -39,40 +40,10 @@
 #define PKG_ROOT       "/Data/ReadAlong"
 #define BOOKS_DIR      PKG_ROOT "/books"
 #define STATE_DIR      PKG_ROOT "/state"
-#define MANIFEST_MAX   24576
-#define MAX_FILES      4
-#define MAX_CHAPTERS   32
 #define MAX_BOOKS      12
 #define MOCK_FLAG      PKG_ROOT "/.mock_clock"
 #define SETTINGS_FILE  STATE_DIR "/settings.cfg"   /* global: theme=light|dark, figures=off */
 
-typedef struct {
-    char id[RA_AUDIO_ID_CAP];
-    char file[64];
-    uint32_t duration_ms;
-    ra_stream_info_t stream;
-} audio_file_t;
-
-typedef struct {
-    char book_id[RA_BOOK_ID_CAP];
-    char title[RA_TITLE_CAP];
-    char author[RA_AUTHOR_CAP];
-    audio_file_t files[MAX_FILES];
-    int file_count;
-    chapter_meta_t chapters[MAX_CHAPTERS];
-    int chapter_count;
-    int cover_present;
-    char cover_hero[64];
-    char cover_thumb[64];
-    int32_t cover_w, cover_h, cover_tw, cover_th;
-} package_t;
-
-typedef struct {
-    const char *p;
-    const char *end;
-} jcur_t;
-
-static char s_manifest[MANIFEST_MAX];
 static chapter_view_t s_primary;
 static chapter_view_t *s_view, *s_extra;
 static chapter_load_t s_loading;
@@ -84,7 +55,6 @@ static int s_chapter_index = -1;
 static char s_root[96] = PKG_ROOT;
 static ra_ui_t *s_ui;
 static ra_library_t *s_lib;
-static int s_reader_ready;
 static uint32_t s_last_poll_ms;
 static uint32_t s_last_autosave_ms;
 static uint32_t s_last_pos_trace_ms;
@@ -120,371 +90,6 @@ static uint8_t s_hero_px[120 * 168 * 2];
 static lv_image_dsc_t s_hero_dsc;
 static int s_hero_loaded_idx = -1;
 
-/* ---- minimal JSON reader ------------------------------------------------- */
-
-static void j_ws(jcur_t *c)
-{
-    while (c->p < c->end && (*c->p == ' ' || *c->p == '\n' || *c->p == '\r' || *c->p == '\t'))
-        c->p++;
-}
-
-static int j_peek(jcur_t *c)
-{
-    j_ws(c);
-    return c->p < c->end ? (unsigned char)*c->p : -1;
-}
-
-static int j_take(jcur_t *c, char ch)
-{
-    if (j_peek(c) != (unsigned char)ch) return 0;
-    c->p++;
-    return 1;
-}
-
-static unsigned j_hex4(jcur_t *c)
-{
-    unsigned v = 0;
-    for (int i = 0; i < 4 && c->p < c->end; i++) {
-        unsigned char h = (unsigned char)*c->p++;
-        v <<= 4;
-        if (h >= '0' && h <= '9') v |= h - '0';
-        else if (h >= 'a' && h <= 'f') v |= h - 'a' + 10;
-        else if (h >= 'A' && h <= 'F') v |= h - 'A' + 10;
-    }
-    return v;
-}
-
-static int j_string(jcur_t *c, char *out, int cap)
-{
-    if (!j_take(c, '"')) return 0;
-    int n = 0;
-    while (c->p < c->end) {
-        unsigned char ch = (unsigned char)*c->p++;
-        if (ch == '"') {
-            if (out && cap > 0) out[n < cap ? n : cap - 1] = 0;
-            return 1;
-        }
-        if (ch == '\\') {
-            if (c->p >= c->end) return 0;
-            ch = (unsigned char)*c->p++;
-            switch (ch) {
-                case '"': case '\\': case '/': break;
-                case 'b': ch = '\b'; break;
-                case 'f': ch = '\f'; break;
-                case 'n': ch = '\n'; break;
-                case 'r': ch = '\r'; break;
-                case 't': ch = '\t'; break;
-                case 'u': {
-                    /* \uXXXX (and surrogate pairs) become UTF-8, so titles
-                     * written with ASCII escapes draw with the book fonts
-                     * like raw UTF-8 ones. A sequence that does not fit in
-                     * out is dropped whole, never cut. */
-                    unsigned v = j_hex4(c);
-                    if (v >= 0xD800 && v <= 0xDBFF && c->end - c->p >= 6 &&
-                        c->p[0] == '\\' && c->p[1] == 'u') {
-                        const char *save = c->p;
-                        c->p += 2;
-                        unsigned lo = j_hex4(c);
-                        if (lo >= 0xDC00 && lo <= 0xDFFF)
-                            v = 0x10000u + ((v - 0xD800u) << 10) + (lo - 0xDC00u);
-                        else {
-                            c->p = save;
-                            v = 0xFFFDu;
-                        }
-                    }
-                    else if (v >= 0xD800 && v <= 0xDFFF) v = 0xFFFDu;
-                    unsigned char u8[4];
-                    int k;
-                    if (v < 0x80) { u8[0] = (unsigned char)v; k = 1; }
-                    else if (v < 0x800) {
-                        u8[0] = (unsigned char)(0xC0 | (v >> 6));
-                        u8[1] = (unsigned char)(0x80 | (v & 0x3F)); k = 2;
-                    }
-                    else if (v < 0x10000) {
-                        u8[0] = (unsigned char)(0xE0 | (v >> 12));
-                        u8[1] = (unsigned char)(0x80 | ((v >> 6) & 0x3F));
-                        u8[2] = (unsigned char)(0x80 | (v & 0x3F)); k = 3;
-                    }
-                    else {
-                        u8[0] = (unsigned char)(0xF0 | (v >> 18));
-                        u8[1] = (unsigned char)(0x80 | ((v >> 12) & 0x3F));
-                        u8[2] = (unsigned char)(0x80 | ((v >> 6) & 0x3F));
-                        u8[3] = (unsigned char)(0x80 | (v & 0x3F)); k = 4;
-                    }
-                    if (out && n + k <= cap - 1)
-                        for (int i = 0; i < k; i++) out[n + i] = (char)u8[i];
-                    else if (out && n < cap) cap = n + 1;   /* stop writing here */
-                    n += k;
-                    continue;
-                }
-                default: break;
-            }
-        }
-        if (out && n < cap - 1) out[n] = (char)ch;
-        n++;
-    }
-    return 0;
-}
-
-static int j_skip(jcur_t *c);
-
-static int j_skip_array(jcur_t *c)
-{
-    if (!j_take(c, '[')) return 0;
-    if (j_take(c, ']')) return 1;
-    for (;;) {
-        if (!j_skip(c)) return 0;
-        if (j_take(c, ']')) return 1;
-        if (!j_take(c, ',')) return 0;
-    }
-}
-
-static int j_skip_object(jcur_t *c)
-{
-    if (!j_take(c, '{')) return 0;
-    if (j_take(c, '}')) return 1;
-    for (;;) {
-        if (!j_string(c, 0, 0) || !j_take(c, ':') || !j_skip(c)) return 0;
-        if (j_take(c, '}')) return 1;
-        if (!j_take(c, ',')) return 0;
-    }
-}
-
-static int j_skip(jcur_t *c)
-{
-    int ch = j_peek(c);
-    if (ch == '"') return j_string(c, 0, 0);
-    if (ch == '{') return j_skip_object(c);
-    if (ch == '[') return j_skip_array(c);
-    if (ch == '-' || (ch >= '0' && ch <= '9')) {
-        while (c->p < c->end && (*c->p == '-' || *c->p == '+' || *c->p == '.' || *c->p == 'e' || *c->p == 'E' ||
-                                  (*c->p >= '0' && *c->p <= '9'))) c->p++;
-        return 1;
-    }
-    static const char k_null[] = "null", k_true[] = "true", k_false[] = "false";
-    const char *keys[] = { k_null, k_true, k_false };
-    for (int i = 0; i < 3; i++) {
-        int n = i == 0 ? 4 : (i == 1 ? 4 : 5);
-        if (c->p + n <= c->end) {
-            int same = 1;
-            for (int j = 0; j < n; j++) if (c->p[j] != keys[i][j]) { same = 0; break; }
-            if (same) { c->p += n; return 1; }
-        }
-    }
-    return 0;
-}
-
-static int j_int(jcur_t *c, int32_t *out)
-{
-    j_ws(c);
-    int neg = 0;
-    if (c->p < c->end && *c->p == '-') { neg = 1; c->p++; }
-    if (c->p >= c->end || *c->p < '0' || *c->p > '9') return 0;
-    int64_t v = 0;
-    while (c->p < c->end && *c->p >= '0' && *c->p <= '9') {
-        v = v * 10 + (*c->p - '0');
-        if (v > 0x7fffffffLL) return 0;
-        c->p++;
-    }
-    if (c->p < c->end && *c->p == '.') {
-        while (c->p < c->end && ((*c->p >= '0' && *c->p <= '9') || *c->p == '.')) c->p++;
-    }
-    *out = (int32_t)(neg ? -v : v);
-    return 1;
-}
-
-/* ---- manifest parsing ---------------------------------------------------- */
-
-static int parse_cover(jcur_t *c)
-{
-    if (!j_take(c, '{')) return 0;
-    if (j_take(c, '}')) return 0;
-    char format[16];
-    format[0] = 0;
-    s_pkg.cover_present = 1;
-    for (;;) {
-        char key[24];
-        if (!j_string(c, key, sizeof key) || !j_take(c, ':')) return 0;
-        int32_t v = 0;
-        if (!strcmp(key, "hero")) { if (!j_string(c, s_pkg.cover_hero, sizeof s_pkg.cover_hero)) return 0; }
-        else if (!strcmp(key, "thumb")) { if (!j_string(c, s_pkg.cover_thumb, sizeof s_pkg.cover_thumb)) return 0; }
-        else if (!strcmp(key, "format")) { if (!j_string(c, format, sizeof format)) return 0; }
-        else if (!strcmp(key, "width")) { if (!j_int(c, &v)) return 0; s_pkg.cover_w = v; }
-        else if (!strcmp(key, "height")) { if (!j_int(c, &v)) return 0; s_pkg.cover_h = v; }
-        else if (!strcmp(key, "thumb_width")) { if (!j_int(c, &v)) return 0; s_pkg.cover_tw = v; }
-        else if (!strcmp(key, "thumb_height")) { if (!j_int(c, &v)) return 0; s_pkg.cover_th = v; }
-        else if (!j_skip(c)) return 0;
-        if (j_take(c, '}')) break;
-        if (!j_take(c, ',')) return 0;
-    }
-    if (strcmp(format, "rgb565le") || !s_pkg.cover_hero[0] || !s_pkg.cover_thumb[0] ||
-        s_pkg.cover_w != 120 || s_pkg.cover_h != 168 ||
-        s_pkg.cover_tw != 52 || s_pkg.cover_th != 72)
-        s_pkg.cover_present = 0;
-    return 1;
-}
-
-static int parse_book(jcur_t *c)
-{
-    if (!j_take(c, '{')) return 0;
-    if (j_take(c, '}')) return 1;
-    for (;;) {
-        char key[24];
-        if (!j_string(c, key, sizeof key) || !j_take(c, ':')) return 0;
-        if (!strcmp(key, "id")) { if (!j_string(c, s_pkg.book_id, sizeof s_pkg.book_id)) return 0; }
-        else if (!strcmp(key, "title")) { if (!j_string(c, s_pkg.title, sizeof s_pkg.title)) return 0; }
-        else if (!strcmp(key, "author")) { if (!j_string(c, s_pkg.author, sizeof s_pkg.author)) return 0; }
-        else if (!strcmp(key, "cover")) { if (!parse_cover(c)) return 0; }
-        else if (!j_skip(c)) return 0;
-        if (j_take(c, '}')) return 1;
-        if (!j_take(c, ',')) return 0;
-    }
-}
-
-static int parse_stream(jcur_t *c, ra_stream_info_t *st)
-{
-    if (!j_take(c, '{')) return 0;
-    if (j_take(c, '}')) return 0;
-    for (;;) {
-        char key[24];
-        if (!j_string(c, key, sizeof key) || !j_take(c, ':')) return 0;
-        int32_t v = 0;
-        if (!strcmp(key, "format")) { if (!j_string(c, st->format, sizeof st->format)) return 0; }
-        else if (!strcmp(key, "codec")) { if (!j_string(c, st->codec, sizeof st->codec)) return 0; }
-        else if (!strcmp(key, "dir")) { if (!j_string(c, st->dir, sizeof st->dir)) return 0; }
-        else if (!strcmp(key, "pattern")) { if (!j_string(c, st->pattern, sizeof st->pattern)) return 0; }
-        else if (!strcmp(key, "sample_rate")) { if (!j_int(c, &v) || v < 0) return 0; st->sample_rate = v; }
-        else if (!strcmp(key, "channels")) { if (!j_int(c, &v) || v < 0) return 0; st->channels = v; }
-        else if (!strcmp(key, "bitrate_kbps")) { if (!j_int(c, &v) || v < 0) return 0; st->bitrate_kbps = v; }
-        else if (!strcmp(key, "frame_samples")) { if (!j_int(c, &v) || v < 0) return 0; st->frame_samples = v; }
-        else if (!strcmp(key, "frames_per_segment")) { if (!j_int(c, &v) || v < 0) return 0; st->frames_per_segment = v; }
-        else if (!strcmp(key, "preroll_frames")) { if (!j_int(c, &v) || v < 0) return 0; st->preroll_frames = v; }
-        else if (!strcmp(key, "total_frames")) { if (!j_int(c, &v) || v < 0) return 0; st->total_frames = v; }
-        else if (!strcmp(key, "segment_count")) { if (!j_int(c, &v) || v < 0) return 0; st->segment_count = v; }
-        else if (!strcmp(key, "duration_ms")) { if (!j_int(c, &v) || v < 0) return 0; st->duration_ms = v; }
-        else if (!j_skip(c)) return 0;
-        if (j_take(c, '}')) break;
-        if (!j_take(c, ',')) return 0;
-    }
-    st->present = st->sample_rate > 0 && st->total_frames > 0 && st->segment_count > 0 &&
-                  st->frames_per_segment > 0 && st->dir[0] && st->pattern[0];
-    return 1;
-}
-
-static int parse_audio_file(jcur_t *c)
-{
-    audio_file_t f;
-    memset(&f, 0, sizeof f);
-    if (!j_take(c, '{')) return 0;
-    if (j_take(c, '}')) return 0;
-    for (;;) {
-        char key[24];
-        if (!j_string(c, key, sizeof key) || !j_take(c, ':')) return 0;
-        if (!strcmp(key, "id")) { if (!j_string(c, f.id, sizeof f.id)) return 0; }
-        else if (!strcmp(key, "file")) { if (!j_string(c, f.file, sizeof f.file)) return 0; }
-        else if (!strcmp(key, "duration_ms")) { int32_t v; if (!j_int(c, &v) || v < 0) return 0; f.duration_ms = (uint32_t)v; }
-        else if (!strcmp(key, "sha256")) { char tmp[72]; if (!j_string(c, tmp, sizeof tmp)) return 0; }
-        else if (!strcmp(key, "stream")) { if (!parse_stream(c, &f.stream)) return 0; }
-        else if (!j_skip(c)) return 0;
-        if (j_take(c, '}')) break;
-        if (!j_take(c, ',')) return 0;
-    }
-    if (s_pkg.file_count < MAX_FILES && f.id[0])
-        s_pkg.files[s_pkg.file_count++] = f;
-    return 1;
-}
-
-static int parse_audio(jcur_t *c)
-{
-    if (!j_take(c, '{')) return 0;
-    if (j_take(c, '}')) return 1;
-    for (;;) {
-        char key[24];
-        if (!j_string(c, key, sizeof key) || !j_take(c, ':')) return 0;
-        if (!strcmp(key, "files")) {
-            if (!j_take(c, '[')) return 0;
-            if (!j_take(c, ']')) {
-                for (;;) {
-                    if (!parse_audio_file(c)) return 0;
-                    if (j_take(c, ']')) break;
-                    if (!j_take(c, ',')) return 0;
-                }
-            }
-        } else if (!j_skip(c)) return 0;
-        if (j_take(c, '}')) return 1;
-        if (!j_take(c, ',')) return 0;
-    }
-}
-
-static int parse_chapter(jcur_t *c)
-{
-    chapter_meta_t m;
-    memset(&m, 0, sizeof m);
-    if (!j_take(c, '{')) return 0;
-    if (j_take(c, '}')) return 0;
-    for (;;) {
-        char key[24];
-        if (!j_string(c, key, sizeof key) || !j_take(c, ':')) return 0;
-        int32_t v = 0;
-        if (!strcmp(key, "id")) { if (!j_string(c, m.id, sizeof m.id)) return 0; }
-        else if (!strcmp(key, "title")) { if (!j_string(c, m.title, sizeof m.title)) return 0; }
-        else if (!strcmp(key, "text")) { if (!j_string(c, m.text, sizeof m.text)) return 0; }
-        else if (!strcmp(key, "cues")) { if (!j_string(c, m.cues, sizeof m.cues)) return 0; }
-        else if (!strcmp(key, "figures")) { if (!j_string(c, m.figs, sizeof m.figs)) return 0; }
-        else if (!strcmp(key, "audio_id")) { if (!j_string(c, m.audio_id, sizeof m.audio_id)) return 0; }
-        else if (!strcmp(key, "start_ms")) { if (!j_int(c, &v) || v < 0) return 0; m.start_ms = (uint32_t)v; }
-        else if (!strcmp(key, "end_ms")) { if (!j_int(c, &v) || v < 0) return 0; m.end_ms = (uint32_t)v; }
-        else if (!j_skip(c)) return 0;
-        if (j_take(c, '}')) break;
-        if (!j_take(c, ',')) return 0;
-    }
-    if (s_pkg.chapter_count < MAX_CHAPTERS && m.id[0] && m.text[0] && m.cues[0]) {
-        if (!m.title[0]) strcpy(m.title, m.id);
-        s_pkg.chapters[s_pkg.chapter_count++] = m;
-    }
-    return 1;
-}
-
-static int parse_chapters(jcur_t *c)
-{
-    if (!j_take(c, '[')) return 0;
-    if (j_take(c, ']')) return 1;
-    for (;;) {
-        if (!parse_chapter(c)) return 0;
-        if (j_take(c, ']')) return 1;
-        if (!j_take(c, ',')) return 0;
-    }
-}
-
-static int manifest_parse(const char *buf, int len)
-{
-    memset(&s_pkg, 0, sizeof s_pkg);
-    jcur_t c = { buf, buf + len };
-    if (!j_take(&c, '{')) return 0;
-    if (j_take(&c, '}')) return 0;
-    for (;;) {
-        char key[32];
-        if (!j_string(&c, key, sizeof key) || !j_take(&c, ':')) return 0;
-        int ok;
-        if (!strcmp(key, "book")) ok = parse_book(&c);
-        else if (!strcmp(key, "audio")) ok = parse_audio(&c);
-        else if (!strcmp(key, "chapters")) ok = parse_chapters(&c);
-        else ok = j_skip(&c);
-        if (!ok) return 0;
-        if (j_take(&c, '}')) break;
-        if (!j_take(&c, ',')) return 0;
-    }
-    for (int i = 0; i < s_pkg.chapter_count; i++) {
-        for (int f = 0; f < s_pkg.file_count; f++) {
-            if (!strcmp(s_pkg.files[f].id, s_pkg.chapters[i].audio_id)) {
-                s_pkg.chapters[i].audio_duration_ms = s_pkg.files[f].duration_ms;
-                break;
-            }
-        }
-    }
-    return s_pkg.chapter_count > 0 && s_pkg.book_id[0];
-}
-
 /* ---- package files ------------------------------------------------------- */
 
 static int safe_rel(const char *rel)
@@ -519,9 +124,26 @@ static int read_pkg_file(const char *rel, char *buf, int cap)
 
 static int load_manifest(void)
 {
-    int n = read_pkg_file("manifest.json", s_manifest, sizeof s_manifest);
-    if (n < 0 || !manifest_parse(s_manifest, n)) return 0;
-    return 1;
+    /* Called only for a Library scan or a cold open with no live stream.
+     * Cancel any abandoned preparation. The UI never borrows cue scratch. */
+    s_preparing = -1;
+    s_pkg.too_many_chapters = 0;
+    char path[192];
+    if (!make_path("manifest.json", path, sizeof path)) return 0;
+    char *buf = s_loading.cues;
+    uint32_t n = hb_fs_read(path, buf, sizeof s_loading.cues);
+    if (n >= sizeof s_loading.cues) {
+        /* One extra byte distinguishes an exact fit from a truncated file. */
+        uint32_t cap = RA_MANIFEST_BYTES + 1u;
+        if (hb_os_heap_largest() < cap + 128u * 1024u) return 0;
+        buf = hb_os_alloc(cap);
+        if (!buf) return 0;
+        n = hb_fs_read(path, buf, cap);
+    }
+    int ok = n && n <= RA_MANIFEST_BYTES && ra_manifest_parse(&s_pkg, buf, (int)n);
+    if (buf != s_loading.cues) hb_os_free(buf);
+    if (!ok) hb_trace_log("RAMANERR", n, s_pkg.too_many_chapters ? RA_MAX_CHAPTERS : 0);
+    return ok;
 }
 
 /* (F2 figure code below needs draw.frame_start: declared ahead.) */
@@ -1080,7 +702,7 @@ static void scan_one_book(const char *rel_dir, const char *fallback)
     for (const char *p = rel_dir ? rel_dir : ""; *p; p++) if (*p == '/') name = p + 1;
     int ok = load_manifest();
     if (!ok) {
-        be->broken = 1;
+        be->broken = s_pkg.too_many_chapters ? 2 : 1;
         strcpy(be->id, name);
         strcpy(be->title, name);
         strcpy(be->rel_dir, rel_dir ? rel_dir : "");
@@ -1898,7 +1520,8 @@ static void open_book_index(int i)
     if (i < 0 || i >= s_book_count) return;
     book_entry_t *be = &s_books[i];
     if (be->broken) {
-        if (s_lib) ra_library_set_notice(s_lib, "Can't open this book");
+        if (s_lib) ra_library_set_notice(s_lib, be->broken == 2 ?
+                                         "Too many chapters" : "Can't open this book");
         return;
     }
     if (s_lib_narrating && s_audio_active && i == s_current_book && s_ui) {
@@ -1918,13 +1541,21 @@ static void open_book_index(int i)
         ra_media_claim(0);
     }
     s_be.mock = 0;
+    /* Contents borrows titles from one package and creates its rows once.
+     * Drop the hidden reader before replacing that package. The Now reading
+     * fast path above and ordinary chapter crossings retain the same UI. */
+    if (s_ui) {
+        ra_ui_destroy(s_ui);
+        s_ui = NULL;
+    }
     char root[96];
     if (!build_root_for(be->rel_dir, root, sizeof root)) return;
     int n = 0;
     for (const char *p = root; *p && n < (int)sizeof(s_root) - 1; p++) s_root[n++] = *p;
     s_root[n] = 0;
     if (!load_manifest()) {
-        if (s_lib) ra_library_set_notice(s_lib, "Can't open this book");
+        if (s_lib) ra_library_set_notice(s_lib, s_pkg.too_many_chapters ?
+                                         "Too many chapters" : "Can't open this book");
         return;
     }
     char saved_ch[RA_CHAPTER_ID_CAP];
@@ -1942,11 +1573,15 @@ static void open_book_index(int i)
         if (s_lib) ra_library_set_notice(s_lib, "Chapter missing or invalid");
         return;
     }
-    if (!s_ui) {
-        ra_ui_callbacks_t cbs = make_reader_cbs();
-        s_ui = ra_ui_create(lv_screen_active(), &cbs);
-        if (!s_ui) return;
-        s_reader_ready = 1;
+    ra_ui_callbacks_t cbs = make_reader_cbs();
+    s_ui = ra_ui_create(lv_screen_active(), &cbs);
+    int rows = ra_ui_chapter_button_count(s_ui);
+    hb_trace_log("RACHMAP", (uint32_t)s_pkg.chapter_count, (uint32_t)rows);
+    if (!s_ui || rows != s_pkg.chapter_count) {
+        ra_ui_destroy(s_ui);
+        s_ui = NULL;
+        if (s_lib) ra_library_set_notice(s_lib, "Could not load Contents");
+        return;
     }
     use_prepared_chapter();
     const chapter_meta_t *m = &s_pkg.chapters[start];

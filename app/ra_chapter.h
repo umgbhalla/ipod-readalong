@@ -3,14 +3,11 @@
 
 #include "readalong.h"
 
+/* Strings belong to the open package and stay valid across staged views. */
 typedef struct {
-    char id[RA_CHAPTER_ID_CAP];
-    char title[RA_TITLE_CAP];
-    char text[72];
-    char cues[72];
-    char audio_id[RA_AUDIO_ID_CAP];
+    const char *id, *title, *text, *cues, *audio_id;
     uint32_t start_ms, end_ms, audio_duration_ms;
-    char figs[72];               /* F2: chapters/chNN.figs, "" when none */
+    const char *figs;            /* F2: chapters/chNN.figs, "" when none */
 } chapter_meta_t;
 
 /* F2: one row of chapters/chNN.figs, "text_id\tfile\tw\th[\tfile2x\tw2\th2]". */
