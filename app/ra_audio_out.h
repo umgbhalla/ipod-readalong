@@ -17,13 +17,14 @@
 extern "C" {
 #endif
 
-/* Pull callback: fill up to `frames` interleaved stereo int16 frames into dst.
+/* Each logical frame is a pair of int16 samples. By default the pair is
+ * stereo. RA_OUT_MONO_44100 uses two consecutive mono samples per frame.
  * Returns the number of frames filled; 0 means the source is exhausted (or
  * failed) and the output should finish after the blocks already queued. */
 typedef uint32_t (*ra_out_pull_fn)(int16_t *dst, uint32_t frames, void *ctx);
 
 typedef struct {
-    uint32_t rate;              /* descriptor rate (frames per second) */
+    uint32_t rate;              /* logical stream frames per second */
     uint64_t completed_frames;  /* frames of blocks the OS finished playing */
     uint32_t in_block_frames;   /* progress in the sounding block (0..frames) */
     int      hw_pos_valid;      /* 1 if in_block_frames came from voice+0x50 */
@@ -42,8 +43,10 @@ int  ra_out_acquire(uint32_t sample_rate);
 /* Fade out whatever is playing, reset completion counters, pull the first
  * full block from `pull` and start playback (handing over from the looping
  * quiet block if the output was paused). Returns 1 on success. */
+#define RA_OUT_FADE_IN    1u
+#define RA_OUT_MONO_44100 2u
 int  ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
-                  int fade_in);
+                  unsigned flags);
 
 /* Fade the sounding block to silence, drop the queue, hold position and arm
  * the quiet loop so the voice chain / DAC stays alive. */

@@ -1,8 +1,9 @@
 /* Compare an uninterrupted NanoEmu E1 WAV to one continuous minimp3 decode.
  * cc -O2 -ffp-contract=off -Ithird_party tools/pcm_check.c app/minimp3_impl.c -o build/pcm_check
- * build/pcm_check out.wav audio/seg/s*.mp3
+ * build/pcm_check [--mono|--stereo] out.wav audio/seg/s*.mp3
  * Expect the default stream_prep format, four preroll frames, no seek,
- * full volume, and a single 80 ms start fade. No time alignment or tolerance. */
+ * full volume, and a single 80 ms start fade. No time alignment or tolerance.
+ * Require one conversion for the entire capture, including all segment joins. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -18,6 +19,12 @@ static uint32_t le32(const uint8_t *p)
 
 int main(int argc, char **argv)
 {
+    int force = -1;
+    if (argc > 1 && (!strcmp(argv[1], "--mono") || !strcmp(argv[1], "--stereo"))) {
+        force = !strcmp(argv[1], "--mono");
+        ++argv;
+        --argc;
+    }
     REQUIRE(argc >= 3);
     FILE *wav = fopen(argv[1], "rb");
     uint8_t header[44];
@@ -32,7 +39,9 @@ int main(int argc, char **argv)
     static uint8_t buf[262144+1], tail[PREROLL*2048];
     int tail_bytes = 0;
     mp3dec_t decoder = {0};
-    uint64_t frames = 0, wrong = 0;
+    uint64_t frames = 0;
+    struct { uint64_t wrong, first; uint32_t expected, actual; } match[2] = {0};
+    int previous = 0;
     for (int arg = 2; arg < argc; ++arg) {
         FILE *mp3 = fopen(argv[arg], "rb");
         REQUIRE(mp3);
@@ -53,13 +62,20 @@ int main(int argc, char **argv)
             uint8_t actual[576*2*4];
             REQUIRE(fread(actual, 1, sizeof actual, wav) == sizeof actual);
             for (int j = 0; j < 576*2; ++j, ++frames) {
-                int x = pcm[j/2];
-                if (frames < 1764*2) x = x * (int)((frames/2)*4096/1764) >> 12;
-                uint32_t stereo = (uint16_t)x * 0x10001u;
+                int sample = pcm[j/2];
+                int mid = !frames || (j & 1) ? sample : (previous + sample) >> 1;
+                previous = sample;
                 uint32_t pair = le32(actual + 4*j);
-                if (pair != stereo && wrong++ == 0)
-                    fprintf(stderr, "first mismatch at %llu expected=%08x got=%08x\n",
-                            (unsigned long long)frames, stereo, pair);
+                for (int mode = 0; mode < 2; ++mode) {
+                    int x = mode ? mid : sample;
+                    if (frames < 1764*2) x = x * (int)((frames/2)*4096/1764) >> 12;
+                    uint32_t stereo = (uint16_t)x * 0x10001u;
+                    if (pair != stereo && match[mode].wrong++ == 0) {
+                        match[mode].first = frames;
+                        match[mode].expected = stereo;
+                        match[mode].actual = pair;
+                    }
+                }
             }
         }
         if (arg+1 < argc) {
@@ -69,8 +85,14 @@ int main(int argc, char **argv)
             memcpy(tail, buf+size-tail_bytes, tail_bytes);
         }
     }
-    printf("reference=%llu captured=%u different=%llu\n",
-           (unsigned long long)frames, bytes/4, (unsigned long long)wrong);
+    int mode = force >= 0 ? force : match[1].wrong < match[0].wrong;
+    uint64_t wrong = match[mode].wrong;
+    if (wrong)
+        fprintf(stderr, "first mismatch at %llu expected=%08x got=%08x\n",
+                (unsigned long long)match[mode].first, match[mode].expected, match[mode].actual);
+    printf("reference=%llu captured=%u different=%llu mode=%s\n",
+           (unsigned long long)frames, bytes/4, (unsigned long long)wrong,
+           mode ? "mono" : "stereo");
     int extra = fgetc(wav);
     REQUIRE(extra == EOF && !ferror(wav) && bytes == frames*4);
     fclose(wav);

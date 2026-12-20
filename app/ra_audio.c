@@ -113,6 +113,8 @@ static struct {
     int      pcm_len;                  /* samples per channel in pcm */
     int      pcm_pos;
     int      pcm_ch;                   /* 1 mono | 2 stereo */
+    int      mono_44100;               /* one logical frame = two mono samples */
+    int16_t  previous;                 /* carried across pulls, blocks and segments */
 
     int      seg_k;                    /* segment loaded in seg_buf, -1 none */
     uint32_t seg_len;
@@ -664,6 +666,7 @@ static int seg_decode_frame(void)
         return 0;
     }
     int spc = (fi.channels == 2) ? 2 : 1;
+    if (s.mono_44100 && (spc != 1 || fi.hz != 22050)) return -1;
     if (samples > MINIMP3_MAX_SAMPLES_PER_FRAME / spc) samples = MINIMP3_MAX_SAMPLES_PER_FRAME / spc;
     s.pcm_len = samples;
     s.pcm_pos = 0;
@@ -770,6 +773,7 @@ static int decoder_seek(uint64_t target)
         if (intra >= (uint32_t)s.pcm_len) return 0;
         s.pcm_pos = (int)intra;
     }
+    if (s.mono_44100) s.previous = s.pcm[s.pcm_pos];
     s.cur_frame = target;
     return 1;
 }
@@ -816,7 +820,18 @@ static uint32_t player_pull(int16_t *dst, uint32_t want, void *ctx)
             if (n == 0) break;
             const int16_t *src = s.pcm + (size_t)s.pcm_pos * (size_t)s.pcm_ch;
             int16_t *d = dst + (size_t)got * 2u;
-            if (s.pcm_ch == 1) {
+            if (s.mono_44100) {
+                /* Causal linear interpolation. The last sample is carried
+                 * across the MP3 join. No read past the current frame. */
+                int last = s.previous;
+                for (uint32_t i = 0; i < n; i++) {
+                    int value = src[i];
+                    d[2 * i] = (int16_t)((last + value) >> 1);
+                    d[2 * i + 1] = (int16_t)value;
+                    last = value;
+                }
+                s.previous = (int16_t)last;
+            } else if (s.pcm_ch == 1) {
                 for (uint32_t i = 0; i < n; i++) {
                     int16_t v = src[i];
                     d[2 * i] = v;
@@ -923,7 +938,8 @@ static int player_play_from(uint64_t target)
     s.cur_frame = target;
     s.dec_err_logged = 0;
 
-    if (!ra_out_start((uint32_t)s.info.sample_rate, player_pull, &s, 1)) {
+    unsigned flags = RA_OUT_FADE_IN | (s.mono_44100 ? RA_OUT_MONO_44100 : 0);
+    if (!ra_out_start((uint32_t)s.info.sample_rate, player_pull, &s, flags)) {
         ra_out_stop();
         finish_playback(target, 0, 1);
         RA_TRACE("RAERR", 6, (uint32_t)target);
@@ -999,6 +1015,9 @@ int ra_audio_open(const char *book_root, const ra_stream_info_t *info)
         return 0;
     }
     s.info = *info;
+#ifndef RA_STEREO_OUTPUT
+    s.mono_44100 = info->sample_rate == 22050 && info->channels == 1;
+#endif
     s.info.format[sizeof(s.info.format) - 1] = 0;
     s.info.codec[sizeof(s.info.codec) - 1] = 0;
     s.info.dir[sizeof(s.info.dir) - 1] = 0;

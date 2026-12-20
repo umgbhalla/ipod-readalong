@@ -3,7 +3,7 @@
  *
  * Adapted from entrain's platform/audio_device.c, which is proven on the
  * iPod nano 7: three 7056-frame LPCM blocks plus one quiet block, chain
- * descriptors built by hand (type 0 = LPCM, 16-bit stereo at `rate`),
+ * descriptors built by hand (type 0 = 16-bit LPCM, mono or stereo),
  * handed to the OS SFX voice engine. Key mechanics copied from entrain:
  *
  *   - descriptor+0x54 is the NEXT pointer the voice's completion handler
@@ -91,8 +91,7 @@
 #define BLOCK_FRAMES 7056u
 #define QUIET_FRAMES 7056u
 #define SLOTS        3
-/* One tick renders at most 1764 frames (80 ms @ 22050): four slices per block
- * so decoding never hitches the UI. */
+/* Each slice produces up to 1764 logical frames (80 ms @ 22050). */
 #define CHUNK_FRAMES 1764u
 
 #define FADE_MS   80u
@@ -170,7 +169,8 @@ static slot_t g_quiet;
 static uint8_t g_q[SLOTS];        /* FIFO of slot indices in chain order */
 static uint8_t g_qn;
 
-static uint32_t g_rate = 22050u;  /* descriptor sample rate (device frames/s) */
+static uint32_t g_rate = 22050u;  /* stream sample rate (logical frames/s) */
+static bool g_mono;               /* 44100 Hz mono, two samples per 22050 Hz frame */
 static uint32_t g_out_rate;       /* mixer output rate learned from voice+0x0c */
 
 static uint64_t g_frames_done;    /* frames of blocks the OS has FINISHED */
@@ -237,9 +237,14 @@ static uint32_t voice_of(const slot_t *s)
     return v;
 }
 
+static uint32_t descriptor_frames(const slot_t *s)
+{
+    return s->frames * (s->desc[SFX_OFF_CHANNELS] == 1 ? 2u : 1u);
+}
+
 static bool source_taken(const slot_t *s)
 {
-    return s->frames && *(volatile const uint32_t *)(s->desc + SFX_OFF_TAKEN) == s->frames;
+    return s->frames && *(volatile const uint32_t *)(s->desc + SFX_OFF_TAKEN) == descriptor_frames(s);
 }
 
 static void learn_rate(const slot_t *s)
@@ -250,7 +255,7 @@ static void learn_rate(const slot_t *s)
     uint32_t r = RA_VOICE_RD32(voice, VOICE_OFF_RATE);
     if (r >= OUT_RATE_MIN && r <= OUT_RATE_MAX) {
         g_out_rate = r;
-        RA_TRACE("RARATE", g_rate, r);
+        RA_TRACE("RARATE", *(const uint32_t *)(s->desc + SFX_OFF_RATE), r);
     }
 }
 
@@ -274,8 +279,8 @@ static void desc_build(slot_t *s)
     *(volatile uint32_t *)(d + SFX_OFF_BUF_B)    = RA_PTR32(s->pcm);
     *(volatile uint32_t *)(d + SFX_OFF_BUF_LEN)  = s->frames * 4u;
     d[SFX_OFF_TYPE] = SFX_TYPE_LPCM;
-    *(volatile uint32_t *)(d + SFX_OFF_RATE)     = g_rate;
-    *(volatile uint32_t *)(d + SFX_OFF_CHANNELS) = 2;
+    *(volatile uint32_t *)(d + SFX_OFF_RATE)     = g_mono ? 44100u : g_rate;
+    *(volatile uint32_t *)(d + SFX_OFF_CHANNELS) = g_mono ? 1u : 2u;
     *(volatile uint32_t *)(d + SFX_OFF_BITS)     = 16;
     *(volatile uint32_t *)(d + SFX_OFF_TRIM_LO)  = 0;
     *(volatile uint32_t *)(d + SFX_OFF_TRIM_HI)  = 0;
@@ -821,9 +826,10 @@ static int find_free_slot_wait(void)
 }
 
 int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
-                 int fade_in)
+                 unsigned flags)
 {
     if (!pull) return 0;
+    if ((flags & RA_OUT_MONO_44100) && sample_rate != 22050u) return 0;
     if (!s_initialized) ra_out_init();
     if (!ra_out_acquire(sample_rate)) return 0;
 
@@ -835,7 +841,8 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
     s_pull_ctx = ctx;
     s_source_done = false;
     g_frames_done = 0;
-    g_fade_in = fade_in ? true : false;
+    g_fade_in = (flags & RA_OUT_FADE_IN) != 0;
+    g_mono = (flags & RA_OUT_MONO_44100) != 0;
     g_paused = false;
     g_active = true;
     g_finished = false;
@@ -1087,9 +1094,11 @@ static int head_hw_progress(slot_t *h, uint32_t *prog)
     uint32_t voice = voice_of(h);
     if (!voice) return 0;
     uint32_t rem = RA_VOICE_RD32(voice, VOICE_OFF_REMAIN);
-    if (rem > h->frames || RA_VOICE_RD32(voice, VOICE_OFF_DESC) != RA_PTR32(h->desc) ||
+    uint32_t count = descriptor_frames(h);
+    if (rem > count || RA_VOICE_RD32(voice, VOICE_OFF_DESC) != RA_PTR32(h->desc) ||
         !desc_playing(h) || voice_of(h) != voice) return 0;
-    *prog = h->frames - rem;
+    *prog = count - rem;
+    if (count != h->frames) *prog /= 2u; /* count only complete source frames */
     return 1;
 }
 

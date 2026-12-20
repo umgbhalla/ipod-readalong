@@ -32,7 +32,7 @@ typedef struct {
     char format[24];             /* "mp3-cbr-segments" */
     char codec[8];               /* "mp3" */
     int32_t sample_rate;         /* 22050 */
-    int32_t channels;            /* 1 source; output descriptors stereo duplicated */
+    int32_t channels;            /* source channels, normally one */
     int32_t bitrate_kbps;
     int32_t frame_samples;       /* 576 */
     int32_t frames_per_segment;

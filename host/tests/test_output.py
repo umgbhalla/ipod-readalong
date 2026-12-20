@@ -28,6 +28,7 @@ class OutputTests(unittest.TestCase):
                 str(HERE / "output/chain.c"), "-o", str(exe),
             ], check=True)
             subprocess.run([str(exe)], check=True, timeout=20)
+            subprocess.run([str(exe), "mono"], check=True, timeout=20)
 
     def test_refill_thread(self):
         with tempfile.TemporaryDirectory() as tmp:

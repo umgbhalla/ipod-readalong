@@ -10,7 +10,7 @@ nano 7 (RetailOS 1.1.2, 39A10023) through the OS SFX voice engine:
         │  playing:    prefetch the NEXT segment into a 2nd buffer, ≤8 KB per tick
         ▼
 minimp3 (in-app decode, MP3-only, no SIMD)  ->  mono int16 PCM
-        │  duplicated to interleaved stereo
+        │  two consecutive mono samples at 44100 Hz per input frame
         ▼
 RetailOS SFX voice chain: 3 × 7056-frame LPCM descriptors + 1 quiet block
 (descriptor+0x54 NEXT chain, mechanics adapted from entrain's
@@ -259,8 +259,8 @@ The costs are modelled, not measured. The device numbers come from
 
 Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
 
-- Block = **7056 stereo int16 frames** (28224 bytes) = 320 ms @ 22050 Hz
-  (14112 output frames on a 44100 mixer). 3 slots + 1 quiet block
+- Block = **7056 logical frames** (28224 bytes) = 320 ms at 22050 Hz.
+  The standard mono book becomes 14112 mono int16 samples at 44100 Hz. 3 slots + 1 quiet block
   (4 × 28228 = 112,912 bytes including the mixer lookahead, each block a separate `hb_os_alloc` with the
   128 KiB largest-block margin; freed only when no descriptor's `+0x64` flag
   is set).
@@ -269,7 +269,7 @@ Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
   destructor. See [G7](../docs/research/G7.md).
 - The first block goes through SFX play (0x0841828c). At completion the OS
   follows descriptor+0x54 NEXT and releases +0x64. The descriptor specifies
-  byte length, stereo, 16-bit LPCM and the source rate. Leave duration +0x34
+  byte length, channel count, 16-bit LPCM and the descriptor rate. Leave duration +0x34
   zero. The mixer spends voice+0x48 on the exhaustion path. Writing a frame
   count there can insert a silence after each block. See [G1](../docs/research/G1.md).
 - Each slice renders at most `CHUNK_FRAMES = 1764` frames (80 ms, four slices/block)
@@ -319,7 +319,16 @@ Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
 flag was seen set and then cleared) and `in_block_frames` read from the head
 descriptor's `voice+0x50` remaining input frame count.
 
-Use head frames minus remaining only while the descriptor is held, +0x40
+For a 22050 Hz mono book, the app sends a midpoint and the source sample
+in each pair. Carry the previous sample across pulls and segments. On seek,
+initialize it from the target sample. The descriptor advertises one channel
+at 44100 Hz. Other formats, or a build with `RA_STEREO_OUTPUT` defined,
+use one stereo pair per stream frame. Neither path changes the book format.
+See [G8](../docs/research/G8.md) for the direct mixer measurement.
+
+For mono, subtract the remaining count from the doubled descriptor count,
+then divide by two and discard a half-consumed pair. For stereo the counts
+already use stream frames. Use either calculation only while the descriptor is held, +0x40
 matches the source frame count, the aligned voice pointer at +0x48 is in
 SDRAM, voice+0x78 points back to this descriptor and the count is in range.
 Otherwise report only completed blocks. A single zero-progress RAHWPOS
@@ -360,6 +369,7 @@ if two completed blocks never produced a valid counter read.
 | `RAEND` | held ms | held PCM frame |
 | `RACLOSE` | held ms | held PCM frame |
 | `RAERR` | code (1 args, 2 metadata, 3 segment/decode seek, 4 heap, 5 seg0 missing, 6 output start) | detail |
+| `RARATE` | descriptor Hz | mixer Hz |
 | `RAHWPOS` | first valid in-block frames | block frames |
 | `RAHWERR` | learned mixer out rate | missed blocks |
 | `RADEC` | segment index | 2/3/4 decode/advance/zero-frame failure |
@@ -381,7 +391,7 @@ source-counter and descriptor-lifetime changes still need a physical run.
    built in this app.
 2. Verify `voice+0x50` decreases during PCM consumption and matches the
    source rate on physical hardware. Check RAHWPOS and RAHWERR.
-3. Check RARATE (source Hz, mixer Hz) and listen for a click at joins.
+3. Check RARATE (descriptor Hz, mixer Hz) and listen for a click at joins.
 4. **Pause/resume latency & fade**: resume from paused hands over from the
    quiet loop, so audio starts up to ~320–640 ms after `start_at`; seek while
    playing starts a fresh voice immediately. The 80 ms fade / 250 ms safety

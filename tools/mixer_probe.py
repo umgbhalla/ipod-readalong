@@ -68,7 +68,7 @@ def probe(dump, rate, frames, demand=512, gain=32767, channels=2):
 
     def outside(_, access, address, size, value, data):
         nonlocal overread
-        overread = max(overread, address + size - (INPUT + frames*4))
+        overread = max(overread, address + size - (INPUT + frames*stride))
 
     def instruction(*_):
         nonlocal work

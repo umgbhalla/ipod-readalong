@@ -8,6 +8,7 @@
 static unsigned ctors, dtors, buffers, plays;
 static uint32_t now;
 static uint8_t *live;
+static uint32_t samples_per_frame;
 static unsigned word(const uint8_t *d, int off)
 {
     uint32_t n;
@@ -31,7 +32,9 @@ static uint32_t fake_voice[32];
 #define RA_VOICE_RD32(v, off) (assert((v) == 0x09000000), fake_voice[(off) / 4])
 static void take(uint8_t *d)
 {
-    uint32_t n = word(d, 0x0c) / 4, ptr = 0x09000000;
+    assert(word(d, 0x18) == 2 / samples_per_frame);
+    assert(word(d, 0x14) == 22050 * samples_per_frame);
+    uint32_t n = word(d, 0x0c) / (2 * word(d, 0x18)), ptr = 0x09000000;
     assert(!word(d, 0x34));
     memcpy(d + 0x40, &n, 4);
     memcpy(d + 0x48, &ptr, 4);
@@ -86,14 +89,20 @@ static void advance(void)
     assert(live && !live[SFX_OFF_PLAYING]);
     take(live);
 }
-int main(void)
+int main(int argc, char **argv)
 {
-    assert(ra_out_start(22050, fill, NULL, 0));
+    (void)argv;
+    samples_per_frame = argc > 1 ? 2 : 1;
+    assert(!ra_out_start(44100, fill, NULL, RA_OUT_MONO_44100));
+    assert(ra_out_start(22050, fill, NULL, argc > 1 ? RA_OUT_MONO_44100 : 0));
+    assert(word(live, SFX_OFF_TAKEN) == BLOCK_FRAMES * samples_per_frame);
     for (unsigned t = 0; t < 7200000; t += 20) {
         now = t;
         if (t && t % 320 == 0) advance();
         uint32_t progress = (t % 320) * 22050 / 1000;
-        fake_voice[0x50 / 4] = BLOCK_FRAMES - progress;
+        /* For mono, stop halfway through a logical sample pair on odd ticks. */
+        uint32_t sub = samples_per_frame == 2 && (t / 20u) % 2u;
+        fake_voice[0x50 / 4] = (BLOCK_FRAMES - progress) * samples_per_frame - sub;
         ra_out_tick();
         ra_out_pos_t p;
         ra_out_get_pos(&p);

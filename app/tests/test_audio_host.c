@@ -88,6 +88,7 @@ typedef struct {
     uint8_t *desc;
     int16_t *pcm;
     uint32_t frames, pos;
+    uint32_t step;           /* descriptor frames per logical 22050 Hz frame */
     int32_t  remain;
     uint64_t start_us;
     int16_t *rec;
@@ -138,13 +139,20 @@ static void set_source(voice_t *v, uint8_t *desc)
     desc[0x64] = 1;
     wr32(desc + 0x48, v->handle);
     v->pcm = (int16_t *)ptr_of(rd32(desc + 0x04));
+    uint32_t channels = rd32(desc + 0x18);
+    v->step = channels == 1 ? 2 : 1;
+    if ((channels != 1 && channels != 2) || rd32(desc + 0x14) != v->step * cfg.out_rate ||
+        rd32(desc + 0x1c) != 16 || (rd32(desc + 0x0c) % 4u) != 0) {
+        fprintf(stderr, "unsupported SFX format or incomplete sample pair\n");
+        exit(2);
+    }
     v->frames = rd32(desc + 0x0c) / 4u;
-    wr32(desc + 0x40, v->frames);           /* setSource latches source frames */
+    wr32(desc + 0x40, v->frames * v->step); /* setSource latches descriptor frames */
     if (rd32(desc + 0x34) != 0) {
         fprintf(stderr, "desc+0x34 = %u: exhaustion tail must stay empty\n", rd32(desc + 0x34));
         exit(2);
     }
-    v->remain = (int32_t)v->frames;         /* voice+0x50: source frames left */
+    v->remain = (int32_t)(v->frames * v->step);
     v->pos = 0;
     if (v->mark_n == v->mark_cap) {
         v->mark_cap = v->mark_cap ? v->mark_cap * 2 : 64;
@@ -189,7 +197,7 @@ uint32_t host_voice_rd32(uint32_t h, uint32_t off)
 {
     voice_t *v = voice_of(h);
     if (!v) return 0;
-    if (off == 0x0c) return cfg.out_rate;
+    if (off == 0x0c) return cfg.out_rate * v->step;
     if (off == 0x50) return (uint32_t)v->remain;
     if (off == 0x78) return host_ptr32(v->desc);
     return 0;
@@ -205,9 +213,11 @@ static void mix_one(void)
                 v->rec_cap = v->rec_cap ? v->rec_cap * 2 : 65536;
                 v->rec = realloc(v->rec, v->rec_cap * sizeof *v->rec);
             }
-            v->rec[v->rec_n++] = v->pcm[2u * v->pos];
+            /* Stereo left, or the original after the interpolated sample.
+             * pcm_check separately compares both samples at 44100 Hz. */
+            v->rec[v->rec_n++] = v->pcm[2u * v->pos + v->step - 1u];
             v->pos++;
-            v->remain--;
+            v->remain -= (int32_t)v->step;
         }
         if (v->pos >= v->frames) {
             /* RetailOS completion (0x08631574..7c) clears desc+0x48 and +0x64
