@@ -51,7 +51,7 @@ extern "C" {
  * Any press that travels >= RA_UI_SWIPE_MIN_PX is never a click. */
 #define RA_UI_EDGE_PX           20
 #define RA_UI_SWIPE_MIN_PX      30
-#define RA_UI_SWIPE_MAX_MS      600
+#define RA_UI_SWIPE_MAX_MS      1000  /* a deliberate 0.5 s swipe is never borderline */
 #define RA_UI_COL_PAD_V         2
 #define RA_UI_PAGE_BUDGET       (RA_UI_TEXT_COL_H - 2 * RA_UI_COL_PAD_V)
 #define RA_UI_SENT_PAD_H        5

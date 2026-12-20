@@ -2819,7 +2819,7 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     st_check(st, app_state(app)->playing == 1 && mock_backend_playing(app_backend(app)), "narration keeps playing through page swipes");
     st_check(st, lv_anim_count_running() == 0, "no animation runs after swipes while audio plays (%d)", (int)lv_anim_count_running());
 
-    /* 3b. Slow drags (>= 30 px, over 600 ms, too slow for LVGL's gesture):
+    /* 3b. Slow drags (>= 30 px, over RA_UI_SWIPE_MAX_MS, too slow for LVGL's gesture):
      * not a swipe, and never a tap on what they started on either. */
     {
         int pgd = ra_ui_built_page(ui);
@@ -2829,19 +2829,19 @@ static void step_swipes(st_t *st, const app_opts_t *base)
         for(int s = 0; s < ch->sentence_count && s0 == NULL; s++) s0 = ra_ui_sentence_widget(ui, s);
         int sx = 120, sy = 150;
         if(s0) { lv_area_t a; lv_obj_get_coords(s0, &a); sx = (a.x1 + a.x2) / 2; sy = (a.y1 + a.y2) / 2; }
-        ptr_swipe(app, sx, sy, sx - 60, sy + 2, 40, 20);           /* 800 ms on a sentence */
+        ptr_swipe(app, sx, sy, sx - 60, sy + 2, 40, 32);           /* 1.3 s on a sentence */
         st_check(st, mock_backend_seek_count(app_backend(app)) == sk0,
                  "a slow drag starting on a sentence must not seek (seeks %d -> %d)", (int)sk0,
                  (int)mock_backend_seek_count(app_backend(app)));
-        st_check(st, ra_ui_built_page(ui) == pgd, "a drag over 600 ms is not a page swipe");
-        ptr_swipe(app, 60, RA_UI_STRIP_Y + 24, 140, RA_UI_STRIP_Y + 24, 40, 20);   /* on the strip */
+        st_check(st, ra_ui_built_page(ui) == pgd, "a drag over RA_UI_SWIPE_MAX_MS is not a page swipe");
+        ptr_swipe(app, 60, RA_UI_STRIP_Y + 24, 140, RA_UI_STRIP_Y + 24, 40, 32);   /* on the strip */
         advance_ms(st, app, 100);
         st_check(st, app_state(app)->playing == pl0, "a slow drag starting on the strip must not toggle play/pause");
-        ptr_swipe(app, 150, 22, 150, 90, 40, 20);                  /* on the Ch button */
+        ptr_swipe(app, 150, 22, 150, 90, 40, 32);                  /* on the Ch button */
         st_check(st, !ra_ui_drawer_open(ui) && !ra_ui_settings_open(ui), "a slow drag from the Ch button opens nothing");
-        ptr_swipe(app, RA_UI_W - 22, 22, RA_UI_W - 90, 30, 40, 20); /* on the gear */
+        ptr_swipe(app, RA_UI_W - 22, 22, RA_UI_W - 90, 30, 40, 32); /* on the gear */
         st_check(st, !ra_ui_settings_open(ui) && !ra_ui_drawer_open(ui), "a slow drag from the gear opens nothing");
-        ptr_swipe(app, 22, 22, 22, 100, 40, 20);                   /* on Library */
+        ptr_swipe(app, 22, 22, 22, 100, 40, 32);                   /* on Library */
         st_check(st, app_library_in_library(app) == 0, "a slow drag from Library stays in the reader");
         /* A tap with a little jitter is still a tap. */
         int pl1 = app_state(app)->playing;

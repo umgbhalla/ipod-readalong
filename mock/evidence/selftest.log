@@ -1,4 +1,3 @@
-clang /Users/zeus/hub/ipod-readalong-claude/mock/build/obj/test_contents.o /Users/zeus/hub/ipod-readalong-claude/mock/build/obj/core_readalong.o /Users/zeus/hub/ipod-readalong-claude/mock/build/obj/ui_ra_ui.o /Users/zeus/hub/ipod-readalong-claude/mock/build/obj/ui_ra_library.o /Users/zeus/hub/ipod-readalong-claude/mock/build/obj/ui_ra_theme.o /Users/zeus/hub/ipod-readalong-claude/mock/build/obj/ui_ra_figure.o /Users/zeus/hub/ipod-readalong-claude/mock/build/obj/font_ra_font_body16.o /Users/zeus/hub/ipod-readalong-claude/mock/build/obj/font_ra_font_head20.o /Users/zeus/hub/ipod-readalong-claude/mock/build/obj/font_ra_font_ui14.o /Users/zeus/hub/ipod-readalong-claude/mock/build/obj/font_ra_fonts.o /Users/zeus/hub/ipod-readalong-claude/mock/build/liblvgl.a -lm -o /Users/zeus/hub/ipod-readalong-claude/mock/build/test-contents
 /Users/zeus/hub/ipod-readalong-claude/mock/build/test-contents
 Contents passed at 1, 11, 12, 128 and 2 chapters
 /Users/zeus/hub/ipod-readalong-claude/mock/build/readalong-mock --selftest --package "/Users/zeus/hub/ipod-readalong-claude/fixture/dist/the-lantern-keeper" --figures-package "/Users/zeus/hub/ipod-readalong-claude/fixture/dist/the-lantern-keeper-figures" --evidence-dir "/Users/zeus/hub/ipod-readalong-claude/mock/evidence/raw" --sandbox "/Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox"
@@ -323,7 +322,7 @@ Contents passed at 1, 11, 12, 128 and 2 chapters
 [readalong-mock] ui: browse prev
 [readalong-mock] ui: follow
 [readalong-mock] transport: pause (MOCK clock, audio_id=main)
-[readalong-mock] state save [pause] ok: book=the-lantern-keeper chapter=ch01 text=ch01-d6676374 audio=main media_ms=5776 -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/the-lantern-keeper.pos
+[readalong-mock] state save [pause] ok: book=the-lantern-keeper chapter=ch01 text=ch01-64053380 audio=main media_ms=8236 -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/the-lantern-keeper.pos
 [readalong-mock] transport: play (MOCK clock, audio_id=main)
 [readalong-mock] ui: browse next
 [readalong-mock] ui: browse prev
@@ -332,7 +331,7 @@ Contents passed at 1, 11, 12, 128 and 2 chapters
 [selftest]     evidence: /Users/zeus/hub/ipod-readalong-claude/mock/evidence/raw/41b_strip_on_narrated_page.bmp
 [readalong-mock] ui: follow
 [readalong-mock] transport: pause (MOCK clock, audio_id=main)
-[readalong-mock] state save [pause] ok: book=the-lantern-keeper chapter=ch01 text=ch01-d6676374 audio=main media_ms=6280 -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/the-lantern-keeper.pos
+[readalong-mock] state save [pause] ok: book=the-lantern-keeper chapter=ch01 text=ch01-64053380 audio=main media_ms=8740 -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/the-lantern-keeper.pos
 [readalong-mock] transport: play (MOCK clock, audio_id=main)
 [readalong-mock] ui: browse next
 [readalong-mock] ui: follow
@@ -346,12 +345,13 @@ Contents passed at 1, 11, 12, 128 and 2 chapters
 [readalong-mock] ui: settings open
 [selftest]     evidence: /Users/zeus/hub/ipod-readalong-claude/mock/evidence/raw/43_settings_light.bmp
 [readalong-mock] settings: theme=light figures=on speed=200% sleep=0 (what=2) -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/settings.cfg saved
+[readalong-mock] state change [CUE|HIGHLIGHT|PAGE]: page=2/3 follow=1 active_sentence=2 media_ms=11868
 [readalong-mock] settings: theme=light figures=on speed=50% sleep=0 (what=2) -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/settings.cfg saved
 [readalong-mock] settings: theme=light figures=on speed=100% sleep=0 (what=2) -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/settings.cfg saved
 [readalong-mock] settings: theme=light figures=on speed=100% sleep=15 (what=3) -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/settings.cfg saved
 [readalong-mock] ui: sleep timer: pause
 [readalong-mock] transport: pause (MOCK clock, audio_id=main)
-[readalong-mock] state save [pause] ok: book=the-lantern-keeper chapter=ch01 text=ch01-64053380 audio=main media_ms=10208 -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/the-lantern-keeper.pos
+[readalong-mock] state save [pause] ok: book=the-lantern-keeper chapter=ch01 text=ch01-8faeb1be audio=main media_ms=12668 -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/the-lantern-keeper.pos
 [readalong-mock] ui: settings close
 [readalong-mock] transport: play (MOCK clock, audio_id=main)
 [readalong-mock] ui: settings open
@@ -366,19 +366,18 @@ Contents passed at 1, 11, 12, 128 and 2 chapters
 [readalong-mock] settings: theme=light figures=on speed=100% sleep=0 (what=1) -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/settings.cfg saved
 [readalong-mock] ui: settings close
 [readalong-mock] transport: pause (MOCK clock, audio_id=main)
-[readalong-mock] state save [pause] ok: book=the-lantern-keeper chapter=ch01 text=ch01-64053380 audio=main media_ms=10308 -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/the-lantern-keeper.pos
+[readalong-mock] state save [pause] ok: book=the-lantern-keeper chapter=ch01 text=ch01-8faeb1be audio=main media_ms=12768 -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/the-lantern-keeper.pos
 [readalong-mock] transport: play (MOCK clock, audio_id=main)
 [readalong-mock] ui: swipe: library
-[readalong-mock] state save [library] ok: book=the-lantern-keeper chapter=ch01 text=ch01-64053380 audio=main media_ms=10448 -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/the-lantern-keeper.pos
+[readalong-mock] state save [library] ok: book=the-lantern-keeper chapter=ch01 text=ch01-8faeb1be audio=main media_ms=12908 -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/the-lantern-keeper.pos
 [readalong-mock] library: narration keeps playing (book 0)
 [selftest]     evidence: /Users/zeus/hub/ipod-readalong-claude/mock/evidence/raw/46_swipe_edge_library.bmp
 [readalong-mock] library: open book
 [readalong-mock] library: back to the narrating book 0
 [selftest]     evidence: /Users/zeus/hub/ipod-readalong-claude/mock/evidence/raw/47_back_from_library_playing.bmp
 [readalong-mock] ui: swipe: library
-[readalong-mock] state save [library] ok: book=the-lantern-keeper chapter=ch01 text=(gap) audio=main media_ms=11620 -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/the-lantern-keeper.pos
+[readalong-mock] state save [library] ok: book=the-lantern-keeper chapter=ch01 text=ch01-8faeb1be audio=main media_ms=14080 -> /Users/zeus/hub/ipod-readalong-claude/mock/build/sandbox/swipe-lib/state/the-lantern-keeper.pos
 [readalong-mock] library: narration keeps playing (book 0)
-[readalong-mock] state change [CUE|HIGHLIGHT|PAGE]: page=2/3 follow=1 active_sentence=2 media_ms=11930
 [selftest]   21 PASS | seek: none from swipes | gesture + delta paths for next/prev, Contents, Settings, Library; strip corners toggle; targets >= 44 px, gaps >= 8 px; settings persisted; speed 2x/0.5x reach the clock; sleep timer pauses | (app destroyed)
 [selftest] evidence screenshots written (BMP): 50
 [selftest] RESULT: PASS (655 checks, 0 failures, 21 steps)
