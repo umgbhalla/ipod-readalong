@@ -1,5 +1,6 @@
 /* Exercise real LVGL layout, scrolling and clicks without an SDL window. */
 #include "ra_ui.h"
+#include "ra_theme.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -81,6 +82,80 @@ static void check_book(int n)
     ra_ui_destroy(ui);
 }
 
+static int taps, tapped_ms, row_deleted, figures;
+static void seek(void *ctx, int32_t ms) { (void)ctx; taps++; tapped_ms = ms; }
+static void deleted(lv_event_t *e) { (void)e; row_deleted++; }
+static void open_figure(void *ctx, int slot, int sentence)
+{
+    (void)ctx;
+    assert(slot == 2 && sentence == 1);
+    figures++;
+}
+
+static void check_pages(void)
+{
+    const char *text[] = {"One.", "Two.", "Three.", "Four.", "Five."};
+    const uint16_t pages[] = {0, 2, 3};
+    const uint8_t para[] = {0, 0, 1, 0, 0};
+    ra_ui_callbacks_t callbacks = {.seek = seek, .open_figure = open_figure};
+    ra_ui_open_opts_t opts = {
+        .book_title = "Book", .chapter_id = "ch1", .audio_id = "main",
+        .playing = 1, .start_following = 1
+    };
+    assert(ra_chapter_init(&chapter, "ch1", "Title", "main", 5000, 0, 5000) == 0);
+    for(int i = 0; i < 5; i++) {
+        assert(ra_chapter_add_sentence(&chapter, text[i]) == i);
+        assert(ra_chapter_add_cue(&chapter, chapter.text_id[i], 1000*i, 1000*(i+1), RA_CUE_TEXT) == i);
+    }
+    assert(!ra_chapter_finish(&chapter));
+    assert(!ra_chapter_set_pages(&chapter, pages, 3));
+    ra_ui_t *ui = ra_ui_create(lv_screen_active(), &callbacks);
+    assert(ui);
+    ra_ui_open_chapter(ui, &chapter, text, para, &opts);
+    lv_obj_t *first = ra_ui_sentence_widget(ui, 0);
+    lv_obj_t *second = ra_ui_sentence_widget(ui, 1);
+    assert(first && second);
+    for(int i = 0; i < 20; ++i) {
+        ra_ui_update(ui, "main", 2100, 1);
+        assert(ra_ui_sentence_widget_count(ui) == 1);
+        assert(ra_ui_sentence_widget(ui, 2) == first);
+        assert(!ra_ui_sentence_widget(ui, 1) && !lv_obj_is_visible(second));
+        assert(lv_obj_get_style_pad_top(first, 0) == RA_UI_SENT_PAD_V + RA_UI_PARA_EXTRA);
+        ra_theme_set(i % 2 ? RA_THEME_LIGHT : RA_THEME_DARK);
+        ra_ui_refresh(ui);
+        ra_ui_update(ui, "main", 3100, 1);
+        assert(ra_ui_sentence_widget(ui, 4) == second && lv_obj_is_visible(second));
+        assert(!strcmp(lv_label_get_text(second), text[4]));
+        assert(lv_color_eq(lv_obj_get_style_text_color(second, 0), lv_color_hex(ra_theme()->ink_body)));
+        assert(lv_obj_get_style_pad_top(first, 0) == RA_UI_SENT_PAD_V);
+        assert(!ra_ui_layout_overflow_px(ui));
+        lv_obj_send_event(second, LV_EVENT_CLICKED, NULL);
+        assert(taps == i+1 && tapped_ms == 4000);
+        ra_ui_update(ui, "main", 0, 1);
+        assert(ra_ui_sentence_widget(ui, 0) == first);
+    }
+    /* A release on the old page must never seek a newly bound row. */
+    lv_obj_add_event_cb(first, deleted, LV_EVENT_DELETE, NULL);
+    lv_obj_add_state(first, LV_STATE_PRESSED);
+    ra_ui_update(ui, "main", 2100, 1);
+    assert(row_deleted == 1 && taps == 20);
+    /* A marker uses a separate pressed style and action, even at the same index. */
+    const uint8_t markers[] = {0, 3, 0, 0, 0};
+    opts.figure_slot = markers;
+    ra_ui_open_chapter(ui, &chapter, text, para, &opts);
+    second = ra_ui_sentence_widget(ui, 1);
+    assert(second && lv_obj_get_style_border_width(second, 0) == 2);
+    lv_obj_send_event(second, LV_EVENT_CLICKED, NULL);
+    assert(figures == 1 && taps == 20);
+    opts.figure_slot = NULL;
+    ra_ui_open_chapter(ui, &chapter, text, para, &opts);
+    second = ra_ui_sentence_widget(ui, 1);
+    assert(second && !lv_obj_get_style_border_width(second, 0));
+    lv_obj_send_event(second, LV_EVENT_CLICKED, NULL);
+    assert(figures == 1 && taps == 21 && tapped_ms == 1000);
+    ra_ui_destroy(ui);
+}
+
 int main(void)
 {
     lv_init();
@@ -95,8 +170,10 @@ int main(void)
     check_book(12);
     check_book(128);
     check_book(2);
+    check_pages();
     lv_display_delete(display);
     lv_deinit();
     puts("Contents passed at 1, 11, 12, 128 and 2 chapters");
+    puts("Reader rows passed page, theme, tap, held press and marker changes");
     return 0;
 }

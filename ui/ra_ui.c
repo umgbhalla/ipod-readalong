@@ -137,6 +137,7 @@ struct ra_ui {
     int built_serial;
     int built_page;
     int label_count;
+    int label_capacity;
     page_label_t page_labels[RA_MAX_SENTENCES];
     int highlighted;
     int layout_overflow_px;
@@ -719,14 +720,17 @@ static void apply_highlight(ra_ui_t *ui)
 static void rebuild_page(ra_ui_t *ui)
 {
     ra_chapter_t *ch = ui->chapter;
+    const lv_font_t *body = &ra_font_body16;
 
-    lv_obj_clean(ui->text_area);
+    int old_count = ui->label_count;
     ui->label_count = 0;
     ui->highlighted = -1;
     ui->layout_overflow_px = 0;
     ui->built_page = -1;
 
     if(ch == NULL || ch->sentence_count <= 0 || ui->texts == NULL) {
+        lv_obj_clean(ui->text_area);
+        ui->label_capacity = 0;
         lv_obj_t *l = mk_label(ui->text_area, 0, 0, RA_UI_TEXT_COL_W, 24,
                                "This chapter has no text.", &ra_font_body16,
                                COL_INK_SOFT, LV_LABEL_LONG_MODE_WRAP, LV_TEXT_ALIGN_LEFT);
@@ -749,15 +753,49 @@ static void rebuild_page(ra_ui_t *ui)
     }
     if(first < 0) first = last = 0;
 
+    /* Keep styled rows across page turns. Never retarget a held finger
+     * or reuse a marker as body text. An empty chapter has a placeholder. */
+    int reset = ui->label_capacity == 0;
+    for(int i = 0; i < ui->label_capacity && !reset; i++) {
+        page_label_t *pl = &ui->page_labels[i];
+        if(lv_obj_has_state(pl->obj, LV_STATE_PRESSED) ||
+           lv_obj_get_style_text_font(pl->obj, LV_PART_MAIN) != body) reset = 1;
+        if(i < last - first) {
+            int marker = ui->figure_slot && ui->figure_slot[first + i];
+            if(pl->figure != marker) reset = 1;
+        }
+    }
+    if(reset) {
+        lv_obj_clean(ui->text_area);
+        ui->label_capacity = old_count = 0;
+    }
+    for(int i = last - first; i < old_count; i++) {
+        lv_obj_t *l = ui->page_labels[i].obj;
+        ui_set_hidden(ui, l, 1);
+        ui_set_text(ui, l, "");
+    }
+
     for(int s = first; s < last; s++) {
         int para = (ui->para_start != NULL && ui->para_start[s]) ? 1 : 0;
+        if(ui->label_count < ui->label_capacity) {
+            page_label_t *pl = &ui->page_labels[ui->label_count++];
+            lv_obj_t *l = pl->obj;
+            pl->sentence = s;
+            lv_obj_set_user_data(l, (void *)(intptr_t)s);
+            int top = RA_UI_SENT_PAD_V + (para ? RA_UI_PARA_EXTRA : 0);
+            if(lv_obj_get_style_pad_top(l, LV_PART_MAIN) != top)
+                lv_obj_set_style_pad_top(l, top, 0);
+            ui_set_text(ui, l, ui->texts[s]);
+            ui_set_hidden(ui, l, 0);
+            continue;
+        }
         lv_obj_t *l = lv_label_create(ui->text_area);
         lv_obj_remove_style_all(l);
         strip_scroll(l);
         lv_label_set_text(l, ui->texts[s]);
         lv_obj_set_width(l, RA_UI_TEXT_COL_W);
         lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
-        lv_obj_set_style_text_font(l, &ra_font_body16, 0);
+        lv_obj_set_style_text_font(l, body, 0);
         lv_obj_set_style_text_color(l, COL_PAPER_HEX(COL_INK_BODY), 0);
         lv_obj_set_style_text_line_space(l, RA_UI_TEXT_LINE_SPACE, 0);
         lv_obj_set_style_pad_left(l, RA_UI_SENT_PAD_H, 0);
@@ -792,6 +830,7 @@ static void rebuild_page(ra_ui_t *ui)
         ui->page_labels[ui->label_count].obj = l;
         ui->page_labels[ui->label_count].figure = fig;
         ui->label_count++;
+        ui->label_capacity = ui->label_count;
     }
 
     ui->built_serial = ui->chapter_serial;
