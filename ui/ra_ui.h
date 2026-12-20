@@ -8,7 +8,8 @@
  * chapters. The host feeds authoritative media snapshots via ra_ui_update()
  * at ~10 Hz; the UI never invents a playhead from a wall timer.
  *
- * Layout is a fixed 240x432 (iPod nano 7 panel) with a warm paper palette.
+ * Layout is a fixed 240x432 (iPod nano 7 panel) with a warm paper palette;
+ * docs/ux/polish-spec.md is the exact design (sections 6-9, 13, 14).
  */
 #ifndef RA_UI_H_INCLUDED
 #define RA_UI_H_INCLUDED
@@ -26,42 +27,66 @@ extern "C" {
 #define RA_UI_W 240
 #define RA_UI_H 432
 
-/* Geometry shared between pagination and widget layout (240 x 432):
- *   top bar      0..44   "‹ Library" | "Ch N · p/n" (Contents) | gear (Settings)
- *   text        52..376  page text; the outer 24 px left/right are page-turn
- *                        margins (tap = prev/next page), the column sits between
- *                        them with an 8 px dead gap on each side (32..208)
- *   status strip 384..432 one full-width target: play/pause, or Follow
- * Every tappable control is at least 44 x 44 with 8 px between neighbours. */
+/* Geometry (docs/ux/polish-spec.md section 7.1), 240 x 432:
+ *   top bar      0..44   Back "Library" 0..80 | Contents 88..188 | gear 196..240
+ *   text        52..376  page-turn margins 0..24 and 216..240 (tap = prev /
+ *                        next page); the text column 24..216 is the only
+ *                        target between them (no dead gap)
+ *   status strip 384..432 two fixed targets: A play/pause 0..48, B slot 56..240
+ * Every tappable control is at least 44 x 44 with 8 px between neighbours;
+ * the two page margins (24 px, a fallback to swipes) and list rows are the
+ * stated exceptions. */
 #define RA_UI_HEADER_H          44
-#define RA_UI_TEXT_COL_X        32    /* RA_UI_MARGIN_W + RA_UI_TARGET_GAP */
+#define RA_UI_TEXT_COL_X        24
 #define RA_UI_TEXT_COL_Y        52
-#define RA_UI_TEXT_COL_W        176   /* 240 - 2 * 32 */
+#define RA_UI_TEXT_COL_W        192
 #define RA_UI_TEXT_COL_H        324   /* 52 .. 376 */
 #define RA_UI_STRIP_Y           384
 #define RA_UI_STRIP_H           48
+#define RA_UI_STRIP_A_W         48    /* play/pause target 0..48 */
+#define RA_UI_STRIP_B_X         56    /* slot target 56..240 */
 #define RA_UI_MARGIN_W          24    /* page-turn tap margins left and right */
 #define RA_UI_TARGET_GAP        8
+#define RA_UI_MARK_BAR_X        20    /* 4 px current / direction bar 20..24 */
+#define RA_UI_MARK_BAR_W        4
 
-/* Swipes. A swipe that starts within RA_UI_EDGE_PX of a screen edge
- * navigates (left edge rightwards: Library; bottom edge upwards: Contents;
- * top edge downwards: Settings); any other horizontal swipe turns the page.
- * Recognised from LVGL gesture events and, as a fallback, from the
- * press/release delta (>= RA_UI_SWIPE_MIN_PX within RA_UI_SWIPE_MAX_MS).
- * Any press that travels >= RA_UI_SWIPE_MIN_PX is never a click. */
-#define RA_UI_EDGE_PX           20
-#define RA_UI_SWIPE_MIN_PX      30
-#define RA_UI_SWIPE_MAX_MS      1000  /* a deliberate 0.5 s swipe is never borderline */
+/* Gestures (section 13). One press is classified by how far the finger
+ * travelled from where it went down:
+ *   < RA_UI_TAP_SLOP, released before RA_UI_LONG_PRESS_MS   tap
+ *   < RA_UI_TAP_SLOP, held RA_UI_LONG_PRESS_MS              hold (no tap after)
+ *   RA_UI_TAP_SLOP .. RA_UI_SWIPE_MIN_PX                    nothing at all
+ *   >= RA_UI_SWIPE_MIN_PX within RA_UI_SWIPE_MAX_MS          swipe (dominant axis)
+ * A right swipe that starts at x < RA_UI_EDGE_PX and travels at least
+ * RA_UI_EDGE_TRAVEL opens the Library (or closes a panel); a shorter one is
+ * "previous page". A swipe up that starts on the strip opens Contents, a
+ * swipe down that starts on the top bar opens Settings. */
+#define RA_UI_TAP_SLOP          10
+#define RA_UI_SWIPE_MIN_PX      40
+#define RA_UI_EDGE_PX           16
+#define RA_UI_EDGE_TRAVEL       60
+#define RA_UI_SWIPE_MAX_MS      1000
+#define RA_UI_LONG_PRESS_MS     600
+#define RA_UI_KEY_GUARD_MS      300   /* left-margin taps ignored after a key event */
+#define RA_UI_HIT_BAND          8     /* a tap within 8 px of a sentence picks it */
+#define RA_UI_NOTICE_MS         2500
+#define RA_UI_BACK_TO_MS        5000
+#define RA_UI_RESUMED_MS        3000
 #define RA_UI_COL_PAD_V         2
 #define RA_UI_PAGE_BUDGET       (RA_UI_TEXT_COL_H - 2 * RA_UI_COL_PAD_V)
-#define RA_UI_SENT_PAD_H        5
+#define RA_UI_SENT_PAD_H        6
 #define RA_UI_SENT_PAD_V        4
 #define RA_UI_SENT_TEXT_W       (RA_UI_TEXT_COL_W - 2 * RA_UI_SENT_PAD_H)
+#define RA_UI_FIG_ICON_W        20    /* figure row: 16 px icon + 4 px before the caption */
 #define RA_UI_SENT_GAP          2
 #define RA_UI_PARA_EXTRA        5
-#define RA_UI_SENT_RADIUS       6
+#define RA_UI_SENT_RADIUS       0
 #define RA_UI_TEXT_LINE_SPACE   3
 #define RA_UI_PAGE_ZONE_W       16
+#define RA_UI_MAX_BOOKMARKS     16
+/* Contents chapter rows: pitch 58 (57 + rule); the title label is child 3
+ * (after the current bar, the number and the now_reading icon). */
+#define RA_UI_CONTENTS_ROW_H        58
+#define RA_UI_CONTENTS_TITLE_CHILD  3
 
 #define RA_UI_MAX_CHAPTER_BUTTONS RA_MAX_CHAPTERS
 
@@ -113,6 +138,15 @@ typedef struct {
     /* Optional trace hook: a swipe was recognised and acted on (action =
      * RA_UI_SWIPE_*, path = RA_UI_SWIPE_PATH_*), called before the action. */
     void (*swiped)(void *ctx, int action, int path);
+
+    /* Optional: chapter length in ms for the Contents second line ("18:02",
+     * "12:40 left · 22%"); -1 or NULL hides the time. */
+    int32_t (*chapter_duration_ms)(void *ctx, int index);
+
+    /* Optional: the bookmark list changed (a hold on a sentence added one,
+     * Contents removed one). The host persists ra_ui_bookmarks(). */
+    void (*bookmarks_changed)(void *ctx);
+
 } ra_ui_callbacks_t;
 
 #define RA_UI_SET_THEME   1
@@ -150,7 +184,9 @@ typedef enum {
     RA_UI_BTN_SET_MOTION_REDUCED, /* F7: static tick instead of the dent */
     RA_UI_BTN_SET_FONT_VIBES,   /* F8: Vibes Mono (default) */
     RA_UI_BTN_SET_FONT_INTER,   /* F8: Inter */
-    RA_UI_BTN_CHAPTER_BASE,
+    RA_UI_BTN_STRIP_A,          /* strip play/pause (0..48), = RA_UI_BTN_PLAY_PAUSE */
+    RA_UI_BTN_BOOKMARK_ROW0,    /* Contents bookmark rows (RA_UI_MAX_BOOKMARKS) */
+    RA_UI_BTN_CHAPTER_BASE = RA_UI_BTN_BOOKMARK_ROW0 + RA_UI_MAX_BOOKMARKS,
     RA_UI_BTN_COUNT = RA_UI_BTN_CHAPTER_BASE + RA_UI_MAX_CHAPTER_BUTTONS
 } ra_ui_button_id_t;
 
@@ -237,12 +273,14 @@ void ra_ui_set_sleep_test_ms(ra_ui_t *ui, uint32_t ms);
 #define RA_UI_SWIPE_LIBRARY   3
 #define RA_UI_SWIPE_CONTENTS  4
 #define RA_UI_SWIPE_SETTINGS  5
+#define RA_UI_SWIPE_CLOSE     6   /* close the open Contents / Settings panel */
 #define RA_UI_SWIPE_PATH_GESTURE 1   /* LVGL LV_EVENT_GESTURE */
 #define RA_UI_SWIPE_PATH_DELTA   2   /* press/release delta fallback */
-/* Pure classification of a swipe that starts at (x0, y0) (screen
- * coordinates) and moves by (dx, dy). */
+/* Pure classification of a reader swipe that starts at (x0, y0) (screen
+ * coordinates) and moves by (dx, dy); moves under RA_UI_SWIPE_MIN_PX are
+ * NONE. */
 int ra_ui_swipe_classify(int x0, int y0, int dx, int dy);
-/* Classify and act (no-op with a panel open). Returns RA_UI_SWIPE_*. */
+/* Classify and act (panels: only the closing swipes). Returns RA_UI_SWIPE_*. */
 int ra_ui_on_swipe(ra_ui_t *ui, int x0, int y0, int dx, int dy, int path);
 typedef struct {
     uint32_t by_gesture;    /* swipes acted on from LV_EVENT_GESTURE */
@@ -254,16 +292,17 @@ typedef struct {
 void ra_ui_swipe_stats(const ra_ui_t *ui, ra_ui_swipe_stats_t *out);
 
 /* F7 hardware-key echo (ui/ra_edge.h, docs/ux/edge-press): a dent on the
- * left screen edge beside the physical key, a ▶ ❚❚ » « tile in it for
- * 600 ms, and a static tab beside Play/Pause while paused. The host calls
+ * left screen edge beside the physical key, an accent tile with the play,
+ * pause, next_sentence or prev_sentence icon for 600 ms, and a static tab
+ * beside Play/Pause while paused. The host calls
  * ra_ui_key_echo() from its existing Play/Pause click event. Actions match
  * the device key path (app/readalong.c key_feedback). */
 #define RA_UI_KEY_ECHO 1
 #define RA_UI_ECHO_UNAVAILABLE 0
-#define RA_UI_ECHO_PLAY        1   /* narration starts: ▶ */
-#define RA_UI_ECHO_PAUSE       2   /* narration pauses: ❚❚ */
-#define RA_UI_ECHO_NEXT        3   /* next sentence: » */
-#define RA_UI_ECHO_PREV        4   /* previous sentence / restart: « */
+#define RA_UI_ECHO_PLAY        1   /* narration starts: play icon */
+#define RA_UI_ECHO_PAUSE       2   /* narration pauses: pause icon */
+#define RA_UI_ECHO_NEXT        3   /* next sentence: next_sentence icon */
+#define RA_UI_ECHO_PREV        4   /* previous sentence / restart: prev_sentence icon */
 /* Flags: the host's audio lead is low (< 2 blocks): never animate. */
 #define RA_UI_ECHO_LOW_LEAD    1
 void ra_ui_key_echo(ra_ui_t *ui, int action);
@@ -273,16 +312,58 @@ void ra_ui_key_edge(ra_ui_t *ui, int key, int down, int flags);
 struct ra_edge;
 struct ra_edge *ra_ui_edge(const ra_ui_t *ui);
 
-/* Bottom status strip: its text, and 1 while it offers Follow. */
+/* Bottom status strip (section 7.5). A (0..48) is always play/pause; B
+ * (56..240) shows one state, highest priority first: */
+#define RA_UI_STRIP_ERROR     1   /* two lines, warning / audio_off icon, no tap      */
+#define RA_UI_STRIP_NOTICE    2   /* icon + one line for 2500 ms, tap as underneath   */
+#define RA_UI_STRIP_BACK_TO   3   /* accent: "Back to where I was" for 5000 ms        */
+#define RA_UI_STRIP_BROWSING  4   /* accent: "Now reading · p N" + direction chevron  */
+#define RA_UI_STRIP_RESUMED   5   /* "Resumed · 12:04" for 3000 ms, tap plays         */
+#define RA_UI_STRIP_BOOK_END  6   /* "The end", no tap                                */
+#define RA_UI_STRIP_FOLLOWING 7   /* "Playing" / "Paused" + "0:32 left", tap = A      */
+int ra_ui_strip_state(const ra_ui_t *ui);
+/* B's words and time joined ("Paused 0:32 left", "Now reading · p 5"). */
 const char *ra_ui_strip_text(const ra_ui_t *ui);
+/* Icon id shown in B (ra_icons.h) or -1, and in A. */
+int ra_ui_strip_icon(const ra_ui_t *ui);
+int ra_ui_strip_a_icon(const ra_ui_t *ui);
+/* 1 while B's tap navigates back to the spoken page (state BROWSING). */
 int ra_ui_strip_follow(const ra_ui_t *ui);
-/* Top bar right text ("Ch 1 · 2/3"). */
+/* Top bar Contents label ("Ch 1 · 2/3", or a shorter form that fits 72 px). */
 const char *ra_ui_position_text(const ra_ui_t *ui);
 
-/* Transient status notice (e.g. "Not narrated", "Position saved"). It hides
- * the Follow button and clears itself after ~2 s of LVGL time. */
+/* Transient status notice (e.g. "Not narrated", "Position saved"), strip
+ * state 2 for RA_UI_NOTICE_MS. The icon is picked from the message. */
 void ra_ui_set_notice(ra_ui_t *ui, const char *msg);
 void ra_ui_clear_notice(ra_ui_t *ui);
+/* Strip error (state 1) set by the host, e.g. "Could not load" /
+ * "Try it from Contents"; NULL clears it. */
+void ra_ui_set_error(ra_ui_t *ui, const char *line1, const char *line2);
+/* One-shot "Resumed · 12:04" (state 5) after the host opened a book at a
+ * saved position. */
+void ra_ui_show_resumed(ra_ui_t *ui);
+/* "Back to where I was" (state 3) target: the host calls this before a jump
+ * it did itself; Contents jumps record it on their own. */
+void ra_ui_mark_jump(ra_ui_t *ui, int chapter, int32_t ms);
+
+/* Bookmarks (hold a sentence 600 ms; Contents lists them). */
+typedef struct {
+    int16_t chapter;
+    int16_t sentence;
+    int32_t ms;
+    char snippet[48];
+} ra_ui_bookmark_t;
+int ra_ui_bookmark_count(const ra_ui_t *ui);
+const ra_ui_bookmark_t *ra_ui_bookmarks(const ra_ui_t *ui);
+void ra_ui_set_bookmarks(ra_ui_t *ui, const ra_ui_bookmark_t *b, int n);
+/* Same path as a hold on sentence s of the bound chapter (toggles). */
+void ra_ui_on_hold_sentence(ra_ui_t *ui, int sentence);
+/* Same path as a tap at screen y on the text column (section 7.3). Returns
+ * the sentence it chose, -2 for "next page", -1 for nothing. */
+int ra_ui_on_column_tap(ra_ui_t *ui, int y);
+int ra_ui_column_hit(const ra_ui_t *ui, int y);
+/* Sentence whose first lines fill the page end (section 7.4), or -1. */
+int ra_ui_preview_sentence(const ra_ui_t *ui);
 
 /* Re-render everything from the current ra_state_t + backend labels. */
 void ra_ui_refresh(ra_ui_t *ui);
@@ -335,10 +416,7 @@ uint32_t ra_ui_theme_apply_count(const ra_ui_t *ui);
 /* Root container (240x432) so the host can snapshot it. */
 lv_obj_t *ra_ui_root(const ra_ui_t *ui);
 
-/* On-demand chrome (iOS-style top bar + bottom toolbar). Reading mode starts
- * with chrome hidden; tapping the top/bottom hairline strip reveals it, Done
- * hides it, and it auto-hides after 3 s while playing with the drawer closed.
- * Exposed for tests and hosts that want to reset it on wake/relaunch. */
+/* Legacy chrome API: the two bars are persistent (open is always 1). */
 void ra_ui_set_chrome_open(ra_ui_t *ui, int open);
 int ra_ui_chrome_open(const ra_ui_t *ui);
 lv_obj_t *ra_ui_chrome_strip(const ra_ui_t *ui);   /* tap target: toggles chrome */
