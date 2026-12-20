@@ -37,9 +37,12 @@
 
 /* ---- RetailOS SFX entry points (entrain / research §3) ------------------- */
 
+#ifndef SFX_CTOR_ADDR
 #define SFX_CTOR_ADDR        (0x08417efcu | 1u)
+#define SFX_DTOR_ADDR        (0x0807565cu | 1u)  /* non-deleting destructor */
 #define SFX_PLAYER_INST_ADDR (0x08417eb8u | 1u)
 #define SFX_PLAYER_PLAY_ADDR (0x0841828cu | 1u)
+#endif
 
 /* SoundEffectDescriptor layout (ctor 0x08417efc, setSource 0x0862fd24). */
 #define SFX_OFF_BUF_A    0x04
@@ -111,6 +114,7 @@ typedef struct {
     uint32_t frames;
     uint32_t fill;
     uint8_t  state;
+    bool     constructed;    /* owns the OS helper at desc+0x74 */
     bool     seen_playing;   /* OS had it: desc+0x64 was seen set */
     bool     pending_quiet;  /* enqueued behind the quiet loop; may start late */
     bool     counter_ok;     /* desc+0x34 / voice+0x48 hold the frame count */
@@ -203,7 +207,14 @@ static void learn_rate(const slot_t *s)
 static void desc_build(slot_t *s)
 {
     uint8_t *d = s->desc;
-    ((sfx_ctor_t)SFX_CTOR_ADDR)(d);
+    /* The constructor allocates an OS helper. Re-running it per handoff
+     * leaks that helper. Keep it until all voices have released the slot. */
+    if (!s->constructed) {
+        ((sfx_ctor_t)SFX_CTOR_ADDR)(d);
+        s->constructed = true;
+    }
+    *(volatile uint32_t *)(d + 0x40) = 0;  /* source frames on take */
+    *(volatile uint32_t *)(d + SFX_OFF_VOICE) = 0;
 
     *(volatile uint32_t *)(d + SFX_OFF_BUF_A)    = (uint32_t)(uintptr_t)s->pcm;
     *(volatile uint32_t *)(d + SFX_OFF_BUF_B)    = (uint32_t)(uintptr_t)s->pcm;
@@ -278,9 +289,21 @@ static bool any_voice_busy(void)
     return false;
 }
 
+static void desc_destroy(slot_t *s)
+{
+    if (!s->constructed) return;
+    /* 0x08075664 frees +8 for file-backed effects. Our PCM is borrowed
+     * from the slot and must only be released by hb_os_free below. */
+    *(volatile uint32_t *)(s->desc + SFX_OFF_BUF_B) = 0;
+    ((sfx_ctor_t)SFX_DTOR_ADDR)(s->desc);
+    s->constructed = false;
+}
+
 static void free_buffers(void)
 {
+    desc_destroy(&g_quiet);
     for (int i = 0; i < SLOTS; i++) {
+        desc_destroy(&g_slot[i]);
         if (g_slot[i].pcm) {
             hb_os_free(g_slot[i].pcm);
             g_slot[i].pcm = 0;
