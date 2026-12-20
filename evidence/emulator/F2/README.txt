@@ -1,3 +1,13 @@
+Re-run on the rebased build (main 307a94e + F2 port onto ra_chapter.c staged views, pump-thread refill
+RA_REFILL_WORKER, fig_pump holding the refill engine per read), same scenario and command, qemu read-only from
+NanoEmu-codex. Runner PASS. RAFIGS 1 (ch01 figure from the staged view), RAFIG 0x01/0x02 base 150 KiB,
+RAFIGT pinch 256 -> 0x1cc, RAFIG 0x06 view buffer, RAFIGK 0x03000013 (19 reads, 0 over budget, 1 busy) and
+0x03000020 0x0001001a (32 reads, 1 over budget, 26 busy), RAFIG 0x03 detail 256 KiB, RAFIG 0x050001a5 Back freed
+421 KiB. No RAFIGK 4: no read had to wait for the pump. trace_check --require-perf: PASS, rate 1.000, 0 stalls,
+0 underruns/starves, worst loop 105 ms (the pinch zoom render on the UI thread; the refill runs on its own
+thread, min lead 609 ms). sfx_check --allow-end: no issues over 18.6 s. Files below are from this run.
+
+Earlier run (before the rebase), kept for reference:
 F2 figures on NanoEmu (retailos-stable kit retailos-working-v2), app dist/ReadAlong.zip built from this commit
 (trochia run claude-f2fix-build, F2 fix commit), qemu /Users/zeus/hub/NanoEmu-codex/emulator/vendor/qemu-9.1.2/build/qemu-system-arm
 (read-only; it has the paired QMP touch contacts the pinch step needs).

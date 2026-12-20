@@ -111,6 +111,7 @@ typedef struct {
 static book_entry_t s_books[MAX_BOOKS];
 static int s_book_count;
 static int s_current_book = -1;
+static int s_lib_narrating;        /* Library shown while the current book narrates */
 static int s_audio_active;      /* real PCM engine owns the book audio */
 static int s_pending_resume;    /* start audio after opening a new book? */
 static uint32_t s_audio_serial;
@@ -1581,7 +1582,11 @@ static int lib_book_state(void *ctx, int i)
     if (s_books[i].progress > 0) return RA_LIB_STATE_READING;
     return RA_LIB_STATE_NEW;
 }
-static const char *lib_book_meta(void *ctx, int i) { (void)ctx; (void)i; return NULL; }
+static const char *lib_book_meta(void *ctx, int i)
+{
+    (void)ctx;
+    return (s_lib_narrating && s_audio_active && i == s_current_book) ? "Now reading" : NULL;
+}
 
 static const lv_image_dsc_t *lib_book_cover(void *ctx, int i, int hero)
 {
@@ -1758,17 +1763,30 @@ static void show_library_screen(void)
 static void cb_exit_to_library(void *ctx)
 {
     (void)ctx;
-    hb_trace_log("RALIBX", (uint32_t)s_current_book, 0);
     fig_close_now();
     if (s_current_book >= 0) save_position_file("library");
+    uint32_t why = 0x10u | (s_audio_active ? 1u : 0u);
     if (s_audio_active) {
         ra_audio_state_t a;
         memset(&a, 0, sizeof a);
-        ra_refill_get_state(&a);
+        int fresh = ra_refill_get_state(&a);
+        why |= (a.playing ? 2u : 0u) | (fresh ? 4u : 0u);
+        if (a.playing && s_current_book >= 0) {
+            /* Spec: narration keeps playing in the Library, which shows the
+             * book as "Now reading"; its row returns to the reader as it is.
+             * The reader stays built (hidden) and the poll keeps following. */
+            s_lib_narrating = 1;
+            hb_trace_log("RALIBX", (uint32_t)s_current_book, 1u);
+            show_library_screen();
+            return;
+        }
         if (a.playing) ra_refill_pause();
         ra_refill_close();
         s_audio_active = 0;
     }
+    /* b: 0x10 | 4 fresh state | 2 was playing | 1 audio was open (narration stopped) */
+    hb_trace_log("RALIBX", (uint32_t)s_current_book, why);
+    s_lib_narrating = 0;
     ra_media_claim(0);
     if (s_be.mock) s_be.mock = 0;
     s_current_book = -1;
@@ -1785,6 +1803,14 @@ static void open_book_index(int i)
         if (s_lib) ra_library_set_notice(s_lib, "Can't open this book");
         return;
     }
+    if (s_lib_narrating && s_audio_active && i == s_current_book && s_ui) {
+        /* "Now reading": back to the narrating book, nothing reloads. */
+        s_lib_narrating = 0;
+        hb_trace_log("RAOPEN", (uint32_t)i, 0x80000000u);
+        show_reader();
+        return;
+    }
+    s_lib_narrating = 0;
     fig_close_now();
     /* stop any previous book audio */
     if (s_audio_active) { ra_refill_pause(); ra_refill_close(); s_audio_active = 0; }
