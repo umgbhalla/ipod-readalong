@@ -26,7 +26,7 @@ typedef struct {
     uint32_t rate;              /* descriptor rate (frames per second) */
     uint64_t completed_frames;  /* frames of blocks the OS finished playing */
     uint32_t in_block_frames;   /* progress in the sounding block (0..frames) */
-    int      hw_pos_valid;      /* 1 if in_block_frames came from voice+0x48 */
+    int      hw_pos_valid;      /* 1 if in_block_frames came from voice+0x50 */
     int      has_head;          /* 1 if a block is queued/sounding */
 } ra_out_pos_t;
 
@@ -60,7 +60,7 @@ void ra_out_close(void);
 void ra_out_tick(void);
 
 /* Authoritative output position: completed block frames + in-block progress
- * from voice+0x48. Never uses wall-clock time for position. */
+ * from voice+0x50. Never uses wall-clock time for position. */
 void ra_out_get_pos(ra_out_pos_t *out);
 
 /* 1 once the pull returned end-of-source and every queued block has played. */

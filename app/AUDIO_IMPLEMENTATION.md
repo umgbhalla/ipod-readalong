@@ -118,31 +118,25 @@ truncated segment.
 Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
 
 - Block = **7056 stereo int16 frames** (28224 bytes) = 320 ms @ 22050 Hz
-  (160 ms on a 44100 mixer, 147 ms on 48000). 3 slots + 1 quiet block
+  (14112 output frames on a 44100 mixer). 3 slots + 1 quiet block
   (4 × 28224 = 112,896 bytes, each block a separate `hb_os_alloc` with the
   128 KiB largest-block margin; freed only when no descriptor's `+0x64` flag
   is set).
-- Descriptor built by hand per handover: `+0x04/+0x08` buffer pointer, `+0x0c`
-  length bytes, `+0x10 = 0` LPCM, `+0x14 = sample_rate`, `+0x18 = 2`,
-  `+0x1c = 16`, `+0x24 = 0x7fff`, `+0x34` duration ms, `+0x51 = 1`, `+0x54`
-  NEXT, `+0x64` OS-held flag. First block is started via
-  `SFX_PLAYER_INST (0x08417eb8)` + `SFX_PLAYER_PLAY (0x0841828c)`; later blocks
-  are linked through `+0x54` and picked up by the voice completion handler
-  (sample-exact join).
-- `+0x34` is computed as `frames*1000/mixer_out_rate` only when it inverts
-  exactly (`duration_ms()`), because `voice::setSource` computes
-  `voice+0x48 = desc+0x34 * out_rate / 1000`; the mixer output rate is learned
-  from `voice+0x0c` when the first live voice exists (`learn_rate()`). The
-  first block's `voice+0x48` is patched directly to its frame count when its
-  descriptor necessarily went out with 0 ms. If stated durations cause the OS
-  to pad blocks (overrun >1.5× twice), `g_duration_bad` stops stating them.
+- Each slot constructs one descriptor and reuses its OS helper. After all
+  voices drain, clear the borrowed PCM pointer at +8 and call the non-deleting
+  destructor. See [G7](../docs/research/G7.md).
+- The first block goes through SFX play (0x0841828c). At completion the OS
+  follows descriptor+0x54 NEXT and releases +0x64. The descriptor specifies
+  byte length, stereo, 16-bit LPCM and the source rate. Leave duration +0x34
+  zero. The mixer spends voice+0x48 on the exhaustion path. Writing a frame
+  count there can insert a silence after each block. See [G1](../docs/research/G1.md).
 - Tick renders at most `CHUNK_FRAMES = 1764` frames (80 ms, four slices/block)
   into one slot per frame; `build_now()` renders a whole block only inside
   `ra_out_start()` (start/resume/seek). A pull returning 0 marks source-done;
   a partial block is still played with its true frame count.
 - Wall clock is used only for (a) the entrain `silence_now()` fade write
   cursor (`elapsed since head handover + 250 ms safety`), (b) the 2.88 s
-  starve-gap detector, and (c) overrun diagnostics. Position never uses it.
+  starve-gap detector, and diagnostics. Position never uses it.
 
 ### Pause / seek / stop / slot lifetime
 
@@ -181,13 +175,13 @@ Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
 
 `ra_out_get_pos()` returns `completed_frames` (blocks whose OS `desc+0x64`
 flag was seen set and then cleared) and `in_block_frames` read from the head
-descriptor's `voice+0x48` remaining-sample counter:
+descriptor's `voice+0x50` remaining input frame count.
 
-`progress = clamp(head.frames - rem, 0, head.frames)` when the voice pointer
-at `desc+0x48` is non-zero, 4-aligned and in SDRAM, the counter round-tripped
-(`counter_ok`), the head has been seen playing (or its flag is set), and `rem`
-is in `[-frames-2048, frames]`. Otherwise `in_block_frames = 0` and position
-falls back to completed-block frames only (320 ms granularity).
+Use head frames minus remaining only while the descriptor is held, +0x40
+matches the source frame count, the aligned voice pointer at +0x48 is in
+SDRAM, voice+0x78 points back to this descriptor and the count is in range.
+Otherwise report only completed blocks. A single zero-progress RAHWPOS
+cannot establish that the counter advances.
 
 `ra_audio.c` reports `pos_ms = (base_frame + completed + in_block) * 1000 /
 sample_rate` clamped to `duration_ms`, with 64-bit arithmetic. While paused
@@ -215,27 +209,17 @@ if two completed blocks never produced a valid counter read.
 
 ## Hardware assumptions (from `/tmp/research-claude-audio.md`) and risks to verify
 
-Static analysis only — nothing here has been run on the physical iPod.
+The original build has a [device trace](../docs/device-install.md). The new
+source-counter and descriptor-lifetime changes still need a physical run.
 
 1. **SFX entry points and descriptor layout** (`0x08417efc` ctor, `0x08417eb8`
    player inst, `0x0841828c` play, fields `+0x34/+0x48/+0x54/+0x64`) come from
    firmware disassembly and entrain's hardware-proven backend. Verify the
    installed RetailOS/resident matches and that `play()` works with descriptors
    built in this app.
-2. **`voice+0x48` counter semantics**: static analysis says it is initialised
-   from `desc+0x34 * out_rate/1000` and decremented every mixer pass. Entrain's
-   comment disagrees ("touched only by exhaustion path"). Also if the mixer
-   output rate differs from the descriptor rate (e.g. 44100 mixer with 22050
-   PCM), whether `voice+0x48` stays in descriptor-frame units or scales with
-   output rate is unverified; `in_block_frames` assumes the raw difference maps
-   1:1 to device frames and clamps to block frames. If the counter is unusable,
-   position degrades gracefully to completed-block steps; verify `RAHWPOS` /
-   `RAHWERR` and audible/position accuracy on hardware.
-3. **`duration_ms()` exactness**: block length 7056 converts exactly for
-   22050/44100/48000 mixer rates, not e.g. 32000 (then `counter_ok=false` for
-   blocks, falling back to completed-block position and zero-duration
-   descriptors). Check the learned `g_out_rate` (logged in `RAHWERR` only on
-   failure) and whether joins click.
+2. Verify `voice+0x50` decreases during PCM consumption and matches the
+   source rate on physical hardware. Check RAHWPOS and RAHWERR.
+3. Check RARATE (source Hz, mixer Hz) and listen for a click at joins.
 4. **Pause/resume latency & fade**: resume from paused hands over from the
    quiet loop, so audio starts up to ~320–640 ms after `start_at`; seek while
    playing starts a fresh voice immediately. The 80 ms fade / 250 ms safety

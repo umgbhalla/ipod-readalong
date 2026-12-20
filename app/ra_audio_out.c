@@ -9,18 +9,15 @@
  *   - descriptor+0x54 is the NEXT pointer the voice's completion handler
  *     follows inside the audio task (sample-exact joins);
  *   - descriptor+0x64 is the OS's "voice holds this buffer" flag;
- *   - descriptor+0x34 is stated in ms computed against the mixer's OUTPUT
- *     rate (voice+0x0c) so that voice+0x48 ends up holding exactly the
- *     block's frame count;
+ *   - descriptor+0x34 stays zero. A positive duration adds a tail after
+ *     the PCM runs out (RetailOS 39A10023, see docs/research/G1.md).
  *   - pause/stop fade the not-yet-read tail of the sounding block in place
  *     (wall clock is used ONLY here, to stay ahead of the read cursor) and
  *     pause loops a silent block on itself so the voice chain / DAC stays
- *     up;
- *   - the first block after play() has its voice+0x48 patched directly
- *     because the mixer rate is only known once a live voice exists.
+ *     up.
  *
  * ReadAlong additions on top of entrain:
- *   - position (ra_out_get_pos) reads voice+0x48 as the authoritative
+ *   - position (ra_out_get_pos) reads voice+0x50 as the authoritative
  *     in-block progress; no wall clock is used for position;
  *   - buffers still held by a fading voice are parked in SLOT_DRAINING and
  *     never overwritten until the OS clears desc+0x64, so a seek/pause can
@@ -44,6 +41,16 @@
 #define SFX_PLAYER_PLAY_ADDR (0x0841828cu | 1u)
 #endif
 
+#ifndef RA_VOICE_RD32
+#define RA_VOICE_RD32(v, off) (*(volatile const uint32_t *)(uintptr_t)((v) + (off)))
+#endif
+#ifndef RA_PTR32
+#define RA_PTR32(p) ((uint32_t)(uintptr_t)(p))
+#endif
+#ifndef RA_SFX_DTOR
+#define RA_SFX_DTOR(d) ((sfx_ctor_t)SFX_DTOR_ADDR)(d)
+#endif
+
 /* SoundEffectDescriptor layout (ctor 0x08417efc, setSource 0x0862fd24). */
 #define SFX_OFF_BUF_A    0x04
 #define SFX_OFF_BUF_B    0x08
@@ -53,9 +60,10 @@
 #define SFX_OFF_CHANNELS 0x18
 #define SFX_OFF_BITS     0x1C
 #define SFX_OFF_VOLUME   0x24
-#define SFX_OFF_DURATION 0x34   /* ms -> voice+0x48 = ms * out_rate / 1000 */
+#define SFX_OFF_DURATION 0x34   /* extra mixer tail in ms */
 #define SFX_OFF_TRIM_LO  0x38
 #define SFX_OFF_TRIM_HI  0x3C
+#define SFX_OFF_TAKEN    0x40   /* initial source frames latched by setSource */
 #define SFX_OFF_VOICE    0x48   /* setSource writes the voice pointer here */
 #define SFX_OFF_PLAYMODE 0x51
 #define SFX_OFF_FLAGS    0x52
@@ -67,7 +75,8 @@
 /* voice object field: remaining-sample counter, written by setSource and
  * decremented by each mixer pass. */
 #define VOICE_OFF_RATE     0x0C
-#define VOICE_OFF_REMAIN   0x48
+#define VOICE_OFF_REMAIN   0x50
+#define VOICE_OFF_DESC     0x78
 
 /* ---- block geometry ------------------------------------------------------ */
 
@@ -117,8 +126,7 @@ typedef struct {
     bool     constructed;    /* owns the OS helper at desc+0x74 */
     bool     seen_playing;   /* OS had it: desc+0x64 was seen set */
     bool     pending_quiet;  /* enqueued behind the quiet loop; may start late */
-    bool     counter_ok;     /* desc+0x34 / voice+0x48 hold the frame count */
-    bool     hw_seen;        /* voice+0x48 was read successfully for this block */
+    bool     hw_seen;        /* voice+0x50 was read successfully for this block */
     uint32_t drain_since;
 } slot_t;
 
@@ -145,8 +153,6 @@ static bool           g_finished;    /* source drained and queue empty */
 static bool           g_starved;     /* queued blocks were dropped after stall */
 static bool           g_quiet_armed; /* quiet block is chained to itself */
 static bool           g_fade_in;     /* next block handed over ramps up */
-static bool           g_duration_bad;/* OS padded blocks: stop stating ms */
-static uint8_t        g_overrun;
 static bool           g_free_pending;
 static bool           s_initialized;
 static uint32_t       g_last_tick_valid;
@@ -180,26 +186,29 @@ static uint32_t os_volume(void)
     return (0x7fffu * (uint32_t)v) / 100u;
 }
 
-/* What descriptor+0x34 must hold so voice+0x48 ends up equal to `frames`:
- * setSource computes ms * out_rate / 1000 against the MIXER's output rate.
- * Only a value that inverts exactly is used; 0 is the safe fallback. */
-static uint32_t duration_ms(uint32_t frames)
+/* The voice may be reassigned to the next descriptor between loads. */
+static uint32_t voice_of(const slot_t *s)
 {
-    if (g_duration_bad || !g_out_rate || !frames) return 0;
-    uint32_t num = frames * 1000u;
-    if (num % g_out_rate) return 0;
-    uint32_t ms = num / g_out_rate;
-    if ((ms * g_out_rate) / 1000u != frames) return 0;
-    return ms;
+    uint32_t v = *(volatile const uint32_t *)(s->desc + SFX_OFF_VOICE);
+    if ((v & 3u) || v < 0x08000000u || v > 0x0c000000u - 0x7cu) return 0;
+    return v;
+}
+
+static bool source_taken(const slot_t *s)
+{
+    return s->frames && *(volatile const uint32_t *)(s->desc + SFX_OFF_TAKEN) == s->frames;
 }
 
 static void learn_rate(const slot_t *s)
 {
     if (g_out_rate) return;
-    uint32_t v = *(volatile const uint32_t *)(s->desc + SFX_OFF_VOICE);
-    if (!v || (v & 3u) || v < 0x08000000u || v >= 0x10000000u) return;
-    uint32_t r = *(volatile const uint32_t *)(uintptr_t)(v + VOICE_OFF_RATE);
-    if (r >= OUT_RATE_MIN && r <= OUT_RATE_MAX) g_out_rate = r;
+    uint32_t voice = voice_of(s);
+    if (!voice) return;
+    uint32_t r = RA_VOICE_RD32(voice, VOICE_OFF_RATE);
+    if (r >= OUT_RATE_MIN && r <= OUT_RATE_MAX) {
+        g_out_rate = r;
+        hb_trace_log("RARATE", g_rate, r);
+    }
 }
 
 /* ---- descriptors --------------------------------------------------------- */
@@ -213,7 +222,7 @@ static void desc_build(slot_t *s)
         ((sfx_ctor_t)SFX_CTOR_ADDR)(d);
         s->constructed = true;
     }
-    *(volatile uint32_t *)(d + 0x40) = 0;  /* source frames on take */
+    *(volatile uint32_t *)(d + SFX_OFF_TAKEN) = 0;  /* source frames on take */
     *(volatile uint32_t *)(d + SFX_OFF_VOICE) = 0;
 
     *(volatile uint32_t *)(d + SFX_OFF_BUF_A)    = (uint32_t)(uintptr_t)s->pcm;
@@ -225,27 +234,12 @@ static void desc_build(slot_t *s)
     *(volatile uint32_t *)(d + SFX_OFF_BITS)     = 16;
     *(volatile uint32_t *)(d + SFX_OFF_TRIM_LO)  = 0;
     *(volatile uint32_t *)(d + SFX_OFF_TRIM_HI)  = 0;
-    uint32_t dms = duration_ms(s->frames);
-    *(volatile uint32_t *)(d + SFX_OFF_DURATION) = dms;
-    s->counter_ok = (dms != 0);
+    *(volatile uint32_t *)(d + SFX_OFF_DURATION) = 0;
     *(volatile uint32_t *)(d + SFX_OFF_VOLUME)   = os_volume();
     d[SFX_OFF_PLAYMODE] = 1;
     d[SFX_OFF_FLAGS] = 0;
     *(volatile uint32_t *)(d + SFX_OFF_NEXT) = 0;
     d[SFX_OFF_PLAYING] = 0;
-}
-
-/* Write the block's frame count straight into voice+0x48 for the first block
- * whose descriptor had to go out before the mixer rate was known. Only done
- * when the OS counter is not already initialised by setSource. */
-static void patch_counter(slot_t *b)
-{
-    if (b->counter_ok || !g_out_rate || !b->frames) return;
-    uint32_t v = *(volatile uint32_t *)(b->desc + SFX_OFF_VOICE);
-    if (!v || (v & 3u) || v < 0x08000000u || v >= 0x10000000u) return;
-    if (!duration_ms(b->frames)) return;
-    *(volatile uint32_t *)(uintptr_t)(v + VOICE_OFF_REMAIN) = b->frames;
-    b->counter_ok = true;
 }
 
 static bool desc_playing(const slot_t *s)
@@ -295,7 +289,7 @@ static void desc_destroy(slot_t *s)
     /* 0x08075664 frees +8 for file-backed effects. Our PCM is borrowed
      * from the slot and must only be released by hb_os_free below. */
     *(volatile uint32_t *)(s->desc + SFX_OFF_BUF_B) = 0;
-    ((sfx_ctor_t)SFX_DTOR_ADDR)(s->desc);
+    RA_SFX_DTOR(s->desc);
     s->constructed = false;
 }
 
@@ -313,7 +307,6 @@ static void free_buffers(void)
         g_slot[i].frames = 0;
         g_slot[i].seen_playing = false;
         g_slot[i].pending_quiet = false;
-        g_slot[i].counter_ok = false;
         g_slot[i].hw_seen = false;
     }
     if (g_quiet.pcm) {
@@ -422,7 +415,6 @@ static bool play_slot(int idx)
     ((sfx_player_play_t)SFX_PLAYER_PLAY_ADDR)(player, b->desc,
                                               (void *)0, (void *)0);
     learn_rate(b);
-    patch_counter(b);
     enqueue(idx);
     g_head_start_ms = hb_time_uptime_ms();
     g_head_enq_ms = g_head_start_ms;
@@ -457,7 +449,6 @@ static void restart_head(uint32_t now)
     if (!player) return;
     ((sfx_player_play_t)SFX_PLAYER_PLAY_ADDR)(player, b->desc, (void *)0, (void *)0);
     learn_rate(b);
-    patch_counter(b);
     b->seen_playing = false;
     b->pending_quiet = false;
     b->hw_seen = false;
@@ -589,7 +580,6 @@ static void drop_queue(void)
             b->frames = 0;
             b->seen_playing = false;
             b->pending_quiet = false;
-            b->counter_ok = false;
             b->hw_seen = false;
         }
     }
@@ -608,7 +598,6 @@ static void reclaim_draining(uint32_t now)
         b->frames = 0;
         b->seen_playing = false;
         b->pending_quiet = false;
-        b->counter_ok = false;
         b->hw_seen = false;
     }
 }
@@ -625,27 +614,14 @@ static void retire_finished(uint32_t now)
                 h->seen_playing = true;
                 h->pending_quiet = false;
                 learn_rate(h);
-                patch_counter(h);
             }
             break;
         }
         if (!h->seen_playing) break;
 
-        /* Overrun check copied from entrain: if stated durations cause the OS
-         * to pad blocks with silence, stop stating them. */
-        if (!g_duration_bad && duration_ms(h->frames)) {
-            uint32_t expect = (uint32_t)(((uint64_t)h->frames * 1000u) / g_rate);
-            uint32_t took = now - g_head_start_ms;
-            if (took > expect + expect / 2u) {
-                if (++g_overrun >= 2) g_duration_bad = true;
-            } else {
-                g_overrun = 0;
-            }
-        }
-
         /* If the voice counter never read back for this block, count a miss
          * for the one-shot RAHWERR breadcrumb. */
-        if (!h->hw_seen && !g_hwpos_logged && g_out_rate && h->counter_ok) {
+        if (!h->hw_seen && !g_hwpos_logged && g_out_rate) {
             if (++g_hwpos_miss >= 2u && !g_hwmiss_logged) {
                 g_hwmiss_logged = true;
                 hb_trace_log("RAHWERR", g_out_rate, g_hwpos_miss);
@@ -658,7 +634,6 @@ static void retire_finished(uint32_t now)
         h->frames = 0;
         h->seen_playing = false;
         h->pending_quiet = false;
-        h->counter_ok = false;
         h->hw_seen = false;
         g_frames_done += played;      /* this block really has played */
         for (uint8_t i = 1; i < g_qn; i++) g_q[i - 1] = g_q[i];
@@ -763,7 +738,6 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
     s_pull_ctx = ctx;
     s_source_done = false;
     g_frames_done = 0;
-    g_overrun = 0;
     g_fade_in = fade_in ? true : false;
     g_paused = false;
     g_active = true;
@@ -975,6 +949,20 @@ void ra_out_tick(void)
     }
 }
 
+/* +0x50 counts input frames. Check both sides of the descriptor/voice
+ * association because a chain handoff can race the counter read. */
+static int head_hw_progress(slot_t *h, uint32_t *prog)
+{
+    if (!desc_playing(h) || !source_taken(h)) return 0;
+    uint32_t voice = voice_of(h);
+    if (!voice) return 0;
+    uint32_t rem = RA_VOICE_RD32(voice, VOICE_OFF_REMAIN);
+    if (rem > h->frames || RA_VOICE_RD32(voice, VOICE_OFF_DESC) != RA_PTR32(h->desc) ||
+        !desc_playing(h) || voice_of(h) != voice) return 0;
+    *prog = h->frames - rem;
+    return 1;
+}
+
 void ra_out_get_pos(ra_out_pos_t *out)
 {
     if (!out) return;
@@ -991,25 +979,14 @@ void ra_out_get_pos(ra_out_pos_t *out)
     out->has_head = 1;
 
     slot_t *h = &g_slot[g_q[0]];
-    if (!h->frames || !h->counter_ok) return;
-    if (!(h->seen_playing || desc_playing(h))) return;
+    uint32_t prog = 0;
+    if (!head_hw_progress(h, &prog)) return;
 
-    uint32_t v = *(volatile const uint32_t *)(h->desc + SFX_OFF_VOICE);
-    if (!v || (v & 3u) || v < 0x08000000u || v >= 0x10000000u) return;
-
-    int32_t rem = *(volatile const int32_t *)(uintptr_t)(v + VOICE_OFF_REMAIN);
-    int32_t frm = (int32_t)h->frames;
-    if (rem > frm || rem < -(frm + 2048)) return;
-
-    int32_t prog = frm - rem;
-    if (prog < 0) prog = 0;
-    if (prog > frm) prog = frm;
-
-    out->in_block_frames = (uint32_t)prog;
+    out->in_block_frames = prog;
     out->hw_pos_valid = 1;
     h->hw_seen = true;
     if (!g_hwpos_logged) {
         g_hwpos_logged = true;
-        hb_trace_log("RAHWPOS", (uint32_t)prog, h->frames);
+        hb_trace_log("RAHWPOS", prog, h->frames);
     }
 }

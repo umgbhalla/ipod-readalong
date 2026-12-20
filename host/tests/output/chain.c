@@ -27,12 +27,25 @@ static void *destroy(void *p)
     return p;
 }
 static void *fake_player(void) { return &plays; }
+static uint32_t fake_voice[32];
+#define RA_VOICE_RD32(v, off) (assert((v) == 0x09000000), fake_voice[(off) / 4])
+static void take(uint8_t *d)
+{
+    uint32_t n = word(d, 0x0c) / 4, ptr = 0x09000000;
+    assert(!word(d, 0x34));
+    memcpy(d + 0x40, &n, 4);
+    memcpy(d + 0x48, &ptr, 4);
+    fake_voice[0x0c / 4] = 44100;
+    fake_voice[0x50 / 4] = n;
+    fake_voice[0x78 / 4] = (uint32_t)(uintptr_t)d;
+    d[0x64] = 1;
+}
 static void play(void *inst, void *desc, void *cb, void *data)
 {
     assert(inst == &plays && !cb && !data);
     plays++;
     live = desc;
-    live[0x64] = 1;
+    take(live);
 }
 #define SFX_CTOR_ADDR construct
 #define SFX_DTOR_ADDR destroy
@@ -62,6 +75,8 @@ static void advance(void)
 {
     assert(live);
     uint32_t addr = word(live, SFX_OFF_NEXT);
+    assert(!fake_voice[0x48 / 4]);
+    memset(live + 0x48, 0, 4);
     live[SFX_OFF_PLAYING] = 0;
     live = NULL;
     if (!addr) return;
@@ -69,7 +84,7 @@ static void advance(void)
         if (addr == (uint32_t)(uintptr_t)g_slot[i].desc)
             live = g_slot[i].desc;
     assert(live && !live[SFX_OFF_PLAYING]);
-    live[SFX_OFF_PLAYING] = 1;
+    take(live);
 }
 int main(void)
 {
@@ -77,13 +92,22 @@ int main(void)
     for (unsigned t = 0; t < 7200000; t += 20) {
         now = t;
         if (t && t % 320 == 0) advance();
+        uint32_t progress = (t % 320) * 22050 / 1000;
+        fake_voice[0x50 / 4] = BLOCK_FRAMES - progress;
         ra_out_tick();
+        ra_out_pos_t p;
+        ra_out_get_pos(&p);
+        assert(p.hw_pos_valid && p.in_block_frames == progress);
+        assert(p.completed_frames == t / 320 * BLOCK_FRAMES);
         assert(live && buffers == 4);
     }
     ra_out_pos_t pos;
     ra_out_get_pos(&pos);
     assert(pos.completed_frames == (22500u - 1) * BLOCK_FRAMES);
     assert(plays == 1);
+    fake_voice[0x78 / 4] = 0; /* voice was reassigned */
+    ra_out_get_pos(&pos);
+    assert(!pos.hw_pos_valid && !pos.in_block_frames);
     fprintf(stderr, "2h simulated, blocks=22500 queued=%d constructors=%u ", g_qn, ctors);
     ra_out_pause();
     assert(!shared.prepare_unload());

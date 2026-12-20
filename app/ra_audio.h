@@ -8,7 +8,7 @@
  *
  * Position is authoritative: start frame + frames of blocks the OS has
  * finished + in-block progress read from the voice's remaining-sample
- * counter (voice+0x48). No wall-clock playhead is used anywhere.
+ * counter (voice+0x50). No wall-clock playhead is used anywhere.
  *
  * State model:
  *   - "playing": audio output is active.
