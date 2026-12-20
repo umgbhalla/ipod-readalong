@@ -191,7 +191,7 @@ class Speed(unittest.TestCase):
 
     def test_ratick_sets_rate_over_slow_rapos_cadence(self):
         # Emulator: RAPOS lands every ~1060 ms (poll jitter), so the cadence
-        # grade reads 1.06; RATICK every 5 s carries real time and wins.
+        # grade reads 1.06; sparse RATICK samples carry real time and win.
         lines = [line("RAPLAY", 1, 1), line("RASTART", 0, 0), line("RAHWPOS", 1, 7056)]
         t, pos = 5000, 0
         for i in range(60):

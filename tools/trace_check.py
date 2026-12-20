@@ -16,8 +16,8 @@ second, no stalls, no underruns):
             100 ms poll at least 1000 ms after the previous one, so the true
             interval is 1000..~1100 ms. The report gives the nominal rate
             (cadence-ms) and the slow bound (cadence-ms + slack-ms). If a
-            RATICK tag (v1 = uptime ms, v2 = pos ms; the app logs it every
-            5 s while playing) gives at least --min-samples intervals, its
+            RATICK tag (v1 = uptime ms, v2 = pos ms; the app logs it next to
+            each playing RAPOS, about every 1 s) gives at least --min-samples intervals, its
             real timestamps set the rate instead; RAPOS is still scanned for
             stalls, backward steps and jumps.
   stalls    any RAPOS that does not advance while playing (outside a pause or
@@ -226,7 +226,7 @@ def grade(entries, *, cadence_ms=1000, slack_ms=100, tol=0.05, min_samples=5,
         return run[warmup:] if len(run) > warmup + 1 else run
 
     tick_runs = [trimmed(r) for r in ratick_runs(entries)]
-    # RATICK (app: every 5 s while playing) is used when it gives enough
+    # RATICK (app: with each playing RAPOS, about every 1 s) is used when it gives enough
     # intervals on its own; short runs fall back to the RAPOS cadence grade.
     timestamped = sum(max(0, len(r) - 1) for r in tick_runs) >= min_samples
     sum_dpos = sum_dt = 0

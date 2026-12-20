@@ -91,8 +91,9 @@ trace is unreadable or has too few playing `RAPOS` samples.
 - **A1 speed.** `RAPOS` v1 should advance 1000 ms per entry, within ±5%.
   `RAPOS` has no timestamp. The app logs it on the first 100 ms poll at least
   1000 ms after the last one, so the real interval is between 1000 and about
-  1100 ms. The report therefore gives a nominal rate and a slow bound. Once a
-  timestamped `RATICK` (uptime ms, pos ms) exists, the grader uses it instead.
+  1100 ms. The report therefore gives a nominal rate and a slow bound. The app
+  also logs a timestamped `RATICK` (snapshot uptime ms, pos ms) with each
+  playing `RAPOS`; when it gives enough intervals the grader uses it instead.
 - **Stalls.** A `RAPOS` that does not advance while playing fails. Pauses
   and seeks start a new run, so they do not count as stalls.
 - **Errors.** Any `RAERR` fails. `RAHWERR` or `RADEC` seen twice or more

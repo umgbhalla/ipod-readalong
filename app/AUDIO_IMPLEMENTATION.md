@@ -327,6 +327,7 @@ if two completed blocks never produced a valid counter read.
 | `RAUNLD` | 0 busy → 1 freed | 0 |
 | `RASEG` | `kind << 24 \| segment`; kind 0 sync read at a crossing (no prefetch), 1 sync read for start/seek/starve, 2 prefetch used, 3 prefetch finished synchronously, 4 reader/validation failure, 5 prefetch off (v2 = heap largest) | `(slowest OS call in 0.1 ms) << 16 \| total OS ms for that segment` |
 | `RAPERF` | every 5 s while playing: `max tick-to-tick interval ms << 16 \| average interval ms` (the max interval is the worst tick lateness) | `max ra_audio_tick cost in 0.1 ms << 16 \| min queued lead ms` (while the source still feeds) |
+| `RATICK` | app (`readalong.c`), about every 1 s while playing, logged just before each playing `RAPOS`: snapshot uptime ms read after `ra_audio_get_state` | pos ms; `tools/trace_check.py` grades A1 from these timestamps (one emitter only, so the uptime never steps back inside a run) |
 | `RAUND` | cumulative underruns: the chain ran dry, or a late link was restarted by the orphan check | `starves << 16 \| position s`; first event at once, then at most every 5 s while the count rises |
 
 ## Hardware assumptions (from `/tmp/research-claude-audio.md`) and risks to verify

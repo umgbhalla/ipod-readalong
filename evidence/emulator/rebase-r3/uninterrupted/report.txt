@@ -1,0 +1,18 @@
+sfx_check.py --allow-end --min-ms 48000 out.wav
+{"frames": 2147328, "duration_ms": 48692.245, "completed": 153, "issues": []}
+rc=0
+trace_check.py --require-perf trace.txt
+trace_check: /Users/zeus/hub/NanoEmu/runs/ra-mr1kwd43/trace.txt  (256 entries)
+  A1 speed: timestamped (RATICK)
+    rate 1.000 over 44 intervals (46344 ms of position)
+    step ms: min 974 median 1052 p95 1110 max 1134 (n=44)
+    run @104: 45 samples, rate 1.000
+  stalls: 0  jumps: 0
+  errors: RAERR 0  RAHWERR 0  RADEC 0
+  underruns: 0  starves: 0
+  RAPERF (9): worst loop 87 ms (avg 13), worst tick 35.9 ms, min lead 204 ms
+  RASEG (2): slowest OS call 35.3 ms (seg 0, 35 ms total), max total 35 ms; kinds {'sync-seek': 1, 'prefetch-done': 1}
+RESULT: PASS
+rc=0
+boot.err
+[nano7-i2s] summary: 8589312 bytes = 48.7 s of 44100 Hz s16 stereo, peak 24800 / 32767, 0 dropped

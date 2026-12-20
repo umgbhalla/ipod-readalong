@@ -1,0 +1,27 @@
+NanoEmu smoke grade of claude/work rebased on main cb2c7f0 (round 3, base 7deedcd + RATICK dedupe).
+readalong-smoke.json, NANO7_SFX=1, --app dist/ReadAlong.zip (this commit's build), runner PASS.
+
+sfx_check.py --allow-end out.wav
+{"frames": 476802, "duration_ms": 10811.837, "completed": 33, "issues": [{"guest_ns": "23697957612", "frame": "211680", "event": "empty", "descriptor": "0x00000000", "frames": "0"}, {"guest_ns": "23697957612", "frame": "211680", "event": "gap", "descriptor": "0x00000000", "frames": "2619"}]}
+rc=1
+  -> one 2619-frame (59.4 ms) digital-silence interval at frame 211680, right after the RASEEK to 7488 ms that the pinch
+     step triggers (RAPOS 3909 -> 7488). ra_out_start fades the old voice out (silence_now/drop_queue) and starts the new head
+     after the synchronous seek read (RASEG sync-seek, 37 ms). Accepted as a seek-induced chain drain: audio continuity is
+     graded on the uninterrupted scenario only.
+
+trace_check.py --require-perf trace.txt
+trace_check: /Users/zeus/hub/NanoEmu/runs/ra-zoabud_w/trace.txt  (254 entries)
+  A1 speed: timestamped (RATICK)
+    rate 1.000 over 6 intervals (6201 ms of position)
+    step ms: min 1013 median 1018 p95 1070 max 1070 (n=6)
+    run @219: 3 samples, rate 1.000
+    run @233: 5 samples, rate 1.000
+  stalls: 0  jumps: 0
+  errors: RAERR 0  RAHWERR 0  RADEC 0
+  underruns: 0  starves: 0
+  RAPERF (1): worst loop 348 ms (avg 16), worst tick 35.3 ms, min lead 199 ms
+  RASEG (1): slowest OS call 37.2 ms (seg 0, 37 ms total), max total 37 ms; kinds {'sync-seek': 1}
+RESULT: PASS
+rc=0
+boot.err
+[nano7-i2s] summary: 1907208 bytes = 10.8 s of 44100 Hz s16 stereo, peak 23734 / 32767, 0 dropped
