@@ -1,0 +1,202 @@
+/*
+ * readalong.h — portable ReadAlong chapter engine (no OS or UI dependencies).
+ *
+ * The engine never invents a playhead. The platform gives it an authoritative
+ * media clock (audio file id, position in ms, playing flag) on every update.
+ * It selects a cue by that clock, highlights only mapped text, and keeps page
+ * following separate from manual browsing.
+ */
+#ifndef READALONG_H
+#define READALONG_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RA_MAX_SENTENCES       768
+#define RA_MAX_CUES           1536
+#define RA_MAX_PAGES           384
+#define RA_CHAPTER_ID_CAP       16
+#define RA_TEXT_ID_CAP          24
+#define RA_AUDIO_ID_CAP         16
+#define RA_TITLE_CAP            96
+#define RA_AUTHOR_CAP           96
+#define RA_BOOK_ID_CAP          64
+
+typedef enum {
+    RA_CUE_TEXT = 1,        /* mapped to one chapter sentence */
+    RA_CUE_UNMATCHED = 2,   /* narration with no matching text */
+    RA_CUE_GAP = 3          /* explicit silence / non-narrated span */
+} ra_cue_kind_t;
+
+typedef struct {
+    uint32_t start_ms;      /* inclusive, absolute media time in audio file */
+    uint32_t end_ms;        /* exclusive */
+    int16_t sentence;       /* sentence index, or -1 for unmatched/gap */
+    uint8_t kind;           /* ra_cue_kind_t */
+    uint8_t reserved;
+} ra_cue_t;
+
+typedef struct {
+    char id[RA_CHAPTER_ID_CAP];
+    char title[RA_TITLE_CAP];
+    char audio_id[RA_AUDIO_ID_CAP];
+    uint32_t audio_duration_ms;
+    uint32_t start_ms;      /* chapter range in the audio file, inclusive */
+    uint32_t end_ms;        /* exclusive */
+    int sentence_count;
+    int cue_count;
+    int page_count;
+    char text_id[RA_MAX_SENTENCES][RA_TEXT_ID_CAP];
+    int16_t sentence_cue[RA_MAX_SENTENCES];   /* cue index or -1 */
+    uint16_t sentence_page[RA_MAX_SENTENCES];  /* display page or 0xffff */
+    ra_cue_t cues[RA_MAX_CUES];
+} ra_chapter_t;
+
+typedef struct {
+    ra_chapter_t *chapter;   /* borrowed; NULL means no chapter loaded */
+    int32_t media_ms;        /* last authoritative position observed */
+    int16_t active_cue;      /* cue index at media_ms, or -1 */
+    int16_t active_sentence; /* highlighted sentence, or -1 */
+    int16_t page;            /* displayed page */
+    uint8_t follow;          /* 1 = page follows the playhead, 0 = browsing */
+    uint8_t playing;         /* last observed backend playing flag */
+    uint8_t audio_ok;        /* last observed audio id matches this chapter */
+    uint8_t chapter_ended;   /* media_ms reached the chapter end */
+    uint8_t has_audio;       /* at least one valid non-stale snapshot seen */
+} ra_state_t;
+
+typedef struct {
+    char chapter_id[RA_CHAPTER_ID_CAP];
+    char text_id[RA_TEXT_ID_CAP]; /* empty if the playhead is in a gap */
+    int32_t media_ms;
+    uint8_t has_text;
+} ra_position_t;
+
+#define RA_CHANGE_NONE      0u
+#define RA_CHANGE_CUE       (1u << 0)
+#define RA_CHANGE_HIGHLIGHT (1u << 1)
+#define RA_CHANGE_PAGE      (1u << 2)
+#define RA_CHANGE_FOLLOW    (1u << 3)
+#define RA_CHANGE_AUDIO     (1u << 4)
+#define RA_CHANGE_ENDED     (1u << 5)
+
+/* Error codes returned by chapter construction (negative). */
+#define RA_ERR_ARG         (-1)
+#define RA_ERR_FULL        (-2)
+#define RA_ERR_DUPLICATE   (-3)
+#define RA_ERR_ORDER       (-4)
+#define RA_ERR_RANGE       (-5)
+#define RA_ERR_OVERLAP     (-6)
+#define RA_ERR_UNKNOWN_ID  (-7)
+#define RA_ERR_KIND        (-8)
+
+/* ---- Text IDs ----------------------------------------------------------- */
+
+/* Normalize text per docs/package-format.md into out (UTF-8 bytes, NUL
+ * terminated). Returns length excluding NUL, or 0 on bad arguments/overflow. */
+size_t ra_normalize_text(const char *text, char *out, size_t out_cap);
+uint32_t ra_fnv1a32(const void *data, size_t len);
+/* Derive "<chapter_id>-<fnv8>". Returns 0 on success. */
+int ra_make_text_id(const char *chapter_id, const char *text,
+                    char out[RA_TEXT_ID_CAP]);
+
+/* ---- Chapter lifecycle -------------------------------------------------- */
+
+/* Reset a chapter and set its metadata. Returns RA_ERR_ARG for invalid values. */
+int ra_chapter_init(ra_chapter_t *ch, const char *chapter_id, const char *title,
+                    const char *audio_id, uint32_t audio_duration_ms,
+                    uint32_t start_ms, uint32_t end_ms);
+
+/* Add one non-empty sentence line in reading order. Derives its stable ID and
+ * rejects duplicates. Returns sentence index (>=0) or negative error. */
+int ra_chapter_add_sentence(ra_chapter_t *ch, const char *text_utf8);
+
+/* Add one cue row. Cues must arrive sorted by start_ms and non-overlapping;
+ * each cue must lie inside [start_ms, end_ms) and [0, audio_duration_ms].
+ * kind==RA_CUE_TEXT resolves text_id to a sentence already added (so add all
+ * sentences first); other kinds require text_id NULL or "-" and store -1.
+ * Returns cue index (>=0) or negative error. */
+int ra_chapter_add_cue(ra_chapter_t *ch, const char *text_id, uint32_t start_ms,
+                       uint32_t end_ms, ra_cue_kind_t kind);
+
+/* Finalize after all sentences and cues are added. Builds sentence_cue and
+ * validates cue/sentence invariants. Default page layout puts all sentences on
+ * page 0. Calling set_pages afterwards replaces that layout. */
+int ra_chapter_finish(ra_chapter_t *ch);
+
+/* Assign display pages. page_first[i] is the first sentence index on page i,
+ * strictly increasing, page_first[0] == 0, and each value < sentence_count.
+ * Sentences on page i are [page_first[i], page_first[i+1]) with the last page
+ * ending at sentence_count. Returns 0 or negative error. */
+int ra_chapter_set_pages(ra_chapter_t *ch, const uint16_t *page_first,
+                         int page_count);
+
+/* Cue lookup by authoritative media time: [start_ms, end_ms). Returns cue
+ * index or -1 when media time is in a gap or outside every cue. */
+int ra_cue_at(const ra_chapter_t *ch, int32_t media_ms);
+
+/* Sentence index for a text ID in this chapter, or -1. */
+int ra_chapter_find_sentence(const ra_chapter_t *ch, const char *text_id);
+
+/* Page containing a sentence, or -1 if sentence invalid. */
+int ra_chapter_page_for_sentence(const ra_chapter_t *ch, int sentence);
+
+/* Clamp a saved media position into the chapter range. Values before start
+ * resume at start; values at/after end resume at end (end of chapter). */
+int32_t ra_chapter_resume_ms(const ra_chapter_t *ch, int32_t saved_ms);
+
+/* ---- Session state ------------------------------------------------------ */
+
+void ra_state_init(ra_state_t *st);
+void ra_state_clear(ra_state_t *st);
+
+/* Open a chapter at an authoritative position. If audio_id is NULL or does not
+ * match ch->audio_id, follow is disabled and no cue is highlighted. */
+int ra_state_open_chapter(ra_state_t *st, ra_chapter_t *ch, int32_t media_ms,
+                          const char *audio_id, int playing,
+                          int start_following);
+
+/* Feed one authoritative snapshot. Re-anchors on play, pause, seek, chapter
+ * change and wake. Returns a bitmask of RA_CHANGE_* values. Never advances the
+ * clock itself. */
+uint32_t ra_state_update(ra_state_t *st, const char *audio_id, int32_t media_ms,
+                         int playing);
+
+/* Browse pages without seeking. delta is +1/-1 (or larger); clamped. On a
+ * successful page change follow becomes 0. Returns RA_CHANGE_* bits. */
+uint32_t ra_state_browse(ra_state_t *st, int delta);
+
+/* Jump a browsing reader directly to a page (e.g. page strip tap). */
+uint32_t ra_state_goto_page(ra_state_t *st, int page);
+
+/* Return to the playhead page and re-enable following. If the playhead is in
+ * a gap/unmatched range, the page is unchanged but follow is re-enabled. */
+uint32_t ra_state_follow_now(ra_state_t *st);
+
+/* Request a seek by tapping sentence `sentence`. If the sentence has a text
+ * cue, returns 1, writes its start_ms to *out_target_ms, re-enables follow and
+ * displays that sentence's page (the highlight updates only when the backend
+ * reports its new authoritative position). Returns 0 and does not seek for an
+ * unmatched sentence or gap. */
+int ra_state_tap_sentence(ra_state_t *st, int sentence, int32_t *out_target_ms);
+
+/* Rewind 15 seconds from the last authoritative media position. Writes the
+ * requested target (never below 0) to *out_target_ms and re-enables follow.
+ * Returns 1 for a valid chapter/clock request, else 0. */
+int ra_state_rewind_15(ra_state_t *st, int32_t *out_target_ms);
+
+/* Snapshot the listening/reading position keyed by chapter and text, never by
+ * page. Returns 0 on success, negative if there is no chapter. */
+int ra_state_position(const ra_state_t *st, ra_position_t *out);
+
+/* Active sentence text ID, or "" when no sentence is highlighted. */
+const char *ra_state_active_text_id(const ra_state_t *st);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* READALONG_H */

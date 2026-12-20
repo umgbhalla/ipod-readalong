@@ -1,0 +1,99 @@
+/*
+ * app.h — ReadAlong macOS mock application controller.
+ *
+ * Ties together: package loader (manifest + one chapter), mock audio backend
+ * (ra_player_t, MOCK clock), shared LVGL UI (ui/ra_ui.c), the 10 Hz snapshot
+ * poll timer, chapter switching, persistence and framebuffer screenshots.
+ *
+ * Both the interactive SDL window frontend (main.c) and the scripted selftest
+ * (selftest.c) drive this same controller; the selftest additionally sends
+ * synthetic LV_EVENT_CLICKED events to the real LVGL widgets.
+ */
+#ifndef APP_H
+#define APP_H
+
+#include "lvgl.h"
+#include "mock_backend.h"
+#include "ra_package.h"
+#include "ra_ui.h"
+#include "readalong.h"
+#include "readalong_player.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct app app_t;
+
+typedef struct {
+    const char *package_dir;   /* ReadAlong v1 package folder (required) */
+    const char *state_path;    /* --state FILE; NULL => $TMPDIR/readalong-mock-<book>.pos */
+    int fresh;                 /* --fresh: ignore any saved state on launch */
+    int wrong_audio;           /* --wrong-audio: mock reports audio_id "other" */
+    int start_playing;         /* 1 = mock clock runs immediately on launch */
+    int afplay;                /* --afplay: optional best-effort real audio with afplay */
+    int headless;              /* 1 = plain LVGL display (no SDL window); used by selftest */
+    int create_ui;             /* 1 = create the UI (default); 0 = internal only (tests) */
+    int quiet;                 /* 1 = suppress app_log output */
+} app_opts_t;
+
+/* Create controller, LVGL display (SDL window unless headless), load manifest,
+ * restore saved position when valid, load the first/restored chapter, build
+ * the UI and start the 10 Hz snapshot poll timer. Returns NULL on failure. */
+app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap);
+void app_destroy(app_t *app);
+
+/* Advance the MOCK backend clock by real elapsed milliseconds. Call once per
+ * main-loop iteration with the measured wall-clock delta. The backend only
+ * advances position_ms inside tick() while playing. */
+void app_tick(app_t *app, uint32_t elapsed_ms);
+
+/* 10 Hz poll (also called by the LVGL timer): snapshot() -> ra_ui_update(). */
+int app_poll_now(app_t *app);
+/* Returns 1 if the LVGL display is still alive. */
+int app_display_alive(const app_t *app);
+
+/* Save listening position (book/chapter/text/audio/media_ms) to state file. */
+int app_save_position(app_t *app, const char *reason);
+
+/* Simulate wake / external re-anchor: jump MOCK clock, bump seek_serial,
+ * snapshot + ra_ui_update (same path as a 10 Hz poll). */
+void app_simulate_wake(app_t *app, int32_t new_position_ms);
+
+/* Switch chapter through the same path as the drawer chapter list: saves the
+ * old position, loads the new chapter, seeks to its in-session resume point
+ * (or chapter start), seeks + snapshots, rebinds the UI, saves again. */
+int app_switch_chapter(app_t *app, int index);
+
+/* Quit path: saves position ("quit") once. */
+void app_request_quit(app_t *app);
+int app_quit_requested(const app_t *app);
+
+/* Dump the real LVGL framebuffer (240x432, XRGB8888 snapshot) to a 32-bit
+ * top-down BMP file. Returns 0 on success. */
+int app_screenshot(app_t *app, const char *path);
+
+/* ---- read-only accessors (selftest/logging) ------------------------------ */
+const ra_manifest_t *app_manifest(const app_t *app);
+const ra_ui_t *app_ui(const app_t *app);
+const ra_state_t *app_state(const app_t *app);
+ra_loaded_chapter_t *app_loaded(app_t *app);
+mock_backend_t *app_backend(app_t *app);
+int app_chapter_index(const app_t *app);
+const char *app_state_path(const app_t *app);
+int app_restored_from_state(const app_t *app);
+const ra_media_t *app_last_media(const app_t *app);
+uint32_t app_last_change(const app_t *app);
+int app_poll_count(const app_t *app);
+int app_ui_enabled(const app_t *app);
+
+/* Logging helper: prints "[readalong-mock] ..." to stdout unless quiet. */
+void app_log(app_t *app, const char *fmt, ...);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* APP_H */

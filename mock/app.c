@@ -1,0 +1,698 @@
+/*
+ * app.c — ReadAlong macOS mock application controller.
+ */
+#define _POSIX_C_SOURCE 200809L
+
+#include "app.h"
+
+#include <SDL2/SDL.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+struct app {
+    app_opts_t opts;
+
+    ra_manifest_t manifest;
+    char state_path[1024];
+    ra_saved_pos_t saved;
+    int saved_loaded;
+    int restored;
+
+    int chapter_index;
+    int32_t chapter_pos[RA_PKG_MAX_CHAPTERS];
+
+    ra_loaded_chapter_t *loaded;
+    mock_backend_t *backend;
+    ra_player_t player;
+
+    ra_ui_t *ui;
+    lv_display_t *disp;
+    lv_timer_t *poll_timer;
+    void *draw_buf;
+    size_t draw_buf_size;
+    int sdl_watch_installed;
+
+    ra_media_t last_media;
+    uint32_t last_change;
+    int poll_count;
+    int quit;
+    int quit_saved;
+};
+
+static void set_err(char *err, size_t cap, const char *fmt, ...)
+{
+    if(err == NULL || cap == 0) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(err, cap, fmt, ap);
+    va_end(ap);
+}
+
+static void copy_str(char *dst, size_t cap, const char *src)
+{
+    if(cap == 0) return;
+    if(src == NULL) src = "";
+    size_t n = strlen(src);
+    if(n >= cap) n = cap - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+void app_log(app_t *app, const char *fmt, ...)
+{
+    if(app != NULL && app->opts.quiet) return;
+    va_list ap;
+    va_start(ap, fmt);
+    fputs("[readalong-mock] ", stdout);
+    vfprintf(stdout, fmt, ap);
+    fputc('\n', stdout);
+    fflush(stdout);
+    va_end(ap);
+}
+
+/* ---- Headless display (plain LVGL display, no SDL window) ---------------- */
+
+static void headless_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
+{
+    (void)area;
+    (void)px_map;
+    lv_display_flush_ready(disp);
+}
+
+/* ---- SDL window teardown / quit hooks (windowed mode only) --------------- */
+
+static void display_delete_event_cb(lv_event_t *e)
+{
+    app_t *a = (app_t *)lv_event_get_user_data(e);
+    lv_display_t *disp = (lv_display_t *)lv_event_get_current_target(e);
+    if(a != NULL && a->disp == disp) a->disp = NULL;
+}
+
+static int SDLCALL sdl_quit_watch(void *userdata, SDL_Event *ev)
+{
+    app_t *a = (app_t *)userdata;
+    if(a == NULL) return 1;
+    int closing = (ev->type == SDL_QUIT) ||
+                  (ev->type == SDL_WINDOWEVENT && ev->window.event == SDL_WINDOWEVENT_CLOSE);
+    if(closing && !a->quit_saved && a->ui != NULL && lv_is_initialized()) {
+        a->quit_saved = 1;          /* save once, before LVGL tears the UI down */
+        app_save_position(a, "quit");
+        a->quit = 1;
+    }
+    return 1;
+}
+
+/* ---- UI callbacks (the UI calls these; they are the only path to backend) - */
+
+static void cb_seek(void *ctx, int32_t target_ms)
+{
+    app_t *a = (app_t *)ctx;
+    if(a == NULL || a->backend == NULL) return;
+
+    int32_t serial_before = mock_backend_seek_serial(a->backend);
+    ra_player_result_t r = a->player.seek_ms(a->player.ctx, target_ms);
+    if(r != RA_PLAYER_OK) {
+        app_log(a, "seek FAILED rc=%d target=%dms", (int)r, (int)target_ms);
+        ra_ui_set_notice(a->ui, "Seek unavailable");
+        return;
+    }
+    app_log(a, "seek requested=%dms actual=%dms (clamped to 0..%d, seek_serial %d->%d, MOCK clock)",
+            (int)target_ms, (int)mock_backend_last_seek_actual(a->backend),
+            (int)mock_backend_duration(a->backend), (int)serial_before,
+            (int)mock_backend_seek_serial(a->backend));
+    /* Read back through snapshot + ra_ui_update; never assume the seek landed. */
+    app_poll_now(a);
+}
+
+static void cb_set_playing(void *ctx, int playing)
+{
+    app_t *a = (app_t *)ctx;
+    if(a == NULL || a->backend == NULL) return;
+    int now = mock_backend_set_playing(a->backend, playing);
+    app_log(a, "transport: %s (MOCK clock, audio_id=%s)", now ? "play" : "pause",
+            mock_backend_audio_id(a->backend));
+    app_poll_now(a);
+}
+
+static void cb_save_position(void *ctx, const char *reason)
+{
+    app_t *a = (app_t *)ctx;
+    if(a != NULL) app_save_position(a, reason);
+}
+
+static int cb_chapter_count(void *ctx)
+{
+    app_t *a = (app_t *)ctx;
+    return a ? a->manifest.chapter_count : 0;
+}
+
+static const char *cb_chapter_title(void *ctx, int index)
+{
+    app_t *a = (app_t *)ctx;
+    if(a == NULL || index < 0 || index >= a->manifest.chapter_count) return "";
+    return a->manifest.chapters[index].title;
+}
+
+static int cb_current_chapter(void *ctx)
+{
+    app_t *a = (app_t *)ctx;
+    return a ? a->chapter_index : -1;
+}
+
+static void cb_switch_chapter(void *ctx, int index)
+{
+    app_t *a = (app_t *)ctx;
+    if(a != NULL) app_switch_chapter(a, index);
+}
+
+static void cb_status(void *ctx, const char *text)
+{
+    app_t *a = (app_t *)ctx;
+    if(a != NULL) app_log(a, "ui: %s", text);
+}
+
+/* ---- Snapshot polling at 10 Hz ------------------------------------------- */
+
+static const char *change_str(uint32_t ch, char *buf, size_t cap)
+{
+    buf[0] = '\0';
+    struct { uint32_t bit; const char *name; } map[] = {
+        { RA_CHANGE_CUE, "CUE" }, { RA_CHANGE_HIGHLIGHT, "HIGHLIGHT" },
+        { RA_CHANGE_PAGE, "PAGE" }, { RA_CHANGE_FOLLOW, "FOLLOW" },
+        { RA_CHANGE_AUDIO, "AUDIO" }, { RA_CHANGE_ENDED, "ENDED" },
+    };
+    for(size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+        if(ch & map[i].bit) {
+            if(buf[0]) strncat(buf, "|", cap - strlen(buf) - 1);
+            strncat(buf, map[i].name, cap - strlen(buf) - 1);
+        }
+    }
+    return buf[0] ? buf : "-";
+}
+
+int app_poll_now(app_t *app)
+{
+    if(app == NULL || app->ui == NULL || app->backend == NULL) return -1;
+
+    ra_media_t m;
+    memset(&m, 0, sizeof(m));
+    if(app->player.snapshot(app->player.ctx, &m) != RA_PLAYER_OK) return -1;
+    app->last_media = m;
+
+    uint32_t ch = ra_ui_update(app->ui, m.audio_id, m.position_ms, m.playing);
+    app->last_change = ch;
+    app->poll_count++;
+
+    /* Log state transitions (not every tick): useful in the interactive log. */
+    if(ch & RA_CHANGE_AUDIO) {
+        const ra_state_t *st = app_state(app);
+        if(!st->audio_ok) {
+            app_log(app, "WARNING wrong audio: MOCK reports audio_id='%s' but chapter '%s' expects '%s' -> follow off, highlight cleared",
+                    m.audio_id, st->chapter ? st->chapter->id : "?",
+                    st->chapter ? st->chapter->audio_id : "?");
+        }
+        else {
+            app_log(app, "audio identity matches again: audio_id='%s'", m.audio_id);
+        }
+    }
+    if(ch & (RA_CHANGE_PAGE | RA_CHANGE_FOLLOW | RA_CHANGE_ENDED)) {
+        const ra_state_t *st = app_state(app);
+        char bits[96];
+        app_log(app, "state change [%s]: page=%d/%d follow=%d active_sentence=%d media_ms=%d%s",
+                change_str(ch, bits, sizeof(bits)), (int)st->page + 1,
+                st->chapter ? st->chapter->page_count : 0, (int)st->follow,
+                (int)st->active_sentence, (int)st->media_ms,
+                st->chapter_ended ? " (chapter ended)" : "");
+    }
+    return 0;
+}
+
+static void poll_timer_cb(lv_timer_t *t)
+{
+    app_t *app = (app_t *)lv_timer_get_user_data(t);
+    if(app != NULL) app_poll_now(app);
+}
+
+void app_tick(app_t *app, uint32_t elapsed_ms)
+{
+    if(app == NULL || app->backend == NULL) return;
+    if(app->player.tick) app->player.tick(app->player.ctx, elapsed_ms);
+}
+
+/* ---- Persistence ---------------------------------------------------------- */
+
+int app_save_position(app_t *app, const char *reason)
+{
+    if(app == NULL || app->ui == NULL) return -1;
+    if(reason == NULL) reason = "save";
+
+    ra_position_t pos;
+    memset(&pos, 0, sizeof(pos));
+    if(ra_state_position(ra_ui_state(app->ui), &pos) != 0) return -1;
+
+    ra_saved_pos_t sp;
+    memset(&sp, 0, sizeof(sp));
+    copy_str(sp.book_id, sizeof(sp.book_id), app->manifest.book_id);
+    copy_str(sp.chapter_id, sizeof(sp.chapter_id), pos.chapter_id);
+    copy_str(sp.text_id, sizeof(sp.text_id), pos.has_text ? pos.text_id : "");
+    /* Record the audio id the MOCK backend was actually reporting; restore
+     * only accepts the file when it equals the chapter's manifest audio id. */
+    copy_str(sp.audio_id, sizeof(sp.audio_id),
+             app->last_media.audio_id[0] ? app->last_media.audio_id : "");
+    if(sp.audio_id[0] == '\0' && app->chapter_index >= 0 &&
+       app->chapter_index < app->manifest.chapter_count) {
+        copy_str(sp.audio_id, sizeof(sp.audio_id),
+                 app->manifest.chapters[app->chapter_index].audio_id);
+    }
+    sp.media_ms = pos.media_ms;
+
+    int rc = ra_state_save(app->state_path, &sp);
+    app->saved = sp;
+    app->saved_loaded = (rc == 0);
+    if(app->chapter_index >= 0 && app->chapter_index < RA_PKG_MAX_CHAPTERS) {
+        app->chapter_pos[app->chapter_index] = pos.media_ms;
+    }
+    app_log(app, "state save [%s] %s: book=%s chapter=%s text=%s audio=%s media_ms=%d -> %s",
+            reason, rc == 0 ? "ok" : "FAILED", sp.book_id, sp.chapter_id,
+            sp.text_id[0] ? sp.text_id : "(gap)", sp.audio_id, (int)sp.media_ms,
+            app->state_path);
+    return rc;
+}
+
+/* ---- Creation -------------------------------------------------------------- */
+
+static ra_ui_callbacks_t make_callbacks(app_t *a)
+{
+    ra_ui_callbacks_t cbs;
+    memset(&cbs, 0, sizeof(cbs));
+    cbs.ctx = a;
+    cbs.seek = cb_seek;
+    cbs.set_playing = cb_set_playing;
+    cbs.save_position = cb_save_position;
+    cbs.chapter_count = cb_chapter_count;
+    cbs.chapter_title = cb_chapter_title;
+    cbs.current_chapter = cb_current_chapter;
+    cbs.switch_chapter = cb_switch_chapter;
+    cbs.status = cb_status;
+    return cbs;
+}
+
+app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
+{
+    if(err && err_cap) err[0] = '\0';
+    if(opts == NULL || opts->package_dir == NULL) {
+        set_err(err, err_cap, "no package directory given");
+        return NULL;
+    }
+
+    app_t *a = (app_t *)calloc(1, sizeof(*a));
+    if(a == NULL) { set_err(err, err_cap, "out of memory"); return NULL; }
+    a->opts = *opts;
+    for(int i = 0; i < RA_PKG_MAX_CHAPTERS; i++) a->chapter_pos[i] = -1;
+
+    /* 1. LVGL + display. Headless uses a plain LVGL display with a tiny
+     *    partial draw buffer (no SDL at all); windowed uses LVGL's SDL2
+     *    driver at exactly 240x432. */
+    lv_init();
+    if(a->opts.headless) {
+        a->disp = lv_display_create(RA_UI_W, RA_UI_H);
+        if(a->disp == NULL) { set_err(err, err_cap, "lv_display_create failed"); app_destroy(a); return NULL; }
+        a->draw_buf_size = (size_t)RA_UI_W * 48 * 4;
+        a->draw_buf = malloc(a->draw_buf_size);
+        if(a->draw_buf == NULL) { set_err(err, err_cap, "out of memory"); app_destroy(a); return NULL; }
+        lv_display_set_buffers(a->disp, a->draw_buf, NULL, (uint32_t)a->draw_buf_size,
+                               LV_DISPLAY_RENDER_MODE_PARTIAL);
+        lv_display_set_flush_cb(a->disp, headless_flush_cb);
+    }
+    else {
+        a->disp = lv_sdl_window_create(RA_UI_W, RA_UI_H);
+        if(a->disp == NULL) {
+            set_err(err, err_cap, "cannot create SDL window (is a display available? try SDL_VIDEODRIVER=dummy SDLRENDER=software for headless)");
+            app_destroy(a); return NULL;
+        }
+        lv_sdl_window_set_title(a->disp, "ReadAlong - MOCK frontend (240x432)");
+        lv_display_add_event_cb(a->disp, display_delete_event_cb, LV_EVENT_DELETE, a);
+        SDL_AddEventWatch(sdl_quit_watch, a);
+        a->sdl_watch_installed = 1;
+    }
+
+    /* 2. Manifest. */
+    if(ra_manifest_load(a->opts.package_dir, &a->manifest, err, err_cap) != 0) {
+        app_destroy(a);
+        return NULL;
+    }
+
+    /* 3. Saved listening position (unless --fresh). Restore only after
+     *    confirming book id, chapter id and audio id all match. */
+    ra_state_default_path(&a->manifest, a->opts.state_path, a->state_path, sizeof(a->state_path));
+    int start_index = 0;
+    int32_t saved_ms = -1;
+    a->restored = 0;
+    if(a->opts.fresh) {
+        app_log(a, "state: --fresh given, ignoring any saved position");
+    }
+    else if(ra_state_load(a->state_path, &a->saved) == 0) {
+        int ci = ra_manifest_find_chapter(&a->manifest, a->saved.chapter_id);
+        if(strcmp(a->saved.book_id, a->manifest.book_id) != 0) {
+            app_log(a, "state: ignoring %s (book id '%s' != '%s')", a->state_path,
+                    a->saved.book_id, a->manifest.book_id);
+        }
+        else if(ci < 0) {
+            app_log(a, "state: ignoring %s (unknown chapter id '%s')", a->state_path, a->saved.chapter_id);
+        }
+        else if(strcmp(a->saved.audio_id, a->manifest.chapters[ci].audio_id) != 0) {
+            app_log(a, "state: ignoring %s (saved audio '%s' != chapter audio '%s')", a->state_path,
+                    a->saved.audio_id, a->manifest.chapters[ci].audio_id);
+        }
+        else {
+            start_index = ci;
+            saved_ms = a->saved.media_ms;
+            a->restored = 1;
+        }
+    }
+    else {
+        app_log(a, "state: no saved position at %s", a->state_path);
+    }
+
+    a->chapter_index = start_index;
+    const ra_chapter_meta_t *cm = &a->manifest.chapters[start_index];
+
+    /* 4. Load only the current chapter + page it with LVGL text metrics. */
+    a->loaded = (ra_loaded_chapter_t *)calloc(1, sizeof(*a->loaded));
+    if(a->loaded == NULL) { set_err(err, err_cap, "out of memory"); app_destroy(a); return NULL; }
+    if(ra_chapter_load(a->opts.package_dir, cm, a->loaded, err, err_cap) != 0) {
+        app_destroy(a);
+        return NULL;
+    }
+    int rc = ra_ui_paginate(&a->loaded->ch, (const char *const *)a->loaded->texts,
+                            a->loaded->para_start, &a->loaded->max_page_used_px);
+    if(rc != 0) {
+        set_err(err, err_cap, "chapter %s: pagination failed (%d pages?)", cm->id, rc);
+        app_destroy(a);
+        return NULL;
+    }
+
+    int32_t start_pos;
+    if(a->restored) {
+        start_pos = ra_chapter_resume_ms(&a->loaded->ch, saved_ms);
+        app_log(a, "state: restored %s -> chapter=%s media_ms=%d (saved %d, clamped into [%u,%u)) text=%s",
+                a->state_path, cm->id, (int)start_pos, (int)saved_ms,
+                cm->start_ms, cm->end_ms, a->saved.text_id[0] ? a->saved.text_id : "(gap)");
+    }
+    else {
+        start_pos = (int32_t)cm->start_ms;
+    }
+
+    /* 5. MOCK audio backend (RA_CAP_ALL, in-memory clock). */
+    mock_backend_opts_t bo;
+    memset(&bo, 0, sizeof(bo));
+    bo.duration_ms = (int32_t)cm->audio_duration_ms;
+    bo.audio_id = cm->audio_id;
+    bo.wrong_audio_id = "other";
+    bo.wrong_audio = a->opts.wrong_audio ? 1 : 0;
+    bo.start_ms = start_pos;
+    bo.playing = a->opts.start_playing ? 1 : 0;
+
+    char audio_path[1400];
+    audio_path[0] = '\0';
+    if(a->opts.afplay) {
+        const ra_audio_meta_t *am = ra_manifest_audio(&a->manifest, cm->audio_id);
+        if(am != NULL && am->file[0] != '\0') {
+            snprintf(audio_path, sizeof(audio_path), "%s/%s", a->opts.package_dir, am->file);
+            if(access(audio_path, R_OK) == 0) {
+                bo.audio_path = audio_path;
+                bo.enable_afplay = 1;
+            }
+        }
+        if(!bo.enable_afplay) app_log(a, "--afplay: no readable audio file declared in manifest; using silent MOCK clock");
+    }
+    a->backend = mock_backend_create(&bo);
+    if(a->backend == NULL) { set_err(err, err_cap, "cannot create mock backend"); app_destroy(a); return NULL; }
+    a->player = mock_backend_player(a->backend);
+    a->chapter_pos[start_index] = start_pos;
+
+    /* 6. Shared UI + 10 Hz poll timer. */
+    ra_ui_callbacks_t cbs = make_callbacks(a);
+    a->ui = ra_ui_create(lv_screen_active(), &cbs);
+    if(a->ui == NULL) { set_err(err, err_cap, "cannot create UI"); app_destroy(a); return NULL; }
+    a->poll_timer = lv_timer_create(poll_timer_cb, 100, a);
+
+    /* 7. Open the chapter at the authoritative mock snapshot. */
+    ra_media_t m;
+    memset(&m, 0, sizeof(m));
+    if(a->player.snapshot(a->player.ctx, &m) != RA_PLAYER_OK) {
+        set_err(err, err_cap, "mock snapshot failed");
+        app_destroy(a);
+        return NULL;
+    }
+    a->last_media = m;
+    ra_ui_open_opts_t uo;
+    memset(&uo, 0, sizeof(uo));
+    uo.book_title = a->manifest.title;
+    uo.chapter_id = cm->id;
+    uo.audio_id = m.audio_id;
+    uo.media_ms = m.position_ms;
+    uo.playing = m.playing;
+    uo.start_following = 1;
+    ra_ui_open_chapter(a->ui, &a->loaded->ch, (const char *const *)a->loaded->texts,
+                       a->loaded->para_start, &uo);
+
+    app_log(a, "MOCK backend ready: audio_id='%s'%s, duration=%dms, clock=%dms, %s",
+            m.audio_id, a->opts.wrong_audio ? " (--wrong-audio)" : "",
+            (int)m.duration_ms, (int)m.position_ms, m.playing ? "playing" : "paused");
+    app_log(a, "book='%s' id=%s chapters=%d | chapter=%s '%s' sentences=%d pages=%d (tallest page %d/%d px)",
+            a->manifest.title, a->manifest.book_id, a->manifest.chapter_count,
+            cm->id, cm->title, a->loaded->ch.sentence_count, a->loaded->ch.page_count,
+            a->loaded->max_page_used_px, RA_UI_PAGE_BUDGET);
+    app_log(a, "state file: %s", a->state_path);
+    return a;
+}
+
+void app_destroy(app_t *app)
+{
+    if(app == NULL) return;
+
+    int lv_ok = lv_is_initialized() ? 1 : 0;
+
+    /* If our display is still alive, tear the UI down in order. If LVGL was
+     * already deinitialized (SDL window closed), LVGL has freed its objects and
+     * timers for us: only free our own host memory. */
+    if(lv_ok && app->disp != NULL) {
+        if(app->poll_timer) {
+            lv_timer_delete(app->poll_timer);
+            app->poll_timer = NULL;
+        }
+        if(app->ui) {
+            ra_ui_destroy(app->ui);
+            app->ui = NULL;
+        }
+        lv_display_t *d = app->disp;
+        app->disp = NULL;
+        lv_display_delete(d);
+    }
+    else if(lv_ok && app->poll_timer) {
+        lv_timer_delete(app->poll_timer);
+        app->poll_timer = NULL;
+    }
+
+    if(app->sdl_watch_installed) {
+        if(SDL_WasInit(SDL_INIT_VIDEO)) SDL_DelEventWatch(sdl_quit_watch, app);
+        app->sdl_watch_installed = 0;
+    }
+    if(app->draw_buf) { free(app->draw_buf); app->draw_buf = NULL; }
+    if(app->backend) { mock_backend_destroy(app->backend); app->backend = NULL; }
+    if(app->loaded) {
+        ra_chapter_unload(app->loaded);
+        free(app->loaded);
+        app->loaded = NULL;
+    }
+    free(app);
+}
+
+/* ---- Chapter switching ----------------------------------------------------- */
+
+int app_switch_chapter(app_t *app, int index)
+{
+    if(app == NULL || app->ui == NULL || app->loaded == NULL) return -1;
+    if(index < 0 || index >= app->manifest.chapter_count) return -1;
+    if(index == app->chapter_index) return 0;
+
+    int old = app->chapter_index;
+
+    /* Remember where we were in the old chapter, then persist it. */
+    ra_position_t pos;
+    if(ra_state_position(ra_ui_state(app->ui), &pos) == 0) app->chapter_pos[old] = pos.media_ms;
+    app_save_position(app, "chapter_change");
+
+    const ra_chapter_meta_t *cm = &app->manifest.chapters[index];
+    ra_loaded_chapter_t *next = (ra_loaded_chapter_t *)calloc(1, sizeof(*next));
+    char e[RA_PKG_ERR_CAP];
+    e[0] = '\0';
+    int ok = 0;
+    if(next != NULL) {
+        if(ra_chapter_load(app->opts.package_dir, cm, next, e, sizeof(e)) == 0) {
+            int rc = ra_ui_paginate(&next->ch, (const char *const *)next->texts,
+                                    next->para_start, &next->max_page_used_px);
+            if(rc == 0) ok = 1;
+            else snprintf(e, sizeof(e), "pagination failed (%d)", rc);
+        }
+    }
+    else {
+        snprintf(e, sizeof(e), "out of memory");
+    }
+    if(!ok) {
+        app_log(app, "chapter switch to %s failed: %s", cm->id, e);
+        if(next) { ra_chapter_unload(next); free(next); }
+        ra_ui_set_notice(app->ui, "Could not load chapter");
+        return -1;
+    }
+
+    /* Swap in the new chapter. */
+    ra_chapter_unload(app->loaded);
+    free(app->loaded);
+    app->loaded = next;
+    app->chapter_index = index;
+
+    /* Resume point: in-session position for a revisited chapter, else start. */
+    int32_t want = app->chapter_pos[index] >= 0 ? app->chapter_pos[index]
+                                                : (int32_t)next->ch.start_ms;
+    want = ra_chapter_resume_ms(&next->ch, want);
+
+    int32_t serial_before = mock_backend_seek_serial(app->backend);
+    ra_player_result_t sr = app->player.seek_ms(app->player.ctx, want);
+    if(sr != RA_PLAYER_OK) {
+        app_log(app, "chapter switch seek FAILED rc=%d", (int)sr);
+    }
+    app_log(app, "chapter switch %s -> %s ('%s'): resume=%dms, seek requested=%dms actual=%dms (seek_serial %d->%d)",
+            app->manifest.chapters[old].id, cm->id, cm->title, (int)want, (int)want,
+            (int)mock_backend_last_seek_actual(app->backend), (int)serial_before,
+            (int)mock_backend_seek_serial(app->backend));
+
+    ra_media_t m;
+    memset(&m, 0, sizeof(m));
+    if(app->player.snapshot(app->player.ctx, &m) != RA_PLAYER_OK) return -1;
+    app->last_media = m;
+
+    ra_ui_open_opts_t uo;
+    memset(&uo, 0, sizeof(uo));
+    uo.book_title = app->manifest.title;
+    uo.chapter_id = cm->id;
+    uo.audio_id = m.audio_id;
+    uo.media_ms = m.position_ms;
+    uo.playing = m.playing;
+    uo.start_following = 1;
+    ra_ui_open_chapter(app->ui, &next->ch, (const char *const *)next->texts,
+                       next->para_start, &uo);
+    app->chapter_pos[index] = m.position_ms;
+
+    /* Persist the new current chapter + position (state file follows playhead). */
+    app_save_position(app, "chapter_change");
+    return 0;
+}
+
+/* ---- Quit / wake hooks ------------------------------------------------------ */
+
+void app_simulate_wake(app_t *app, int32_t new_position_ms)
+{
+    if(app == NULL || app->backend == NULL) return;
+    mock_backend_reanchor(app->backend, new_position_ms);
+    app_log(app, "wake/re-anchor: MOCK clock jumps to %dms without seek_ms (seek_serial -> %d)",
+            (int)mock_backend_position(app->backend),
+            (int)mock_backend_seek_serial(app->backend));
+    app_poll_now(app);
+}
+
+void app_request_quit(app_t *app)
+{
+    if(app == NULL) return;
+    if(!app->quit_saved && app->ui != NULL) {
+        app->quit_saved = 1;
+        app_save_position(app, "quit");
+    }
+    app->quit = 1;
+}
+
+int app_quit_requested(const app_t *app)
+{
+    return app ? app->quit : 1;
+}
+
+/* ---- Framebuffer screenshot (BMP) ------------------------------------------ */
+
+static void put_le32(unsigned char *p, uint32_t v)
+{
+    p[0] = (unsigned char)(v & 0xFF);
+    p[1] = (unsigned char)((v >> 8) & 0xFF);
+    p[2] = (unsigned char)((v >> 16) & 0xFF);
+    p[3] = (unsigned char)((v >> 24) & 0xFF);
+}
+
+int app_screenshot(app_t *app, const char *path)
+{
+    if(app == NULL || app->ui == NULL || path == NULL) return -1;
+    lv_obj_t *scr = lv_screen_active();
+    if(scr == NULL) return -1;
+
+    lv_obj_update_layout(scr);
+    lv_draw_buf_t *snap = lv_snapshot_take(scr, LV_COLOR_FORMAT_XRGB8888);
+    if(snap == NULL) {
+        app_log(app, "screenshot: lv_snapshot_take failed");
+        return -1;
+    }
+
+    int w = (int)snap->header.w;
+    int h = (int)snap->header.h;
+    uint32_t stride = snap->header.stride;
+    uint32_t data_bytes = (uint32_t)w * (uint32_t)h * 4u;
+
+    FILE *f = fopen(path, "wb");
+    if(f == NULL) {
+        app_log(app, "screenshot: cannot write %s", path);
+        lv_draw_buf_destroy(snap);
+        return -1;
+    }
+    unsigned char hdr[54];
+    memset(hdr, 0, sizeof(hdr));
+    hdr[0] = 'B';
+    hdr[1] = 'M';
+    put_le32(hdr + 2, 54u + data_bytes);
+    put_le32(hdr + 10, 54u);
+    put_le32(hdr + 14, 40u);                 /* BITMAPINFOHEADER */
+    put_le32(hdr + 18, (uint32_t)w);
+    put_le32(hdr + 22, (uint32_t)(-(int32_t)h)); /* negative height: top-down rows */
+    hdr[26] = 1;                             /* planes */
+    hdr[28] = 32;                            /* bpp: BGRA (alpha ignored) */
+    put_le32(hdr + 34, data_bytes);
+    fwrite(hdr, 1, 54, f);
+    for(int y = 0; y < h; y++) {
+        fwrite(snap->data + (size_t)y * stride, 1, (size_t)w * 4u, f);
+    }
+    fclose(f);
+    lv_draw_buf_destroy(snap);
+    return 0;
+}
+
+/* ---- Accessors -------------------------------------------------------------- */
+
+const ra_manifest_t *app_manifest(const app_t *app) { return app ? &app->manifest : NULL; }
+const ra_ui_t *app_ui(const app_t *app) { return app ? app->ui : NULL; }
+const ra_state_t *app_state(const app_t *app) { return app ? ra_ui_state(app->ui) : NULL; }
+ra_loaded_chapter_t *app_loaded(app_t *app) { return app ? app->loaded : NULL; }
+mock_backend_t *app_backend(app_t *app) { return app ? app->backend : NULL; }
+int app_chapter_index(const app_t *app) { return app ? app->chapter_index : -1; }
+const char *app_state_path(const app_t *app) { return app ? app->state_path : ""; }
+int app_restored_from_state(const app_t *app) { return app ? app->restored : 0; }
+const ra_media_t *app_last_media(const app_t *app) { return app ? &app->last_media : NULL; }
+uint32_t app_last_change(const app_t *app) { return app ? app->last_change : 0; }
+int app_poll_count(const app_t *app) { return app ? app->poll_count : 0; }
+int app_ui_enabled(const app_t *app) { return app && app->ui ? 1 : 0; }
+
+int app_display_alive(const app_t *app)
+{
+    if(app == NULL) return 0;
+    if(!lv_is_initialized()) return 0;
+    return app->disp != NULL ? 1 : 0;
+}

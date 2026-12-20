@@ -1,0 +1,25 @@
+# Purchased books, personal audiobooks and transcripts stay local — never commit.
+private/
+*.epub
+!fixture/src/*.epub
+!fixture/dist/**/*.epub
+
+# Build outputs
+**/build/
+**/__pycache__/
+*.pyc
+*.o
+*.a
+*.dSYM/
+mock/evidence/*.ppm
+evidence/emulator/*.ppm
+evidence/emulator/*.log
+core/build/
+emulator-bootstrap/build/
+emulator-bootstrap/generated/
+fixture/.tmp/
+fixture/regen-*/
+.DS_Store
+
+# local mock selftest frames (selected PNGs live in evidence/mock/)
+mock/evidence/

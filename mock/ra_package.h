@@ -1,0 +1,110 @@
+/*
+ * ra_package.h — ReadAlong v1 package loader for the macOS mock frontend.
+ *
+ * Reads manifest.json (small hand-written JSON parser), then loads only the
+ * currently selected chapter: chapters/chNN.txt (one sentence per non-empty
+ * line, blank lines start a new paragraph) and chapters/chNN.cues
+ * (textID<TAB>start<TAB>end<TAB>kind). The chapter is built through
+ * core/readalong.c (ra_chapter_init / add_sentence / add_cue / finish).
+ *
+ * Also implements the small listening-position state file used by the mock.
+ */
+#ifndef RA_PACKAGE_H
+#define RA_PACKAGE_H
+
+#include "readalong.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RA_PKG_MAX_CHAPTERS 64
+#define RA_PKG_MAX_AUDIO    16
+#define RA_PKG_PATH_CAP     512
+#define RA_PKG_ERR_CAP      256
+
+typedef struct {
+    char id[RA_AUDIO_ID_CAP];
+    char file[RA_PKG_PATH_CAP];   /* may be empty: manifest declared no file */
+    uint32_t duration_ms;
+} ra_audio_meta_t;
+
+typedef struct {
+    char id[RA_CHAPTER_ID_CAP];
+    int order;
+    char title[RA_TITLE_CAP];
+    char text[RA_PKG_PATH_CAP];
+    char cues[RA_PKG_PATH_CAP];
+    char audio_id[RA_AUDIO_ID_CAP];
+    uint32_t start_ms;
+    uint32_t end_ms;
+    uint32_t audio_duration_ms;   /* resolved from audio.files[] */
+    int sentences;                /* declared count, -1 if absent */
+    int narrated_sentences;       /* declared count, -1 if absent */
+} ra_chapter_meta_t;
+
+typedef struct {
+    char format[32];
+    int version;
+    char book_id[RA_BOOK_ID_CAP];
+    char title[RA_TITLE_CAP];
+    char author[RA_AUTHOR_CAP];
+    char language[16];
+    int chapter_count;
+    ra_chapter_meta_t chapters[RA_PKG_MAX_CHAPTERS];
+    int audio_count;
+    ra_audio_meta_t audios[RA_PKG_MAX_AUDIO];
+} ra_manifest_t;
+
+/* One loaded chapter: core chapter struct + sentence text (borrowed by UI). */
+typedef struct {
+    ra_chapter_t ch;
+    char *texts[RA_MAX_SENTENCES];
+    uint8_t para_start[RA_MAX_SENTENCES];
+    int sentence_count;
+    int max_page_used_px;
+} ra_loaded_chapter_t;
+
+/* Parse <package_dir>/manifest.json. Returns 0 on success, -1 on error with a
+ * message in err. */
+int ra_manifest_load(const char *package_dir, ra_manifest_t *out,
+                     char *err, size_t err_cap);
+
+/* Load one chapter's text + cues into out (calls ra_chapter_* including
+ * ra_chapter_finish). Does NOT paginate; the host calls ra_ui_paginate().
+ * Returns 0 on success, -1 on error. On failure out is left unloaded. */
+int ra_chapter_load(const char *package_dir, const ra_chapter_meta_t *meta,
+                    ra_loaded_chapter_t *out, char *err, size_t err_cap);
+
+void ra_chapter_unload(ra_loaded_chapter_t *lc);
+
+const ra_audio_meta_t *ra_manifest_audio(const ra_manifest_t *m, const char *audio_id);
+int ra_manifest_find_chapter(const ra_manifest_t *m, const char *chapter_id);
+
+/* ---- Listening-position state file -------------------------------------- */
+typedef struct {
+    char book_id[RA_BOOK_ID_CAP];
+    char chapter_id[RA_CHAPTER_ID_CAP];
+    char text_id[RA_TEXT_ID_CAP];
+    char audio_id[RA_AUDIO_ID_CAP];
+    int32_t media_ms;
+} ra_saved_pos_t;
+
+/* Default: $TMPDIR/readalong-mock-<book_id>.pos (or /tmp when TMPDIR unset).
+ * `override_path` (from --state FILE) wins when non-NULL/non-empty. */
+void ra_state_default_path(const ra_manifest_t *m, const char *override_path,
+                           char *out, size_t out_cap);
+
+/* Returns 0 if a complete, well-formed state file was parsed, -1 otherwise. */
+int ra_state_load(const char *path, ra_saved_pos_t *out);
+/* Writes book/chapter/text/audio/media_ms atomically (tmp file + rename).
+ * Returns 0 on success. */
+int ra_state_save(const char *path, const ra_saved_pos_t *pos);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* RA_PACKAGE_H */

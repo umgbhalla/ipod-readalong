@@ -1,0 +1,1306 @@
+{
+  "transcript": "Every evening, just as the sun slipped behind the hills, Mara climbed the winding path to the old stone lighthouse. She carried a small brass lantern carefully in her right hand. At the top of the tower, she trimmed the wick and lit the great lamp. Its warm golden beam swept slowly across the quiet harbor and the sleeping boats. The fishermen on the shore knew that the lantern keeper was watching over them. The story continues. One cold night, a fierce wind shook the tower and rain tapped on the glass. Mara kept the flame steady through the long hours while tall waves broke on the rocks below. Near dawn, a small fishing boat followed the golden beam safely home. Mara smiled, trimmed the wick, and waited for the next evening.",
+  "timeline": [
+    {
+      "type": "sentence",
+      "text": "Every evening, just as the sun slipped behind the hills, Mara climbed the winding path to the old stone lighthouse.",
+      "startTime": 0.0,
+      "endTime": 6.888,
+      "startOffsetUtf16": 0,
+      "endOffsetUtf16": 115,
+      "confidence": 1.0,
+      "timeline": [
+        {
+          "type": "word",
+          "text": "Every",
+          "startTime": 0.0,
+          "endTime": 0.359,
+          "startOffsetUtf16": 0,
+          "endOffsetUtf16": 5,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "evening,",
+          "startTime": 0.359,
+          "endTime": 0.964,
+          "startOffsetUtf16": 6,
+          "endOffsetUtf16": 14,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "just",
+          "startTime": 0.964,
+          "endTime": 1.22,
+          "startOffsetUtf16": 15,
+          "endOffsetUtf16": 19,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "as",
+          "startTime": 1.22,
+          "endTime": 1.368,
+          "startOffsetUtf16": 20,
+          "endOffsetUtf16": 22,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 1.368,
+          "endTime": 1.561,
+          "startOffsetUtf16": 23,
+          "endOffsetUtf16": 26,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "sun",
+          "startTime": 1.561,
+          "endTime": 1.794,
+          "startOffsetUtf16": 27,
+          "endOffsetUtf16": 30,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "slipped",
+          "startTime": 1.794,
+          "endTime": 2.332,
+          "startOffsetUtf16": 31,
+          "endOffsetUtf16": 38,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "behind",
+          "startTime": 2.332,
+          "endTime": 2.726,
+          "startOffsetUtf16": 39,
+          "endOffsetUtf16": 45,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 2.726,
+          "endTime": 2.942,
+          "startOffsetUtf16": 46,
+          "endOffsetUtf16": 49,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "hills,",
+          "startTime": 2.942,
+          "endTime": 3.413,
+          "startOffsetUtf16": 50,
+          "endOffsetUtf16": 56,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "Mara",
+          "startTime": 3.413,
+          "endTime": 3.659,
+          "startOffsetUtf16": 57,
+          "endOffsetUtf16": 61,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "climbed",
+          "startTime": 3.659,
+          "endTime": 4.161,
+          "startOffsetUtf16": 62,
+          "endOffsetUtf16": 69,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 4.161,
+          "endTime": 4.377,
+          "startOffsetUtf16": 70,
+          "endOffsetUtf16": 73,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "winding",
+          "startTime": 4.377,
+          "endTime": 4.879,
+          "startOffsetUtf16": 74,
+          "endOffsetUtf16": 81,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "path",
+          "startTime": 4.879,
+          "endTime": 5.173,
+          "startOffsetUtf16": 82,
+          "endOffsetUtf16": 86,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "to",
+          "startTime": 5.173,
+          "endTime": 5.309,
+          "startOffsetUtf16": 87,
+          "endOffsetUtf16": 89,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 5.309,
+          "endTime": 5.525,
+          "startOffsetUtf16": 90,
+          "endOffsetUtf16": 93,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "old",
+          "startTime": 5.525,
+          "endTime": 5.875,
+          "startOffsetUtf16": 94,
+          "endOffsetUtf16": 97,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "stone",
+          "startTime": 5.875,
+          "endTime": 6.099,
+          "startOffsetUtf16": 98,
+          "endOffsetUtf16": 103,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "lighthouse.",
+          "startTime": 6.099,
+          "endTime": 6.888,
+          "startOffsetUtf16": 104,
+          "endOffsetUtf16": 115,
+          "confidence": 1.0
+        }
+      ]
+    },
+    {
+      "type": "sentence",
+      "text": "She carried a small brass lantern carefully in her right hand.",
+      "startTime": 7.488,
+      "endTime": 11.128,
+      "startOffsetUtf16": 116,
+      "endOffsetUtf16": 178,
+      "confidence": 1.0,
+      "timeline": [
+        {
+          "type": "word",
+          "text": "She",
+          "startTime": 7.488,
+          "endTime": 7.698,
+          "startOffsetUtf16": 116,
+          "endOffsetUtf16": 119,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "carried",
+          "startTime": 7.698,
+          "endTime": 8.188,
+          "startOffsetUtf16": 120,
+          "endOffsetUtf16": 127,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "a",
+          "startTime": 8.188,
+          "endTime": 8.258,
+          "startOffsetUtf16": 128,
+          "endOffsetUtf16": 129,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "small",
+          "startTime": 8.258,
+          "endTime": 8.608,
+          "startOffsetUtf16": 130,
+          "endOffsetUtf16": 135,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "brass",
+          "startTime": 8.608,
+          "endTime": 8.958,
+          "startOffsetUtf16": 136,
+          "endOffsetUtf16": 141,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "lantern",
+          "startTime": 8.958,
+          "endTime": 9.448,
+          "startOffsetUtf16": 142,
+          "endOffsetUtf16": 149,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "carefully",
+          "startTime": 9.448,
+          "endTime": 10.078,
+          "startOffsetUtf16": 150,
+          "endOffsetUtf16": 159,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "in",
+          "startTime": 10.078,
+          "endTime": 10.218,
+          "startOffsetUtf16": 160,
+          "endOffsetUtf16": 162,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "her",
+          "startTime": 10.218,
+          "endTime": 10.428,
+          "startOffsetUtf16": 163,
+          "endOffsetUtf16": 166,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "right",
+          "startTime": 10.428,
+          "endTime": 10.778,
+          "startOffsetUtf16": 167,
+          "endOffsetUtf16": 172,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "hand.",
+          "startTime": 10.778,
+          "endTime": 11.128,
+          "startOffsetUtf16": 173,
+          "endOffsetUtf16": 178,
+          "confidence": 1.0
+        }
+      ]
+    },
+    {
+      "type": "sentence",
+      "text": "At the top of the tower, she trimmed the wick and lit the great lamp.",
+      "startTime": 11.728,
+      "endTime": 15.396,
+      "startOffsetUtf16": 179,
+      "endOffsetUtf16": 248,
+      "confidence": 1.0,
+      "timeline": [
+        {
+          "type": "word",
+          "text": "At",
+          "startTime": 11.728,
+          "endTime": 11.89,
+          "startOffsetUtf16": 179,
+          "endOffsetUtf16": 181,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 11.89,
+          "endTime": 12.061,
+          "startOffsetUtf16": 182,
+          "endOffsetUtf16": 185,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "top",
+          "startTime": 12.061,
+          "endTime": 12.304,
+          "startOffsetUtf16": 186,
+          "endOffsetUtf16": 189,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "of",
+          "startTime": 12.304,
+          "endTime": 12.395,
+          "startOffsetUtf16": 190,
+          "endOffsetUtf16": 192,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 12.395,
+          "endTime": 12.595,
+          "startOffsetUtf16": 193,
+          "endOffsetUtf16": 196,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "tower,",
+          "startTime": 12.595,
+          "endTime": 12.995,
+          "startOffsetUtf16": 197,
+          "endOffsetUtf16": 203,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "she",
+          "startTime": 12.995,
+          "endTime": 13.166,
+          "startOffsetUtf16": 204,
+          "endOffsetUtf16": 207,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "trimmed",
+          "startTime": 13.166,
+          "endTime": 13.662,
+          "startOffsetUtf16": 208,
+          "endOffsetUtf16": 215,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 13.662,
+          "endTime": 13.862,
+          "startOffsetUtf16": 216,
+          "endOffsetUtf16": 219,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "wick",
+          "startTime": 13.862,
+          "endTime": 14.129,
+          "startOffsetUtf16": 220,
+          "endOffsetUtf16": 224,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "and",
+          "startTime": 14.129,
+          "endTime": 14.329,
+          "startOffsetUtf16": 225,
+          "endOffsetUtf16": 228,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "lit",
+          "startTime": 14.329,
+          "endTime": 14.573,
+          "startOffsetUtf16": 229,
+          "endOffsetUtf16": 232,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 14.573,
+          "endTime": 14.729,
+          "startOffsetUtf16": 233,
+          "endOffsetUtf16": 236,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "great",
+          "startTime": 14.729,
+          "endTime": 15.063,
+          "startOffsetUtf16": 237,
+          "endOffsetUtf16": 242,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "lamp.",
+          "startTime": 15.063,
+          "endTime": 15.396,
+          "startOffsetUtf16": 243,
+          "endOffsetUtf16": 248,
+          "confidence": 1.0
+        }
+      ]
+    },
+    {
+      "type": "sentence",
+      "text": "Its warm golden beam swept slowly across the quiet harbor and the sleeping boats.",
+      "startTime": 15.996,
+      "endTime": 20.777,
+      "startOffsetUtf16": 249,
+      "endOffsetUtf16": 330,
+      "confidence": 1.0,
+      "timeline": [
+        {
+          "type": "word",
+          "text": "Its",
+          "startTime": 15.996,
+          "endTime": 16.207,
+          "startOffsetUtf16": 249,
+          "endOffsetUtf16": 252,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "warm",
+          "startTime": 16.207,
+          "endTime": 16.488,
+          "startOffsetUtf16": 253,
+          "endOffsetUtf16": 257,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "golden",
+          "startTime": 16.488,
+          "endTime": 16.91,
+          "startOffsetUtf16": 258,
+          "endOffsetUtf16": 264,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "beam",
+          "startTime": 16.91,
+          "endTime": 17.191,
+          "startOffsetUtf16": 265,
+          "endOffsetUtf16": 269,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "swept",
+          "startTime": 17.191,
+          "endTime": 17.571,
+          "startOffsetUtf16": 270,
+          "endOffsetUtf16": 275,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "slowly",
+          "startTime": 17.571,
+          "endTime": 17.965,
+          "startOffsetUtf16": 276,
+          "endOffsetUtf16": 282,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "across",
+          "startTime": 17.965,
+          "endTime": 18.387,
+          "startOffsetUtf16": 283,
+          "endOffsetUtf16": 289,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 18.387,
+          "endTime": 18.552,
+          "startOffsetUtf16": 290,
+          "endOffsetUtf16": 293,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "quiet",
+          "startTime": 18.552,
+          "endTime": 18.949,
+          "startOffsetUtf16": 294,
+          "endOffsetUtf16": 299,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "harbor",
+          "startTime": 18.949,
+          "endTime": 19.371,
+          "startOffsetUtf16": 300,
+          "endOffsetUtf16": 306,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "and",
+          "startTime": 19.371,
+          "endTime": 19.582,
+          "startOffsetUtf16": 307,
+          "endOffsetUtf16": 310,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 19.582,
+          "endTime": 19.793,
+          "startOffsetUtf16": 311,
+          "endOffsetUtf16": 314,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "sleeping",
+          "startTime": 19.793,
+          "endTime": 20.355,
+          "startOffsetUtf16": 315,
+          "endOffsetUtf16": 323,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "boats.",
+          "startTime": 20.355,
+          "endTime": 20.777,
+          "startOffsetUtf16": 324,
+          "endOffsetUtf16": 330,
+          "confidence": 1.0
+        }
+      ]
+    },
+    {
+      "type": "sentence",
+      "text": "The fishermen on the shore knew that the lantern keeper was watching over them.",
+      "startTime": 21.377,
+      "endTime": 25.362,
+      "startOffsetUtf16": 331,
+      "endOffsetUtf16": 410,
+      "confidence": 1.0,
+      "timeline": [
+        {
+          "type": "word",
+          "text": "The",
+          "startTime": 21.377,
+          "endTime": 21.558,
+          "startOffsetUtf16": 331,
+          "endOffsetUtf16": 334,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "fishermen",
+          "startTime": 21.558,
+          "endTime": 22.102,
+          "startOffsetUtf16": 335,
+          "endOffsetUtf16": 344,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "on",
+          "startTime": 22.102,
+          "endTime": 22.222,
+          "startOffsetUtf16": 345,
+          "endOffsetUtf16": 347,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 22.222,
+          "endTime": 22.404,
+          "startOffsetUtf16": 348,
+          "endOffsetUtf16": 351,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "shore",
+          "startTime": 22.404,
+          "endTime": 22.705,
+          "startOffsetUtf16": 352,
+          "endOffsetUtf16": 357,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "knew",
+          "startTime": 22.705,
+          "endTime": 23.033,
+          "startOffsetUtf16": 358,
+          "endOffsetUtf16": 362,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "that",
+          "startTime": 23.033,
+          "endTime": 23.189,
+          "startOffsetUtf16": 363,
+          "endOffsetUtf16": 367,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 23.189,
+          "endTime": 23.37,
+          "startOffsetUtf16": 368,
+          "endOffsetUtf16": 371,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "lantern",
+          "startTime": 23.37,
+          "endTime": 23.792,
+          "startOffsetUtf16": 372,
+          "endOffsetUtf16": 379,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "keeper",
+          "startTime": 23.792,
+          "endTime": 24.155,
+          "startOffsetUtf16": 380,
+          "endOffsetUtf16": 386,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "was",
+          "startTime": 24.155,
+          "endTime": 24.336,
+          "startOffsetUtf16": 387,
+          "endOffsetUtf16": 390,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "watching",
+          "startTime": 24.336,
+          "endTime": 24.819,
+          "startOffsetUtf16": 391,
+          "endOffsetUtf16": 399,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "over",
+          "startTime": 24.819,
+          "endTime": 25.06,
+          "startOffsetUtf16": 400,
+          "endOffsetUtf16": 404,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "them.",
+          "startTime": 25.06,
+          "endTime": 25.362,
+          "startOffsetUtf16": 405,
+          "endOffsetUtf16": 410,
+          "confidence": 1.0
+        }
+      ]
+    },
+    {
+      "type": "sentence",
+      "text": "The story continues.",
+      "startTime": 26.562,
+      "endTime": 27.975,
+      "startOffsetUtf16": 411,
+      "endOffsetUtf16": 431,
+      "confidence": 1.0,
+      "timeline": [
+        {
+          "type": "word",
+          "text": "The",
+          "startTime": 26.562,
+          "endTime": 26.772,
+          "startOffsetUtf16": 411,
+          "endOffsetUtf16": 414,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "story",
+          "startTime": 26.772,
+          "endTime": 27.19,
+          "startOffsetUtf16": 415,
+          "endOffsetUtf16": 420,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "continues.",
+          "startTime": 27.19,
+          "endTime": 27.975,
+          "startOffsetUtf16": 421,
+          "endOffsetUtf16": 431,
+          "confidence": 1.0
+        }
+      ]
+    },
+    {
+      "type": "sentence",
+      "text": "One cold night, a fierce wind shook the tower and rain tapped on the glass.",
+      "startTime": 28.475,
+      "endTime": 32.871,
+      "startOffsetUtf16": 432,
+      "endOffsetUtf16": 507,
+      "confidence": 1.0,
+      "timeline": [
+        {
+          "type": "word",
+          "text": "One",
+          "startTime": 28.475,
+          "endTime": 28.691,
+          "startOffsetUtf16": 432,
+          "endOffsetUtf16": 435,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "cold",
+          "startTime": 28.691,
+          "endTime": 28.98,
+          "startOffsetUtf16": 436,
+          "endOffsetUtf16": 440,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "night,",
+          "startTime": 28.98,
+          "endTime": 29.447,
+          "startOffsetUtf16": 441,
+          "endOffsetUtf16": 447,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "a",
+          "startTime": 29.447,
+          "endTime": 29.594,
+          "startOffsetUtf16": 448,
+          "endOffsetUtf16": 449,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "fierce",
+          "startTime": 29.594,
+          "endTime": 29.916,
+          "startOffsetUtf16": 450,
+          "endOffsetUtf16": 456,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "wind",
+          "startTime": 29.916,
+          "endTime": 30.205,
+          "startOffsetUtf16": 457,
+          "endOffsetUtf16": 461,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "shook",
+          "startTime": 30.205,
+          "endTime": 30.565,
+          "startOffsetUtf16": 462,
+          "endOffsetUtf16": 467,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 30.565,
+          "endTime": 30.716,
+          "startOffsetUtf16": 468,
+          "endOffsetUtf16": 471,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "tower",
+          "startTime": 30.716,
+          "endTime": 31.142,
+          "startOffsetUtf16": 472,
+          "endOffsetUtf16": 477,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "and",
+          "startTime": 31.142,
+          "endTime": 31.358,
+          "startOffsetUtf16": 478,
+          "endOffsetUtf16": 481,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "rain",
+          "startTime": 31.358,
+          "endTime": 31.646,
+          "startOffsetUtf16": 482,
+          "endOffsetUtf16": 486,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "tapped",
+          "startTime": 31.646,
+          "endTime": 31.977,
+          "startOffsetUtf16": 487,
+          "endOffsetUtf16": 493,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "on",
+          "startTime": 31.977,
+          "endTime": 32.223,
+          "startOffsetUtf16": 494,
+          "endOffsetUtf16": 496,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 32.223,
+          "endTime": 32.439,
+          "startOffsetUtf16": 497,
+          "endOffsetUtf16": 500,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "glass.",
+          "startTime": 32.439,
+          "endTime": 32.871,
+          "startOffsetUtf16": 501,
+          "endOffsetUtf16": 507,
+          "confidence": 1.0
+        }
+      ]
+    },
+    {
+      "type": "sentence",
+      "text": "Mara kept the flame steady through the long hours while tall waves broke on the rocks below.",
+      "startTime": 33.471,
+      "endTime": 38.564,
+      "startOffsetUtf16": 508,
+      "endOffsetUtf16": 600,
+      "confidence": 1.0,
+      "timeline": [
+        {
+          "type": "word",
+          "text": "Mara",
+          "startTime": 33.471,
+          "endTime": 33.838,
+          "startOffsetUtf16": 508,
+          "endOffsetUtf16": 512,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "kept",
+          "startTime": 33.838,
+          "endTime": 34.114,
+          "startOffsetUtf16": 513,
+          "endOffsetUtf16": 517,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 34.114,
+          "endTime": 34.208,
+          "startOffsetUtf16": 518,
+          "endOffsetUtf16": 521,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "flame",
+          "startTime": 34.208,
+          "endTime": 34.543,
+          "startOffsetUtf16": 522,
+          "endOffsetUtf16": 527,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "steady",
+          "startTime": 34.543,
+          "endTime": 34.945,
+          "startOffsetUtf16": 528,
+          "endOffsetUtf16": 534,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "through",
+          "startTime": 34.945,
+          "endTime": 35.414,
+          "startOffsetUtf16": 535,
+          "endOffsetUtf16": 542,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 35.414,
+          "endTime": 35.616,
+          "startOffsetUtf16": 543,
+          "endOffsetUtf16": 546,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "long",
+          "startTime": 35.616,
+          "endTime": 35.884,
+          "startOffsetUtf16": 547,
+          "endOffsetUtf16": 551,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "hours",
+          "startTime": 35.884,
+          "endTime": 36.219,
+          "startOffsetUtf16": 552,
+          "endOffsetUtf16": 557,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "while",
+          "startTime": 36.219,
+          "endTime": 36.554,
+          "startOffsetUtf16": 558,
+          "endOffsetUtf16": 563,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "tall",
+          "startTime": 36.554,
+          "endTime": 36.822,
+          "startOffsetUtf16": 564,
+          "endOffsetUtf16": 568,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "waves",
+          "startTime": 36.822,
+          "endTime": 37.028,
+          "startOffsetUtf16": 569,
+          "endOffsetUtf16": 574,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "broke",
+          "startTime": 37.028,
+          "endTime": 37.492,
+          "startOffsetUtf16": 575,
+          "endOffsetUtf16": 580,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "on",
+          "startTime": 37.492,
+          "endTime": 37.626,
+          "startOffsetUtf16": 581,
+          "endOffsetUtf16": 583,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 37.626,
+          "endTime": 37.827,
+          "startOffsetUtf16": 584,
+          "endOffsetUtf16": 587,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "rocks",
+          "startTime": 37.827,
+          "endTime": 38.162,
+          "startOffsetUtf16": 588,
+          "endOffsetUtf16": 593,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "below.",
+          "startTime": 38.162,
+          "endTime": 38.564,
+          "startOffsetUtf16": 594,
+          "endOffsetUtf16": 600,
+          "confidence": 1.0
+        }
+      ]
+    },
+    {
+      "type": "sentence",
+      "text": "Near dawn, a small fishing boat followed the golden beam safely home.",
+      "startTime": 39.164,
+      "endTime": 43.543,
+      "startOffsetUtf16": 601,
+      "endOffsetUtf16": 670,
+      "confidence": 1.0,
+      "timeline": [
+        {
+          "type": "word",
+          "text": "Near",
+          "startTime": 39.164,
+          "endTime": 39.466,
+          "startOffsetUtf16": 601,
+          "endOffsetUtf16": 605,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "dawn,",
+          "startTime": 39.466,
+          "endTime": 39.962,
+          "startOffsetUtf16": 606,
+          "endOffsetUtf16": 611,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "a",
+          "startTime": 39.962,
+          "endTime": 40.007,
+          "startOffsetUtf16": 612,
+          "endOffsetUtf16": 613,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "small",
+          "startTime": 40.007,
+          "endTime": 40.296,
+          "startOffsetUtf16": 614,
+          "endOffsetUtf16": 619,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "fishing",
+          "startTime": 40.296,
+          "endTime": 40.825,
+          "startOffsetUtf16": 620,
+          "endOffsetUtf16": 627,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "boat",
+          "startTime": 40.825,
+          "endTime": 41.127,
+          "startOffsetUtf16": 628,
+          "endOffsetUtf16": 632,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "followed",
+          "startTime": 41.127,
+          "endTime": 41.731,
+          "startOffsetUtf16": 633,
+          "endOffsetUtf16": 641,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 41.731,
+          "endTime": 41.957,
+          "startOffsetUtf16": 642,
+          "endOffsetUtf16": 645,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "golden",
+          "startTime": 41.957,
+          "endTime": 42.41,
+          "startOffsetUtf16": 646,
+          "endOffsetUtf16": 652,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "beam",
+          "startTime": 42.41,
+          "endTime": 42.712,
+          "startOffsetUtf16": 653,
+          "endOffsetUtf16": 657,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "safely",
+          "startTime": 42.712,
+          "endTime": 43.165,
+          "startOffsetUtf16": 658,
+          "endOffsetUtf16": 664,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "home.",
+          "startTime": 43.165,
+          "endTime": 43.543,
+          "startOffsetUtf16": 665,
+          "endOffsetUtf16": 670,
+          "confidence": 1.0
+        }
+      ]
+    },
+    {
+      "type": "sentence",
+      "text": "Mara smiled, trimmed the wick, and waited for the next evening.",
+      "startTime": 44.143,
+      "endTime": 48.124,
+      "startOffsetUtf16": 671,
+      "endOffsetUtf16": 734,
+      "confidence": 1.0,
+      "timeline": [
+        {
+          "type": "word",
+          "text": "Mara",
+          "startTime": 44.143,
+          "endTime": 44.443,
+          "startOffsetUtf16": 671,
+          "endOffsetUtf16": 675,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "smiled,",
+          "startTime": 44.443,
+          "endTime": 44.969,
+          "startOffsetUtf16": 676,
+          "endOffsetUtf16": 683,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "trimmed",
+          "startTime": 44.969,
+          "endTime": 45.495,
+          "startOffsetUtf16": 684,
+          "endOffsetUtf16": 691,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 45.495,
+          "endTime": 45.72,
+          "startOffsetUtf16": 692,
+          "endOffsetUtf16": 695,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "wick,",
+          "startTime": 45.72,
+          "endTime": 46.141,
+          "startOffsetUtf16": 696,
+          "endOffsetUtf16": 701,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "and",
+          "startTime": 46.141,
+          "endTime": 46.308,
+          "startOffsetUtf16": 702,
+          "endOffsetUtf16": 705,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "waited",
+          "startTime": 46.308,
+          "endTime": 46.772,
+          "startOffsetUtf16": 706,
+          "endOffsetUtf16": 712,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "for",
+          "startTime": 46.772,
+          "endTime": 46.997,
+          "startOffsetUtf16": 713,
+          "endOffsetUtf16": 716,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "the",
+          "startTime": 46.997,
+          "endTime": 47.223,
+          "startOffsetUtf16": 717,
+          "endOffsetUtf16": 720,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "next",
+          "startTime": 47.223,
+          "endTime": 47.57,
+          "startOffsetUtf16": 721,
+          "endOffsetUtf16": 725,
+          "confidence": 1.0
+        },
+        {
+          "type": "word",
+          "text": "evening.",
+          "startTime": 47.57,
+          "endTime": 48.124,
+          "startOffsetUtf16": 726,
+          "endOffsetUtf16": 734,
+          "confidence": 1.0
+        }
+      ]
+    }
+  ],
+  "language": "en",
+  "audioFile": "narration.mp3",
+  "duration": 48.624
+}

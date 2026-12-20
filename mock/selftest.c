@@ -1,0 +1,1352 @@
+/*
+ * selftest.c — scripted, synthetic-click end-to-end test for the ReadAlong
+ * mock frontend. Drives the real LVGL widgets and the same C handlers a
+ * mouse/touch user triggers (LV_EVENT_CLICKED sent to the real widget), with
+ * a virtual clock in headless mode (or real time with --window).
+ *
+ * Flow: start narration -> follow across a page boundary -> pause 1 s ->
+ * resume -> wake/re-anchor -> tap another sentence -> browse ahead -> Follow ->
+ * rewind 15 s -> bookmark/quit -> relaunch/resume -> wrong-audio scenario.
+ *
+ * Exits non-zero if any check fails.
+ */
+#define _POSIX_C_SOURCE 200809L
+
+#include "selftest.h"
+
+#include "app.h"
+#include "lvgl.h"
+#include "mock_backend.h"
+#include "ra_package.h"
+#include "ra_ui.h"
+
+#include <errno.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef struct {
+    const selftest_opts_t *o;
+    int failures;
+    int checks;
+    int steps;
+    int evidence_count;
+    char sandbox[1024];
+    char path_a[1200];   /* state file for phase A -> relaunch */
+    char path_c[1200];   /* state file for wrong-audio phase */
+    char path_d[1200];   /* state file for chapter-switch / not-narrated phase */
+} st_t;
+
+/* ---- small utilities ------------------------------------------------------ */
+
+static uint64_t mono_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+}
+
+static void st_out(st_t *st, const char *fmt, ...)
+{
+    (void)st;
+    va_list ap;
+    va_start(ap, fmt);
+    fputs("[selftest] ", stdout);
+    vfprintf(stdout, fmt, ap);
+    fputc('\n', stdout);
+    fflush(stdout);
+    va_end(ap);
+}
+
+static int st_check(st_t *st, int cond, const char *fmt, ...)
+{
+    st->checks++;
+    if(cond) return 1;
+    st->failures++;
+    char msg[600];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    st_out(st, "    FAIL: %s", msg);
+    return 0;
+}
+
+static void fmt_state(char *buf, size_t cap, const app_t *app)
+{
+    const ra_state_t *s = app_state(app);
+    const ra_ui_t *ui = app_ui(app);
+    const ra_media_t *m = app_last_media(app);
+    if(s == NULL || ui == NULL) {
+        snprintf(buf, cap, "(no state)");
+        return;
+    }
+    snprintf(buf, cap,
+             "media_ms=%d active=%d highlight=%d page=%d/%d(built=%d) follow=%d(ui=%d) playing=%d "
+             "audio_ok=%d audio_id=%s status='%s'",
+             (int)s->media_ms, (int)s->active_sentence, ra_ui_highlighted_sentence(ui),
+             (int)s->page + 1, s->chapter ? s->chapter->page_count : 0, ra_ui_built_page(ui),
+             (int)s->follow, ra_ui_follow_enabled_ui(ui), (int)s->playing, (int)s->audio_ok,
+             m ? m->audio_id : "?", ra_ui_status_text(ui));
+}
+
+static int st_step_begin(st_t *st, const char *id, const char *title)
+{
+    st->steps++;
+    st_out(st, "STEP %s  %s", id, title);
+    return st->failures;
+}
+
+static void st_step_end(st_t *st, const char *id, int fail_before, const app_t *app,
+                        const char *fmt, ...)
+{
+    char detail[700];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(detail, sizeof(detail), fmt, ap);
+    va_end(ap);
+    char state[600];
+    if(app != NULL) fmt_state(state, sizeof(state), app);
+    else snprintf(state, sizeof(state), "(app destroyed)");
+    st_out(st, "  %s %s | %s | %s", id, st->failures > fail_before ? "FAIL" : "PASS",
+           detail, state);
+}
+
+static void st_shot(st_t *st, app_t *app, const char *name)
+{
+    if(st->o->evidence_dir == NULL || app == NULL) return;
+    char path[1400];
+    snprintf(path, sizeof(path), "%s/%s.bmp", st->o->evidence_dir, name);
+    if(app_screenshot(app, path) == 0) {
+        st->evidence_count++;
+        st_out(st, "    evidence: %s", path);
+    }
+    else {
+        st_check(st, 0, "screenshot failed: %s", path);
+    }
+}
+
+static int do_click(st_t *st, lv_obj_t *w, const char *what)
+{
+    if(w == NULL) {
+        st_check(st, 0, "widget not found for click: %s", what);
+        return -1;
+    }
+    lv_obj_send_event(w, LV_EVENT_CLICKED, NULL);
+    return 0;
+}
+
+/* Advance time: virtual (headless) or real (--window). In virtual mode every
+ * 10 ms step increments the LVGL tick, advances the MOCK backend clock by the
+ * same amount through app_tick(), and runs LVGL timers (the 10 Hz snapshot
+ * poll timer fires on its own schedule). */
+static void advance_ms(st_t *st, app_t *app, int total_ms)
+{
+    if(!st->o->use_window) {
+        int done = 0;
+        while(done < total_ms) {
+            int step = total_ms - done;
+            if(step > 10) step = 10;
+            lv_tick_inc((uint32_t)step);
+            app_tick(app, (uint32_t)step);
+            lv_timer_handler();
+            done += step;
+        }
+    }
+    else {
+        uint64_t t0 = mono_us();
+        uint64_t last = t0;
+        while((mono_us() - t0) / 1000ull < (uint64_t)total_ms) {
+            uint64_t now = mono_us();
+            uint32_t el = (uint32_t)((now - last) / 1000ull);
+            if(el > 0) {
+                app_tick(app, el);
+                last += (uint64_t)el * 1000ull;
+            }
+            lv_timer_handler();
+            usleep(2000);
+        }
+    }
+}
+
+static ra_ui_t *ui_of(app_t *app)
+{
+    return (ra_ui_t *)app_ui(app);
+}
+
+static const ra_chapter_t *ch_of(const app_t *app)
+{
+    ra_loaded_chapter_t *lc = app_loaded((app_t *)app);
+    return lc ? &lc->ch : NULL;
+}
+
+/* Sentence that the core engine highlights at absolute media time ms, or -1. */
+static int sentence_at(const ra_chapter_t *ch, int32_t ms)
+{
+    int c = ra_cue_at(ch, ms);
+    if(c < 0) return -1;
+    return ch->cues[c].kind == RA_CUE_TEXT ? (int)ch->cues[c].sentence : -1;
+}
+
+static void open_drawer(st_t *st, app_t *app)
+{
+    if(!ra_ui_drawer_open(app_ui(app))) {
+        do_click(st, ra_ui_button(ui_of(app), RA_UI_BTN_DRAWER_TOGGLE), "Menu");
+        lv_timer_handler();
+    }
+    st_check(st, ra_ui_drawer_open(app_ui(app)) == 1, "drawer should be open after tapping Menu");
+}
+
+static void close_drawer(st_t *st, app_t *app)
+{
+    if(ra_ui_drawer_open(app_ui(app))) {
+        do_click(st, ra_ui_button(ui_of(app), RA_UI_BTN_DRAWER_DONE), "Done");
+        lv_timer_handler();
+    }
+    st_check(st, ra_ui_drawer_open(app_ui(app)) == 0, "drawer should be closed after tapping Done");
+}
+
+static int follow_btn_visible(app_t *app)
+{
+    lv_obj_t *b = ra_ui_button(ui_of(app), RA_UI_BTN_FOLLOW);
+    return b != NULL && !lv_obj_has_flag(b, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* ---- chapter / target selection helpers ---------------------------------- */
+
+static int count_narrated_on_page(const ra_chapter_t *ch, int page, int except)
+{
+    int n = 0;
+    for(int s = 0; s < ch->sentence_count; s++) {
+        if((int)ch->sentence_page[s] == page && s != except && ch->sentence_cue[s] >= 0) n++;
+    }
+    return n;
+}
+
+/* Pick a narrated sentence to jump to via wake/re-anchor. Prefers a different
+ * page that still has a second narrated sentence (for the tap test) and has
+ * at least one later page (for the browse-ahead test). */
+static int pick_wake_sentence(const app_t *app)
+{
+    const ra_chapter_t *ch = ch_of(app);
+    const ra_state_t *s = app_state(app);
+    int pages = ch->page_count;
+    int best = -1;
+    long best_score = -1000;
+    for(int i = 0; i < ch->sentence_count; i++) {
+        if(i == s->active_sentence) continue;
+        int ci = ch->sentence_cue[i];
+        if(ci < 0) continue;
+        const ra_cue_t *c = &ch->cues[ci];
+        if(c->kind != RA_CUE_TEXT || c->sentence != i) continue;
+        int32_t target = (int32_t)c->start_ms + 50;
+        if(target >= (int32_t)c->end_ms) target = (int32_t)c->start_ms;
+        if(target >= (int32_t)ch->end_ms) continue;
+        int pg = ch->sentence_page[i];
+        long score = 0;
+        if(pg != s->page) score += 4;
+        if(pg >= 1) score += 2;
+        if(pg < pages - 1) score += 2;
+        if(count_narrated_on_page(ch, pg, i) > 0) score += 6;
+        if((int32_t)c->start_ms >= s->media_ms + 1000) score += 3;
+        else score -= 2;
+        if(score > best_score) { best_score = score; best = i; }
+    }
+    return best;
+}
+
+/* Find a narrated sentence (with a clickable label widget) different from
+ * `active`; prefers the currently built page. Returns -1 if none exists. */
+static int find_tap_target(const app_t *app, int active, int *out_page, int *out_needs_browse)
+{
+    const ra_chapter_t *ch = ch_of(app);
+    const ra_ui_t *ui = app_ui(app);
+    const ra_state_t *s = ra_ui_state(ui);
+    *out_needs_browse = 0;
+    for(int x = 0; x < ch->sentence_count; x++) {
+        if((int)ch->sentence_page[x] == s->page && x != active && ch->sentence_cue[x] >= 0 &&
+           ra_ui_sentence_widget((ra_ui_t *)ui, x) != NULL) {
+            *out_page = s->page;
+            return x;
+        }
+    }
+    for(int pg = 0; pg < ch->page_count; pg++) {
+        if(pg == s->page) continue;
+        for(int x = 0; x < ch->sentence_count; x++) {
+            if((int)ch->sentence_page[x] == pg && x != active && ch->sentence_cue[x] >= 0) {
+                *out_page = pg;
+                *out_needs_browse = 1;
+                return x;
+            }
+        }
+    }
+    return -1;
+}
+
+/* ======================================================================== *
+ *  Phase A steps (app starts paused, fresh)                                 *
+ * ======================================================================== */
+
+static void step_start_narration(st_t *st, app_t *app)
+{
+    const char *id = "01";
+    int fb = st_step_begin(st, id, "start narration (Open drawer -> Play -> Done; MOCK clock advances)");
+    ra_ui_t *ui = ui_of(app);
+    const ra_state_t *s = app_state(app);
+
+    st_check(st, s->playing == 0, "app should start paused (selftest creates it with start_playing=0)");
+    st_check(st, s->follow == 1 && ra_ui_follow_enabled_ui(ui) == 1, "fresh launch should be in follow mode");
+    st_check(st, strcmp(ra_ui_status_text(ui), "Paused") == 0, "status should read 'Paused' (got '%s')", ra_ui_status_text(ui));
+    st_check(st, !follow_btn_visible(app), "Follow button must be hidden while following");
+
+    open_drawer(st, app);
+    st_shot(st, app, "01_drawer_playback_paused");
+
+    st_check(st, do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "Play") == 0, "click Play failed");
+    lv_timer_handler();
+    s = app_state(app);
+    st_check(st, s->playing == 1 && app_last_media(app)->playing == 1, "MOCK backend should be playing after Play");
+    st_check(st, mock_backend_playing(app_backend(app)) == 1, "mock_backend playing flag should be 1");
+    st_check(st, ra_ui_follow_enabled_ui(ui) == 1, "follow should stay enabled after Play");
+    st_check(st, strcmp(ra_ui_status_text(ui), "Narrating") == 0, "status should read 'Narrating' (got '%s')", ra_ui_status_text(ui));
+
+    int32_t p0 = mock_backend_position(app_backend(app));
+    close_drawer(st, app);
+    advance_ms(st, app, 300);
+    int32_t p1 = mock_backend_position(app_backend(app));
+    s = app_state(app);
+    st_check(st, p1 - p0 >= 300 && p1 - p0 <= 330, "MOCK clock should advance ~300 ms in 300 ms (advanced %d ms)", (int)(p1 - p0));
+    st_check(st, s->media_ms > p0 && s->media_ms <= p1,
+             "engine media_ms (%d) should track the 10 Hz snapshot between %d and %d", (int)s->media_ms, (int)p0, (int)p1);
+
+    st_step_end(st, id, fb, app, "Play via drawer; no seek; MOCK clock %d -> %d ms in 300 ms (+%d)", (int)p0, (int)p1, (int)(p1 - p0));
+}
+
+static void step_page_boundary(st_t *st, app_t *app)
+{
+    const char *id = "02";
+    int fb = st_step_begin(st, id, "follow across a page boundary (no seek; gaps must not turn the page)");
+    ra_ui_t *ui = ui_of(app);
+    const ra_chapter_t *ch = ch_of(app);
+    int pages = ch->page_count;
+
+    if(!st_check(st, pages >= 2, "chapter %s needs >= 2 pages for the boundary test (has %d)", ch->id, pages)) {
+        st_step_end(st, id, fb, app, "seek: none");
+        return;
+    }
+
+    const ra_state_t *s = app_state(app);
+    int start_page = s->page;
+    int last_page = start_page;
+    int last_active = s->active_sentence;
+    int crossed = 0;
+    int32_t cross_ms = 0, cross_elapsed = 0;
+    int gap_entries = 0;
+    int gap_page_ok = 1;
+    int max_elapsed = (int)(ch->end_ms - ch->start_ms) + 5000;
+
+    for(int elapsed = 0; elapsed < max_elapsed && !crossed; elapsed += 10) {
+        lv_tick_inc(10);
+        app_tick(app, 10);
+        lv_timer_handler();
+        s = app_state(app);
+        if(s->page != last_page || s->active_sentence != last_active) {
+            if(s->page != last_page) {
+                if(s->active_sentence < 0) {
+                    gap_page_ok = 0;   /* page moved in a gap / unmatched range */
+                }
+                else if(s->page == (int)ch->sentence_page[s->active_sentence]) {
+                    crossed = 1;
+                    cross_ms = s->media_ms;
+                    cross_elapsed = elapsed;
+                }
+            }
+            if(s->active_sentence < 0 && last_active >= 0) gap_entries++;
+            last_page = s->page;
+            last_active = s->active_sentence;
+        }
+        if(s->chapter_ended || s->media_ms >= (int32_t)ch->end_ms) break;
+    }
+
+    s = app_state(app);
+    st_check(st, crossed, "page never advanced across a boundary in follow mode (page=%d media=%d ended=%d)",
+             (int)s->page + 1, (int)s->media_ms, (int)s->chapter_ended);
+    st_check(st, gap_page_ok, "page advanced automatically during a gap/unmatched cue");
+    st_check(st, s->follow == 1, "follow should remain 1 after the automatic page turn");
+    st_check(st, s->page != start_page, "page should differ from start page after crossing");
+    st_check(st, s->active_sentence >= 0 && s->page == (int)ch->sentence_page[s->active_sentence],
+             "follow page (%d) should be the page of the active sentence (%d)", (int)s->page + 1,
+             s->active_sentence >= 0 ? (int)ch->sentence_page[s->active_sentence] + 1 : -1);
+    st_check(st, ra_ui_built_page(ui) == s->page, "built page (%d) should equal state page (%d)",
+             ra_ui_built_page(ui) + 1, (int)s->page + 1);
+    st_check(st, ra_ui_highlighted_sentence(ui) == s->active_sentence,
+             "highlighted sentence (%d) should equal active sentence (%d)",
+             ra_ui_highlighted_sentence(ui), (int)s->active_sentence);
+    st_check(st, ra_ui_layout_overflow_px(ui) == 0, "page labels must fit inside the text area (overflow=%d px)",
+             ra_ui_layout_overflow_px(ui));
+
+    st_shot(st, app, "02_follow_page_turn");
+    st_step_end(st, id, fb, app,
+                "seek: none (auto page turn); page %d -> %d after +%d ms at media_ms=%d; %d gap/unmatched highlight clear(s)",
+                start_page + 1, (int)s->page + 1, (int)cross_elapsed, (int)cross_ms, gap_entries);
+}
+
+static void step_pause_1s(st_t *st, app_t *app)
+{
+    const char *id = "03";
+    int fb = st_step_begin(st, id, "pause for 1 s (Pause via drawer -> state saved on pause; clock and highlight freeze)");
+    ra_ui_t *ui = ui_of(app);
+    open_drawer(st, app);
+    st_check(st, do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "Pause") == 0, "click Pause failed");
+    lv_timer_handler();
+
+    const ra_state_t *s = app_state(app);
+    int32_t paused_at = mock_backend_position(app_backend(app));
+    int paused_active = s->active_sentence;
+    int paused_page = s->page;
+    st_check(st, s->playing == 0 && mock_backend_playing(app_backend(app)) == 0, "MOCK backend should be paused");
+    st_check(st, s->media_ms == paused_at, "engine media_ms (%d) should equal paused clock (%d)", (int)s->media_ms, (int)paused_at);
+    st_check(st, strcmp(ra_ui_status_text(ui), "Paused") == 0, "status should read 'Paused' (got '%s')", ra_ui_status_text(ui));
+    st_check(st, strcmp(ra_ui_notice_text(ui), "Position saved") != 0, "pause should not show the bookmark notice");
+
+    /* Pause saved the listening position: verify the state file contents now. */
+    ra_saved_pos_t sp;
+    memset(&sp, 0, sizeof(sp));
+    int loaded = ra_state_load(st->path_a, &sp) == 0;
+    st_check(st, loaded, "state file %s should exist after pause", st->path_a);
+    if(loaded) {
+        st_check(st, strcmp(sp.book_id, app_manifest(app)->book_id) == 0, "saved book id mismatch");
+        st_check(st, strcmp(sp.chapter_id, ch_of(app)->id) == 0, "saved chapter id mismatch");
+        const char *tid = ra_state_active_text_id(s);
+        st_check(st, strcmp(sp.text_id, tid) == 0, "saved text id '%s' should equal active text id '%s'", sp.text_id, tid);
+        st_check(st, strcmp(sp.audio_id, ch_of(app)->audio_id) == 0, "saved audio id '%s' mismatch", sp.audio_id);
+        st_check(st, sp.media_ms == paused_at, "saved media_ms (%d) should equal paused clock (%d)", (int)sp.media_ms, (int)paused_at);
+    }
+
+    st_shot(st, app, "03_drawer_paused");
+    advance_ms(st, app, 1000);
+    s = app_state(app);
+    int32_t after = mock_backend_position(app_backend(app));
+    st_check(st, after == paused_at, "MOCK clock advanced while paused (%d -> %d)", (int)paused_at, (int)after);
+    st_check(st, s->media_ms == paused_at, "engine media_ms changed while paused (%d -> %d)", (int)paused_at, (int)s->media_ms);
+    st_check(st, s->active_sentence == paused_active, "active sentence changed while paused");
+    st_check(st, s->page == paused_page && ra_ui_highlighted_sentence(ui) == paused_active,
+             "page/highlight changed while paused");
+
+    st_step_end(st, id, fb, app,
+                "seek: none; paused at %d ms; still %d ms after 1000 ms; state file saved on pause (media_ms=%d, text=%s)",
+                (int)paused_at, (int)after, (int)paused_at, loaded ? sp.text_id : "?");
+}
+
+static void step_resume(st_t *st, app_t *app)
+{
+    const char *id = "04";
+    int fb = st_step_begin(st, id, "resume (Play in the still-open drawer; clock advances from the paused position)");
+    ra_ui_t *ui = ui_of(app);
+    int32_t p0 = mock_backend_position(app_backend(app));
+    st_check(st, do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "Play") == 0, "click Play failed");
+    lv_timer_handler();
+    const ra_state_t *s = app_state(app);
+    st_check(st, s->playing == 1 && mock_backend_playing(app_backend(app)) == 1, "MOCK backend should be playing after resume");
+    st_check(st, strcmp(ra_ui_status_text(ui), "Narrating") == 0, "status should read 'Narrating' (got '%s')", ra_ui_status_text(ui));
+    close_drawer(st, app);
+    advance_ms(st, app, 500);
+    int32_t p1 = mock_backend_position(app_backend(app));
+    s = app_state(app);
+    st_check(st, p1 - p0 >= 500 && p1 - p0 <= 530, "MOCK clock should advance ~500 ms after resume (advanced %d ms)", (int)(p1 - p0));
+    st_check(st, s->media_ms > p0 && s->media_ms <= p1, "engine media_ms (%d) should advance with snapshots after resume", (int)s->media_ms);
+    st_check(st, s->playing == 1, "engine should still be playing");
+    st_step_end(st, id, fb, app, "Play via drawer; no seek; MOCK clock %d -> %d ms (+%d in 500 ms)", (int)p0, (int)p1, (int)(p1 - p0));
+}
+
+static void step_wake_reanchor(st_t *st, app_t *app)
+{
+    const char *id = "05";
+    int fb = st_step_begin(st, id, "wake / re-anchor (MOCK clock jumps without seek_ms; highlight + page re-anchor to snapshot)");
+    ra_ui_t *ui = ui_of(app);
+    const ra_chapter_t *ch = ch_of(app);
+    int target_sentence = pick_wake_sentence(app);
+    if(!st_check(st, target_sentence >= 0, "no other narrated sentence available for wake/re-anchor")) {
+        st_step_end(st, id, fb, app, "seek: none");
+        return;
+    }
+    const ra_cue_t *cue = &ch->cues[ch->sentence_cue[target_sentence]];
+    int32_t target = (int32_t)cue->start_ms + 50;
+    if(target >= (int32_t)cue->end_ms || target >= (int32_t)ch->end_ms) target = (int32_t)cue->start_ms;
+
+    int32_t seeks_before = mock_backend_seek_count(app_backend(app));
+    int32_t serial_before = mock_backend_seek_serial(app_backend(app));
+    int32_t pos_before = mock_backend_position(app_backend(app));
+
+    app_simulate_wake(app, target);
+    lv_timer_handler();
+
+    const ra_state_t *s = app_state(app);
+    st_check(st, mock_backend_position(app_backend(app)) == target, "MOCK clock should jump to %d", (int)target);
+    st_check(st, mock_backend_seek_serial(app_backend(app)) == serial_before + 1, "wake/re-anchor should bump seek_serial");
+    st_check(st, mock_backend_seek_count(app_backend(app)) == seeks_before, "wake must not call seek_ms");
+    st_check(st, s->media_ms == target, "engine media_ms (%d) should adopt re-anchored snapshot (%d)", (int)s->media_ms, (int)target);
+    st_check(st, s->active_sentence == target_sentence, "active sentence (%d) should re-anchor to %d", (int)s->active_sentence, target_sentence);
+    st_check(st, s->follow == 1, "follow should stay 1 across wake");
+    st_check(st, s->page == (int)ch->sentence_page[target_sentence], "page (%d) should re-anchor to sentence page (%d)",
+             (int)s->page + 1, (int)ch->sentence_page[target_sentence] + 1);
+    st_check(st, ra_ui_built_page(ui) == s->page, "built page should follow the re-anchored page");
+    st_check(st, ra_ui_highlighted_sentence(ui) == target_sentence, "highlight (%d) should re-anchor to %d",
+             ra_ui_highlighted_sentence(ui), target_sentence);
+
+    st_shot(st, app, "04_after_wake_reanchor");
+    st_step_end(st, id, fb, app,
+                "seek: none (wake jump %d -> %d ms, seek_serial %d -> %d); active re-anchored to %d",
+                (int)pos_before, (int)target, (int)serial_before, (int)serial_before + 1, target_sentence);
+}
+
+static void step_tap_sentence(st_t *st, app_t *app)
+{
+    const char *id = "06";
+    int fb = st_step_begin(st, id, "tap another sentence (synthetic click on its LVGL label -> seek to cue start -> readback)");
+    ra_ui_t *ui = ui_of(app);
+    const ra_chapter_t *ch = ch_of(app);
+    const ra_state_t *s = app_state(app);
+
+    int target = -1, target_page = -1, needs_browse = 0;
+    int active_before = s->active_sentence;
+    int page_before = s->page;
+    target = find_tap_target(app, active_before, &target_page, &needs_browse);
+    if(!st_check(st, target >= 0, "no other narrated sentence with a label to tap")) {
+        st_step_end(st, id, fb, app, "seek: none");
+        return;
+    }
+    if(needs_browse) {
+        st_out(st, "    note: no second narrated sentence on this page; browsing to page %d to tap sentence %d",
+               target_page + 1, target);
+        while(app_state(app)->page != target_page) {
+            int dir = target_page > app_state(app)->page ? +1 : -1;
+            do_click(st, ra_ui_button(ui, dir > 0 ? RA_UI_BTN_PAGE_NEXT : RA_UI_BTN_PAGE_PREV), "page zone");
+            lv_timer_handler();
+        }
+    }
+
+    lv_obj_t *label = ra_ui_sentence_widget(ui, target);
+    if(!st_check(st, label != NULL, "label widget for sentence %d should be on the built page", target)) {
+        st_step_end(st, id, fb, app, "seek: none");
+        return;
+    }
+    const ra_cue_t *cue = &ch->cues[ch->sentence_cue[target]];
+    int32_t cue_start = (int32_t)cue->start_ms;
+    int32_t seeks_before = mock_backend_seek_count(app_backend(app));
+    int32_t serial_before = mock_backend_seek_serial(app_backend(app));
+
+    lv_obj_send_event(label, LV_EVENT_CLICKED, NULL);
+    lv_timer_handler();
+
+    s = app_state(app);
+    st_check(st, mock_backend_seek_count(app_backend(app)) == seeks_before + 1, "tapping a narrated sentence should issue exactly one seek");
+    st_check(st, mock_backend_last_seek_requested(app_backend(app)) == cue_start, "requested seek (%d) should equal cue start (%d)",
+             (int)mock_backend_last_seek_requested(app_backend(app)), (int)cue_start);
+    st_check(st, mock_backend_last_seek_actual(app_backend(app)) == cue_start, "actual seek (%d) should equal cue start (%d)",
+             (int)mock_backend_last_seek_actual(app_backend(app)), (int)cue_start);
+    st_check(st, mock_backend_position(app_backend(app)) == cue_start, "MOCK clock should sit at cue start after the seek");
+    st_check(st, mock_backend_seek_serial(app_backend(app)) == serial_before + 1, "seek_serial should increment once");
+    st_check(st, s->media_ms == cue_start, "engine media_ms (%d) should equal cue start (%d) after readback", (int)s->media_ms, (int)cue_start);
+    st_check(st, s->active_sentence == target, "highlighted active sentence (%d) should become tapped sentence %d", (int)s->active_sentence, target);
+    st_check(st, s->follow == 1 && ra_ui_follow_enabled_ui(ui) == 1, "tapping a sentence should re-enable follow");
+    st_check(st, s->page == (int)ch->sentence_page[target], "page (%d) should be the tapped sentence page (%d)",
+             (int)s->page + 1, (int)ch->sentence_page[target] + 1);
+    st_check(st, ra_ui_built_page(ui) == s->page, "built page should equal state page");
+    st_check(st, ra_ui_highlighted_sentence(ui) == target, "visible highlight (%d) should be the tapped sentence %d",
+             ra_ui_highlighted_sentence(ui), target);
+    st_check(st, ra_ui_layout_overflow_px(ui) == 0, "page labels must fit (overflow=%d px)", ra_ui_layout_overflow_px(ui));
+
+    st_shot(st, app, "05_after_tap_sentence");
+    st_step_end(st, id, fb, app,
+                "seek requested=%d ms actual=%d ms (cue start; seek_serial %d -> %d); active %d -> %d (page %d -> %d)",
+                (int)cue_start, (int)mock_backend_last_seek_actual(app_backend(app)),
+                (int)serial_before, (int)serial_before + 1, active_before, target, page_before + 1, (int)s->page + 1);
+}
+
+static void step_browse_ahead(st_t *st, app_t *app)
+{
+    const char *id = "07";
+    int fb = st_step_begin(st, id, "browse ahead (tap right page zone -> follow=0, Follow button shown, no seek, no clock change)");
+    ra_ui_t *ui = ui_of(app);
+    const ra_chapter_t *ch = ch_of(app);
+    const ra_state_t *s0 = app_state(app);
+    int pages = ch->page_count;
+
+    if(!st_check(st, pages >= 2, "chapter needs >= 2 pages to browse ahead")) {
+        st_step_end(st, id, fb, app, "seek: none");
+        return;
+    }
+
+    int stepped_back = 0;
+    int page_before = s0->page;
+    if(page_before >= pages - 1) {
+        /* Playhead sits on the last page; step back once so "ahead" exists. */
+        do_click(st, ra_ui_button(ui, RA_UI_BTN_PAGE_PREV), "page prev");
+        lv_timer_handler();
+        stepped_back = 1;
+        page_before = app_state(app)->page;
+    }
+
+    const ra_state_t *s = app_state(app);
+    int active_before = s->active_sentence;
+    int32_t media_before = s->media_ms;
+    int32_t pos_before = mock_backend_position(app_backend(app));
+    int32_t seeks_before = mock_backend_seek_count(app_backend(app));
+    int total_before = ch->sentence_count;
+
+    st_check(st, do_click(st, ra_ui_button(ui, RA_UI_BTN_PAGE_NEXT), "page next") == 0, "click next page zone failed");
+    lv_timer_handler();
+
+    s = app_state(app);
+    st_check(st, s->page == page_before + 1, "page should advance %d -> %d (got %d)", page_before + 1, page_before + 2, (int)s->page + 1);
+    st_check(st, s->follow == 0, "browsing should clear follow");
+    st_check(st, ra_ui_follow_enabled_ui(ui) == 0, "UI follow state should be off while browsing");
+    st_check(st, ra_ui_built_page(ui) == s->page, "built page (%d) should equal browsed page (%d)", ra_ui_built_page(ui) + 1, (int)s->page + 1);
+    st_check(st, s->active_sentence == active_before, "browsing must not change the active sentence/playhead");
+    st_check(st, s->media_ms == media_before, "browsing must not change media_ms (%d -> %d)", (int)media_before, (int)s->media_ms);
+    st_check(st, mock_backend_position(app_backend(app)) == pos_before, "browsing must not move the MOCK clock");
+    st_check(st, mock_backend_seek_count(app_backend(app)) == seeks_before, "browsing must not issue a seek");
+    st_check(st, ra_ui_highlighted_sentence(ui) == -1, "the playing sentence is not on this page, so nothing is highlighted here");
+    st_check(st, follow_btn_visible(app), "Follow button should be visible while browsing");
+    st_check(st, strcmp(ra_ui_status_text(ui), "Browsing") == 0, "status should read 'Browsing' (got '%s')", ra_ui_status_text(ui));
+    st_check(st, ra_ui_layout_overflow_px(ui) == 0, "page labels must fit (overflow=%d px)", ra_ui_layout_overflow_px(ui));
+    (void)total_before;
+
+    st_shot(st, app, "06_browsing_follow_affordance");
+    st_step_end(st, id, fb, app,
+                "browse %d%s -> %d (tap right page zone); seek: none (backend stays %d ms, seek_count=%d); Follow button shown",
+                page_before + (stepped_back ? 1 : 0) + 1, stepped_back ? " (after one step back from last page)" : "",
+                (int)s->page + 1, (int)pos_before, (int)seeks_before);
+}
+
+static void step_follow_again(st_t *st, app_t *app)
+{
+    const char *id = "08";
+    int fb = st_step_begin(st, id, "Follow (tap the Follow button -> jump to playhead page, follow=1, highlight restored)");
+    ra_ui_t *ui = ui_of(app);
+    const ra_chapter_t *ch = ch_of(app);
+    const ra_state_t *s = app_state(app);
+    int page_before = s->page;
+    int active = s->active_sentence;
+    int32_t media_before = s->media_ms;
+    int32_t seeks_before = mock_backend_seek_count(app_backend(app));
+
+    st_check(st, follow_btn_visible(app), "Follow button should be visible before clicking");
+    if(!st_check(st, do_click(st, ra_ui_button(ui, RA_UI_BTN_FOLLOW), "Follow") == 0, "click Follow failed")) {
+        st_step_end(st, id, fb, app, "seek: none");
+        return;
+    }
+    lv_timer_handler();
+
+    s = app_state(app);
+    int exp_page = active >= 0 ? (int)ch->sentence_page[active] : page_before;
+    st_check(st, s->follow == 1 && ra_ui_follow_enabled_ui(ui) == 1, "follow should be re-enabled");
+    st_check(st, s->page == exp_page, "page (%d) should jump to the playhead page (%d)", (int)s->page + 1, exp_page + 1);
+    st_check(st, ra_ui_built_page(ui) == exp_page, "built page should equal playhead page");
+    st_check(st, ra_ui_highlighted_sentence(ui) == active, "highlight (%d) should be restored to active sentence (%d)",
+             ra_ui_highlighted_sentence(ui), active);
+    st_check(st, !follow_btn_visible(app), "Follow button should hide after following");
+    st_check(st, s->active_sentence == active && s->media_ms == media_before, "Follow must not change playhead or media_ms");
+    st_check(st, mock_backend_seek_count(app_backend(app)) == seeks_before, "Follow must not seek");
+    st_check(st, mock_backend_position(app_backend(app)) == media_before ||
+             mock_backend_position(app_backend(app)) >= media_before, "MOCK clock should keep moving forward only");
+    st_check(st, ra_ui_layout_overflow_px(ui) == 0, "page labels must fit (overflow=%d px)", ra_ui_layout_overflow_px(ui));
+
+    st_shot(st, app, "07_after_follow");
+    st_step_end(st, id, fb, app, "browse page %d -> follow page %d; seek: none (seek_count=%d); active=%d",
+                page_before + 1, (int)s->page + 1, (int)seeks_before, active);
+}
+
+static void step_rewind15(st_t *st, app_t *app)
+{
+    const char *id = "09";
+    int fb = st_step_begin(st, id, "rewind 15 s (Open drawer -> Rewind 15s -> seek requested vs actual -> readback highlight/page)");
+    ra_ui_t *ui = ui_of(app);
+    const ra_chapter_t *ch = ch_of(app);
+
+    open_drawer(st, app);
+    const ra_state_t *s = app_state(app);
+    int32_t media_before = s->media_ms;
+    int page_before = s->page;
+    int32_t expected_req = media_before - 15000;
+    if(expected_req < 0) expected_req = 0;
+    int32_t expected_actual = expected_req;
+    if(expected_actual < 0) expected_actual = 0;
+    if(expected_actual > mock_backend_duration(app_backend(app))) expected_actual = mock_backend_duration(app_backend(app));
+    int32_t seeks_before = mock_backend_seek_count(app_backend(app));
+    int32_t serial_before = mock_backend_seek_serial(app_backend(app));
+
+    if(!st_check(st, do_click(st, ra_ui_button(ui, RA_UI_BTN_REWIND15), "Rewind 15s") == 0, "click Rewind 15s failed")) {
+        st_step_end(st, id, fb, app, "seek: none");
+        return;
+    }
+    lv_timer_handler();
+
+    s = app_state(app);
+    st_check(st, mock_backend_seek_count(app_backend(app)) == seeks_before + 1, "Rewind 15s should issue exactly one seek");
+    st_check(st, mock_backend_last_seek_requested(app_backend(app)) == expected_req,
+             "requested seek (%d) should equal max(0, media_ms - 15000) = %d",
+             (int)mock_backend_last_seek_requested(app_backend(app)), (int)expected_req);
+    st_check(st, mock_backend_last_seek_actual(app_backend(app)) == expected_actual,
+             "actual landed seek (%d) should equal clamped target (%d)",
+             (int)mock_backend_last_seek_actual(app_backend(app)), (int)expected_actual);
+    st_check(st, mock_backend_seek_serial(app_backend(app)) == serial_before + 1, "seek_serial should increment once");
+    st_check(st, mock_backend_position(app_backend(app)) == expected_actual, "MOCK clock should equal landed target");
+    st_check(st, s->media_ms == expected_actual, "engine media_ms (%d) should equal readback (%d)", (int)s->media_ms, (int)expected_actual);
+    st_check(st, s->follow == 1, "rewind should re-enable follow");
+
+    int exp_active = sentence_at(ch, expected_actual);
+    int exp_page = exp_active >= 0 ? (int)ch->sentence_page[exp_active] : page_before;
+    st_check(st, s->active_sentence == exp_active, "active sentence (%d) should match cue at %d ms (%d)",
+             (int)s->active_sentence, (int)expected_actual, exp_active);
+    st_check(st, s->page == exp_page, "page (%d) should be %d after rewind readback", (int)s->page + 1, exp_page + 1);
+    st_check(st, ra_ui_built_page(ui) == s->page, "built page should equal state page");
+    st_check(st, ra_ui_highlighted_sentence(ui) == exp_active, "highlight (%d) should match active (%d) after rewind",
+             ra_ui_highlighted_sentence(ui), exp_active);
+    st_check(st, ra_ui_layout_overflow_px(ui) == 0, "page labels must fit (overflow=%d px)", ra_ui_layout_overflow_px(ui));
+
+    st_shot(st, app, "08_after_rewind15_drawer");
+    st_step_end(st, id, fb, app,
+                "seek requested=%d ms actual=%d ms (from media_ms=%d; seek_serial %d -> %d); active=%d",
+                (int)expected_req, (int)mock_backend_last_seek_actual(app_backend(app)), (int)media_before,
+                (int)serial_before, (int)serial_before + 1, exp_active);
+}
+
+static void step_bookmark(st_t *st, app_t *app)
+{
+    const char *id = "10";
+    int fb = st_step_begin(st, id, "bookmark (Save listening position -> verify state file contents + notice)");
+    ra_ui_t *ui = ui_of(app);
+    const ra_chapter_t *ch = ch_of(app);
+    const ra_state_t *s = app_state(app);
+
+    open_drawer(st, app);
+    if(!st_check(st, do_click(st, ra_ui_button(ui, RA_UI_BTN_BOOKMARK), "Save listening position") == 0, "click bookmark failed")) {
+        st_step_end(st, id, fb, app, "seek: none");
+        return;
+    }
+    lv_timer_handler();
+
+    s = app_state(app);
+    const char *exp_text = ra_state_active_text_id(s);
+    ra_saved_pos_t sp;
+    memset(&sp, 0, sizeof(sp));
+    int loaded = ra_state_load(st->path_a, &sp) == 0;
+    st_check(st, loaded, "state file %s should exist after bookmark", st->path_a);
+    if(loaded) {
+        st_check(st, strcmp(sp.book_id, app_manifest(app)->book_id) == 0, "saved book id '%s' mismatch", sp.book_id);
+        st_check(st, strcmp(sp.chapter_id, ch->id) == 0, "saved chapter id '%s' should be '%s'", sp.chapter_id, ch->id);
+        st_check(st, strcmp(sp.text_id, exp_text) == 0, "saved text id '%s' should be active text id '%s'", sp.text_id, exp_text);
+        st_check(st, strcmp(sp.audio_id, ch->audio_id) == 0, "saved audio id '%s' should be '%s'", sp.audio_id, ch->audio_id);
+        st_check(st, sp.media_ms == s->media_ms, "saved media_ms (%d) should equal authoritative media_ms (%d)", (int)sp.media_ms, (int)s->media_ms);
+    }
+    st_check(st, strcmp(ra_ui_notice_text(ui), "Position saved") == 0, "notice should read 'Position saved' (got '%s')", ra_ui_notice_text(ui));
+    st_check(st, ra_ui_highlighted_sentence(ui) == s->active_sentence, "bookmark must not disturb highlight");
+
+    st_shot(st, app, "09_drawer_bookmark_saved");
+    st_step_end(st, id, fb, app, "seek: none; saved book=%s chapter=%s text=%s audio=%s media_ms=%d -> %s",
+                loaded ? sp.book_id : "?", loaded ? sp.chapter_id : "?", loaded ? (sp.text_id[0] ? sp.text_id : "(gap)") : "?",
+                loaded ? sp.audio_id : "?", loaded ? (int)sp.media_ms : -1, st->path_a);
+}
+
+static void step_quit(st_t *st, app_t *app, ra_saved_pos_t *out_saved)
+{
+    const char *id = "11";
+    int fb = st_step_begin(st, id, "quit (save position on quit, verify file, close the app)");
+    const ra_state_t *s = app_state(app);
+    int32_t media_at_quit = s->media_ms;
+    int active_at_quit = s->active_sentence;
+
+    app_request_quit(app);
+    st_check(st, app_quit_requested(app) == 1, "quit flag should be set");
+    st_check(st, mock_backend_seek_count(app_backend(app)) >= 0, "sanity");
+
+    ra_saved_pos_t sp;
+    memset(&sp, 0, sizeof(sp));
+    int loaded = ra_state_load(st->path_a, &sp) == 0;
+    st_check(st, loaded, "state file %s should exist after quit", st->path_a);
+    if(loaded) {
+        st_check(st, sp.media_ms == media_at_quit, "saved media_ms (%d) should equal media_ms at quit (%d)", (int)sp.media_ms, (int)media_at_quit);
+        st_check(st, strcmp(sp.chapter_id, ch_of(app)->id) == 0, "saved chapter id '%s' should be '%s'", sp.chapter_id, ch_of(app)->id);
+        st_check(st, strcmp(sp.audio_id, ch_of(app)->audio_id) == 0, "saved audio id '%s' should be '%s'", sp.audio_id, ch_of(app)->audio_id);
+        if(out_saved) *out_saved = sp;
+    }
+
+    st_step_end(st, id, fb, app, "seek: none; saved on quit media_ms=%d active=%d -> %s", (int)media_at_quit, active_at_quit,
+                loaded ? st->path_a : "?");
+    app_destroy(app);
+}
+
+/* ======================================================================== *
+ *  Phase B: relaunch from the saved state file                              *
+ * ======================================================================== */
+
+static void step_relaunch_resume(st_t *st, const app_opts_t *base, const ra_saved_pos_t *saved)
+{
+    const char *id = "12";
+    int fb = st_step_begin(st, id, "relaunch / resume (same package + state file, --fresh NOT set: confirm book+chapter+audio, restore position)");
+
+    app_opts_t ao = *base;
+    ao.fresh = 0;
+    ao.wrong_audio = 0;
+    ao.start_playing = 0;
+    ao.state_path = st->path_a;
+    ao.headless = st->o->use_window ? 0 : 1;
+
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "relaunch failed: %s", err)) {
+        st_out(st, "  %s FAIL | seek: none | (no app)", id);
+        return;
+    }
+    ra_ui_t *ui = ui_of(app);
+    const ra_state_t *s = app_state(app);
+    const ra_chapter_t *ch = ch_of(app);
+    const ra_media_t *m = app_last_media(app);
+
+    int32_t exp_pos = ra_chapter_resume_ms(ch, saved->media_ms);
+    st_check(st, app_restored_from_state(app) == 1, "state file should be accepted (book+chapter+audio match)");
+    st_check(st, app_chapter_index(app) == ra_manifest_find_chapter(app_manifest(app), saved->chapter_id),
+             "restored chapter index (%d) should match saved chapter '%s'", app_chapter_index(app), saved->chapter_id);
+    st_check(st, strcmp(ch->id, saved->chapter_id) == 0, "loaded chapter '%s' should equal saved '%s'", ch->id, saved->chapter_id);
+    st_check(st, strcmp(m->audio_id, saved->audio_id) == 0 && strcmp(m->audio_id, ch->audio_id) == 0,
+             "MOCK audio id '%s' should match saved '%s' and chapter '%s'", m->audio_id, saved->audio_id, ch->audio_id);
+    st_check(st, m->position_ms == exp_pos, "MOCK clock (%d) should be restored to %d ms", (int)m->position_ms, (int)exp_pos);
+    st_check(st, mock_backend_position(app_backend(app)) == exp_pos, "mock backend position should equal restored position");
+    st_check(st, s->media_ms == exp_pos, "engine media_ms (%d) should equal restored position (%d)", (int)s->media_ms, (int)exp_pos);
+    st_check(st, s->audio_ok == 1, "audio identity should be verified ok after relaunch");
+    st_check(st, s->follow == 1 && ra_ui_follow_enabled_ui(ui) == 1, "restored session should be in follow mode");
+    st_check(st, s->playing == 0, "restored session should start paused in this phase");
+    st_check(st, strcmp(ra_ui_status_text(ui), "Paused") == 0, "status should read 'Paused' after restore (got '%s')", ra_ui_status_text(ui));
+
+    int exp_active = sentence_at(ch, exp_pos);
+    int exp_page = exp_active >= 0 ? (int)ch->sentence_page[exp_active] : 0;
+    st_check(st, s->active_sentence == exp_active, "active sentence (%d) should equal cue at restored position (%d)",
+             (int)s->active_sentence, exp_active);
+    st_check(st, s->page == exp_page, "page (%d) should equal %d after restore", (int)s->page + 1, exp_page + 1);
+    st_check(st, ra_ui_built_page(ui) == exp_page, "built page should equal restored page");
+    st_check(st, ra_ui_highlighted_sentence(ui) == exp_active, "highlight (%d) should equal %d after restore",
+             ra_ui_highlighted_sentence(ui), exp_active);
+    st_check(st, ra_ui_layout_overflow_px(ui) == 0, "page labels must fit (overflow=%d px)", ra_ui_layout_overflow_px(ui));
+
+    st_shot(st, app, "10_relaunched_restored_paused");
+
+    /* Resume playback from the restored position using the drawer Play button. */
+    open_drawer(st, app);
+    st_check(st, do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "Play (relaunch)") == 0, "click Play failed after relaunch");
+    lv_timer_handler();
+    close_drawer(st, app);
+    advance_ms(st, app, 600);
+    s = app_state(app);
+    int32_t expected_clock = exp_pos + 600;
+    if(expected_clock > mock_backend_duration(app_backend(app))) expected_clock = mock_backend_duration(app_backend(app));
+    st_check(st, mock_backend_playing(app_backend(app)) == 1 || expected_clock >= mock_backend_duration(app_backend(app)),
+             "MOCK backend should be playing after Play on relaunch");
+    st_check(st, mock_backend_position(app_backend(app)) == expected_clock, "MOCK clock (%d) should be restored+600 = %d",
+             (int)mock_backend_position(app_backend(app)), (int)expected_clock);
+    st_check(st, s->media_ms > exp_pos && s->media_ms <= expected_clock, "engine media_ms (%d) should advance from restored position after resume",
+             (int)s->media_ms);
+    st_check(st, s->follow == 1 || expected_clock >= mock_backend_duration(app_backend(app)), "follow should stay enabled after resume");
+
+    st_step_end(st, id, fb, app,
+                "restored chapter=%s media_ms=%d (saved %d) active=%d; then Play -> MOCK clock %d -> %d ms after 600 ms; seek: none on restore",
+                ch->id, (int)exp_pos, (int)saved->media_ms, exp_active, (int)exp_pos, (int)mock_backend_position(app_backend(app)));
+
+    app_request_quit(app);
+    app_destroy(app);
+}
+
+/* ======================================================================== *
+ *  Phase C: wrong audio id scenario                                         *
+ * ======================================================================== */
+
+static void step_wrong_audio(st_t *st, const app_opts_t *base)
+{
+    const char *id = "13";
+    int fb = st_step_begin(st, id, "wrong audio (--wrong-audio: follow disabled, highlight cleared, warning shown, taps do not seek)");
+
+    app_opts_t ao = *base;
+    ao.fresh = 1;
+    ao.wrong_audio = 1;
+    ao.start_playing = 1;     /* even with the wrong track playing, nothing may highlight */
+    ao.state_path = st->path_c;
+    ao.headless = st->o->use_window ? 0 : 1;
+
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "wrong-audio launch failed: %s", err)) {
+        st_out(st, "  %s FAIL | seek: none | (no app)", id);
+        return;
+    }
+    ra_ui_t *ui = ui_of(app);
+    const ra_state_t *s = app_state(app);
+    const ra_chapter_t *ch = ch_of(app);
+    const ra_media_t *m = app_last_media(app);
+
+    st_check(st, strcmp(m->audio_id, ch->audio_id) != 0, "MOCK backend should report a different audio_id ('%s' vs '%s')",
+             m->audio_id, ch->audio_id);
+    st_check(st, s->has_audio == 1 && s->audio_ok == 0, "engine should flag audio_ok=0");
+    st_check(st, s->follow == 0 && ra_ui_follow_enabled_ui(ui) == 0, "follow must be disabled under wrong audio");
+    st_check(st, !follow_btn_visible(app), "Follow button must be hidden under wrong audio");
+    st_check(st, ra_ui_wrong_audio_ui(ui) == 1, "UI should be in wrong-audio state");
+    st_check(st, s->active_sentence == -1 && s->active_cue == -1, "no cue/sentence may be active under wrong audio");
+    st_check(st, ra_ui_highlighted_sentence(ui) == -1, "no sentence may be highlighted under wrong audio");
+    st_check(st, strcmp(ra_ui_status_text(ui), "Wrong audio") == 0, "status should read 'Wrong audio' (got '%s')", ra_ui_status_text(ui));
+
+    int32_t engine_before = s->media_ms;
+    int32_t start_pos = mock_backend_position(app_backend(app));
+    int page_before = s->page;
+    int32_t seeks_before = mock_backend_seek_count(app_backend(app));
+    int32_t serial_before = mock_backend_seek_serial(app_backend(app));
+
+    advance_ms(st, app, 500);
+    s = app_state(app);
+    st_check(st, mock_backend_position(app_backend(app)) >= start_pos + 480, "the (wrong) MOCK track keeps playing during the 500 ms wait");
+    st_check(st, s->media_ms == engine_before, "engine media_ms (%d) must not adopt the wrong track's clock (%d)", (int)s->media_ms, (int)engine_before);
+    st_check(st, s->audio_ok == 0 && s->follow == 0, "wrong-audio flags should persist across snapshot polls");
+    st_check(st, ra_ui_highlighted_sentence(ui) == -1 && s->active_sentence == -1, "highlight must stay cleared");
+
+    /* Tapping a sentence in wrong-audio state must not seek or highlight. */
+    lv_obj_t *label = ra_ui_sentence_widget(ui, 0);
+    if(st_check(st, label != NULL, "page 0 should still render sentence labels under wrong audio")) {
+        lv_obj_send_event(label, LV_EVENT_CLICKED, NULL);
+        lv_timer_handler();
+    }
+    s = app_state(app);
+    st_check(st, mock_backend_seek_count(app_backend(app)) == seeks_before, "tapping a sentence under wrong audio must not seek");
+    st_check(st, mock_backend_seek_serial(app_backend(app)) == serial_before, "seek_serial must not change under wrong audio");
+    st_check(st, s->follow == 0 && s->active_sentence == -1 && ra_ui_highlighted_sentence(ui) == -1,
+             "wrong-audio tap must not enable follow or highlight");
+    st_check(st, s->page == page_before, "tap under wrong audio should not change page");
+
+    /* Even a synthetic click on the hidden Follow button must not enable follow. */
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_FOLLOW), "Follow (hidden)");
+    lv_timer_handler();
+    s = app_state(app);
+    st_check(st, s->follow == 0 && ra_ui_follow_enabled_ui(ui) == 0, "Follow must stay disabled even if its handler is invoked");
+    st_check(st, ra_ui_highlighted_sentence(ui) == -1, "highlight must stay cleared after Follow attempt");
+    st_check(st, strcmp(ra_ui_status_text(ui), "Wrong audio") == 0, "status should still read 'Wrong audio' (got '%s')", ra_ui_status_text(ui));
+
+    st_shot(st, app, "11_wrong_audio_warning");
+    st_step_end(st, id, fb, app,
+                "audio_id='%s' (chapter expects '%s'); 500 ms of wrong-track play: clock %d -> %d ms, engine stayed %d ms; tap/Follow issued no seek (seek_count=%d)",
+                m->audio_id, ch->audio_id, (int)start_pos, (int)mock_backend_position(app_backend(app)), (int)engine_before, (int)seeks_before);
+
+    app_request_quit(app);
+    app_destroy(app);
+}
+
+
+/* ======================================================================== *
+ *  Phase D: chapter list switching, in-session resume, unmatched sentence   *
+ * ======================================================================== */
+
+/* Find a chapter (other than skip_index) that has an un-narrated sentence.
+ * Loads chapters with the same package loader, without touching the app. */
+static int find_chapter_with_unmatched(st_t *st, const ra_manifest_t *m, int skip_index,
+                                       int *out_sentence)
+{
+    for(int i = 0; i < m->chapter_count; i++) {
+        if(i == skip_index) continue;
+        ra_loaded_chapter_t *tmp = (ra_loaded_chapter_t *)calloc(1, sizeof(*tmp));
+        if(tmp == NULL) continue;
+        char e[RA_PKG_ERR_CAP];
+        e[0] = '\0';
+        if(ra_chapter_load(st->o->package_dir, &m->chapters[i], tmp, e, sizeof(e)) == 0) {
+            int found = -1;
+            for(int s = 0; s < tmp->ch.sentence_count; s++) {
+                if(tmp->ch.sentence_cue[s] < 0) { found = s; break; }
+            }
+            ra_chapter_unload(tmp);
+            free(tmp);
+            if(found >= 0) {
+                if(out_sentence) *out_sentence = found;
+                return i;
+            }
+        }
+        else {
+            ra_chapter_unload(tmp);
+            free(tmp);
+        }
+    }
+    return -1;
+}
+
+static void step_chapter_switch_unmatched(st_t *st, const app_opts_t *base)
+{
+    const char *id = "14";
+    int fb = st_step_begin(st, id, "chapter list switch + un-narrated sentence (seek to chapter start, 'Not narrated' with no seek, in-session resume)");
+
+    /* Fresh paused launch of the same package, separate state file. */
+    app_opts_t ao = *base;
+    ao.fresh = 1;
+    ao.wrong_audio = 0;
+    ao.start_playing = 0;
+    ao.state_path = st->path_d;
+    ao.headless = st->o->use_window ? 0 : 1;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "phase D launch failed: %s", err)) {
+        st_out(st, "  %s FAIL | seek: none | (no app)", id);
+        return;
+    }
+    ra_ui_t *ui = ui_of(app);
+    const ra_manifest_t *m = app_manifest(app);
+    if(!st_check(st, m->chapter_count >= 2, "package needs >= 2 chapters to exercise the chapter list")) {
+        st_step_end(st, id, fb, app, "seek: none");
+        app_request_quit(app);
+        app_destroy(app);
+        return;
+    }
+
+    /* Move the playhead a little so in-session resume is non-trivial, then pause. */
+    open_drawer(st, app);
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "Play (phase D)");
+    lv_timer_handler();
+    advance_ms(st, app, 500);
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "Pause (phase D)");
+    lv_timer_handler();
+    int32_t resume0 = mock_backend_position(app_backend(app));
+    st_check(st, app_state(app)->playing == 0, "phase D app should be paused before switching chapters");
+    int old_index = app_chapter_index(app);
+    const char *old_id = m->chapters[old_index].id;
+    int old_seek_count = (int)mock_backend_seek_count(app_backend(app));
+
+    /* Choose a chapter with an un-narrated sentence if the package has one. */
+    int unmatched_s = -1;
+    int target = find_chapter_with_unmatched(st, m, old_index, &unmatched_s);
+    int has_unmatched = (target >= 0);
+    if(!has_unmatched) target = (old_index == 0) ? 1 : 0;
+
+    /* Click the chapter row in the open drawer (real LVGL button event). */
+    lv_obj_t *row = ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE + target);
+    if(!st_check(st, row != NULL, "chapter row widget %d should exist", target)) {
+        st_step_end(st, id, fb, app, "seek: none");
+        app_request_quit(app);
+        app_destroy(app);
+        return;
+    }
+    lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
+    lv_timer_handler();
+
+    const ra_chapter_meta_t *meta_t = &m->chapters[target];
+    const ra_chapter_t *ch = ch_of(app);
+    const ra_state_t *s = app_state(app);
+    int32_t exp_start = (int32_t)meta_t->start_ms;
+    st_check(st, app_chapter_index(app) == target, "current chapter (%d) should become %d", app_chapter_index(app), target);
+    st_check(st, strcmp(ch->id, meta_t->id) == 0, "loaded chapter '%s' should be '%s'", ch->id, meta_t->id);
+    st_check(st, mock_backend_seek_count(app_backend(app)) == old_seek_count + 1, "chapter switch should seek exactly once");
+    st_check(st, mock_backend_last_seek_requested(app_backend(app)) == exp_start,
+             "chapter switch seek requested (%d) should be the new chapter start (%d)",
+             (int)mock_backend_last_seek_requested(app_backend(app)), (int)exp_start);
+    st_check(st, mock_backend_last_seek_actual(app_backend(app)) == exp_start,
+             "chapter switch seek actual (%d) should be %d", (int)mock_backend_last_seek_actual(app_backend(app)), (int)exp_start);
+    st_check(st, mock_backend_position(app_backend(app)) == exp_start, "MOCK clock should sit at the new chapter start");
+    st_check(st, s->media_ms == exp_start, "engine media_ms (%d) should equal chapter start (%d)", (int)s->media_ms, (int)exp_start);
+    st_check(st, s->follow == 1 && ra_ui_follow_enabled_ui(ui) == 1, "new chapter should open in follow mode");
+    st_check(st, s->playing == 0, "paused state should carry across the chapter switch");
+    st_check(st, ra_ui_drawer_open(app_ui(app)) == 1, "drawer should stay open after selecting a chapter");
+
+    int exp_active = sentence_at(ch, exp_start);
+    int exp_page = exp_active >= 0 ? (int)ch->sentence_page[exp_active] : 0;
+    st_check(st, s->active_sentence == exp_active, "active sentence (%d) should match cue at chapter start (%d)", (int)s->active_sentence, exp_active);
+    st_check(st, s->page == exp_page, "page (%d) should be %d in the new chapter", (int)s->page + 1, exp_page + 1);
+    st_check(st, ra_ui_built_page(ui) == exp_page, "built page should equal new chapter page");
+    st_check(st, ra_ui_highlighted_sentence(ui) == exp_active, "highlight (%d) should match active (%d) in new chapter",
+             ra_ui_highlighted_sentence(ui), exp_active);
+    st_check(st, ra_ui_layout_overflow_px(ui) == 0, "new chapter page labels must fit (overflow=%d px)", ra_ui_layout_overflow_px(ui));
+
+    ra_saved_pos_t sp;
+    memset(&sp, 0, sizeof(sp));
+    int loaded = ra_state_load(st->path_d, &sp) == 0;
+    st_check(st, loaded && strcmp(sp.chapter_id, meta_t->id) == 0 && sp.media_ms == exp_start,
+             "state file should follow the chapter change (chapter=%s media_ms=%d)",
+             loaded ? sp.chapter_id : "?", loaded ? (int)sp.media_ms : -1);
+
+    st_shot(st, app, "12_chapter_switched");
+
+    /* Un-narrated sentence: browse to its page, tap it, expect "Not narrated" and NO seek. */
+    int unmatched_seek_delta = 0;
+    int unmatched_status_ok = 0;
+    if(has_unmatched) {
+        close_drawer(st, app);
+        int upage = (int)ch->sentence_page[unmatched_s];
+        while(app_state(app)->page != upage) {
+            int dir = upage > app_state(app)->page ? +1 : -1;
+            do_click(st, ra_ui_button(ui, dir > 0 ? RA_UI_BTN_PAGE_NEXT : RA_UI_BTN_PAGE_PREV), "page zone (to unmatched)");
+            lv_timer_handler();
+        }
+        s = app_state(app);
+        int active_before = s->active_sentence;
+        int32_t media_before = s->media_ms;
+        int32_t pos_before = mock_backend_position(app_backend(app));
+        int32_t seeks_before = mock_backend_seek_count(app_backend(app));
+        int32_t serial_before = mock_backend_seek_serial(app_backend(app));
+        int follow_before = s->follow;
+
+        lv_obj_t *ulabel = ra_ui_sentence_widget(ui, unmatched_s);
+        st_check(st, ulabel != NULL, "un-narrated sentence %d should have a label on page %d", unmatched_s, upage + 1);
+        if(ulabel != NULL) {
+            lv_obj_send_event(ulabel, LV_EVENT_CLICKED, NULL);
+            lv_timer_handler();
+        }
+        s = app_state(app);
+        unmatched_seek_delta = (int)(mock_backend_seek_count(app_backend(app)) - seeks_before);
+        int exp_hi = (active_before >= 0 && (int)ch->sentence_page[active_before] == (int)s->page) ? active_before : -1;
+        st_check(st, unmatched_seek_delta == 0, "tapping an un-narrated sentence must not seek (seek_count delta=%d)", unmatched_seek_delta);
+        st_check(st, mock_backend_position(app_backend(app)) == pos_before, "tapping an un-narrated sentence must not move the MOCK clock");
+        st_check(st, mock_backend_seek_serial(app_backend(app)) == serial_before, "seek_serial must not change for an un-narrated sentence");
+        st_check(st, s->active_sentence == active_before, "un-narrated tap must not change the active sentence");
+        st_check(st, s->media_ms == media_before, "un-narrated tap must not change media_ms");
+        st_check(st, s->follow == follow_before, "un-narrated tap must not enable follow");
+        st_check(st, strcmp(ra_ui_notice_text(ui), "Not narrated") == 0, "notice should read 'Not narrated' (got '%s')", ra_ui_notice_text(ui));
+        st_check(st, strcmp(ra_ui_status_text(ui), "Not narrated") == 0, "status should read 'Not narrated' (got '%s')", ra_ui_status_text(ui));
+        st_check(st, ra_ui_highlighted_sentence(ui) == exp_hi, "visible highlight (%d) should stay %d after un-narrated tap",
+                 ra_ui_highlighted_sentence(ui), exp_hi);
+        unmatched_status_ok = (strcmp(ra_ui_notice_text(ui), "Not narrated") == 0);
+        st_shot(st, app, "13_not_narrated_status");
+    }
+    else {
+        st_out(st, "    note: package has no un-narrated sentence; 'Not narrated' tap path not exercised");
+        close_drawer(st, app);
+    }
+
+    /* Switch back to the first chapter: in-session resume at the old position. */
+    open_drawer(st, app);
+    int back_to = old_index;
+    lv_obj_t *back_row = ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE + back_to);
+    int32_t seeks_before_back = mock_backend_seek_count(app_backend(app));
+    if(st_check(st, back_row != NULL, "chapter row widget %d should exist", back_to)) {
+        lv_obj_send_event(back_row, LV_EVENT_CLICKED, NULL);
+        lv_timer_handler();
+    }
+    s = app_state(app);
+    ch = ch_of(app);
+    st_check(st, app_chapter_index(app) == back_to, "switching back should select chapter %d (got %d)", back_to, app_chapter_index(app));
+    st_check(st, strcmp(ch->id, old_id) == 0, "chapter '%s' should be reloaded (got '%s')", old_id, ch->id);
+    st_check(st, mock_backend_seek_count(app_backend(app)) == seeks_before_back + 1, "switching back should seek exactly once");
+    st_check(st, mock_backend_last_seek_requested(app_backend(app)) == resume0,
+             "switching back should request the in-session resume position %d ms (requested %d)",
+             (int)resume0, (int)mock_backend_last_seek_requested(app_backend(app)));
+    st_check(st, mock_backend_last_seek_actual(app_backend(app)) == resume0, "switching back seek actual (%d) should be %d",
+             (int)mock_backend_last_seek_actual(app_backend(app)), (int)resume0);
+    st_check(st, mock_backend_position(app_backend(app)) == resume0 && s->media_ms == resume0,
+             "clock/media_ms should resume at %d ms", (int)resume0);
+    int back_active = sentence_at(ch, resume0);
+    int back_page = back_active >= 0 ? (int)ch->sentence_page[back_active] : 0;
+    st_check(st, s->active_sentence == back_active, "resume active sentence (%d) should match cue at %d ms (%d)",
+             (int)s->active_sentence, (int)resume0, back_active);
+    st_check(st, s->page == back_page && ra_ui_built_page(ui) == back_page, "resume page (%d) should be %d", (int)s->page + 1, back_page + 1);
+    st_check(st, ra_ui_highlighted_sentence(ui) == back_active, "resume highlight (%d) should be %d", ra_ui_highlighted_sentence(ui), back_active);
+    st_check(st, s->follow == 1 && ra_ui_follow_enabled_ui(ui) == 1, "follow should be re-enabled after switching back");
+    st_check(st, strcmp(ra_ui_status_text(ui), "Paused") == 0, "status should be 'Paused' after resuming paused (got '%s')", ra_ui_status_text(ui));
+
+    st_shot(st, app, "14_chapter_resume");
+
+    st_step_end(st, id, fb, app,
+                "chapter %s -> %s: seek requested=%d actual=%d ms (start); un-narrated tap: seek delta=%d%s; back -> %s: seek requested=%d actual=%d ms (resume %d ms)",
+                old_id, meta_t->id, (int)exp_start, (int)exp_start, unmatched_seek_delta,
+                has_unmatched ? (unmatched_status_ok ? " (status 'Not narrated')" : " (status missing)") : " (no unmatched sentence in package)",
+                old_id, (int)resume0, (int)resume0, (int)resume0);
+
+    app_request_quit(app);
+    app_destroy(app);
+}
+
+/* ======================================================================== *
+ *  Phase E: saved state must be rejected when book/chapter/audio differ     *
+ * ======================================================================== */
+
+static void step_state_rejected(st_t *st, const app_opts_t *base)
+{
+    const char *id = "15";
+    int fb = st_step_begin(st, id, "state validation (saved state is ignored when audio id or book id does not match)");
+
+    ra_manifest_t m;
+    char err[RA_PKG_ERR_CAP];
+    err[0] = '\0';
+    if(!st_check(st, ra_manifest_load(st->o->package_dir, &m, err, sizeof(err)) == 0, "manifest re-load failed: %s", err)) {
+        st_out(st, "  %s FAIL | seek: none | (no app)", id);
+        return;
+    }
+
+    char bad_path[1300];
+    snprintf(bad_path, sizeof(bad_path), "%s/phaseBad.state", st->sandbox);
+    int32_t bogus_ms = (int32_t)m.chapters[0].start_ms + 4567;
+    if(bogus_ms >= (int32_t)m.chapters[0].end_ms) bogus_ms = (int32_t)m.chapters[0].start_ms;
+    int rejected_audio = 0, rejected_book = 0;
+
+    for(int variant = 0; variant < 2; variant++) {
+        ra_saved_pos_t bad;
+        memset(&bad, 0, sizeof(bad));
+        snprintf(bad.book_id, sizeof(bad.book_id), "%s", m.book_id);
+        snprintf(bad.chapter_id, sizeof(bad.chapter_id), "%s", m.chapters[0].id);
+        bad.text_id[0] = '\0';
+        snprintf(bad.audio_id, sizeof(bad.audio_id), "%s",
+                 variant == 0 ? "not-the-chapter-audio" : m.chapters[0].audio_id);
+        bad.media_ms = bogus_ms;
+        if(variant == 1) snprintf(bad.book_id, sizeof(bad.book_id), "some-other-book");
+        st_check(st, ra_state_save(bad_path, &bad) == 0, "could not write bad state file %s", bad_path);
+
+        app_opts_t ao = *base;
+        ao.fresh = 0;
+        ao.wrong_audio = 0;
+        ao.start_playing = 0;
+        ao.state_path = bad_path;
+        ao.headless = st->o->use_window ? 0 : 1;
+        char e2[512];
+        e2[0] = '\0';
+        app_t *app = app_create(&ao, e2, sizeof(e2));
+        if(!st_check(st, app != NULL, "app_create with bad state failed: %s", e2)) continue;
+        const ra_chapter_t *ch = ch_of(app);
+        int rejected = app_restored_from_state(app) == 0 &&
+                       app_last_media(app)->position_ms == (int32_t)ch->start_ms &&
+                       app_state(app)->media_ms == (int32_t)ch->start_ms;
+        if(variant == 0) rejected_audio = rejected;
+        else rejected_book = rejected;
+        st_check(st, rejected, "%s mismatch should reject saved state and start at chapter start (restored=%d pos=%d start=%d)",
+                 variant == 0 ? "audio id" : "book id", app_restored_from_state(app),
+                 (int)app_last_media(app)->position_ms, (int)ch->start_ms);
+        if(variant == 0) st_shot(st, app, "15_state_mismatch_fresh_start");
+        app_request_quit(app);
+        app_destroy(app);
+    }
+    remove(bad_path);
+
+    st_out(st, "  %s %s | seek: none | audio mismatch rejected=%d, book mismatch rejected=%d (bogus saved media_ms=%d ignored; fresh start at chapter start)",
+           id, st->failures > fb ? "FAIL" : "PASS", rejected_audio, rejected_book, (int)bogus_ms);
+}
+
+/* ======================================================================== *
+ *  Entry point                                                               *
+ * ======================================================================== */
+
+static void ensure_dir(const char *path)
+{
+    if(path == NULL || path[0] == '\0') return;
+    if(mkdir(path, 0755) != 0 && errno != EEXIST) {
+        /* try creating one level of parent (e.g. $TMPDIR/foo/bar) */
+        char tmp[1024];
+        snprintf(tmp, sizeof(tmp), "%s", path);
+        char *slash = strrchr(tmp, '/');
+        if(slash != NULL && slash != tmp) {
+            *slash = '\0';
+            mkdir(tmp, 0755);
+            mkdir(path, 0755);
+        }
+    }
+}
+
+int selftest_run(const selftest_opts_t *opts)
+{
+    if(opts == NULL || opts->package_dir == NULL) {
+        fprintf(stderr, "[selftest] no package given\n");
+        return 2;
+    }
+
+    st_t st;
+    memset(&st, 0, sizeof(st));
+    st.o = opts;
+
+    if(opts->sandbox_dir != NULL && opts->sandbox_dir[0] != '\0') {
+        snprintf(st.sandbox, sizeof(st.sandbox), "%s", opts->sandbox_dir);
+    }
+    else {
+        const char *tmp = getenv("TMPDIR");
+        if(tmp == NULL || tmp[0] == '\0') tmp = "/tmp";
+        size_t tl = strlen(tmp);
+        snprintf(st.sandbox, sizeof(st.sandbox), "%s%sreadalong-mock-selftest", tmp, tmp[tl - 1] == '/' ? "" : "/");
+    }
+    ensure_dir(st.sandbox);
+    if(opts->evidence_dir != NULL) ensure_dir(opts->evidence_dir);
+    snprintf(st.path_a, sizeof(st.path_a), "%s/phaseA.state", st.sandbox);
+    snprintf(st.path_c, sizeof(st.path_c), "%s/phaseC.state", st.sandbox);
+    snprintf(st.path_d, sizeof(st.path_d), "%s/phaseD.state", st.sandbox);
+    remove(st.path_a);
+    remove(st.path_c);
+    remove(st.path_d);
+
+    st_out(&st, "ReadAlong mock frontend selftest");
+    st_out(&st, "package : %s", opts->package_dir);
+    st_out(&st, "sandbox : %s", st.sandbox);
+    st_out(&st, "mode    : %s", opts->use_window ? "SDL window + real clock (synthetic LVGL clicks)"
+                                                 : "headless LVGL display + virtual clock (synthetic LVGL clicks)");
+    st_out(&st, "backend : MOCK in-memory clock (ra_player_t, RA_CAP_ALL); evidence: %s",
+           opts->evidence_dir ? opts->evidence_dir : "(disabled)");
+
+    /* ---------------- Phase A ---------------- */
+    app_opts_t base;
+    memset(&base, 0, sizeof(base));
+    base.package_dir = opts->package_dir;
+    base.state_path = st.path_a;
+    base.fresh = 1;
+    base.wrong_audio = 0;
+    base.start_playing = 0;
+    base.afplay = 0;
+    base.headless = opts->use_window ? 0 : 1;
+    base.create_ui = 1;
+    base.quiet = 0;
+
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&base, err, sizeof(err));
+    if(app == NULL) {
+        st_out(&st, "FAIL: cannot start app: %s", err);
+        return 1;
+    }
+    {
+        const ra_chapter_t *ch = ch_of(app);
+        st_out(&st, "chapter : %s '%s' sentences=%d pages=%d (tallest page %d/%d px)",
+               ch->id, ch->title, ch->sentence_count, ch->page_count,
+               app_loaded(app)->max_page_used_px, RA_UI_PAGE_BUDGET);
+    }
+
+    st_shot(&st, app, "00_initial_paused");
+    step_start_narration(&st, app);
+    step_page_boundary(&st, app);
+    step_pause_1s(&st, app);
+    step_resume(&st, app);
+    step_wake_reanchor(&st, app);
+    step_tap_sentence(&st, app);
+    step_browse_ahead(&st, app);
+    step_follow_again(&st, app);
+    step_rewind15(&st, app);
+    step_bookmark(&st, app);
+
+    ra_saved_pos_t saved;
+    memset(&saved, 0, sizeof(saved));
+    step_quit(&st, app, &saved);
+    app = NULL;
+
+    /* ---------------- Phase B: relaunch ---------------- */
+    if(saved.chapter_id[0] != '\0') {
+        step_relaunch_resume(&st, &base, &saved);
+    }
+    else {
+        st_check(&st, 0, "no saved state from phase A; relaunch step skipped");
+    }
+
+    /* ---------------- Phase C: wrong audio ---------------- */
+    step_wrong_audio(&st, &base);
+
+    /* ---------------- Phase D: chapters + unmatched sentence ---------------- */
+    step_chapter_switch_unmatched(&st, &base);
+
+    /* ---------------- Phase E: state validation ---------------- */
+    step_state_rejected(&st, &base);
+
+    /* ---------------- Summary ---------------- */
+    if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);
+    int ok = (st.failures == 0);
+    st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps)", ok ? "PASS" : "FAIL", st.checks, st.failures, st.steps);
+    return ok ? 0 : 1;
+}

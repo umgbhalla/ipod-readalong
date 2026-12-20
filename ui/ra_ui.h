@@ -1,0 +1,174 @@
+/*
+ * ra_ui.h — shared LVGL reader UI for ReadAlong (portable, no SDL / no file I/O).
+ *
+ * The UI owns the ra_state_t session state and renders it with real LVGL
+ * widgets (labels, buttons, bar, flex containers, scrollable chapter list).
+ * The host supplies a small callback table for things the UI must not do
+ * itself: seeking the audio backend, play/pause, persistence, and switching
+ * chapters. The host feeds authoritative media snapshots via ra_ui_update()
+ * at ~10 Hz; the UI never invents a playhead from a wall timer.
+ *
+ * Layout is a fixed 240x432 (iPod nano 7 panel) with a warm paper palette.
+ */
+#ifndef RA_UI_H_INCLUDED
+#define RA_UI_H_INCLUDED
+
+#include "lvgl.h"
+#include "readalong.h"
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RA_UI_W 240
+#define RA_UI_H 432
+
+/* Geometry shared between pagination and widget layout. */
+#define RA_UI_HEADER_H          72
+#define RA_UI_TEXT_COL_X        16
+#define RA_UI_TEXT_COL_Y        74
+#define RA_UI_TEXT_COL_W        208
+#define RA_UI_TEXT_COL_H        296   /* 74 .. 370 (progress strip starts at 372) */
+#define RA_UI_COL_PAD_V         2
+#define RA_UI_PAGE_BUDGET       (RA_UI_TEXT_COL_H - 2 * RA_UI_COL_PAD_V)
+#define RA_UI_SENT_PAD_H        6
+#define RA_UI_SENT_PAD_V        5
+#define RA_UI_SENT_TEXT_W       (RA_UI_TEXT_COL_W - 2 * RA_UI_SENT_PAD_H)
+#define RA_UI_SENT_GAP          3
+#define RA_UI_PARA_EXTRA        6
+#define RA_UI_SENT_RADIUS       7
+#define RA_UI_TEXT_LINE_SPACE   4
+#define RA_UI_PAGE_ZONE_W       18
+
+#define RA_UI_MAX_CHAPTER_BUTTONS 12
+
+typedef struct {
+    void *ctx;
+
+    /* Ask the host to seek the backend. The UI has already applied the core
+     * state request (ra_state_tap_sentence / ra_state_rewind_15). The host must
+     * seek, read back a fresh snapshot and feed it through ra_ui_update(). */
+    void (*seek)(void *ctx, int32_t target_ms);
+
+    /* Ask the host to pause (0) or resume (1). The host updates the backend
+     * and feeds ra_ui_update() with a fresh snapshot. */
+    void (*set_playing)(void *ctx, int playing);
+
+    /* Persist the listening position. reason is "pause", "bookmark",
+     * "chapter_change" or "quit". */
+    void (*save_position)(void *ctx, const char *reason);
+
+    /* Chapter list accessors (static for the lifetime of the UI). */
+    int (*chapter_count)(void *ctx);
+    const char *(*chapter_title)(void *ctx, int index);
+    int (*current_chapter)(void *ctx);
+
+    /* Switch to chapter `index`. The host saves the old position, loads the
+     * new chapter, seeks the backend, paginates, and calls ra_ui_open_chapter()
+     * again on this same UI instance. */
+    void (*switch_chapter)(void *ctx, int index);
+
+    /* Optional trace/log hook. */
+    void (*status)(void *ctx, const char *text);
+} ra_ui_callbacks_t;
+
+typedef enum {
+    RA_UI_BTN_DRAWER_TOGGLE = 0,
+    RA_UI_BTN_FOLLOW,
+    RA_UI_BTN_PAGE_PREV,
+    RA_UI_BTN_PAGE_NEXT,
+    RA_UI_BTN_PLAY_PAUSE,
+    RA_UI_BTN_REWIND15,
+    RA_UI_BTN_BOOKMARK,
+    RA_UI_BTN_DRAWER_DONE,
+    RA_UI_BTN_CHAPTER_BASE,
+    RA_UI_BTN_COUNT = RA_UI_BTN_CHAPTER_BASE + RA_UI_MAX_CHAPTER_BUTTONS
+} ra_ui_button_id_t;
+
+typedef struct {
+    const char *book_title;
+    const char *chapter_id;
+    const char *audio_id;       /* audio id currently reported by backend; NULL = none */
+    int32_t media_ms;
+    int playing;
+    int start_following;
+} ra_ui_open_opts_t;
+
+typedef struct ra_ui ra_ui_t;
+
+/* Create the UI tree under `parent` (normally lv_screen_active()). The
+ * callbacks table is copied. Chapter titles are read through the callbacks
+ * here, so the host must have its package loaded first. */
+ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs);
+void ra_ui_destroy(ra_ui_t *ui);
+
+/* Paginate a finished chapter using real LVGL text metrics (montserrat_20).
+ * texts[i] is sentence i; para_start[i] (may be NULL) marks a paragraph start.
+ * Calls ra_chapter_set_pages(). Returns 0 or a negative core error code.
+ * *out_max_used_px (optional) receives the tallest page content height. */
+int ra_ui_paginate(ra_chapter_t *ch, const char *const *texts,
+                   const uint8_t *para_start, int *out_max_used_px);
+
+/* Bind a chapter to the UI, open the session state at media_ms/audio_id, and
+ * render it. `texts` and `para_start` are borrowed (must outlive the chapter
+ * binding). */
+void ra_ui_open_chapter(ra_ui_t *ui, ra_chapter_t *ch,
+                        const char *const *texts, const uint8_t *para_start,
+                        const ra_ui_open_opts_t *opts);
+
+/* Feed one authoritative snapshot (audio id, media time, playing flag).
+ * Calls ra_state_update() and refreshes widgets. Returns RA_CHANGE_* mask. */
+uint32_t ra_ui_update(ra_ui_t *ui, const char *audio_id, int32_t media_ms,
+                      int playing);
+
+/* Browse pages (does not seek). Returns RA_CHANGE_* mask. */
+uint32_t ra_ui_browse(ra_ui_t *ui, int delta);
+/* Return to the playhead page and re-enable follow (no-op under wrong audio). */
+uint32_t ra_ui_follow(ra_ui_t *ui);
+
+/* Semantic handlers — the same code paths the LVGL widget events call. */
+void ra_ui_on_tap_sentence(ra_ui_t *ui, int sentence);
+void ra_ui_on_play_pause(ra_ui_t *ui);
+void ra_ui_on_rewind15(ra_ui_t *ui);
+void ra_ui_on_bookmark(ra_ui_t *ui);
+void ra_ui_on_chapter_button(ra_ui_t *ui, int index);
+
+void ra_ui_set_drawer_open(ra_ui_t *ui, int open);
+int ra_ui_drawer_open(const ra_ui_t *ui);
+
+/* Transient status notice (e.g. "Not narrated", "Position saved"). It hides
+ * the Follow button and clears itself after ~2 s of LVGL time. */
+void ra_ui_set_notice(ra_ui_t *ui, const char *msg);
+void ra_ui_clear_notice(ra_ui_t *ui);
+
+/* Re-render everything from the current ra_state_t + backend labels. */
+void ra_ui_refresh(ra_ui_t *ui);
+
+/* ---- Introspection (selftest, logging, screenshots) --------------------- */
+const ra_state_t *ra_ui_state(const ra_ui_t *ui);
+lv_obj_t *ra_ui_button(ra_ui_t *ui, int button_id);
+/* Widget for sentence `sentence` if it is on the currently built page. */
+lv_obj_t *ra_ui_sentence_widget(ra_ui_t *ui, int sentence);
+int ra_ui_sentence_widget_count(const ra_ui_t *ui);
+int ra_ui_page_sentence_count(const ra_ui_t *ui);
+int ra_ui_built_page(const ra_ui_t *ui);
+/* Sentence index that is visibly highlighted on the page, or -1. */
+int ra_ui_highlighted_sentence(const ra_ui_t *ui);
+/* Follow affordance is visible and following is actually enabled. */
+int ra_ui_follow_enabled_ui(const ra_ui_t *ui);
+int ra_ui_wrong_audio_ui(const ra_ui_t *ui);
+/* >0 if any label of the built page extends below the text area budget. */
+int ra_ui_layout_overflow_px(const ra_ui_t *ui);
+const char *ra_ui_status_text(const ra_ui_t *ui);
+const char *ra_ui_notice_text(const ra_ui_t *ui);
+int ra_ui_chapter_button_count(const ra_ui_t *ui);
+
+/* Root container (240x432) so the host can snapshot it. */
+lv_obj_t *ra_ui_root(const ra_ui_t *ui);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* RA_UI_H_INCLUDED */

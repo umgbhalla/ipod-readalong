@@ -1,0 +1,216 @@
+/*
+ * main.c — ReadAlong macOS mock frontend entry point.
+ *
+ * Interactive mode opens a real LVGL/SDL2 window (240x432) and runs the
+ * shared reader UI against the MOCK audio backend (in-memory media clock).
+ * `--selftest` runs the scripted synthetic-click driver in selftest.c.
+ */
+#define _POSIX_C_SOURCE 200809L
+
+#include "app.h"
+#include "selftest.h"
+
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+static uint64_t monotonic_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+}
+
+static void usage(FILE *f)
+{
+    fprintf(f,
+        "ReadAlong macOS mock frontend (LVGL 9 + SDL2, 240x432)\n"
+        "\n"
+        "Usage:\n"
+        "  readalong-mock --package DIR [options]\n"
+        "  readalong-mock DIR [options]\n"
+        "  readalong-mock --selftest --package DIR [selftest options]\n"
+        "\n"
+        "Reader options:\n"
+        "  --package DIR       ReadAlong v1 package folder (or first positional arg)\n"
+        "  --state FILE        Position state file (default $TMPDIR/readalong-mock-<bookid>.pos)\n"
+        "  --fresh             Ignore any saved position on launch\n"
+        "  --paused            Start paused (default: MOCK clock plays on launch)\n"
+        "  --autoplay          Start playing (default)\n"
+        "  --wrong-audio       MOCK backend reports audio_id \"other\" (wrong-track scenario)\n"
+        "  --afplay            Also play the declared audio file via afplay (best effort; MOCK clock stays authoritative)\n"
+        "  --headless          No SDL window: plain LVGL display (use with --screenshot or --selftest)\n"
+        "  --screenshot FILE   Render, dump the 240x432 LVGL framebuffer to a BMP file, then exit\n"
+        "  --quiet             Suppress [readalong-mock] log lines\n"
+        "\n"
+        "Selftest options:\n"
+        "  --selftest          Run the scripted end-to-end driver and exit 0/1\n"
+        "  --window            With --selftest: use a real SDL window + real time instead of headless virtual time\n"
+        "  --evidence-dir DIR  With --selftest: write step screenshots (BMP) into DIR\n"
+        "  --sandbox DIR       With --selftest: directory for the scripted state files\n"
+        "\n"
+        "Environment:\n"
+        "  SDL_VIDEODRIVER=dummy SDLRENDER=software ./mock/build/readalong-mock ...  (build with make SDLRENDER=software)\n"
+        "  Headless selftest and --screenshot do not need SDL video at all.\n"
+        "\n"
+        "Mouse/touch in the window:\n"
+        "  tap sentence = seek to its narration | tap left/right edge arrows (or drag) = browse pages\n"
+        "  Follow button = return to playhead | Menu = playback drawer (Play/Pause, Rewind 15s, Chapters, Save position)\n"
+        "  Close window = save position and quit\n");
+}
+
+typedef struct {
+    const char *package_dir;
+    const char *state_path;
+    const char *screenshot;
+    const char *evidence_dir;
+    const char *sandbox_dir;
+    int fresh;
+    int paused;
+    int wrong_audio;
+    int afplay;
+    int headless;
+    int quiet;
+    int selftest;
+    int window;
+} cli_opts_t;
+
+static int parse_cli(int argc, char **argv, cli_opts_t *o)
+{
+    memset(o, 0, sizeof(*o));
+    for(int i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if(strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
+            usage(stdout);
+            return 1;
+        }
+        else if(strcmp(a, "--package") == 0 || strcmp(a, "-p") == 0) {
+            if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
+            o->package_dir = argv[i];
+        }
+        else if(strcmp(a, "--state") == 0) {
+            if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
+            o->state_path = argv[i];
+        }
+        else if(strcmp(a, "--screenshot") == 0) {
+            if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
+            o->screenshot = argv[i];
+        }
+        else if(strcmp(a, "--evidence-dir") == 0) {
+            if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
+            o->evidence_dir = argv[i];
+        }
+        else if(strcmp(a, "--sandbox") == 0) {
+            if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
+            o->sandbox_dir = argv[i];
+        }
+        else if(strcmp(a, "--fresh") == 0) o->fresh = 1;
+        else if(strcmp(a, "--paused") == 0) o->paused = 1;
+        else if(strcmp(a, "--autoplay") == 0) o->paused = 0;
+        else if(strcmp(a, "--wrong-audio") == 0) o->wrong_audio = 1;
+        else if(strcmp(a, "--afplay") == 0) o->afplay = 1;
+        else if(strcmp(a, "--headless") == 0) o->headless = 1;
+        else if(strcmp(a, "--quiet") == 0) o->quiet = 1;
+        else if(strcmp(a, "--selftest") == 0) o->selftest = 1;
+        else if(strcmp(a, "--window") == 0) o->window = 1;
+        else if(a[0] == '-') { fprintf(stderr, "unknown option: %s\n", a); return -1; }
+        else if(o->package_dir == NULL) o->package_dir = a;
+        else { fprintf(stderr, "unexpected argument: %s\n", a); return -1; }
+    }
+    return 0;
+}
+
+static int run_interactive(const cli_opts_t *o)
+{
+    app_opts_t ao;
+    memset(&ao, 0, sizeof(ao));
+    ao.package_dir = o->package_dir;
+    ao.state_path = o->state_path;
+    ao.fresh = o->fresh;
+    ao.wrong_audio = o->wrong_audio;
+    ao.start_playing = o->paused ? 0 : 1;
+    ao.afplay = o->afplay;
+    ao.headless = o->headless;
+    ao.create_ui = 1;
+    ao.quiet = o->quiet;
+
+    char err[512];
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(app == NULL) {
+        fprintf(stderr, "readalong-mock: %s\n", err[0] ? err : "failed to start");
+        return 2;
+    }
+
+    if(o->screenshot != NULL) {
+        /* Let the first frames render, then dump the LVGL framebuffer. */
+        for(int i = 0; i < 6; i++) {
+            if(!ao.headless) app_tick(app, 16);
+            lv_tick_inc(16);
+            app_poll_now(app);
+            lv_timer_handler();
+        }
+        int rc = app_screenshot(app, o->screenshot);
+        if(rc == 0) printf("[readalong-mock] screenshot (240x432 framebuffer) -> %s\n", o->screenshot);
+        else fprintf(stderr, "readalong-mock: screenshot failed\n");
+        app_request_quit(app);
+        app_destroy(app);
+        if(lv_is_initialized()) lv_deinit();
+        return rc == 0 ? 0 : 1;
+    }
+
+    if(ao.headless) {
+        fprintf(stderr, "readalong-mock: --headless without --screenshot/--selftest has no event source\n");
+        app_request_quit(app);
+        app_destroy(app);
+        if(lv_is_initialized()) lv_deinit();
+        return 2;
+    }
+
+    /* Interactive SDL window loop. app_tick() advances the MOCK clock by the
+     * measured real elapsed time; the 10 Hz LVGL timer snapshots it. */
+    uint64_t last = monotonic_us();
+    while(app_display_alive(app) && !app_quit_requested(app)) {
+        uint64_t now = monotonic_us();
+        uint32_t elapsed = (uint32_t)((now - last) / 1000ull);
+        last = now;
+        if(elapsed > 250) elapsed = 250;   /* never fast-forward across a sleep/wake */
+        app_tick(app, elapsed);
+        lv_timer_handler();
+        usleep(2000);
+    }
+
+    app_request_quit(app);   /* saves once; window-close path may already have saved */
+    app_destroy(app);
+    if(lv_is_initialized()) lv_deinit();
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    cli_opts_t o;
+    int pr = parse_cli(argc, argv, &o);
+    if(pr == 1) return 0;
+    if(pr < 0 || o.package_dir == NULL) {
+        usage(stderr);
+        return 2;
+    }
+    signal(SIGPIPE, SIG_IGN);
+
+    if(o.selftest) {
+        selftest_opts_t so;
+        memset(&so, 0, sizeof(so));
+        so.package_dir = o.package_dir;
+        so.evidence_dir = o.evidence_dir;
+        so.sandbox_dir = o.sandbox_dir;
+        so.use_window = o.window ? 1 : 0;
+        so.verbose = o.quiet ? 0 : 1;
+        int save_quiet = 0;
+        (void)save_quiet;
+        return selftest_run(&so);
+    }
+    return run_interactive(&o);
+}

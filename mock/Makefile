@@ -1,0 +1,126 @@
+# mock/Makefile — ReadAlong macOS mock frontend (LVGL 9 + SDL2, clang)
+#
+# Produces: mock/build/readalong-mock
+#
+# Reuses the pinned NanoApps LVGL tree and SDL2 from Homebrew (no packages are
+# installed by this build). mock/lv_conf.h is a copy of the NanoApps SDK
+# sdk/lv_conf.h with the macOS/SDL adjustments marked "MOCK:".
+#
+#   make                      # build (accelerated SDL renderer by default)
+#   make SDLRENDER=software   # force SDL software renderer (needed for dummy)
+#   make clean
+#   make run PKG=/path/to/package
+#   make selftest PKG=/path/to/package
+
+MOCK_DIR  := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+REPO_DIR  := $(abspath $(MOCK_DIR)/..)
+LVGL_DIR  ?= /Users/zeus/hub/ipod-nano7-repos/nfzerox__NanoApps/lvgl
+CC        := clang
+
+BUILD     := $(MOCK_DIR)/build
+OBJ       := $(BUILD)/obj
+LVOBJ     := $(BUILD)/lvgl
+DEPS      := $(BUILD)/deps
+BIN       := $(BUILD)/readalong-mock
+LVLIB     := $(BUILD)/liblvgl.a
+
+.DEFAULT_GOAL := all
+
+PKG       ?= $(REPO_DIR)/fixture/dist/the-lantern-keeper
+SANDBOX   ?= $(MOCK_DIR)/build/sandbox
+
+# ---- SDL2 (Homebrew): flags from sdl2-config --------------------------------
+SDL_CFLAGS := $(shell sdl2-config --cflags)
+SDL_LIBS   := $(shell sdl2-config --libs)
+# lv_conf.h includes <SDL2/SDL.h>, so add the prefix include dir (-I.../include)
+# next to the -I.../include/SDL2 that sdl2-config reports.
+SDL_INCDIR := $(patsubst %/include/SDL2,%,$(patsubst -I%,%,$(filter -I%,$(SDL_CFLAGS))))
+SDL_CFLAGS_RA := $(SDL_CFLAGS) -I$(SDL_INCDIR)/include
+
+# ---- Renderer selection: SDLRENDER=software|dummy => software renderer ------
+SDLRENDER ?= auto
+ifeq ($(filter $(SDLRENDER),software dummy),$(SDLRENDER))
+  SDL_RENDER_DEFS := -DLV_SDL_ACCELERATED=0
+else
+  SDL_RENDER_DEFS := -DLV_SDL_ACCELERATED=1
+endif
+
+# A renderer change (SDLRENDER=...) must rebuild the LVGL SDL driver objects,
+# so every LVGL object depends on a stamp named after the selected renderer.
+RENDER_STAMP := $(BUILD)/.sdrender-$(SDLRENDER)
+$(RENDER_STAMP):
+	@mkdir -p $(BUILD)
+	@rm -f $(BUILD)/.sdrender-*
+	@touch $@
+
+# ---- Flags -------------------------------------------------------------------
+COMMON_DEFS := -DLV_CONF_INCLUDE_SIMPLE -I$(MOCK_DIR) -I$(LVGL_DIR) -I$(LVGL_DIR)/include \
+               $(SDL_RENDER_DEFS) -I$(REPO_DIR)/core -I$(REPO_DIR)/ui -I$(MOCK_DIR) $(SDL_CFLAGS_RA)
+
+LV_CFLAGS   := -std=gnu99 -O2 -g $(COMMON_DEFS) -DLV_CONF_PATH='"$(MOCK_DIR)/lv_conf.h"'
+APP_CFLAGS  := -std=gnu99 -O2 -g -Wall -Wextra -Wno-unused-parameter $(COMMON_DEFS) \
+               -DLV_CONF_PATH='"$(MOCK_DIR)/lv_conf.h"'
+
+# ---- Sources -----------------------------------------------------------------
+# LVGL: compile the whole pinned src/ tree (config gates disable unused code).
+# If that is ever too slow, trim to: src/core src/display src/draw src/font
+# src/indev src/layouts src/misc src/osal src/stdlib src/themes src/tick
+# src/widgets/{label,button,bar,image} src/drivers/sdl src/others src/debugging.
+LV_SRCS  := $(shell find $(LVGL_DIR)/src -name '*.c' | sort)
+LV_OBJS  := $(patsubst $(LVGL_DIR)/src/%.c,$(LVOBJ)/%.o,$(LV_SRCS))
+
+CORE_SRCS := $(REPO_DIR)/core/readalong.c
+UI_SRCS   := $(REPO_DIR)/ui/ra_ui.c
+HOST_SRCS := $(MOCK_DIR)/mock_backend.c $(MOCK_DIR)/ra_package.c $(MOCK_DIR)/app.c \
+             $(MOCK_DIR)/selftest.c $(MOCK_DIR)/main.c
+HOST_OBJS := $(patsubst $(MOCK_DIR)/%.c,$(OBJ)/%.o,$(HOST_SRCS))
+CORE_OBJS := $(OBJ)/core_readalong.o
+UI_OBJS   := $(OBJ)/ui_ra_ui.o
+
+.PHONY: all clean run selftest lvgl-only print-config
+
+all: $(BIN)
+
+$(BIN): $(HOST_OBJS) $(CORE_OBJS) $(UI_OBJS) $(LVLIB)
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_OBJS) $(CORE_OBJS) $(UI_OBJS) $(LVLIB) $(SDL_LIBS) -lm -o $@
+	@echo "Built $@"
+
+$(LVLIB): $(LV_OBJS)
+	@mkdir -p $(dir $@)
+	@rm -f $@
+	ar rcs $@ $(LV_OBJS)
+
+$(LVOBJ)/%.o: $(LVGL_DIR)/src/%.c $(MOCK_DIR)/lv_conf.h $(RENDER_STAMP)
+	@mkdir -p $(dir $@) $(DEPS)
+	$(CC) $(LV_CFLAGS) -MMD -MP -MF $(DEPS)/lv_$(subst /,_,$*).d -c $< -o $@
+
+$(OBJ)/%.o: $(MOCK_DIR)/%.c
+	@mkdir -p $(dir $@) $(DEPS)
+	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/host_$*.d -c $< -o $@
+
+$(OBJ)/core_readalong.o: $(CORE_SRCS) $(REPO_DIR)/core/readalong.h
+	@mkdir -p $(dir $@) $(DEPS)
+	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/core_readalong.d -c $< -o $@
+
+$(OBJ)/ui_ra_ui.o: $(UI_SRCS) $(REPO_DIR)/ui/ra_ui.h $(REPO_DIR)/core/readalong.h $(MOCK_DIR)/lv_conf.h
+	@mkdir -p $(dir $@) $(DEPS)
+	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_ui.d -c $< -o $@
+
+lvgl-only: $(LVLIB)
+
+-include $(wildcard $(DEPS)/*.d)
+
+run: $(BIN)
+	$(BIN) --package "$(PKG)"
+
+selftest: $(BIN)
+	@mkdir -p "$(SANDBOX)" "$(MOCK_DIR)/evidence/raw"
+	$(BIN) --selftest --package "$(PKG)" --evidence-dir "$(MOCK_DIR)/evidence/raw" --sandbox "$(SANDBOX)"
+
+clean:
+	rm -rf $(BUILD)
+
+print-config:
+	@echo "CC=$(CC)"; echo "LVGL_DIR=$(LVGL_DIR)"; echo "SDL_CFLAGS=$(SDL_CFLAGS_RA)"; \
+	 echo "SDL_LIBS=$(SDL_LIBS)"; echo "SDLRENDER=$(SDLRENDER)"; echo "LV_SRCS=$(words $(LV_SRCS)) files"

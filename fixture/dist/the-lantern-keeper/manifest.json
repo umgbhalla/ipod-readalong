@@ -1,0 +1,51 @@
+{
+  "format": "ipod-readalong",
+  "version": 1,
+  "book": {
+    "id": "the-lantern-keeper",
+    "title": "The Lantern Keeper",
+    "author": "ReadAlong Fixture Authors",
+    "language": "en"
+  },
+  "audio": {
+    "files": [
+      {
+        "id": "main",
+        "file": "audio/narration.mp3",
+        "sha256": "9afca93c5425a920dc8715fc0b3a77fde8e20016f7bf60809dbec94c881044ca",
+        "duration_ms": 48624
+      }
+    ]
+  },
+  "chapters": [
+    {
+      "id": "ch01",
+      "order": 1,
+      "title": "The Light on the Point",
+      "text": "chapters/ch01.txt",
+      "cues": "chapters/ch01.cues",
+      "audio_id": "main",
+      "start_ms": 0,
+      "end_ms": 27975,
+      "sentences": 5,
+      "narrated_sentences": 5
+    },
+    {
+      "id": "ch02",
+      "order": 2,
+      "title": "A Storm on the Water",
+      "text": "chapters/ch02.txt",
+      "cues": "chapters/ch02.cues",
+      "audio_id": "main",
+      "start_ms": 28475,
+      "end_ms": 48124,
+      "sentences": 5,
+      "narrated_sentences": 4
+    }
+  ],
+  "source": {
+    "epub_sha256": "5707d779f5048afd7a7ab0e44b05495961318986b98a8c1de592f3b066805d8d",
+    "audio_sha256": "9afca93c5425a920dc8715fc0b3a77fde8e20016f7bf60809dbec94c881044ca",
+    "alignment": "manual"
+  }
+}

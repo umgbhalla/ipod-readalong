@@ -1,0 +1,11 @@
+# Temporary regeneration output from make_fixture.py
+.tmp/
+regen-*/
+build/
+wav/
+clips/
+
+# Python / macOS noise
+__pycache__/
+*.pyc
+.DS_Store

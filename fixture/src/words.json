@@ -1,0 +1,895 @@
+{
+  "book": {
+    "id": "the-lantern-keeper",
+    "title": "The Lantern Keeper",
+    "language": "en"
+  },
+  "audio": {
+    "file": "narration.mp3",
+    "sample_rate": 44100,
+    "channels": 1,
+    "bitrate_kbps": 128
+  },
+  "duration_ms": 48624,
+  "unmatched_epub_sentences": [
+    "s2-3"
+  ],
+  "spans": [
+    {
+      "kind": "text",
+      "text_id": "s1-1",
+      "chapter_id": "ch01",
+      "start_ms": 0,
+      "end_ms": 6888
+    },
+    {
+      "kind": "text",
+      "text_id": "s1-2",
+      "chapter_id": "ch01",
+      "start_ms": 7488,
+      "end_ms": 11128
+    },
+    {
+      "kind": "text",
+      "text_id": "s1-3",
+      "chapter_id": "ch01",
+      "start_ms": 11728,
+      "end_ms": 15396
+    },
+    {
+      "kind": "text",
+      "text_id": "s1-4",
+      "chapter_id": "ch01",
+      "start_ms": 15996,
+      "end_ms": 20777
+    },
+    {
+      "kind": "text",
+      "text_id": "s1-5",
+      "chapter_id": "ch01",
+      "start_ms": 21377,
+      "end_ms": 25362
+    },
+    {
+      "kind": "gap",
+      "label": "silent_gap_before_bridge",
+      "start_ms": 25362,
+      "end_ms": 26562
+    },
+    {
+      "kind": "unmatched",
+      "label": "spoken_bridge_between_chapters",
+      "text": "The story continues.",
+      "start_ms": 26562,
+      "end_ms": 27975
+    },
+    {
+      "kind": "gap",
+      "label": "silent_gap_after_bridge",
+      "start_ms": 27975,
+      "end_ms": 28475
+    },
+    {
+      "kind": "text",
+      "text_id": "s2-1",
+      "chapter_id": "ch02",
+      "start_ms": 28475,
+      "end_ms": 32871
+    },
+    {
+      "kind": "text",
+      "text_id": "s2-2",
+      "chapter_id": "ch02",
+      "start_ms": 33471,
+      "end_ms": 38564
+    },
+    {
+      "kind": "text",
+      "text_id": "s2-4",
+      "chapter_id": "ch02",
+      "start_ms": 39164,
+      "end_ms": 43543
+    },
+    {
+      "kind": "text",
+      "text_id": "s2-5",
+      "chapter_id": "ch02",
+      "start_ms": 44143,
+      "end_ms": 48124
+    }
+  ],
+  "words": [
+    {
+      "text": "Every",
+      "start_ms": 0,
+      "end_ms": 359,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "evening,",
+      "start_ms": 359,
+      "end_ms": 964,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "just",
+      "start_ms": 964,
+      "end_ms": 1220,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "as",
+      "start_ms": 1220,
+      "end_ms": 1368,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "the",
+      "start_ms": 1368,
+      "end_ms": 1561,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "sun",
+      "start_ms": 1561,
+      "end_ms": 1794,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "slipped",
+      "start_ms": 1794,
+      "end_ms": 2332,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "behind",
+      "start_ms": 2332,
+      "end_ms": 2726,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "the",
+      "start_ms": 2726,
+      "end_ms": 2942,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "hills,",
+      "start_ms": 2942,
+      "end_ms": 3413,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "Mara",
+      "start_ms": 3413,
+      "end_ms": 3659,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "climbed",
+      "start_ms": 3659,
+      "end_ms": 4161,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "the",
+      "start_ms": 4161,
+      "end_ms": 4377,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "winding",
+      "start_ms": 4377,
+      "end_ms": 4879,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "path",
+      "start_ms": 4879,
+      "end_ms": 5173,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "to",
+      "start_ms": 5173,
+      "end_ms": 5309,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "the",
+      "start_ms": 5309,
+      "end_ms": 5525,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "old",
+      "start_ms": 5525,
+      "end_ms": 5875,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "stone",
+      "start_ms": 5875,
+      "end_ms": 6099,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "lighthouse.",
+      "start_ms": 6099,
+      "end_ms": 6888,
+      "sentence_id": "s1-1"
+    },
+    {
+      "text": "She",
+      "start_ms": 7488,
+      "end_ms": 7698,
+      "sentence_id": "s1-2"
+    },
+    {
+      "text": "carried",
+      "start_ms": 7698,
+      "end_ms": 8188,
+      "sentence_id": "s1-2"
+    },
+    {
+      "text": "a",
+      "start_ms": 8188,
+      "end_ms": 8258,
+      "sentence_id": "s1-2"
+    },
+    {
+      "text": "small",
+      "start_ms": 8258,
+      "end_ms": 8608,
+      "sentence_id": "s1-2"
+    },
+    {
+      "text": "brass",
+      "start_ms": 8608,
+      "end_ms": 8958,
+      "sentence_id": "s1-2"
+    },
+    {
+      "text": "lantern",
+      "start_ms": 8958,
+      "end_ms": 9448,
+      "sentence_id": "s1-2"
+    },
+    {
+      "text": "carefully",
+      "start_ms": 9448,
+      "end_ms": 10078,
+      "sentence_id": "s1-2"
+    },
+    {
+      "text": "in",
+      "start_ms": 10078,
+      "end_ms": 10218,
+      "sentence_id": "s1-2"
+    },
+    {
+      "text": "her",
+      "start_ms": 10218,
+      "end_ms": 10428,
+      "sentence_id": "s1-2"
+    },
+    {
+      "text": "right",
+      "start_ms": 10428,
+      "end_ms": 10778,
+      "sentence_id": "s1-2"
+    },
+    {
+      "text": "hand.",
+      "start_ms": 10778,
+      "end_ms": 11128,
+      "sentence_id": "s1-2"
+    },
+    {
+      "text": "At",
+      "start_ms": 11728,
+      "end_ms": 11890,
+      "sentence_id": "s1-3"
+    },
+    {
+      "text": "the",
+      "start_ms": 11890,
+      "end_ms": 12061,
+      "sentence_id": "s1-3"
+    },
+    {
+      "text": "top",
+      "start_ms": 12061,
+      "end_ms": 12304,
+      "sentence_id": "s1-3"
+    },
+    {
+      "text": "of",
+      "start_ms": 12304,
+      "end_ms": 12395,
+      "sentence_id": "s1-3"
+    },
+    {
+      "text": "the",
+      "start_ms": 12395,
+      "end_ms": 12595,
+      "sentence_id": "s1-3"
+    },
+    {
+      "text": "tower,",
+      "start_ms": 12595,
+      "end_ms": 12995,
+      "sentence_id": "s1-3"
+    },
+    {
+      "text": "she",
+      "start_ms": 12995,
+      "end_ms": 13166,
+      "sentence_id": "s1-3"
+    },
+    {
+      "text": "trimmed",
+      "start_ms": 13166,
+      "end_ms": 13662,
+      "sentence_id": "s1-3"
+    },
+    {
+      "text": "the",
+      "start_ms": 13662,
+      "end_ms": 13862,
+      "sentence_id": "s1-3"
+    },
+    {
+      "text": "wick",
+      "start_ms": 13862,
+      "end_ms": 14129,
+      "sentence_id": "s1-3"
+    },
+    {
+      "text": "and",
+      "start_ms": 14129,
+      "end_ms": 14329,
+      "sentence_id": "s1-3"
+    },
+    {
+      "text": "lit",
+      "start_ms": 14329,
+      "end_ms": 14573,
+      "sentence_id": "s1-3"
+    },
+    {
+      "text": "the",
+      "start_ms": 14573,
+      "end_ms": 14729,
+      "sentence_id": "s1-3"
+    },
+    {
+      "text": "great",
+      "start_ms": 14729,
+      "end_ms": 15063,
+      "sentence_id": "s1-3"
+    },
+    {
+      "text": "lamp.",
+      "start_ms": 15063,
+      "end_ms": 15396,
+      "sentence_id": "s1-3"
+    },
+    {
+      "text": "Its",
+      "start_ms": 15996,
+      "end_ms": 16207,
+      "sentence_id": "s1-4"
+    },
+    {
+      "text": "warm",
+      "start_ms": 16207,
+      "end_ms": 16488,
+      "sentence_id": "s1-4"
+    },
+    {
+      "text": "golden",
+      "start_ms": 16488,
+      "end_ms": 16910,
+      "sentence_id": "s1-4"
+    },
+    {
+      "text": "beam",
+      "start_ms": 16910,
+      "end_ms": 17191,
+      "sentence_id": "s1-4"
+    },
+    {
+      "text": "swept",
+      "start_ms": 17191,
+      "end_ms": 17571,
+      "sentence_id": "s1-4"
+    },
+    {
+      "text": "slowly",
+      "start_ms": 17571,
+      "end_ms": 17965,
+      "sentence_id": "s1-4"
+    },
+    {
+      "text": "across",
+      "start_ms": 17965,
+      "end_ms": 18387,
+      "sentence_id": "s1-4"
+    },
+    {
+      "text": "the",
+      "start_ms": 18387,
+      "end_ms": 18552,
+      "sentence_id": "s1-4"
+    },
+    {
+      "text": "quiet",
+      "start_ms": 18552,
+      "end_ms": 18949,
+      "sentence_id": "s1-4"
+    },
+    {
+      "text": "harbor",
+      "start_ms": 18949,
+      "end_ms": 19371,
+      "sentence_id": "s1-4"
+    },
+    {
+      "text": "and",
+      "start_ms": 19371,
+      "end_ms": 19582,
+      "sentence_id": "s1-4"
+    },
+    {
+      "text": "the",
+      "start_ms": 19582,
+      "end_ms": 19793,
+      "sentence_id": "s1-4"
+    },
+    {
+      "text": "sleeping",
+      "start_ms": 19793,
+      "end_ms": 20355,
+      "sentence_id": "s1-4"
+    },
+    {
+      "text": "boats.",
+      "start_ms": 20355,
+      "end_ms": 20777,
+      "sentence_id": "s1-4"
+    },
+    {
+      "text": "The",
+      "start_ms": 21377,
+      "end_ms": 21558,
+      "sentence_id": "s1-5"
+    },
+    {
+      "text": "fishermen",
+      "start_ms": 21558,
+      "end_ms": 22102,
+      "sentence_id": "s1-5"
+    },
+    {
+      "text": "on",
+      "start_ms": 22102,
+      "end_ms": 22222,
+      "sentence_id": "s1-5"
+    },
+    {
+      "text": "the",
+      "start_ms": 22222,
+      "end_ms": 22404,
+      "sentence_id": "s1-5"
+    },
+    {
+      "text": "shore",
+      "start_ms": 22404,
+      "end_ms": 22705,
+      "sentence_id": "s1-5"
+    },
+    {
+      "text": "knew",
+      "start_ms": 22705,
+      "end_ms": 23033,
+      "sentence_id": "s1-5"
+    },
+    {
+      "text": "that",
+      "start_ms": 23033,
+      "end_ms": 23189,
+      "sentence_id": "s1-5"
+    },
+    {
+      "text": "the",
+      "start_ms": 23189,
+      "end_ms": 23370,
+      "sentence_id": "s1-5"
+    },
+    {
+      "text": "lantern",
+      "start_ms": 23370,
+      "end_ms": 23792,
+      "sentence_id": "s1-5"
+    },
+    {
+      "text": "keeper",
+      "start_ms": 23792,
+      "end_ms": 24155,
+      "sentence_id": "s1-5"
+    },
+    {
+      "text": "was",
+      "start_ms": 24155,
+      "end_ms": 24336,
+      "sentence_id": "s1-5"
+    },
+    {
+      "text": "watching",
+      "start_ms": 24336,
+      "end_ms": 24819,
+      "sentence_id": "s1-5"
+    },
+    {
+      "text": "over",
+      "start_ms": 24819,
+      "end_ms": 25060,
+      "sentence_id": "s1-5"
+    },
+    {
+      "text": "them.",
+      "start_ms": 25060,
+      "end_ms": 25362,
+      "sentence_id": "s1-5"
+    },
+    {
+      "text": "The",
+      "start_ms": 26562,
+      "end_ms": 26772,
+      "unmatched": true
+    },
+    {
+      "text": "story",
+      "start_ms": 26772,
+      "end_ms": 27190,
+      "unmatched": true
+    },
+    {
+      "text": "continues.",
+      "start_ms": 27190,
+      "end_ms": 27975,
+      "unmatched": true
+    },
+    {
+      "text": "One",
+      "start_ms": 28475,
+      "end_ms": 28691,
+      "sentence_id": "s2-1"
+    },
+    {
+      "text": "cold",
+      "start_ms": 28691,
+      "end_ms": 28980,
+      "sentence_id": "s2-1"
+    },
+    {
+      "text": "night,",
+      "start_ms": 28980,
+      "end_ms": 29447,
+      "sentence_id": "s2-1"
+    },
+    {
+      "text": "a",
+      "start_ms": 29447,
+      "end_ms": 29594,
+      "sentence_id": "s2-1"
+    },
+    {
+      "text": "fierce",
+      "start_ms": 29594,
+      "end_ms": 29916,
+      "sentence_id": "s2-1"
+    },
+    {
+      "text": "wind",
+      "start_ms": 29916,
+      "end_ms": 30205,
+      "sentence_id": "s2-1"
+    },
+    {
+      "text": "shook",
+      "start_ms": 30205,
+      "end_ms": 30565,
+      "sentence_id": "s2-1"
+    },
+    {
+      "text": "the",
+      "start_ms": 30565,
+      "end_ms": 30716,
+      "sentence_id": "s2-1"
+    },
+    {
+      "text": "tower",
+      "start_ms": 30716,
+      "end_ms": 31142,
+      "sentence_id": "s2-1"
+    },
+    {
+      "text": "and",
+      "start_ms": 31142,
+      "end_ms": 31358,
+      "sentence_id": "s2-1"
+    },
+    {
+      "text": "rain",
+      "start_ms": 31358,
+      "end_ms": 31646,
+      "sentence_id": "s2-1"
+    },
+    {
+      "text": "tapped",
+      "start_ms": 31646,
+      "end_ms": 31977,
+      "sentence_id": "s2-1"
+    },
+    {
+      "text": "on",
+      "start_ms": 31977,
+      "end_ms": 32223,
+      "sentence_id": "s2-1"
+    },
+    {
+      "text": "the",
+      "start_ms": 32223,
+      "end_ms": 32439,
+      "sentence_id": "s2-1"
+    },
+    {
+      "text": "glass.",
+      "start_ms": 32439,
+      "end_ms": 32871,
+      "sentence_id": "s2-1"
+    },
+    {
+      "text": "Mara",
+      "start_ms": 33471,
+      "end_ms": 33838,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "kept",
+      "start_ms": 33838,
+      "end_ms": 34114,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "the",
+      "start_ms": 34114,
+      "end_ms": 34208,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "flame",
+      "start_ms": 34208,
+      "end_ms": 34543,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "steady",
+      "start_ms": 34543,
+      "end_ms": 34945,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "through",
+      "start_ms": 34945,
+      "end_ms": 35414,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "the",
+      "start_ms": 35414,
+      "end_ms": 35616,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "long",
+      "start_ms": 35616,
+      "end_ms": 35884,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "hours",
+      "start_ms": 35884,
+      "end_ms": 36219,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "while",
+      "start_ms": 36219,
+      "end_ms": 36554,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "tall",
+      "start_ms": 36554,
+      "end_ms": 36822,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "waves",
+      "start_ms": 36822,
+      "end_ms": 37028,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "broke",
+      "start_ms": 37028,
+      "end_ms": 37492,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "on",
+      "start_ms": 37492,
+      "end_ms": 37626,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "the",
+      "start_ms": 37626,
+      "end_ms": 37827,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "rocks",
+      "start_ms": 37827,
+      "end_ms": 38162,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "below.",
+      "start_ms": 38162,
+      "end_ms": 38564,
+      "sentence_id": "s2-2"
+    },
+    {
+      "text": "Near",
+      "start_ms": 39164,
+      "end_ms": 39466,
+      "sentence_id": "s2-4"
+    },
+    {
+      "text": "dawn,",
+      "start_ms": 39466,
+      "end_ms": 39962,
+      "sentence_id": "s2-4"
+    },
+    {
+      "text": "a",
+      "start_ms": 39962,
+      "end_ms": 40007,
+      "sentence_id": "s2-4"
+    },
+    {
+      "text": "small",
+      "start_ms": 40007,
+      "end_ms": 40296,
+      "sentence_id": "s2-4"
+    },
+    {
+      "text": "fishing",
+      "start_ms": 40296,
+      "end_ms": 40825,
+      "sentence_id": "s2-4"
+    },
+    {
+      "text": "boat",
+      "start_ms": 40825,
+      "end_ms": 41127,
+      "sentence_id": "s2-4"
+    },
+    {
+      "text": "followed",
+      "start_ms": 41127,
+      "end_ms": 41731,
+      "sentence_id": "s2-4"
+    },
+    {
+      "text": "the",
+      "start_ms": 41731,
+      "end_ms": 41957,
+      "sentence_id": "s2-4"
+    },
+    {
+      "text": "golden",
+      "start_ms": 41957,
+      "end_ms": 42410,
+      "sentence_id": "s2-4"
+    },
+    {
+      "text": "beam",
+      "start_ms": 42410,
+      "end_ms": 42712,
+      "sentence_id": "s2-4"
+    },
+    {
+      "text": "safely",
+      "start_ms": 42712,
+      "end_ms": 43165,
+      "sentence_id": "s2-4"
+    },
+    {
+      "text": "home.",
+      "start_ms": 43165,
+      "end_ms": 43543,
+      "sentence_id": "s2-4"
+    },
+    {
+      "text": "Mara",
+      "start_ms": 44143,
+      "end_ms": 44443,
+      "sentence_id": "s2-5"
+    },
+    {
+      "text": "smiled,",
+      "start_ms": 44443,
+      "end_ms": 44969,
+      "sentence_id": "s2-5"
+    },
+    {
+      "text": "trimmed",
+      "start_ms": 44969,
+      "end_ms": 45495,
+      "sentence_id": "s2-5"
+    },
+    {
+      "text": "the",
+      "start_ms": 45495,
+      "end_ms": 45720,
+      "sentence_id": "s2-5"
+    },
+    {
+      "text": "wick,",
+      "start_ms": 45720,
+      "end_ms": 46141,
+      "sentence_id": "s2-5"
+    },
+    {
+      "text": "and",
+      "start_ms": 46141,
+      "end_ms": 46308,
+      "sentence_id": "s2-5"
+    },
+    {
+      "text": "waited",
+      "start_ms": 46308,
+      "end_ms": 46772,
+      "sentence_id": "s2-5"
+    },
+    {
+      "text": "for",
+      "start_ms": 46772,
+      "end_ms": 46997,
+      "sentence_id": "s2-5"
+    },
+    {
+      "text": "the",
+      "start_ms": 46997,
+      "end_ms": 47223,
+      "sentence_id": "s2-5"
+    },
+    {
+      "text": "next",
+      "start_ms": 47223,
+      "end_ms": 47570,
+      "sentence_id": "s2-5"
+    },
+    {
+      "text": "evening.",
+      "start_ms": 47570,
+      "end_ms": 48124,
+      "sentence_id": "s2-5"
+    }
+  ]
+}
