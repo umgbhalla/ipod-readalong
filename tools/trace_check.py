@@ -9,10 +9,12 @@ Reads a trace in any of these forms:
   * a raw ring image (16-byte 'RTBH' header + 256 x 16-byte slots), as dumped
     from emulator RAM by tools/emu_audio_check.py.
 
-Checks (A1 in docs/expectation-spec.md: the playhead advances 1.00 s per real
-second, no stalls, no underruns):
-  speed     RAPOS v1 (pos_ms) inside playing runs advances cadence-ms per entry,
-            within --tol. RAPOS has no timestamp: the app logs it on the first
+Checks (A1 in docs/expectation-spec.md: playhead at the selected speed,
+no stalls, no underruns):
+  speed     RAPOS v1 (media ms) advances at the audible rate. Bit 0 of v2
+            means playing. Its upper half is 50 or 200 percent, zero for
+            legacy 1x. Grade each speed independently within --tol.
+            RAPOS has no timestamp: the app logs it on the first
             100 ms poll at least 1000 ms after the previous one, so the true
             interval is 1000..~1100 ms. The report gives the nominal rate
             (cadence-ms) and the slow bound (cadence-ms + slack-ms). If a
@@ -54,7 +56,8 @@ TRACE_MAGIC = 0x48425452          # 'RTBH' little-endian
 RING_SLOTS = 256
 RING_BYTES = 16 + 16 * RING_SLOTS
 
-LINE_RE = re.compile(r"^\s*([A-Za-z0-9_.\-]{1,8})\s+0x([0-9a-fA-F]{1,8})\s+0x([0-9a-fA-F]{1,8})\s*$")
+# NanoEmu preserves non-printable 8-byte stock tags as 16 hex digits.
+LINE_RE = re.compile(r"^\s*([A-Za-z0-9_.\-]{1,8}|[0-9a-fA-F]{16})\s+0x([0-9a-fA-F]{1,8})\s+0x([0-9a-fA-F]{1,8})\s*$")
 HEADER_RE = re.compile(r"^\s*HBTR\s+idx=(\d+)\s+count=(\d+)(?:\s+merged=(\d+)\s+lost=(\d+))?")
 
 # Tags that begin or end a playing run of RAPOS samples. Each one resets the
@@ -225,57 +228,81 @@ def grade(entries, *, cadence_ms=1000, slack_ms=100, tol=0.05, min_samples=5,
         # lands before the queue has played its first block.
         return run[warmup:] if len(run) > warmup + 1 else run
 
-    tick_runs = [trimmed(r) for r in ratick_runs(entries)]
+    # A request can precede its audible effect by the entire PCM queue.
+    # Pair the timestamp with the adjacent RAPOS at the same position.
+    # A wrapped ring does not need the original Settings request.
+    percent = {}
+    for i, (tag, pos, flags) in enumerate(entries):
+        if tag != "RAPOS" or not (flags & 1):
+            continue
+        pct = (flags >> 16) or 100
+        if pct not in (50, 100, 200):
+            failures.append("invalid RAPOS speed %d at entry %d" % (pct, i))
+            pct = 100
+        percent[i] = pct
+        for j in (i - 1, i + 1):
+            if 0 <= j < len(entries) and entries[j][0] == "RATICK" and entries[j][2] == pos:
+                percent[j] = pct
+
+    def by_speed(runs):
+        # Only the interval straddling a speed change has no single rate.
+        # It still participates in the stall, backwards and jump checks.
+        for run in runs:
+            group = []
+            for item in trimmed(run):
+                if group and percent.get(item[0], 100) != percent.get(group[0][0], 100):
+                    yield group
+                    group = []
+                group.append(item)
+            if group:
+                yield group
+
+    tick_runs = list(by_speed(ratick_runs(entries)))
     # RATICK (app: with each playing RAPOS, about every 1 s) is used when it gives enough
     # intervals on its own; short runs fall back to the RAPOS cadence grade.
     timestamped = sum(max(0, len(r) - 1) for r in tick_runs) >= min_samples
-    sum_dpos = sum_dt = 0
-    intervals = 0
-    if timestamped:
-        mode = "timestamped (RATICK)"
-        for use in tick_runs:
-            rp = rt = 0
-            for (_, ta, pa), (ib, tb, pb) in zip(use, use[1:]):
-                dt, dp = (tb - ta) & 0xFFFFFFFF, pb - pa
-                if dt == 0:
-                    continue
-                deltas.append(dp)
-                rp += dp
-                rt += dt
-                intervals += 1
-            if rt:
-                per_run.append({"start_index": use[0][0], "samples": len(use), "rate": rp / rt})
-            sum_dpos += rp
-            sum_dt += rt
-    else:
-        mode = "cadence-inferred (RAPOS every %d ms, +%d ms slack)" % (cadence_ms, slack_ms)
+    mode = ("timestamped (RATICK)" if timestamped else
+            "cadence-inferred (RAPOS every %d ms, +%d ms slack)" % (cadence_ms, slack_ms))
 
     # RAPOS (every ~1 s) is always scanned for stalls, backward steps and
     # jumps; it only sets the rate when there is no usable RATICK.
-    for run in playing_runs(entries):
+    position_runs = playing_runs(entries)
+    for run in position_runs:
         use = trimmed(run)
-        rp = ri = 0
-        for (_, pa), (ib, pb) in zip(use, use[1:]):
+        for (ia, pa), (ib, pb) in zip(use, use[1:]):
             dp = pb - pa
-            if not timestamped:
-                deltas.append(dp)
             if dp < 0:
                 backwards.append({"index": ib, "pos_ms": pb, "delta": dp})
             if dp <= 0:
                 stalls.append({"index": ib, "pos_ms": pb, "delta": dp})
-            elif dp > 2 * cadence_ms:
+            elif dp * 100 > 2 * cadence_ms * max(percent[ia], percent[ib]):
                 jumps.append({"index": ib, "pos_ms": pb, "delta": dp})
+
+    totals = {}
+    positive = quantized = 0
+    for use in tick_runs if timestamped else by_speed(position_runs):
+        pct = percent.get(use[0][0], 100)
+        rp = rt = ri = 0
+        for a, b in zip(use, use[1:]):
+            dt = ((b[1] - a[1]) & 0xFFFFFFFF) if timestamped else cadence_ms
+            if dt == 0:
+                continue
+            dp = b[-1] - a[-1]
+            deltas.append(dp)
+            if dp > 0:
+                positive += 1
+                quantized += dp % (320 * pct // 100) == 0
             rp += dp
+            rt += dt
             ri += 1
-        if timestamped:
-            continue
-        if ri:
+        if rt:
             per_run.append({"start_index": use[0][0], "samples": ri + 1,
-                            "rate": rp / (ri * cadence_ms)})
-        sum_dpos += rp
-        intervals += ri
-    if not timestamped:
-        sum_dt = intervals * cadence_ms
+                            "rate": rp / rt, "expected": pct / 100})
+            pos, elapsed = totals.get(pct, (0, 0))
+            totals[pct] = pos + rp, elapsed + rt
+    intervals = len(deltas)
+    sum_dpos = sum(deltas)
+    sum_dt = sum(elapsed for _, elapsed in totals.values())
 
     speed = {"mode": mode, "intervals": intervals, "sum_pos_ms": sum_dpos,
              "delta_ms": _stats(deltas), "runs": per_run, "rate": None}
@@ -284,23 +311,28 @@ def grade(entries, *, cadence_ms=1000, slack_ms=100, tol=0.05, min_samples=5,
     if not nodata:
         rate = sum_dpos / sum_dt
         speed["rate"] = round(rate, 4)
-        ok = abs(rate - 1.0) <= tol
+        expected = sum(pct * elapsed for pct, (_, elapsed) in totals.items()) / (100 * sum_dt)
+        speed["expected"] = round(expected, 4)
+        ok = True
+        for pct, (pos, elapsed) in totals.items():
+            if abs(pos * 100 / (elapsed * pct) - 1.0) > tol:
+                failures.append("A1 speed %.3f outside %.2fx with %.1f%% tolerance (%s)"
+                                % (pos / elapsed, pct / 100, 100 * tol, mode))
+                ok = False
         if not timestamped:
             slow = sum_dpos / (intervals * (cadence_ms + slack_ms))
             speed["rate_slow_bound"] = round(slow, 4)
-            speed["conclusive"] = ok and abs(slow - 1.0) <= tol
+            speed["conclusive"] = ok and all(
+                abs(pos * 100 * cadence_ms / (elapsed * pct * (cadence_ms + slack_ms)) - 1.0) <= tol
+                for pct, (pos, elapsed) in totals.items())
             if ok and not speed["conclusive"]:
                 msg = ("A1 speed %.3f at %d ms cadence but %.3f at %d ms: RAPOS has no timestamp, "
                        "so the grade is not conclusive (S3 should add a timestamped tag)"
                        % (rate, cadence_ms, slow, cadence_ms + slack_ms))
                 (failures if strict_cadence else warnings).append(msg)
-        if not ok:
-            failures.append("A1 speed %.3f outside 1.00 +- %.2f (%s)" % (rate, tol, mode))
-        q = [d for d in deltas if d > 0]
-        nq = sum(1 for d in q if d % 320 == 0)
-        if q and nq > 0.8 * len(q):
+        if positive and quantized > 0.8 * positive:
             warnings.append("quantized-320: %d of %d position steps are whole 320 ms blocks; "
-                            "in-block hardware position is not being used" % (nq, len(q)))
+                            "in-block hardware position is not being used" % (quantized, positive))
 
     speed["stalls"] = stalls
     speed["jumps"] = jumps
@@ -419,7 +451,8 @@ def format_report(rep, name="trace"):
         d = sp["delta_ms"]
         out.append("    step ms: min %d median %d p95 %d max %d (n=%d)" % (d["min"], d["median"], d["p95"], d["max"], d["n"]))
     for r in sp["runs"]:
-        out.append("    run @%d: %d samples, rate %.3f" % (r["start_index"], r["samples"], r["rate"]))
+        out.append("    run @%d: %d samples, rate %.3f (expected %.2fx)" %
+                   (r["start_index"], r["samples"], r["rate"], r["expected"]))
     out.append("  stalls: %d  jumps: %d" % (len(sp["stalls"]), len(sp["jumps"])))
     e = rep["errors"]
     out.append("  errors: RAERR %d  RAHWERR %d  RADEC %d" % (len(e["RAERR"]), e["RAHWERR"], e["RADEC"]))

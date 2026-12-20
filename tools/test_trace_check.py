@@ -95,6 +95,13 @@ class Parsing(unittest.TestCase):
         code, out = run_cli("HBTR idx=71 count=600 merged=500 lost=100  (7 ring polls)\n" + body)
         self.assertIn("missed 100", out)
 
+    def test_stock_binary_tags_preserve_row_count(self):
+        good = "583e930941b34208 0x00000018 0x00000000"
+        bad = good.replace("58", "xx")
+        entries, _, skipped = tc.parse_text(good + "\n" + bad)
+        self.assertEqual(entries, [("583e930941b34208", 24, 0)])
+        self.assertEqual(skipped, 1)
+
     def test_jsonl(self):
         text = "\n".join(json.dumps({"tag": "RAPOS", "v1": p, "v2": 1}) for p in steady())
         entries, _, _ = tc.parse_text(text)
@@ -188,6 +195,52 @@ class Speed(unittest.TestCase):
         self.assertTrue(rep["speed"]["mode"].startswith("timestamped"))
         self.assertAlmostEqual(rep["speed"]["rate"], 1.0)
         self.assertEqual(rep["status"], "pass", rep["failures"])
+
+    def test_tempo_in_wrapped_trace(self):
+        for pct in (50, 100, 200):
+            for tick in (True, False):
+                lines = []
+                for i in range(12):
+                    pos = i * pct * 10
+                    if tick:
+                        lines.append(line("RATICK", 0xfffff000 + i * 1000, pos))
+                    lines.append(line("RAPOS", pos, 1 | (pct << 16)))
+                rep = grade_lines(lines)
+                self.assertEqual(rep["status"], "pass", rep["failures"])
+                self.assertEqual(rep["speed"]["rate"], pct / 100)
+                self.assertFalse(rep["speed"]["jumps"])
+
+    def test_queued_tempo_changes_and_stall(self):
+        lines = []
+        t = pos = 0
+        for pct in (100, 50, 200):
+            for i in range(9):
+                t += 1000
+                pos += 10 * pct if i else 750
+                if i == 8:
+                    lines.append(line("RATEMPO", 200 if pct == 50 else 50, pos + 200))
+                lines += [line("RATICK", t, pos), line("RAPOS", pos, 1 | (pct << 16))]
+        rep = grade_lines(lines)
+        self.assertEqual(rep["status"], "pass", rep["failures"])
+        self.assertEqual([run["rate"] for run in rep["speed"]["runs"]], [1, 0.5, 2])
+        self.assertEqual(rep["speed"]["intervals"], 23)
+        self.assertEqual(rep["speed"]["rate"], rep["speed"]["expected"])
+        lines.append(line("RAPOS", pos, 1 | (50 << 16)))
+        self.assertEqual(grade_lines(lines)["status"], "fail")
+
+    def test_bad_rates_cannot_cancel_each_other(self):
+        lines = []
+        pos = 0
+        for pct, step in ((50, 700), (200, 1800)):
+            for _ in range(8):
+                pos += step
+                lines.append(line("RAPOS", pos, 1 | (pct << 16)))
+        rep = grade_lines(lines, warmup=0)
+        self.assertEqual(rep["speed"]["rate"], rep["speed"]["expected"])
+        self.assertEqual(rep["status"], "fail")
+        self.assertEqual(sum("A1 speed" in f for f in rep["failures"]), 2)
+        bad = play(steady()) + [line("RAPOS", 12000, 1 | (150 << 16))]
+        self.assertIn("invalid RAPOS speed", " ".join(grade_lines(bad)["failures"]))
 
     def test_ratick_sets_rate_over_slow_rapos_cadence(self):
         # Emulator: RAPOS lands every ~1060 ms (poll jitter), so the cadence
