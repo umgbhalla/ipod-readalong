@@ -114,7 +114,7 @@ static void test_seek(unsigned flags)
     int16_t *scratch = g_quiet.pcm;
     int calls = 0;
     assert(ra_out_start(22050, on_seek, &calls, flags));
-    assert(calls == 4 && buffers == 4 && g_qn == 1);
+    assert(calls == 2 && buffers == 4 && g_qn == 1);
     assert(g_slot[g_q[0]].pcm == scratch && g_quiet.pcm != scratch);
     assert(old->state == SLOT_DRAINING && desc_playing(old));
     assert(scratch[0] == 4321 && scratch[2 * BLOCK_FRAMES - 1] == 4321);

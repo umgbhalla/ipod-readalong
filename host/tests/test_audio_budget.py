@@ -25,6 +25,20 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual((1868, 1868, 1061),
                          (r["frames"], r["vfp_frames"], r["max_decode_us"]))
 
+    def test_power_transition_pull_geometry(self):
+        old = ab.budget(fixture("keysdark"))
+        self.assertEqual((4, -407360), (old["pulls_per_block"], old["margin_us"]))
+        rows = fixture("sl2cap")
+        r = ab.budget(rows)
+        self.assertEqual([], r["errors"])
+        self.assertEqual((2, 77440, -378560, 152), (
+            r["pulls_per_block"], r["margin_us"], r["four_interval_margin_us"], r["links"]))
+        without = [row for row in rows if row[0] != "RAPULL"]
+        self.assertEqual(-378560, ab.budget(without)["margin_us"])
+        for bad in [(7056, 0), (1, 1), (7056, 7056), (7056, 1764)]:
+            self.assertIn("unknown or inconsistent PCM pull size",
+                          ab.budget(rows + [("RAPULL", *bad)])["errors"])
+
     def test_confirmed_links_and_whole_prefetch_step(self):
         rows = fixture("feed-clean")
         r = ab.budget(rows)

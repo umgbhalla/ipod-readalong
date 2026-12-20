@@ -64,8 +64,16 @@ def budget(entries, steady_only=False):
         errors.append("saturated tick or interval field")
 
     # Packed maxima are rounded down. Charge the full next unit. Lead
-    # is already rounded down. Four slices make one block. Reserve another
-    # full or partial draw and one file call even if they overlapped work.
+    # is already rounded down. Older traces used four scheduling intervals
+    # per block. Only use the shorter bound for the measured two-pull build.
+    # Keep the four-interval result visible for comparisons.
+    pulls = 4
+    if data["RAPULL"]:
+        layout = set(data["RAPULL"])
+        if layout == {(7056, 3528)}:
+            pulls = 2
+        elif layout != {(7056, 1764)}:
+            errors.append("unknown or inconsistent PCM pull size")
     cycle = (1 + max(a >> 16 for a, _ in data["RAPERF"])) * 1000
     tick = (1 + max(b >> 16 for _, b in data["RAPERF"])) * 100
     lead = min(b & 65535 for _, b in data["RAPERF"]) * 1000
@@ -86,17 +94,20 @@ def budget(entries, steady_only=False):
             errors.append("unconfirmed NEXT link")
     if bool(data["RAREAD"]) != bool(data["RAFEED"]):
         errors.append("incomplete read or link measurements")
-    service = 4 * cycle + tick
+    service = pulls * cycle + tick
     reserve = service + max(full, partial) + step
     if lead <= reserve:
-        errors.append("sampled lead does not cover four ticks and the extra reserve")
+        count = "two" if pulls == 2 else "four"
+        errors.append(f"sampled lead does not cover {count} ticks and the extra reserve")
     busy, span = map(sum, zip(*data["RABUSY"]))
     frames, vfp = map(sum, zip(*data["RAMP3"]))
     report.update(min_lead_us=lead, max_interval_bound_us=cycle, max_tick_bound_us=tick,
                   max_decode_us=max(a for a, _ in data["RADECUS"]),
                   max_full_us=full, max_partial_us=partial, max_prefetch_call_bound_us=chunk,
                   max_ui_us=max(a for a, _ in data["RAUI"]), service_bound_us=service,
-                  reserve_us=reserve, margin_us=lead-reserve, frames=frames, vfp_frames=vfp,
+                  pulls_per_block=pulls, reserve_us=reserve, margin_us=lead-reserve,
+                  four_interval_margin_us=lead-reserve-(4-pulls)*cycle,
+                  frames=frames, vfp_frames=vfp,
                   worker_occupancy_pct=round(100*busy/span, 3) if span else None)
     if data["RAPRIME"]:
         slack = min(b-a for a, b in data["RAPRIME"])

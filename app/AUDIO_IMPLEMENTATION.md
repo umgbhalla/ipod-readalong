@@ -156,7 +156,7 @@ start/seek. The tick now does bounded work only:
 - **Per tick**: at most one OS call: the open, or one read of the adaptive
   chunk (8 KB, halved while a read takes > 6 ms, down to 1 KB, and grown back
   when reads are fast). None while the queued lead is < 320 ms or the output
-  is catching up. At 8 KB that is 26 ticks per segment: ~0.9 s at 30 fps and
+  is catching up or has already used 12 ms. At 8 KB that is 26 eligible ticks per segment: ~0.9 s at 30 fps and
   ~2.6 s at 10 fps, against a 33 s segment. One 8 KB read is about 5 ms at
   2 MB/s, under 1% of the 640 ms worst-phase lead.
 - **Validation**: when the read finishes, a header-only walk checks that the
@@ -178,10 +178,9 @@ start/seek. The tick now does bounded work only:
   `PRIME_FRAMES` seek rules are unchanged.
 - **Pause** keeps a finished prefetch and closes a reader that is still open.
   Stop, close and `prepare_unload` close the reader and free `nxt_buf`.
-- **Output catch-up** (`ra_out_tick`): one 80 ms slice per tick as before.
-  When the queued lead is under two blocks (640 ms) after a stall or a slow
-  frame, up to 3 extra slices run in the same tick while the tick has used
-  less than 12 ms. A part-built slot is always finished before a FREE slot
+- **Output catch-up** (`ra_out_tick`) normally produces 160 ms per tick.
+  When the queued lead is under two blocks (640 ms), one extra slice can
+  start if the tick has used less than 12 ms. A part-built slot is always finished before a FREE slot
   is started. The old first-match scan could chain later audio ahead of a
   partial block when a block retired while another was being rendered.
 
@@ -275,10 +274,11 @@ Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
   byte length, channel count, 16-bit LPCM and the descriptor rate. Leave duration +0x34
   zero. The mixer spends voice+0x48 on the exhaustion path. Writing a frame
   count there can insert a silence after each block. See [G1](../docs/research/G1.md).
-- Each slice renders at most `CHUNK_FRAMES = 1764` frames (80 ms, four slices/block)
+- Each slice renders at most `CHUNK_FRAMES = 3528` frames (160 ms, two slices/block)
   into one slot. `build_now()` renders a whole block only inside
-  `ra_out_start()` (start/resume/seek). A pull returning 0 marks source-done;
-  a partial block is still played with its true frame count.
+  `ra_out_start()` (start/resume/seek). A short pull marks source-done.
+  A partial block plays immediately with its true frame count.
+  RAPULL records block and slice sizes with the first hardware position.
 - Wall clock is used only for (a) the entrain `silence_now()` fade write
   cursor (`elapsed since head handover + 250 ms safety`), (b) the 2.88 s
   starve-gap detector, and diagnostics. Position never uses it.
@@ -407,8 +407,8 @@ source-counter and descriptor-lifetime changes still need a physical run.
    Verify responsiveness, clicks, and that `silence_now()` never cuts audible
    future audio.
 5. **CPU cost of decode**: minimp3 uses guarded ARM VFP or software. 7056 frames ≈ 13
-   MP3 frames per 320 ms block, rendered in four 1764-frame slices per tick
-   (3–4 MP3 frames/tick). Cold start / seek decodes ~13 + up to 8 frames plus
+   MP3 frames per 320 ms block, rendered in two 3528-frame slices
+   (6–7 MP3 frames per slice at 1x). Cold start / seek decodes ~13 + up to 8 frames plus
    200 KB disk read synchronously. Measure UI hitch and whether the tick rate
    keeps 3 slots fed; if not, raise `CHUNK_FRAMES` or lower `PRIME_FRAMES`.
 6. **Heap**: 262144 B segment buffer + 4 × 28228 B PCM buffers, each guarded

@@ -19,8 +19,8 @@ extern "C" {
 
 /* Each logical frame is a pair of int16 samples. By default the pair is
  * stereo. RA_OUT_MONO_44100 uses two consecutive mono samples per frame.
- * Returns the number of frames filled; 0 means the source is exhausted (or
- * failed) and the output should finish after the blocks already queued. */
+ * Fill the entire request unless playback has ended or failed. A short
+ * result is terminal. The output plays any final samples before stopping. */
 typedef uint32_t (*ra_out_pull_fn)(int16_t *dst, uint32_t frames, void *ctx);
 
 typedef struct {
@@ -99,7 +99,7 @@ uint32_t ra_out_confirmed_lead(void);
 typedef struct {
     uint32_t underruns;       /* chain ran dry while playing and source not done */
     uint32_t starves;         /* starve recovery dropped the queue (> 9 blocks without a tick) */
-    uint32_t catchup_slices;  /* extra 80 ms slices rendered while lead was low */
+    uint32_t catchup_slices;  /* extra 160 ms slices rendered while lead was low */
     uint32_t queued;          /* blocks currently in the chain */
     uint32_t last_tick_slices;/* slices the last ra_out_tick rendered (>1 = catching up) */
     uint32_t source_done;     /* pull returned end-of-source (queue drains to the end) */

@@ -775,7 +775,7 @@ static void t_play_through(const pkg_t *big, const pkg_t *small)
     }
     {
         drive_t d = drive_default();
-        d.frame_us = 100000;   /* 10 fps: slower than one 80 ms slice per tick */
+        d.frame_us = 100000;   /* 10 fps: exercise long intervals between ticks */
         report_t r = play_through("big: 10 fps frames", big, &d);
         print_report(&r);
         expect_smooth(&r, big);

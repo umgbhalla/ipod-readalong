@@ -91,8 +91,8 @@
 #define BLOCK_FRAMES 7056u
 #define QUIET_FRAMES 7056u
 #define SLOTS        3
-/* Each slice produces up to 1764 logical frames (80 ms @ 22050). */
-#define CHUNK_FRAMES 1764u
+/* Complete a 320 ms block in two scheduled pulls, or one catch-up tick. */
+#define CHUNK_FRAMES (BLOCK_FRAMES / 2u)
 
 #define FADE_MS   80u
 #define SAFETY_MS 250u
@@ -139,7 +139,7 @@ typedef void  (*sfx_player_play_t)(void *player, void *desc,
  * lending the worker to storage. Never start an extra slice after 12 ms.
  * The one already in progress can finish later. See G2, recovery trial. */
 #define LEAD_LOW_FRAMES   (BLOCK_FRAMES * 2u)
-#define CATCHUP_SLICES    3
+#define CATCHUP_SLICES    1
 #define CATCHUP_BUDGET_US 12000u
 
 /* ---- state --------------------------------------------------------------- */
@@ -412,20 +412,15 @@ static bool build_step(slot_t *b)
     uint32_t got = s_pull(b->pcm + (size_t)b->fill * 2u, want, s_pull_ctx);
     if (got > want) got = want;
 
-    if (got == 0) {
-        /* Source ended (or failed) part-way: play the real audio we have. */
+    b->fill += got;
+    if (got < want) {
+        /* The player fills every request until EOF or an error. Publish
+         * a partial tail now, without waiting another tick to ask for 0. */
         s_source_done = true;
         if (b->fill == 0) { b->state = SLOT_FREE; return false; }
-        b->frames = b->fill;
-        b->fill = 0;
-        b->state = SLOT_READY;
-        return true;
-    }
+    } else if (b->fill < BLOCK_FRAMES) return false;
 
-    b->fill += got;
-    if (b->fill < BLOCK_FRAMES) return false;
-
-    b->frames = BLOCK_FRAMES;
+    b->frames = b->fill;
     b->fill = 0;
     b->state = SLOT_READY;
     return true;
@@ -1174,6 +1169,7 @@ void ra_out_get_pos(ra_out_pos_t *out)
     if (!g_hwpos_logged) {
         g_hwpos_logged = true;
         RA_TRACE("RAHWPOS", prog, h->frames);
+        RA_TRACE("RAPULL", BLOCK_FRAMES, CHUNK_FRAMES);
     }
 }
 

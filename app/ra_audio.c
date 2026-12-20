@@ -1304,12 +1304,13 @@ void ra_audio_tick(void)
     sync_playing_end();
     if (!s.playing) { s.perf_valid = 0; und_check(t0); return; }
 
-    /* S2: at most one prefetch OS call per tick, and none while the queue is
-     * low or the output is catching up (decode first). */
+    /* Keep the file call out of an already expensive decode tick. In
+     * particular a 15 ms open after a crossing can exceed the 30 ms gate. */
     {
         ra_out_stats_t os;
         ra_out_get_stats(&os);
-        if (os.last_tick_slices <= 1u && ra_out_lead_frames() >= PF_LOW_WATER_FRAMES) pf_schedule();
+        if (os.last_tick_slices <= 1u && us_now() - t0 < 12000u &&
+            ra_out_lead_frames() >= PF_LOW_WATER_FRAMES) pf_schedule();
     }
 
     und_check(t0);
