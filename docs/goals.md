@@ -51,6 +51,7 @@ pages, open Contents, sleep or wake the screen, and cross chapters.
 | F1 | Book fonts | claude | Fonts compiled with lv_font_conv for the book's real glyph set (curly quotes, dashes, accents, ellipsis, math symbols found in the packaged books), regular, italic and bold, at body and heading sizes. The packer reports glyphs with no coverage. No tofu boxes on the device |
 | F2 | Images in books | claude | The packer extracts EPUB figures to RGB565 (sized for 240 wide) and the reader shows an inline marker or thumbnail. A tap opens the figure full screen. Images are optional (a setting), loaded on demand, and freed after |
 | F3 | Zoom and pan | codex → claude | Find out whether the nano 7 touch driver reports multi-touch to NanoApps/LVGL. If it does, pinch zooms and drag pans in the figure viewer. If not, double-tap zoom steps and drag pan. Evidence in docs/research/F3.md |
+| F5 | Rich EPUB rendering | claude | Packer keeps inline italic/bold, headings, block quotes, lists, footnote links (tap → full-screen note), tables/math rasterized like figures; reader renders spans with Inter regular/italic/bold; hyphenation + optional justify; text size S/M/L/XL in Settings with instant repagination; softer highlight (tint or margin bar). Goldens per style. Older packages still open |
 | F4 | Dark theme | claude | A Light/Dark toggle in the Library (main menu) is saved globally and applied to the reader, Contents and figure viewer. Highlight contrast is checked in both themes |
 
 ## Unknowns backlog (codex digs, condenses to docs/research/U<N>.md, posts -k goal)
