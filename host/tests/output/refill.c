@@ -4,7 +4,9 @@
 #include "ra_refill.c"
 
 static ra_audio_state_t engine;
-static atomic_int holding, stall, hits;
+static hb_shared_t shared;
+hb_shared_t *hb_shared = &shared;
+static atomic_int holding, stall, hits, stopped;
 static int flushed;
 static uint32_t us;
 static uint32_t largest = 1024u * 1024u;
@@ -41,6 +43,12 @@ int ra_audio_start_at(int32_t ms)
     return 1;
 }
 int ra_audio_pause(void) { engine.playing = 0; return 1; }
+void ra_audio_stop(void)
+{
+    assert(!pthread_equal(pthread_self(), ui));
+    engine.playing = 0;
+    atomic_fetch_add(&stopped, 1);
+}
 int ra_audio_seek(int32_t ms) { engine.pos_ms = ms; return 1; }
 void ra_audio_get_state(ra_audio_state_t *a) { *a = engine; }
 void ra_audio_close(void) { memset(&engine, 0, sizeof engine); }
@@ -88,6 +96,23 @@ int main(int argc, char **argv)
     while (!ra_refill_get_state(&a)) sleep_us(1000);
     assert(!a.playing && a.pos_ms == 1234);
     ra_refill_close();
+    /* A hidden panel leaves the claim set. Home removes the claim and
+     * stops frames before the next app requests prepare_unload. */
+    shared.ra_media.magic = HB_RA_MEDIA_MAGIC;
+    for (uint32_t claim = 1; claim <= 2; ++claim) {
+        __atomic_store_n(&shared.ra_media.claim, claim, __ATOMIC_RELEASE);
+        assert(ra_refill_open("dark", NULL) && ra_refill_start_at(0));
+        int before = atomic_load(&hits);
+        for (int i = 0; i < 500 && atomic_load(&hits) < before+3; ++i) sleep_us(1000);
+        assert(atomic_load(&hits) >= before+3);
+        assert(atomic_load(&stopped) == (int)claim-1);
+        __atomic_store_n(&shared.ra_media.claim, 0, __ATOMIC_RELEASE);
+        for (int i = 0; i < 500 && atomic_load(&stopped) != (int)claim; ++i) sleep_us(1000);
+        assert(atomic_load(&stopped) == (int)claim);
+        while (!ra_refill_get_state(&a)) sleep_us(1000);
+        assert(!a.playing);
+        ra_refill_close();
+    }
     assert(ra_refill_open("next", NULL));
     atomic_store(&stall, 1);
     assert(ra_refill_start_at(600));

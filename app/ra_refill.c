@@ -15,6 +15,7 @@ static uint32_t gate, quitting;
 static uint32_t thread;
 static ra_audio_state_t last; /* UI task only */
 static int in_pump;
+static int owned_media;
 static struct { const char *tag; uint32_t a, b; } logbuf[LOG_CAP];
 static unsigned nlog, lost;
 
@@ -162,6 +163,12 @@ static void drain(void)
     }
 }
 
+static int media_claimed(void)
+{
+    return hb_shared && hb_shared->ra_media.magic == HB_RA_MEDIA_MAGIC &&
+           __atomic_load_n(&hb_shared->ra_media.claim, __ATOMIC_ACQUIRE) != 0;
+}
+
 static void *pump(void *arg)
 {
     (void)arg;
@@ -171,6 +178,13 @@ static void *pump(void *arg)
         if (enter()) {
             uint32_t t = hb_time_uptime_us();
             in_pump = 1;
+            /* Older residents clear claim and stop drawing on Home but
+             * ask for unload only at the next launch. Do not keep speaking
+             * over stock Music. A dark display leaves the claim alone. */
+            if (owned_media && !media_claimed()) {
+                owned_media = 0;
+                ra_audio_stop();
+            }
             ra_audio_tick();
             ra_audio_state_t a;
             ra_audio_get_state(&a);
@@ -217,6 +231,7 @@ static int finish(int result)
 int ra_refill_open(const char *root, const ra_stream_info_t *info)
 {
     if (!control()) return 0;
+    owned_media = 0;
     memset(&heap, 0, sizeof heap);
     heap.next_sample = 10000u;
     int ok = ra_audio_open(root, info);
@@ -230,6 +245,7 @@ int ra_refill_open(const char *root, const ra_stream_info_t *info)
 void ra_refill_close(void)
 {
     if (!control()) return;
+    owned_media = 0;
     ra_audio_close();
     heap.active = 0;
     finish(1);
@@ -238,6 +254,7 @@ void ra_refill_close(void)
 int ra_refill_start_at(int32_t ms)
 {
     if (!control()) return 0;
+    owned_media = media_claimed();
     return finish(ra_audio_start_at(ms));
 }
 
