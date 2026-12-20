@@ -26,7 +26,7 @@ extern "C" {
 #define RA_UI_H 432
 
 /* Geometry shared between pagination and widget layout.
- * Compact heading + Montserrat 16 body uses nearly the whole panel:
+ * Compact heading + Inter 16 body (ra_font_body16) uses nearly the whole panel:
  * heading y12..36, text 46..382, footer controls + progress 384..432. */
 #define RA_UI_HEADER_H          36    /* persistent top bar: Library | Ch n of m */
 #define RA_UI_TEXT_COL_X        16
@@ -110,7 +110,7 @@ typedef struct ra_ui ra_ui_t;
 ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs);
 void ra_ui_destroy(ra_ui_t *ui);
 
-/* Paginate a finished chapter using real LVGL text metrics (montserrat_20).
+/* Paginate a finished chapter using real LVGL text metrics (ra_font_body16).
  * texts[i] is sentence i; para_start[i] (may be NULL) marks a paragraph start.
  * Calls ra_chapter_set_pages(). Returns 0 or a negative core error code.
  * *out_max_used_px (optional) receives the tallest page content height. */

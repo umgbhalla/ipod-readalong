@@ -27,7 +27,7 @@ One screen, 240 × 432. From top to bottom:
 | Area | Shows |
 | --- | --- |
 | Top bar | `‹ Library` on the left, `Ch N of M` on the right (opens Contents) |
-| Text | The current page in Montserrat 16. The narrated sentence is highlighted with a solid marker |
+| Text | The current page in Inter 16 (the book font set, docs/fonts.md): curly quotes, dashes, ellipsis and the accents the packaged books use draw as themselves, never as boxes. The narrated sentence is highlighted with a solid marker |
 | Page bar | `‹ Prev`, `N / M`, `Next ›`. A direction with no page is dimmed, not hidden |
 | Bottom bar | `Playing` / `Paused` on the left. On the right, time left, or `Follow` while browsing |
 

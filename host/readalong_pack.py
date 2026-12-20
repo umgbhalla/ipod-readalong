@@ -2598,6 +2598,11 @@ def cmd_pack(args) -> int:
     }
     _write_json(os.path.join(out_dir, "manifest.json"), manifest)
 
+    glyphs = package_glyphs(out_dir, manifest)
+    gw = glyph_warning(glyphs)
+    if gw:
+        warnings.append(gw)
+
     total_sentences = sum(len(c["sentences"]) for c in pkg_chapters)
     total_narrated = sum(c["narrated"] for c in pkg_chapters)
     total_rows = sum(len(c["rows"]) for c in pkg_chapters)
@@ -2632,6 +2637,7 @@ def cmd_pack(args) -> int:
         "chapters": report_chapters,
         "unmatched_epub": all_unm_epub,
         "unmatched_narration": all_unm_narr,
+        "glyphs": glyphs,
         "warnings": list(warnings),
     }
     _write_json(os.path.join(out_dir, "alignment-report.json"), report)
@@ -2760,6 +2766,82 @@ def _validate_stream(pkg_dir: str, stream, ctx: str) -> dict:
     out.update({"format": stream["format"], "codec": stream["codec"], "dir": decl_dir,
                 "pattern": pattern, "total_bytes": total_bytes})
     return out
+
+
+# ---------------------------------------------------------------------------
+# glyph coverage (F1 book fonts)
+# ---------------------------------------------------------------------------
+
+# Written by tools/font_prep.py next to the generated LVGL fonts.
+FONT_META_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "fonts", "ra_fonts.json")
+# Never drawn as glyphs (line breaks are structure; the packer folds Unicode spaces).
+_NON_GLYPH = set(range(0x20)) | {0x7F, 0xFEFF, 0x200B, 0x200C, 0x200D, 0x00AD}
+
+
+def load_font_coverage(path: str = None):
+    """Set of codepoints every ReadAlong font draws, or None if the font
+    metadata is missing (coverage is then not checked)."""
+    path = path or FONT_META_PATH
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        return {int(u[2:], 16) for u in meta.get("covered", [])}
+    except (OSError, ValueError):
+        return None
+
+
+def glyph_coverage(texts, covered=None) -> dict:
+    """Count non-ASCII codepoints in texts and those the book fonts lack.
+    Returns {"non_ascii": {"U+XXXX": n}, "uncovered": {"U+XXXX": n},
+    "fonts": "ra_fonts.json" | None}."""
+    if covered is None:
+        covered = load_font_coverage()
+    non_ascii = {}
+    uncovered = {}
+    for t in texts:
+        for ch in t:
+            cp = ord(ch)
+            if cp < 0x80 and cp not in _NON_GLYPH:
+                if covered is not None and cp not in covered:
+                    key = "U+%04X" % cp
+                    uncovered[key] = uncovered.get(key, 0) + 1
+                continue
+            if cp in _NON_GLYPH:
+                continue
+            key = "U+%04X" % cp
+            non_ascii[key] = non_ascii.get(key, 0) + 1
+            if covered is not None and cp not in covered:
+                uncovered[key] = uncovered.get(key, 0) + 1
+    return {
+        "non_ascii": dict(sorted(non_ascii.items())),
+        "uncovered": dict(sorted(uncovered.items())),
+        "fonts": os.path.basename(FONT_META_PATH) if covered is not None else None,
+    }
+
+
+def glyph_warning(glyphs: dict):
+    """One warning line for uncovered codepoints, or None."""
+    unc = glyphs.get("uncovered") or {}
+    if not unc:
+        return None
+    parts = ["%s %r x%d" % (k, chr(int(k[2:], 16)), n) for k, n in unc.items()]
+    return ("%d codepoint(s) not covered by the book fonts (drawn as placeholder boxes; "
+            "add them with tools/font_prep.py --scan <package>): %s" % (len(unc), ", ".join(parts)))
+
+
+def package_glyphs(pkg_dir: str, manifest: dict) -> dict:
+    texts = []
+    book = manifest.get("book", {})
+    texts += [str(book.get("title", "")), str(book.get("author", ""))]
+    for ch in manifest.get("chapters", []):
+        texts.append(str(ch.get("title", "")))
+        try:
+            parts = check_safe_rel_path(ch["text"], "glyphs")
+            with open(os.path.join(pkg_dir, *parts), "r", encoding="utf-8") as f:
+                texts.append(f.read())
+        except (KeyError, OSError, UnicodeDecodeError, PackError):
+            pass
+    return glyph_coverage(texts)
 
 
 def validate_package(pkg_dir: str) -> dict:
@@ -3117,11 +3199,15 @@ def validate_package(pkg_dir: str) -> dict:
         "unmatched_cues": total_unmatched,
         "gap_cues": total_gaps,
         "epub_sha256": source["epub_sha256"],
+        "glyphs": package_glyphs(pkg_dir, manifest),
     }
 
 
 def cmd_validate(args) -> int:
     summary = validate_package(args.dir)
+    gw = glyph_warning(summary["glyphs"])
+    if gw:
+        print("warning: %s" % gw, file=sys.stderr)
     print(
         "valid: %s - %d chapter(s), %d/%d sentences narrated, %d cue row(s) (%d text, %d unmatched, %d gap), %d audio file(s)"
         % (

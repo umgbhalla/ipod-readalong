@@ -1,0 +1,9 @@
+Inter font files (Inter-Regular.ttf, Inter-SemiBold.ttf)
+=========================================================
+
+Static TrueType faces from Inter 4.1 (extras/ttf in the release archive):
+  https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip
+
+Licensed under the SIL Open Font License, Version 1.1 (full text in LICENSE.txt).
+tools/font_prep.py converts subsets of them into ui/fonts/ra_font_*.c (a
+Reserved-Font-Name-free derivative bitmap font, as the OFL allows).

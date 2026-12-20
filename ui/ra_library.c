@@ -2,8 +2,8 @@
  * ra_library.c — shared LVGL Library (multi-book home) screen for ReadAlong.
  *
  * Real LVGL 9 widgets laid out for the 240x432 iPod nano 7 panel, matching
- * the reader's warm paper palette and the two fonts it ships
- * (montserrat_14 / montserrat_20). No SDL, no file I/O, no libc printf/malloc:
+ * the reader's palette and the book fonts in ui/fonts
+ * (ra_font_ui14 / ra_font_head20, Inter). No SDL, no file I/O, no libc printf/malloc:
  * strings use lv_snprintf / lv_strlcpy, allocation uses lv_malloc_zeroed /
  * lv_free, and the widget tree is rebuilt in place (never from a callback).
  *
@@ -18,6 +18,7 @@
 
 /* ---- Palette (global theme, ui/ra_theme.h) ------------------------------- */
 #include "ra_theme.h"
+#include "ra_fonts.h"
 #define COL_PAPER         (ra_theme()->paper)        /* screen background      */
 #define COL_PAPER_HOVER   (ra_theme()->paper_hover)  /* pressed row fill       */
 #define COL_CARD          (ra_theme()->card)         /* empty book page        */
@@ -160,11 +161,11 @@ static void strip_scroll(lv_obj_t *obj)
     lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLL_CHAIN);
 }
 
-/* Copy a UTF-8 string into dst for display with the built-in Montserrat
- * subsets, which only carry ASCII, degree, bullet and LV_SYMBOL glyphs.
- * Common typographic punctuation is mapped to an equivalent that exists:
- *   U+00B7 middle dot -> U+2022 bullet, dashes -> "-", curly quotes -> ASCII
- *   quotes, U+2026 ellipsis -> "...".
+/* Copy a UTF-8 string into dst for display with the book fonts (ui/fonts).
+ * Codepoints the fonts draw are copied unchanged; typographic marks they lack
+ * are mapped to an equivalent that exists (dashes -> "-", curly quotes ->
+ * ASCII quotes, ellipsis -> "...", U+00B7 -> bullet). Anything else is copied
+ * as is (LVGL draws its placeholder box; the packer warns about it).
  * Multi-byte sequences are never cut in half. */
 static void copy_font_safe(char *dst, size_t cap, const char *src)
 {
@@ -172,51 +173,32 @@ static void copy_font_safe(char *dst, size_t cap, const char *src)
     size_t o = 0;
     const unsigned char *p = (const unsigned char *)(src ? src : "");
     while(*p != 0) {
+        int n = 1;
+        uint32_t cp = p[0];
+        if((p[0] & 0xE0) == 0xC0) { n = 2; cp = p[0] & 0x1Fu; }
+        else if((p[0] & 0xF0) == 0xE0) { n = 3; cp = p[0] & 0x0Fu; }
+        else if((p[0] & 0xF8) == 0xF0) { n = 4; cp = p[0] & 0x07u; }
+        for(int k = 1; k < n; k++) {
+            if(p[k] == 0) { n = k; break; }
+            cp = (cp << 6) | (uint32_t)(p[k] & 0x3Fu);
+        }
         const char *rep = NULL;
-        int skip = 0;
-        if(p[0] == 0xC2 && p[1] == 0xB7) {
-            rep = "\xE2\x80\xA2";   /* middle dot -> bullet */
-            skip = 2;
-        }
-        else if(p[0] == 0xE2 && p[1] == 0x80 &&
-                (p[2] == 0x93 || p[2] == 0x94)) {
-            rep = "-";
-            skip = 3;
-        }
-        else if(p[0] == 0xE2 && p[1] == 0x80 &&
-                (p[2] == 0x98 || p[2] == 0x99)) {
-            rep = "'";
-            skip = 3;
-        }
-        else if(p[0] == 0xE2 && p[1] == 0x80 &&
-                (p[2] == 0x9C || p[2] == 0x9D)) {
-            rep = "\"";
-            skip = 3;
-        }
-        else if(p[0] == 0xE2 && p[1] == 0x80 && p[2] == 0xA6) {
-            rep = "...";
-            skip = 3;
+        if(cp >= 0x80 && !ra_font_covers(cp)) {
+            if(cp == 0x00B7) rep = "\xE2\x80\xA2";
+            else if(cp >= 0x2010 && cp <= 0x2015) rep = "-";
+            else if(cp == 0x2018 || cp == 0x2019) rep = "'";
+            else if(cp == 0x201C || cp == 0x201D) rep = "\"";
+            else if(cp == 0x2026) rep = "...";
         }
         if(rep != NULL) {
             int rl = 0;
             while(rep[rl] != 0) rl++;
             if(o + (size_t)rl >= cap) break;
             for(int k = 0; k < rl; k++) dst[o++] = rep[k];
-            p += skip;
-            continue;
         }
-        /* Whole UTF-8 sequence or one ASCII byte. */
-        int n = 1;
-        if((p[0] & 0xE0) == 0xC0) n = 2;
-        else if((p[0] & 0xF0) == 0xE0) n = 3;
-        else if((p[0] & 0xF8) == 0xF0) n = 4;
-        if(o + (size_t)n >= cap) break;
-        for(int k = 0; k < n; k++) {
-            if(p[k] == 0) {
-                n = k;
-                break;
-            }
-            dst[o++] = (char)p[k];
+        else {
+            if(o + (size_t)n >= cap) break;
+            for(int k = 0; k < n; k++) dst[o++] = (char)p[k];
         }
         p += n;
     }
@@ -393,7 +375,7 @@ static void badge_update(lv_obj_t *cover, lv_obj_t **badge, lv_obj_t **badge_lab
             lv_obj_t *b = mk_box(cover, x, y, size, size, COL_CREAM, LV_OPA_COVER,
                                  LV_RADIUS_CIRCLE);
             lv_obj_t *l = mk_label(b, 0, 0, size, size, LV_SYMBOL_OK,
-                                   &lv_font_montserrat_14, ink,
+                                   &ra_font_ui14, ink,
                                    LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
             *badge = b;
             *badge_label = l;
@@ -549,7 +531,7 @@ static int row_title_lines(const char *title)
     lv_point_t sz;
     sz.x = 0;
     sz.y = 0;
-    lv_text_get_size(&sz, title ? title : "", &lv_font_montserrat_14, 0, 0,
+    lv_text_get_size(&sz, title ? title : "", &ra_font_ui14, 0, 0,
                      RA_LIB_ROW_TEXT_W, LV_TEXT_FLAG_NONE);
     return (sz.y > 16) ? 2 : 1;
 }
@@ -560,9 +542,9 @@ static int hero_title_lines(const char *title)
     lv_point_t sz;
     sz.x = 0;
     sz.y = 0;
-    lv_text_get_size(&sz, title ? title : "", &lv_font_montserrat_20, 0, 0,
+    lv_text_get_size(&sz, title ? title : "", &ra_font_head20, 0, 0,
                      RA_LIB_W - 32, LV_TEXT_FLAG_NONE);
-    return (sz.y > 22) ? 2 : 1;
+    return (sz.y > lv_font_get_line_height(&ra_font_head20)) ? 2 : 1;
 }
 
 /* ---- Forward declarations -------------------------------------------------- */
@@ -688,13 +670,13 @@ static void build_empty(ra_library_t *ui)
     (void)rule3;
 
     mk_label(ui->list, 0, 228 - RA_LIB_LIST_Y, RA_LIB_W, 28, "No books yet",
-             &lv_font_montserrat_20, COL_INK, LV_LABEL_LONG_MODE_CLIP,
+             &ra_font_head20, COL_INK, LV_LABEL_LONG_MODE_CLIP,
              LV_TEXT_ALIGN_CENTER);
 
     lv_obj_t *body = mk_label(ui->list, 20, 262 - RA_LIB_LIST_Y, 200, 76,
                               "Pack a book on your Mac,\nthen copy it to\n"
                               "/Data/ReadAlong/books\non this iPod.",
-                              &lv_font_montserrat_14, COL_INK_SOFT,
+                              &ra_font_ui14, COL_INK_SOFT,
                               LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
     lv_obj_set_style_text_line_space(body, 2, 0);
 }
@@ -735,30 +717,30 @@ static void build_hero(ra_library_t *ui)
      * starts 6 px in because of the spine border (the border keeps its width
      * but turns transparent in real-cover mode, so content offsets never
      * change): x=8 lands at 14 on the cover. */
-    h->cover_title = mk_label(h->cover, 8, 18, 92, 82, "", &lv_font_montserrat_14,
+    h->cover_title = mk_label(h->cover, 8, 18, 92, 82, "", &ra_font_ui14,
                               COL_CREAM, LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
     h->cover_rule = mk_box(h->cover, 40, 124, 28, 2, COL_CREAM, LV_OPA_60, 1);
-    h->cover_author = mk_label(h->cover, 8, 134, 92, 18, "", &lv_font_montserrat_14,
+    h->cover_author = mk_label(h->cover, 8, 134, 92, 18, "", &ra_font_ui14,
                                COL_CREAM, LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
     lv_obj_set_style_text_opa(h->cover_author, LV_OPA_70, 0);
 
     /* Under the cover, list-relative (root y minus 61): title y250, author
      * y302, meta y324, bar y346, quiet hint y366. There is deliberately no
      * filled primary button: the cover and this title area are the target. */
-    h->title = mk_label(ui->list, 16, 254 - RA_LIB_LIST_Y, RA_LIB_W - 32, 46, "",
-                        &lv_font_montserrat_20, COL_INK, LV_LABEL_LONG_MODE_DOTS,
+    h->title = mk_label(ui->list, 16, 254 - RA_LIB_LIST_Y, RA_LIB_W - 32, 48, "",
+                        &ra_font_head20, COL_INK, LV_LABEL_LONG_MODE_DOTS,
                         LV_TEXT_ALIGN_CENTER);
     h->author = mk_label(ui->list, 16, 310 - RA_LIB_LIST_Y, RA_LIB_W - 32, 18, "",
-                         &lv_font_montserrat_14, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
+                         &ra_font_ui14, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
                          LV_TEXT_ALIGN_CENTER);
     h->meta = mk_label(ui->list, 16, 332 - RA_LIB_LIST_Y, RA_LIB_W - 32, 18, "",
-                       &lv_font_montserrat_14, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
+                       &ra_font_ui14, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
                        LV_TEXT_ALIGN_CENTER);
     h->bar = mk_bar(ui->list, 60, 356 - RA_LIB_LIST_Y, 120, 3);
 
     /* Quiet muted hint; the cover/title area is the tap target. */
     h->hint = mk_label(ui->list, 16, 382 - RA_LIB_LIST_Y, RA_LIB_W - 32, 18,
-                       "Tap to open", &lv_font_montserrat_14, COL_INK_SOFT,
+                       "Tap to open", &ra_font_ui14, COL_INK_SOFT,
                        LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
 }
 
@@ -812,7 +794,7 @@ static void update_hero(ra_library_t *ui)
     int tlines = hero_title_lines(title);
     lv_label_set_text(h->title, title);
     lv_obj_set_pos(h->title, 16, (tlines > 1 ? 252 : 263) - RA_LIB_LIST_Y);
-    lv_obj_set_height(h->title, tlines > 1 ? 46 : 24);
+    lv_obj_set_height(h->title, (tlines > 1 ? 2 : 1) * lv_font_get_line_height(&ra_font_head20));
 
     lv_label_set_text(h->author, author_s);
 
@@ -910,20 +892,20 @@ static void create_row(ra_library_t *ui, int i)
     /* Content origin starts 4 px in: monogram x=-2 w=48 and rule x=12 are
      * centred on the 52 px cover. */
     r->cover_mono = mk_label(r->cover, -2, 20, 48, 26, "",
-                             &lv_font_montserrat_20, COL_CREAM,
+                             &ra_font_head20, COL_CREAM,
                              LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
     r->cover_rule = mk_box(r->cover, 12, 52, 20, 2, COL_CREAM, LV_OPA_60, 1);
 
     /* Text column x=82 w=142: title (1-2 lines), author, meta, progress bar.
      * No separator rules; whitespace alone groups each 92 px row. */
     r->title = mk_label(row, RA_LIB_ROW_TEXT_X, 18, RA_LIB_ROW_TEXT_W, 18, "",
-                        &lv_font_montserrat_14, COL_INK, LV_LABEL_LONG_MODE_DOTS,
+                        &ra_font_ui14, COL_INK, LV_LABEL_LONG_MODE_DOTS,
                         LV_TEXT_ALIGN_LEFT);
     r->author = mk_label(row, RA_LIB_ROW_TEXT_X, 38, RA_LIB_ROW_TEXT_W, 18, "",
-                         &lv_font_montserrat_14, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
+                         &ra_font_ui14, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
                          LV_TEXT_ALIGN_LEFT);
     r->meta = mk_label(row, RA_LIB_ROW_TEXT_X, 58, RA_LIB_ROW_TEXT_W, 18, "",
-                       &lv_font_montserrat_14, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
+                       &ra_font_ui14, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
                        LV_TEXT_ALIGN_LEFT);
     r->bar = mk_bar(row, RA_LIB_ROW_TEXT_X, RA_LIB_ROW_BAR_Y, RA_LIB_ROW_TEXT_W,
                     RA_LIB_ROW_BAR_H);
@@ -933,7 +915,7 @@ static void create_row(ra_library_t *ui, int i)
 static void build_rows(ra_library_t *ui)
 {
     ui->footnote = mk_label(ui->list, 0, 0, RA_LIB_W, 18, "Add books from your Mac",
-                            &lv_font_montserrat_14, COL_INK_FAINT,
+                            &ra_font_ui14, COL_INK_FAINT,
                             LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
     lv_obj_add_flag(ui->footnote, LV_OBJ_FLAG_HIDDEN);
 }
@@ -1121,10 +1103,10 @@ ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
     /* Header y 0..56: "Library" 20 px ink at (16,14) and a right-aligned
      * 14 px soft count; whitespace separates the list, no rule line. */
     ui->title_label = mk_label(ui->root, 16, 14, 88, 26, "Library",
-                               &lv_font_montserrat_20, COL_INK,
+                               &ra_font_head20, COL_INK,
                                LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
     ui->count_label = mk_label(ui->root, 112, 21, 112, 18, "",
-                               &lv_font_montserrat_14, COL_INK_SOFT,
+                               &ra_font_ui14, COL_INK_SOFT,
                                LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_RIGHT);
     lv_obj_add_flag(ui->count_label, LV_OBJ_FLAG_HIDDEN);
     ui->header_line = NULL;
@@ -1148,7 +1130,7 @@ ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
         lv_obj_add_event_cb(b, theme_btn_cb, LV_EVENT_CLICKED, ui);
         ui->theme_btn = b;
         ui->theme_label = mk_label(b, 0, 12, RA_LIB_THEME_W - 16, 18, theme_btn_text(),
-                                   &lv_font_montserrat_14, COL_ACCENT,
+                                   &ra_font_ui14, COL_ACCENT,
                                    LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_RIGHT);
     }
 
@@ -1167,8 +1149,8 @@ ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
     /* Transient notice overlay (top layer, hidden until set_notice). */
     ui->toast = mk_box(ui->root, 60, RA_LIB_TOAST_Y, 120, RA_LIB_TOAST_H,
                        COL_TOAST_BG, LV_OPA_90, 10);
-    ui->toast_label = mk_label(ui->toast, 8, 8, 104, 16, "",
-                               &lv_font_montserrat_14, COL_TOAST_INK,
+    ui->toast_label = mk_label(ui->toast, 8, 7, 104, 18, "",
+                               &ra_font_ui14, COL_TOAST_INK,
                                LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_CENTER);
     lv_obj_add_flag(ui->toast, LV_OBJ_FLAG_HIDDEN);
 
@@ -1280,15 +1262,15 @@ void ra_library_set_notice(ra_library_t *ui, const char *msg)
     lv_point_t sz;
     sz.x = 0;
     sz.y = 0;
-    lv_text_get_size(&sz, ui->notice, &lv_font_montserrat_14, 0, 0,
+    lv_text_get_size(&sz, ui->notice, &ra_font_ui14, 0, 0,
                      LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     int w = (int)sz.x + 28;
     if(w < 80) w = 80;
     if(w > RA_LIB_W - 16) w = RA_LIB_W - 16;
     lv_obj_set_pos(ui->toast, (RA_LIB_W - w) / 2, RA_LIB_TOAST_Y);
     lv_obj_set_width(ui->toast, w);
-    lv_obj_set_pos(ui->toast_label, 8, 8);
-    lv_obj_set_size(ui->toast_label, w - 16, 16);
+    lv_obj_set_pos(ui->toast_label, 8, 7);
+    lv_obj_set_size(ui->toast_label, w - 16, lv_font_get_line_height(&ra_font_ui14));
     lv_obj_remove_flag(ui->toast, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_to_index(ui->toast, -1);
 

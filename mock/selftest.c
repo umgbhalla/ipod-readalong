@@ -21,6 +21,7 @@
 #include "ra_ui.h"
 #include "ra_library.h"
 #include "ra_theme.h"
+#include "ra_fonts.h"
 
 #include <math.h>
 
@@ -1797,6 +1798,195 @@ static void step_theme(st_t *st, const app_opts_t *base)
     ra_theme_set(RA_THEME_LIGHT);
 }
 
+/* ======================================================================== *
+ *  Phase I: F1 book fonts (typography renders, no folding, no tofu)         *
+ * ======================================================================== */
+
+/* Depth-first search for a label whose text contains needle. */
+static lv_obj_t *ft_find_label(lv_obj_t *obj, const char *needle)
+{
+    if(obj == NULL) return NULL;
+    if(lv_obj_check_type(obj, &lv_label_class)) {
+        const char *t = lv_label_get_text(obj);
+        if(t != NULL && strstr(t, needle) != NULL) return obj;
+    }
+    uint32_t n = lv_obj_get_child_count(obj);
+    for(uint32_t i = 0; i < n; i++) {
+        lv_obj_t *hit = ft_find_label(lv_obj_get_child(obj, (int32_t)i), needle);
+        if(hit != NULL) return hit;
+    }
+    return NULL;
+}
+
+static lv_obj_t *ft_find_label_font(lv_obj_t *obj, const char *needle, const lv_font_t *font)
+{
+    if(obj == NULL) return NULL;
+    if(lv_obj_check_type(obj, &lv_label_class) && lv_obj_get_style_text_font(obj, LV_PART_MAIN) == font) {
+        const char *t = lv_label_get_text(obj);
+        if(t != NULL && strstr(t, needle) != NULL) return obj;
+    }
+    uint32_t n = lv_obj_get_child_count(obj);
+    for(uint32_t i = 0; i < n; i++) {
+        lv_obj_t *hit = ft_find_label_font(lv_obj_get_child(obj, (int32_t)i), needle, font);
+        if(hit != NULL) return hit;
+    }
+    return NULL;
+}
+
+/* Rewrite one sentence line of a staged chapter and its cue text_id. */
+static int ft_retext(const char *pkg, const char *cid, const char *from, const char *to)
+{
+    char txt[1700], cues[1700], oid[RA_TEXT_ID_CAP], nid[RA_TEXT_ID_CAP];
+    snprintf(txt, sizeof(txt), "%s/chapters/%s.txt", pkg, cid);
+    snprintf(cues, sizeof(cues), "%s/chapters/%s.cues", pkg, cid);
+    if(ra_make_text_id(cid, from, oid) != 0 || ra_make_text_id(cid, to, nid) != 0) return -1;
+    if(st_replace_in_file(txt, from, to) != 0) return -1;
+    return st_replace_in_file(cues, oid, nid);
+}
+
+static void step_fonts(st_t *st, const app_opts_t *base)
+{
+    const char *id = "19";
+    int fb = st_step_begin(st, id, "F1 book fonts (Inter 14/16/20 cover the books' typography; reader, Contents and Library draw it unfolded)");
+
+    /* 1. Every glyph the packaged books use, in every font, without placeholder. */
+    static const uint32_t book_cps[] = {
+        0x2014, 0x2019, 0x201D, 0x201C, 0x2026, 0x2013, 0x00D7, 0x00B0, 0x2022,
+        0x00F6, 0x00B1, 0x00E1, 0x2018, 0x00E9, 0x00F7,
+    };
+    const lv_font_t *fonts[3] = { &ra_font_body16, &ra_font_ui14, &ra_font_head20 };
+    const char *fnames[3] = { "body16", "ui14", "head20" };
+    int missing = 0;
+    for(int f = 0; f < 3; f++) {
+        for(uint32_t c = 0x20; c < 0x7F; c++) {
+            lv_font_glyph_dsc_t g;
+            if(!lv_font_get_glyph_dsc(fonts[f], &g, c, 0)) { missing++; st_out(st, "  %s lacks U+%04X", fnames[f], (unsigned)c); }
+        }
+        for(size_t i = 0; i < sizeof(book_cps) / sizeof(book_cps[0]); i++) {
+            lv_font_glyph_dsc_t g;
+            if(!lv_font_get_glyph_dsc(fonts[f], &g, book_cps[i], 0) || !ra_font_covers(book_cps[i])) {
+                missing++;
+                st_out(st, "  %s lacks U+%04X", fnames[f], (unsigned)book_cps[i]);
+            }
+        }
+    }
+    lv_font_glyph_dsc_t gs;
+    int sym = lv_font_get_glyph_dsc(&ra_font_ui14, &gs, 0xF053, 0) && lv_font_get_glyph_dsc(&ra_font_ui14, &gs, 0xF054, 0) &&
+              lv_font_get_glyph_dsc(&ra_font_ui14, &gs, 0xF00C, 0);
+    st_check(st, missing == 0, "all ASCII + 15 book codepoints must be in all three fonts (%d missing)", missing);
+    st_check(st, sym, "ui14 must carry LV_SYMBOL_LEFT/RIGHT/OK");
+    st_check(st, !ra_font_covers(0x00EF) && !ra_font_covers(0x4E00), "codepoints outside the set must report uncovered");
+    st_check(st, ra_font_body16.line_height >= 16 && ra_font_body16.line_height <= 22,
+             "body16 line height sane (%d)", (int)ra_font_body16.line_height);
+
+    /* 2. Stage the fixture with typographic sentences (cue IDs rewritten). */
+    char root[1400], books[1500], pkg[1600], tmp[1700], cmd[3400];
+    snprintf(root, sizeof(root), "%s/fonts-lib", st->sandbox);
+    snprintf(books, sizeof(books), "%s/books", root);
+    snprintf(pkg, sizeof(pkg), "%s/the-lantern-keeper", books);
+    st_rm_rf_sandbox(root);
+    mkdir(root, 0755);
+    mkdir(books, 0755);
+    snprintf(cmd, sizeof(cmd), "cp -R '%s' '%s'", st->o->package_dir, pkg);
+    int staged = system(cmd) == 0;
+    static const char *S1o = "Every evening, just as the sun slipped behind the hills, Mara climbed the winding path to the old stone lighthouse.";
+    static const char *S1n = "Every evening\xE2\x80\x94just as the sun slipped behind the hills\xE2\x80\x94Mara climbed the winding path to the old stone lighthouse.";
+    static const char *S2o = "She carried a small brass lantern carefully in her right hand.";
+    static const char *S2n = "She carried a small brass lantern, \xE2\x80\x9Cher father\xE2\x80\x99s,\xE2\x80\x9D carefully in her right hand\xE2\x80\xA6";
+    static const char *S3o = "At the top of the tower, she trimmed the wick and lit the great lamp.";
+    static const char *S3n = "At the top of the tower she trimmed the wick \xE2\x80\x93 2 \xC3\x97 3 turns, \xC2\xB1""5\xC2\xB0 \xE2\x80\x93 and lit the great lamp.";
+    static const char *S4o = "Its warm golden beam swept slowly across the quiet harbor and the sleeping boats.";
+    static const char *S4n = "Its warm golden beam swept across the quiet harbor of Caf\xC3\xA9 S\xC3\xB6""der and the sleeping boats.";
+    if(staged) {
+        staged = ft_retext(pkg, "ch01", S1o, S1n) == 0 && ft_retext(pkg, "ch01", S2o, S2n) == 0 &&
+                 ft_retext(pkg, "ch01", S3o, S3n) == 0 && ft_retext(pkg, "ch01", S4o, S4n) == 0;
+        snprintf(tmp, sizeof(tmp), "%s/manifest.json", pkg);
+        staged = staged && st_replace_in_file(tmp, "\"The Light on the Point\"", "\"Dusk \xE2\x80\x94 \xE2\x80\x9CThe Point\xE2\x80\x9D\"") == 0;
+        staged = staged && st_replace_in_file(tmp, "\"The Lantern Keeper\"", "\"The Keeper\xE2\x80\x99s Lantern\"") == 0;
+    }
+    st_check(st, staged, "could not stage the typography package under %s", root);
+
+    /* 3. Reader: the sentences reach LVGL unfolded and fit the page. */
+    app_opts_t ao = *base;
+    char statep[1600];
+    snprintf(statep, sizeof(statep), "%s/fonts.state", root);
+    ao.package_dir = pkg;
+    ao.state_path = statep;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.headless = st->o->use_window ? 0 : 1;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "typography reader failed: %s", err)) {
+        st_out(st, "  %s FAIL | seek: none | (no app)", id);
+        return;
+    }
+    lv_timer_handler();
+    ra_ui_t *ui = ui_of(app);
+    const ra_chapter_t *ch = ch_of(app);
+    st_check(st, ch != NULL && ch->sentence_count >= 4, "typography chapter must load (all cues resolved)");
+    lv_obj_t *w0 = ui ? ra_ui_sentence_widget(ui, 0) : NULL;
+    lv_obj_t *w1 = ui ? ra_ui_sentence_widget(ui, 1) : NULL;
+    st_check(st, w0 != NULL && strcmp(lv_label_get_text(w0), S1n) == 0, "em dashes must reach the reader label unfolded");
+    st_check(st, w1 != NULL && strcmp(lv_label_get_text(w1), S2n) == 0, "curly quotes, apostrophe and ellipsis must reach the label unfolded");
+    st_check(st, w0 != NULL && lv_obj_get_style_text_font(w0, LV_PART_MAIN) == &ra_font_body16, "reader sentences use ra_font_body16");
+    st_check(st, ui != NULL && ra_ui_layout_overflow_px(ui) == 0, "typography page must not overflow (%d px)", ui ? ra_ui_layout_overflow_px(ui) : -1);
+    st_check(st, app_loaded(app)->max_page_used_px <= RA_UI_PAGE_BUDGET, "paginated with Inter 16 metrics within the page budget (%d/%d)",
+             app_loaded(app)->max_page_used_px, RA_UI_PAGE_BUDGET);
+    lv_obj_t *play = ui ? ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) : NULL;
+    do_click(st, play, "typography play");
+    advance_ms(st, app, 8500);    /* into sentence 2 (the quoted one) */
+    app_poll_now(app);
+    int hi = ui ? ra_ui_highlighted_sentence(ui) : -1;
+    st_check(st, hi >= 1, "a typographic sentence must be highlighted while playing (got %d)", hi);
+    do_click(st, play, "typography pause");
+    lv_timer_handler();
+    st_shot(st, app, "27_fonts_reader_typography");
+
+    /* S1 is unchanged by the fonts: idle polls still do 0 sets. */
+    advance_ms(st, app, 300);
+    ra_ui_reset_counters(ui);
+    advance_ms(st, app, 1000);
+    st_check(st, ra_ui_refresh_count(ui) >= 9 && ra_ui_lv_set_count(ui) == 0,
+             "S1: idle polls with book fonts must do 0 LVGL sets (sets=%u)", (unsigned)ra_ui_lv_set_count(ui));
+
+    /* Page 2 holds the en dash / multiply / plus-minus / degree sentence. */
+    do_click(st, ui ? ra_ui_button(ui, RA_UI_BTN_PAGE_NEXT) : NULL, "typography Next page");
+    lv_timer_handler();
+    lv_obj_t *w2 = ft_find_label(lv_screen_active(), S3n);
+    st_check(st, w2 != NULL, "en dash, multiply, plus-minus and degree must reach page 2 unfolded");
+    st_check(st, ft_find_label(lv_screen_active(), S4n) != NULL, "accented letters must reach page 2 unfolded");
+    st_check(st, ui != NULL && ra_ui_layout_overflow_px(ui) == 0, "typography page 2 must not overflow");
+    st_shot(st, app, "28_fonts_reader_page2");
+
+    open_drawer(st, app);
+    lv_obj_t *crow = ft_find_label(lv_screen_active(), "Dusk \xE2\x80\x94 \xE2\x80\x9CThe Point\xE2\x80\x9D");
+    st_check(st, crow != NULL, "Contents must show the chapter title with its em dash and quotes");
+    st_shot(st, app, "29_fonts_contents_typography");
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), "Contents Back");
+    lv_timer_handler();
+    app_destroy(app);
+
+    /* 4. Library: the title keeps its apostrophe (no ASCII folding). */
+    ao.package_dir = NULL;
+    ao.state_path = NULL;
+    ao.library_dir = books;
+    ao.state_dir = root;
+    app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "typography library failed: %s", err)) return;
+    lv_timer_handler();
+    lv_obj_t *tl = ft_find_label_font(lv_screen_active(), "The Keeper\xE2\x80\x99s Lantern", &ra_font_head20);
+    st_check(st, tl != NULL, "Library hero title must keep the curly apostrophe, set in ra_font_head20");
+    ra_library_t *lib = (ra_library_t *)app_library(app);
+    st_check(st, lib != NULL && ra_library_overflow_px(lib) == 0, "Library must not overflow with Inter metrics");
+    st_shot(st, app, "30_fonts_library_typography");
+
+    st_step_end(st, id, fb, app, "fonts: Inter body16/ui14/head20, %d glyphs checked per font; typography unfolded in reader, Contents, Library",
+                (int)(0x7F - 0x20 + sizeof(book_cps) / sizeof(book_cps[0])));
+    app_destroy(app);
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -1903,6 +2093,9 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* ---------------- Phase H: F4 Light/Dark theme ---------------- */
     step_theme(&st, &base);
+
+    /* ---------------- Phase I: F1 book fonts ---------------- */
+    step_fonts(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);
