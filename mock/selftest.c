@@ -2113,7 +2113,7 @@ static void fg_msg_fits(st_t *st, ra_figure_t *fig, const char *what)
 static void fg_all_msgs_fit(st_t *st, ra_figure_t *fig, const char *what, const char *restore)
 {
     static const char *const msgs[] = { "Loading figure\xE2\x80\xA6", "Not enough memory for this figure",
-                                        "Not enough memory to zoom", "Could not read this figure" };
+                                        "Not enough memory to enlarge", "Could not read this figure" };
     for(int k = 0; k < (int)(sizeof(msgs) / sizeof(msgs[0])); k++) {
         ra_figure_set_message(fig, msgs[k]);
         fg_msg_fits(st, fig, what);
@@ -2139,6 +2139,16 @@ static int fg_open_marker(st_t *st, app_t *app, const char *what)
     do_click(st, w, what);
     lv_timer_handler();
     return s;
+}
+
+static void *fg_refuse_view(void *ctx, uint32_t bytes) { (void)ctx; (void)bytes; return NULL; }
+static void *s_fg_view_once;
+static void *fg_view_once(void *ctx, uint32_t bytes)
+{
+    (void)ctx; (void)bytes;
+    void *p = s_fg_view_once;
+    s_fg_view_once = NULL;
+    return p;
 }
 
 static void fg_back(st_t *st, app_t *app)
@@ -2412,12 +2422,12 @@ static void step_figures(st_t *st, const app_opts_t *base)
     fig = app_figure(app);
     fg_wait_loaded(st, app, 2000);
     do_click(st, ra_figure_zoom_in_button(fig), "Zoom in (no view buffer)");
-    st_check(st, fig && ra_figure_zoom(fig) == ra_figure_fit_zoom(fig) && strstr(ra_figure_message(fig), "Not enough memory to zoom") &&
+    st_check(st, fig && ra_figure_zoom(fig) == ra_figure_fit_zoom(fig) && strstr(ra_figure_message(fig), "Not enough memory to enlarge") &&
              ra_figure_dsc(fig) && ra_figure_dsc(fig)->header.w == 240, "no room for the view buffer: stays at Fit and says so");
     st_check(st, fig && th_text_is(lv_obj_get_child(ra_figure_zoom_in_button(fig), 0), L->ink_faint), "Zoom in dimmed when zoom is impossible");
     fg_msg_fits(st, fig, "no zoom");
     st_shot(st, app, "37b_figures_viewer_no_zoom");
-    fg_all_msgs_fit(st, fig, "over a figure", "Not enough memory to zoom");
+    fg_all_msgs_fit(st, fig, "over a figure", "Not enough memory to enlarge");
     fg_back(st, app);
     app_set_heap_largest(app, 240u * 320u * 2u + RA_FIG_VIEW_BYTES + 128u * 1024u + 4096u);
     fg_open_marker(st, app, "marker tap (no room for detail)");
@@ -2432,6 +2442,47 @@ static void step_figures(st_t *st, const app_opts_t *base)
     fg_back(st, app);
     app_set_heap_largest(app, 0);
     st_check(st, app_figure_live_bytes(app) == 0, "all figure memory returned (%zu B)", app_figure_live_bytes(app));
+
+    /* 9b. A small figure (Fit above 1:1) with no room for the view buffer is
+     * shown 1:1 at once, with no note: nobody zoomed. With the buffer it
+     * fits at up to 2x; a refused zoom later says "to enlarge". */
+    {
+        static uint16_t small_px[100 * 80];
+        for(int k = 0; k < 100 * 80; k++) small_px[k] = (uint16_t)(k * 7);
+        lv_image_dsc_t sd;
+        memset(&sd, 0, sizeof sd);
+        sd.header.magic = LV_IMAGE_HEADER_MAGIC;
+        sd.header.cf = LV_COLOR_FORMAT_RGB565;
+        sd.header.w = 100;
+        sd.header.h = 80;
+        sd.header.stride = 200;
+        sd.data = (const uint8_t *)small_px;
+        sd.data_size = sizeof small_px;
+        ra_figure_cbs_t nc;
+        memset(&nc, 0, sizeof nc);
+        nc.view_alloc = fg_refuse_view;
+        ra_figure_t *sf = ra_figure_create(lv_screen_active(), &nc, 100, 80);
+        ra_figure_set_image(sf, &sd);
+        lv_timer_handler();
+        st_check(st, sf && ra_figure_zoom(sf) == 256 && ra_figure_fit_zoom(sf) == 256 &&
+                 ra_figure_display_w(sf) == 100 && ra_figure_message(sf)[0] == 0,
+                 "small figure, no view buffer: shown 1:1 without a note (zoom %d, w %d, '%s')",
+                 sf ? ra_figure_zoom(sf) : -1, sf ? ra_figure_display_w(sf) : -1, sf ? ra_figure_message(sf) : "");
+        st_check(st, sf && th_text_is(lv_obj_get_child(ra_figure_zoom_in_button(sf), 0), L->ink_faint),
+                 "small figure, no view buffer: Zoom in dimmed");
+        ra_figure_zoom_step(sf, 1);
+        st_check(st, sf && ra_figure_zoom(sf) == 256, "small figure, no view buffer: zoom stays 1:1");
+        ra_figure_destroy(sf);
+        static uint8_t view_once[RA_FIG_VIEW_BYTES];
+        s_fg_view_once = view_once;
+        nc.view_alloc = fg_view_once;
+        sf = ra_figure_create(lv_screen_active(), &nc, 100, 80);
+        ra_figure_set_image(sf, &sd);
+        lv_timer_handler();
+        st_check(st, sf && ra_figure_zoom(sf) == 512 && ra_figure_display_w(sf) == 200 && ra_figure_message(sf)[0] == 0,
+                 "small figure with a view buffer fits at 2x (zoom %d)", sf ? ra_figure_zoom(sf) : -1);
+        ra_figure_destroy(sf);
+    }
 
     /* 10. Chapter 2: a landscape figure without figcaption (alt caption). */
     app_switch_chapter(app, 1);

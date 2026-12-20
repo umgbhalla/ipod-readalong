@@ -75,8 +75,9 @@ Full screen, same theme as the reader. The figure loads when its row is tapped
 Pinch with two fingers zooms around the fingers. Double tap switches between
 Fit and 2×. `Zoom in` and `Zoom out` step by 1.5×, up to 4× Fit. When zoomed,
 a sharper copy replaces the fitted one if memory allows. Without enough memory
-the viewer says `Not enough memory for this figure` (or `… to zoom`) and the
-reader is unaffected.
+the viewer says `Not enough memory for this figure` and the reader is
+unaffected. A zoom that needs memory the viewer cannot get says `Not enough
+memory to enlarge`; a small figure is then shown 1:1 at Fit.
 
 
 ## Audio

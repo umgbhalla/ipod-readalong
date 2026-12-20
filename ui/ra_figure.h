@@ -25,7 +25,9 @@
  * zoomed figure itself (nearest neighbour) into one body-sized RGB565 buffer
  * (RA_FIG_VIEW_BYTES) that the host allocates through view_alloc on the first
  * zoom (heap-checked) and gets back through view_free on destroy. Without it
- * the figure stays at Fit and says "Not enough memory to zoom".
+ * the figure stays at Fit (a small figure whose Fit is above 1:1 is shown 1:1,
+ * which needs no buffer) and a zoom the reader asks for says
+ * "Not enough memory to enlarge".
  */
 #ifndef RA_FIGURE_H_INCLUDED
 #define RA_FIGURE_H_INCLUDED

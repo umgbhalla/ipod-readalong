@@ -252,11 +252,24 @@ static void layout_at(ra_figure_t *f, int z, int fx, int fy, int bx, int by)
     f->oy = (int)(((int64_t)fy * h) >> 16) - (by - f->img_y);
     clamp_offsets(f);
     if(show(f) != 0) {
+        if(f->view_refused && f->fit != 256) {
+            /* No view buffer: only the source itself, 1:1, can be drawn. A
+             * small figure (Fit above 1:1) then fits at 1:1 and cannot grow. */
+            f->fit = 256;
+            f->max = 256;
+            if(pw == 0) {                     /* first layout: nobody zoomed */
+                fig_status(f, "figure shown 1:1 (no view buffer)");
+                layout_at(f, 256, fx, fy, bx, by);
+                return;
+            }
+        }
         f->zoom = pz; f->disp_w = pw; f->disp_h = ph; f->ox = pox; f->oy = poy;
         f->img_x = pw < RA_FIG_BODY_W ? (RA_FIG_BODY_W - pw) / 2 : 0;
         f->img_y = ph < RA_FIG_BODY_H ? (RA_FIG_BODY_H - ph) / 2 : 0;
         fig_status(f, "figure zoom refused (no memory)");
-        ra_figure_set_message(f, "Not enough memory to zoom");
+        /* Only a zoom the reader asked for is "refused"; a first layout that
+         * cannot be drawn at all says the figure does not fit in memory. */
+        ra_figure_set_message(f, pw > 0 ? "Not enough memory to enlarge" : "Not enough memory for this figure");
         update_controls(f);
         return;
     }
