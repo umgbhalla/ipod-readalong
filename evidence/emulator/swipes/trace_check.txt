@@ -1,0 +1,12 @@
+trace_check: /Users/zeus/hub/NanoEmu/runs/ra-ws720497/trace.txt  (254 entries)
+  A1 speed: timestamped (RATICK)
+    rate 1.000 over 13 intervals (13469 ms of position)
+    step ms: min 999 median 1020 p95 1098 max 1104 (n=13)
+    run @171: 11 samples, rate 1.000
+    run @236: 4 samples, rate 1.000
+  stalls: 0  jumps: 0
+  errors: RAERR 0  RAHWERR 0  RADEC 0
+  underruns: 0  starves: 0
+  RAPERF (3): worst loop 134 ms (avg 42), worst tick 10.0 ms, min lead 606 ms
+  RASEG (1): slowest OS call 16.7 ms (seg 0, 16 ms total), max total 16 ms; kinds {'sync-seek': 1}
+RESULT: PASS

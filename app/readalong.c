@@ -172,6 +172,8 @@ static struct {
 #define FIG_SLOW_FRAME_US 25000u  /* previous frame this long: pause a read */
 
 static int s_figures_on = 1;
+static int s_speed = RA_SPEED_1X;   /* settings.cfg speed= (RA_SPEED_*) */
+static int s_sleep_min = 0;         /* settings.cfg sleep= (minutes, 0 = off) */
 
 static ra_figure_t *s_fig;
 static fig_meta_t s_fig_cur;
@@ -1366,9 +1368,13 @@ static void load_theme_setting(void)
     uint32_t n = hb_fs_read(SETTINGS_FILE, buf, sizeof buf - 1);
     if (n > sizeof buf - 1) n = 0;
     buf[n] = 0;
-    int theme = ra_theme_parse(buf, (int)n, RA_THEME_LIGHT);
+    ra_settings_t s;
+    ra_settings_parse(buf, (int)n, &s);
+    int theme = s.theme;
     ra_theme_set(theme);
-    s_figures_on = ra_settings_parse_figures(buf, (int)n, 1);
+    s_figures_on = s.figures_on;
+    s_speed = s.speed;
+    s_sleep_min = s.sleep_min;
     hb_trace_log("RATHEME", (uint32_t)theme | ((uint32_t)!s_figures_on << 4), n);
 }
 
@@ -1390,12 +1396,47 @@ static void trace_fonts(void)
  * itself. Persist (one tiny write, only on a tap) and restyle the hidden
  * reader once so it is ready when a book opens. Audio is stopped here:
  * the Library only shows after "< Library" closed the book. */
+static void current_settings(ra_settings_t *s)
+{
+    ra_settings_defaults(s);
+    s->theme = ra_theme_get();
+    s->figures_on = s_figures_on;
+    s->speed = s_speed;
+    s->sleep_min = s_sleep_min;
+}
+
+/* The whole settings.cfg in one tiny write, only on a user choice. */
+static int save_settings(void)
+{
+    ra_settings_t s;
+    current_settings(&s);
+    char buf[96];
+    int n = ra_settings_write(&s, buf, (int)sizeof buf);
+    if (n > 0) hb_fs_write(SETTINGS_FILE, buf, (uint32_t)n);
+    return n;
+}
+
+/* Narration speed to the audio engine (codex: ra_refill_set_speed, 50/100/200
+ * percent; until RA_REFILL_HAS_SPEED exists the choice is saved only). */
+static void apply_speed(void)
+{
+#ifdef RA_REFILL_HAS_SPEED
+    if (s_audio_active) {
+        int ok = ra_refill_set_speed((unsigned)(ra_speed_permille(s_speed) / 10));
+        hb_trace_log("RASPEED", (uint32_t)ra_speed_permille(s_speed), (uint32_t)ok);
+    }
+#endif
+}
+
 static void lib_set_theme(void *ctx, int theme)
 {
     (void)ctx;
-    char buf[48];
-    int n = ra_settings_format(theme, s_figures_on, buf, (int)sizeof buf);
-    if (n > 0) hb_fs_write(SETTINGS_FILE, buf, (uint32_t)n);
+    int n = save_settings();
+    if (s_ui) {
+        ra_settings_t s;
+        current_settings(&s);
+        ra_ui_set_settings(s_ui, &s);
+    }
     lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(ra_theme()->paper), 0);
     int writes = s_ui ? ra_ui_apply_theme(s_ui) : 0;
     hb_trace_log("RATHEME", (uint32_t)theme | 0x100u, (uint32_t)writes);
@@ -1408,10 +1449,40 @@ static void lib_set_figures(void *ctx, int on)
 {
     (void)ctx;
     s_figures_on = on ? 1 : 0;
-    char buf[48];
-    int n = ra_settings_format(ra_theme_get(), s_figures_on, buf, (int)sizeof buf);
-    if (n > 0) hb_fs_write(SETTINGS_FILE, buf, (uint32_t)n);
+    int n = save_settings();
+    if (s_ui) {
+        ra_settings_t s;
+        current_settings(&s);
+        ra_ui_set_settings(s_ui, &s);
+    }
     hb_trace_log("RAFIGSET", (uint32_t)s_figures_on, (uint32_t)n);
+}
+
+/* Reader Settings panel: the UI already switched the palette and restyled
+ * the reader; persist the whole file, then apply what the host owns. */
+static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
+{
+    (void)ctx;
+    if (!s) return;
+    s_figures_on = s->figures_on ? 1 : 0;   /* next chapter load */
+    s_speed = s->speed;
+    s_sleep_min = s->sleep_min;              /* the reader runs the timer */
+    int n = save_settings();
+    if (what == RA_UI_SET_THEME) {
+        lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(ra_theme()->paper), 0);
+        if (s_lib) ra_library_apply_theme(s_lib);
+    }
+    if (what == RA_UI_SET_SPEED) apply_speed();
+    hb_trace_log("RASET", (uint32_t)what | ((uint32_t)s->theme << 4) | ((uint32_t)s->speed << 8) |
+                 ((uint32_t)s->figures_on << 12) | ((uint32_t)s->sleep_min << 16), (uint32_t)n);
+}
+
+/* RASWIPE a = RA_UI_SWIPE_* (1 next, 2 prev, 3 Library, 4 Contents,
+ * 5 Settings), b = 1 LVGL gesture / 2 press-release delta fallback. */
+static void cb_swiped(void *ctx, int action, int path)
+{
+    (void)ctx;
+    hb_trace_log("RASWIPE", (uint32_t)action, (uint32_t)path);
 }
 
 static ra_ui_callbacks_t make_reader_cbs(void)
@@ -1428,6 +1499,8 @@ static ra_ui_callbacks_t make_reader_cbs(void)
     cbs.status = cb_status;
     cbs.exit_to_library = cb_exit_to_library;
     cbs.open_figure = cb_open_figure;
+    cbs.settings_changed = cb_settings_changed;
+    cbs.swiped = cb_swiped;
     return cbs;
 }
 
@@ -1587,6 +1660,9 @@ static void open_book_index(int i)
         if (s_lib) ra_library_set_notice(s_lib, "Could not load Contents");
         return;
     }
+    ra_settings_t set;
+    current_settings(&set);
+    ra_ui_set_settings(s_ui, &set);
     use_prepared_chapter();
     const chapter_meta_t *m = &s_pkg.chapters[start];
     int32_t start_pos;
@@ -1618,6 +1694,7 @@ static void open_book_index(int i)
         if (af && af->stream.present) {
             if (ra_refill_open(s_root, &af->stream)) {
                 s_audio_active = 1;
+                apply_speed();
                 ra_refill_seek(start_pos);
                 hb_trace_log("RAAUD", (uint32_t)start_pos, (uint32_t)af->stream.total_frames);
                 audio_id_present = 1;
