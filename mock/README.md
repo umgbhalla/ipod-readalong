@@ -217,8 +217,8 @@ always visible so the backend is never mistaken for real audio readback.
   cleared; the UI shows `Wrong audio` in the header line/status, turns the
   MOCK badge terracotta, hides Follow and refuses sentence taps, Follow, Play
   and Rewind. The wrong track's clock is never adopted as the playhead.
-* **Chapter list** is capped at `RA_UI_MAX_CHAPTER_BUTTONS` = 32 rows (scrolls
-  when more than two); packages with more than 32 chapters show the first 32.
+* **Chapter list** supports up to 128 chapters. Contents reuses 11 rows
+  while scrolling. Both the reader and mock reject larger packages.
 
 ### Persistence
 

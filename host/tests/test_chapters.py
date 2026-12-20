@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -9,6 +10,52 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class ChapterTests(unittest.TestCase):
+    def test_duet_pack_chapter_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audio, epub, src = root / "voice.mp3", root / "book.epub", root / "book.json"
+            audio.write_bytes(b"audio")
+            epub.write_bytes(b"epub")
+            out = root / "package"
+            command = [sys.executable, ROOT / "tools/duet_pack.py", "--duet-json", src,
+                       "--audio", audio, "--book-id", "many", "--out", out,
+                       "--no-stream", "--no-cover", "--no-audio-copy"]
+
+            def pack(n, *options, empty_first=False):
+                lines = [f"Part {i+1} begins here." for i in range(n)]
+                cues = [dict(t=i, end=i+1, p=i, word=0, text=s, kind="match")
+                        for i, s in enumerate(lines)]
+                if empty_first:
+                    cues[0]["end"] = 0
+                src.write_text(json.dumps({
+                    "duration": n, "epub": str(epub),
+                    "sections": [dict(name=s, p=i, t=i) for i, s in enumerate(lines)],
+                    "paragraphs": [dict(text=s, section=i) for i, s in enumerate(lines)],
+                    "cues": cues,
+                }))
+                return subprocess.run([*command, *options], capture_output=True, text=True, timeout=15)
+
+            result = pack(128)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            manifest = (out / "manifest.json").read_bytes()
+            chapters = json.loads(manifest)["chapters"]
+            self.assertEqual(len(chapters), 128)
+            self.assertEqual(chapters[-1]["id"], "ch128")
+            self.assertTrue((out / chapters[-1]["cues"]).read_text().startswith("ch128-"))
+            for n, args in [(129, ()), (129, ("--max-chapters", "129")),
+                            (33, ("--max-chapters", "32"))]:
+                with self.subTest(n=n, args=args):
+                    result = pack(n, *args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("chapters", result.stderr)
+                    self.assertEqual((out / "manifest.json").read_bytes(), manifest)
+            result = pack(129, empty_first=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            chapters = json.loads((out / "manifest.json").read_bytes())["chapters"]
+            self.assertEqual(len(chapters), 128)
+            self.assertEqual(chapters[0]["start_ms"], 1000)
+            self.assertTrue((out / chapters[-1]["cues"]).read_text().startswith("ch128-"))
+
     def test_device_manifest_keeps_all_chapters_or_fails(self):
         rows = []
         for i in range(129):

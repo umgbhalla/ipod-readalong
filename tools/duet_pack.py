@@ -49,6 +49,7 @@ import cover_prep  # noqa: E402
 import duet_timing  # noqa: E402
 
 TOKEN = duet_timing.TOKEN
+MAX_CHAPTERS = 128  # RA_MAX_CHAPTERS in core/readalong.h
 
 
 def sha256_file(path: Path) -> str:
@@ -107,8 +108,11 @@ def main(argv=None):
                     help="do not extract the EPUB cover image for Library covers")
     ap.add_argument("--no-figures", dest="figures", action="store_false", default=True,
                     help="do not extract figures (leaf-duet paragraph 'figure' links) from --epub")
-    ap.add_argument("--max-chapters", type=int, default=32)
+    ap.add_argument("--max-chapters", type=int, default=MAX_CHAPTERS,
+                    help="limit the number of packed chapters (default and device limit: %(default)s)")
     args = ap.parse_args(argv)
+    if not 1 <= args.max_chapters <= MAX_CHAPTERS:
+        ap.error(f"--max-chapters must be between 1 and {MAX_CHAPTERS}")
 
     source = Path(args.duet_json).read_bytes()
     duet = json.loads(source)
@@ -152,9 +156,6 @@ def main(argv=None):
             si = paragraphs[c["p"]]["section"]
             per_section.setdefault(si, []).append(c)
     narrated_sections = [i for i, s in enumerate(sections) if "t" in s and per_section.get(i)]
-    if len(narrated_sections) > args.max_chapters:
-        raise SystemExit(f"{len(narrated_sections)} narrated sections exceeds max chapters {args.max_chapters}")
-
     chapters = []
     para_info = {}   # global paragraph index -> {ci, cid, sentences:[{tid,start,end}], words}
     duplicate_skipped = []
@@ -288,6 +289,8 @@ def main(argv=None):
         # chapters without rows are dropped below
     # Use the same IDs for review and output if an empty section was dropped.
     nonempty = [i for i, ch in enumerate(chapters) if ch["rows"]]
+    if len(nonempty) > args.max_chapters:
+        ap.error(f"{len(nonempty)} chapters exceed the limit of {args.max_chapters}")
     if len(nonempty) != len(chapters):
         new_index = {old: i for i, old in enumerate(nonempty)}
         chapters = [chapters[i] for i in nonempty]
