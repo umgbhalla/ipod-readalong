@@ -89,6 +89,9 @@ void ra_audio_stop(void);
 /* Serialized by ra_refill. Pumps the output chain, decoder and end-of-stream. */
 void ra_audio_tick(void);
 
+/* Refill task only. Call under the same gate as tick and state. */
+uint32_t ra_audio_refill_delay_us(void);
+
 /* Fill *out with the authoritative snapshot; safe to call every frame. */
 void ra_audio_get_state(ra_audio_state_t *out);
 

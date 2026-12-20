@@ -34,6 +34,10 @@ A single gate serializes the decoder, its file object and the queue.
 Controls wait for a tick to finish. A UI poll skips a busy engine and
 retries on the next frame. Only a fresh position gets a RATICK timestamp.
 The worker uses a separate clock accumulator and defers trace writes.
+After each playing tick it sleeps 20 ms. It can sleep 45 ms at 0.5x or 1x
+when standard mono playback has 640 ms of confirmed audio and prefetch
+has finished or there is no further segment. It sleeps 50 ms when idle. A busy gate
+retries after 10 ms. These delays never determine playback position.
 On unload the app requests exit and waits for the OS return flag before
 detaching the task. A late exit or a held PCM slot returns busy so the
 resident can retry. See [G1](../docs/research/G1.md) and
@@ -433,12 +437,11 @@ source-counter and descriptor-lifetime changes still need a physical run.
 2. Verify `voice+0x50` decreases during PCM consumption and matches the
    source rate on physical hardware. Check RAHWPOS and RAHWERR.
 3. Check RARATE (descriptor Hz, mixer Hz) and listen for a click at joins.
-4. **Pause/resume latency & fade**: resume from paused hands over from the
-   quiet loop, so audio starts up to ~320–640 ms after `start_at`; seek while
-   playing starts a fresh voice immediately. The 80 ms fade / 250 ms safety
-   cursor rely on wall-clock proximity to the real play cursor (as entrain).
-   Verify responsiveness, clicks, and that `silence_now()` never cuts audible
-   future audio.
+4. **Pause and resume**. Resume prepares speech behind a 40 ms quiet
+   loop. The measured guest handoff took 78-99 ms in G2. A verified
+   mixer cursor leaves a 12 ms guard plus an 8 ms fade on old speech.
+   Check the longer fallback tail when the voice cannot be verified.
+   Listen for clicks and overlapping speech on playing seeks.
 5. **CPU cost of decode**: minimp3 uses guarded ARM VFP or software. 7056 frames ≈ 13
    MP3 frames per 320 ms block, rendered in two 3528-frame slices
    (6–7 MP3 frames per slice at 1x). Cold start / seek decodes ~13 + up to 8 frames plus
@@ -452,11 +455,11 @@ source-counter and descriptor-lifetime changes still need a physical run.
 7. **Segment size**: 262144-byte buffer fits current ~201 KB segments
    (1280 MP3 frames @ 48 kbps). Bigger bitrates/segments would truncate reads
    and end playback early (handled gracefully, `RADEC`), not crash.
-8. **Sleep/wake, app switching, stock player**: check whether the OS
-   suspends the refill task. Starve detection drops queued audio and
-   re-bases after a 2.88 s gap. Audio may continue or be cut during screen-off
-   depending on OS behavior; the stock Music player mixes on the same DAC and
-   cannot be cut by SFX voices. Verify on hardware.
+8. **Sleep, wake and app switching**. Test a dark chapter crossing and
+   Home on the installed build. After a 2.88 s pump gap, verify whether
+   the original mixer voice survived. An unverifiable voice needs a
+   restart from the last confirmed position. Test for stock Music mixing
+   on the same output and check the single-press action separately.
 9. **Tiny races**: slot NEXT clearing vs the audio task's completion handler
    is lock-free (single 32-bit stores); the draining-slot grace and orphan
    restart are designed to recover, but verify seek/pause stress on hardware.

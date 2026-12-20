@@ -1408,6 +1408,17 @@ void ra_audio_get_perf(ra_audio_perf_t *out)
     out->prefetch_ready = (s.pf_state == PF_READY) ? 1 : 0;
 }
 
+uint32_t ra_audio_refill_delay_us(void)
+{
+    if (!s.playing) return 50000u;
+    /* Keep the original pace at double speed, at low water, while reading
+     * the next segment and whenever the mixer position is uncertain. */
+    if (!s.mono_44100 || s.speed > 100 ||
+        (s.seg_k + 1 < s.info.segment_count && s.pf_state != PF_READY))
+        return 20000u;
+    return ra_out_confirmed_lead() >= 2u * PF_LOW_WATER_FRAMES ? 45000u : 20000u;
+}
+
 void ra_audio_reset_perf(void)
 {
     ra_out_stats_t st;

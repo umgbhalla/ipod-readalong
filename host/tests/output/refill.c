@@ -58,6 +58,7 @@ void ra_audio_stop(void)
 }
 int ra_audio_seek(int32_t ms) { engine.pos_ms = ms; return 1; }
 void ra_audio_get_state(ra_audio_state_t *a) { *a = engine; }
+uint32_t ra_audio_refill_delay_us(void) { return engine.playing ? 45000 : 50000; }
 void ra_audio_close(void) { memset(&engine, 0, sizeof engine); }
 
 int main(int argc, char **argv)

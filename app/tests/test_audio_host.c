@@ -1122,6 +1122,61 @@ static void check_speed_pcm(const pkg_t *pk, const run_t *r)
     CHECK(n > 1764 && !bad, "speed %u: bad %zu of %zu frames", r->percent, bad, n);
 }
 
+/* Drive the real worker delay AFTER charging the decode/read cost. A
+ * periodic scheduler stall sweeps the mixer block and prefetch phases. */
+static void t_cadence(const pkg_t *pk)
+{
+    for (unsigned speed = 50; speed <= 200; speed *= 2) {
+        sim_reset();
+        CHECK(ra_audio_refill_delay_us() == 50000, "idle worker");
+        CHECK(ra_audio_open(pk->root, &pk->info) && ra_audio_set_speed(speed),
+              "cadence open %u", speed);
+        run_t r;
+        run_begin(&r, 0, 0);
+        r.percent = speed;
+        CHECK(ra_audio_start_at(0) && ra_audio_refill_delay_us() == 20000,
+              "startup needs a fast tick");
+        uint64_t next_stall = g_now_us + 1730000;
+        uint64_t until = g_now_us + (uint64_t)pk->info.duration_ms * 3000;
+        unsigned slow = 0, fast = 0, invalid = 0, stalls = 0;
+        ra_audio_state_t a = {0};
+        while (g_now_us < until) {
+            ra_audio_tick();
+            ra_audio_get_state(&a);
+            if (!a.playing) break;
+            uint32_t delay = ra_audio_refill_delay_us();
+            if (delay == 20000) {
+                fast++;
+            } else {
+                slow++;
+                if (delay != 45000 || ra_out_confirmed_lead() < 14112) invalid++;
+                cfg.stale_desc = 1;
+                if (ra_audio_refill_delay_us() != 20000) invalid++;
+                cfg.stale_desc = 0;
+            }
+            sim_advance(delay);
+            if (g_now_us >= next_stall) {
+                sim_advance(227000);
+                next_stall += 1730000;
+                stalls++;
+            }
+        }
+        ra_audio_perf_t p;
+        ra_audio_get_perf(&p);
+        CHECK(fast && ((slow > 0) == (speed <= 100)) && stalls && !invalid,
+              "delay counts %u/%u/%u", fast, slow, invalid);
+        CHECK(a.ended && ra_audio_refill_delay_us() == 50000 &&
+              run_played(&r, NULL, 0) == (pk->total_pcm * 100 + speed - 1) / speed,
+              "cadence %u%% ended early", speed);
+        CHECK(g_plays == 1 && p.underruns == r.und0 && p.starves == r.starve0 &&
+              p.seg_sync_reads == 1, "cadence %u%%: plays=%u sync=%u", speed, g_plays, p.seg_sync_reads);
+        check_speed_pcm(pk, &r);
+        printf("[cadence] %u%%: fast %u slow %u stalls %u min lead %u ms\n",
+               speed, fast, slow, stalls, p.min_lead_ms);
+        ra_audio_close();
+    }
+}
+
 static void t_speed(const pkg_t *pk)
 {
     printf("[speed] speech at half and double rate, transitions behind queued audio\n");
@@ -1444,6 +1499,7 @@ int main(int argc, char **argv)
     if (WANT("seek")) { t_seek(&big, "big"); t_seek(&small, "small"); t_slow_seek_end(&big); }
     if (WANT("pause")) { t_pause_resume(&big); t_old_voice(&big); }
     if (WANT("speed")) { t_speed(&big); t_speed(&small); }
+    if (WANT("cadence")) t_cadence(&big);
     if (WANT("fallback")) t_fallback(&big);
     if (WANT("traces")) t_traces(&big);
     if (WANT("freeze")) { t_frozen_recovery(&big, 0); t_frozen_recovery(&big, 1); }

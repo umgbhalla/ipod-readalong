@@ -189,6 +189,7 @@ static void *pump(void *arg)
             ra_audio_state_t a;
             ra_audio_get_state(&a);
             sample_heap(a.playing);
+            delay = ra_audio_refill_delay_us();
             ticks++;
             uint32_t end = hb_time_uptime_us();
             busy += end - t;
@@ -201,7 +202,6 @@ static void *pump(void *arg)
                 ticks = busy = 0;
             }
             in_pump = 0;
-            delay = a.playing ? 20000u : 50000u;
             leave();
         }
         sleep_us(delay);
