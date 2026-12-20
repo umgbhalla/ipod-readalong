@@ -98,6 +98,7 @@ struct ra_ui {
     lv_obj_t *status_label;
     lv_obj_t *follow_btn;
     lv_obj_t *follow_label;
+    lv_obj_t *meta_label;       /* right bottom cell: time left / notice / wrong audio */
     lv_obj_t *menu_btn;
     lv_obj_t *menu_label;
 
@@ -246,6 +247,43 @@ static lv_obj_t *mk_button(lv_obj_t *parent, int x, int y, int w, int h,
     return b;
 }
 
+/* Text-only bar control (no pill, no fill): a full-height touch target with
+ * left/right aligned label. Used for the persistent top and bottom bars. */
+static lv_obj_t *mk_text_button(lv_obj_t *parent, int x, int y, int w, int h,
+                                const char *text, uint32_t fg,
+                                const lv_font_t *font, lv_text_align_t align,
+                                lv_obj_t **out_label)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_remove_style_all(b);
+    strip_scroll(b);
+    lv_obj_set_pos(b, x, y);
+    lv_obj_set_size(b, w, h);
+    lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_color(b, COL_PAPER_HEX(COL_PAPER_HOVER), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
+    lv_obj_set_style_radius(b, 0, 0);
+    lv_obj_set_style_border_width(b, 0, 0);
+    lv_obj_set_style_pad_all(b, 0, 0);
+    if(align == LV_TEXT_ALIGN_LEFT) lv_obj_set_style_pad_left(b, 16, 0);
+    else if(align == LV_TEXT_ALIGN_RIGHT) lv_obj_set_style_pad_right(b, 16, 0);
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(b,
+                          align == LV_TEXT_ALIGN_LEFT ? LV_FLEX_ALIGN_START :
+                          align == LV_TEXT_ALIGN_RIGHT ? LV_FLEX_ALIGN_END : LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t *l = lv_label_create(b);
+    lv_obj_remove_style_all(l);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, COL_PAPER_HEX(fg), 0);
+    lv_obj_set_style_text_align(l, align, 0);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_CLIP);
+    lv_label_set_text(l, text ? text : "");
+    if(out_label) *out_label = l;
+    return b;
+}
+
 static lv_obj_t *find_button(ra_ui_t *ui, int id)
 {
     if(id < 0 || id >= RA_UI_BTN_COUNT) return NULL;
@@ -258,7 +296,6 @@ static void sentence_event_cb(lv_event_t *e);
 static void gesture_event_cb(lv_event_t *e);
 static void notice_timer_cb(lv_timer_t *t);
 static void chrome_timer_cb(lv_timer_t *t);
-static void chrome_toggle(ra_ui_t *ui);
 
 static void wire_button(ra_ui_t *ui, lv_obj_t *btn, int id)
 {
@@ -272,10 +309,11 @@ static void wire_button(ra_ui_t *ui, lv_obj_t *btn, int id)
 
 static void build_header(ra_ui_t *ui)
 {
-    /* Reading mode has no permanent app bar: the chapter heading is part of
-     * the page typography (chapter_label is bottom-aligned in refresh). */
-    ui->chapter_label = mk_label(ui->root, 16, 22, RA_UI_TEXT_COL_W, 18, "", &lv_font_montserrat_16,
-                                 COL_INK, LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
+    /* Legacy chapter heading widget kept (hidden): the persistent top bar
+     * now carries "Ch N of M" on the right. */
+    ui->chapter_label = mk_label(ui->root, 0, 0, 1, 1, "", &lv_font_montserrat_14,
+                                 COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
+    lv_obj_add_flag(ui->chapter_label, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void build_reader(ra_ui_t *ui)
@@ -301,67 +339,67 @@ static void build_reader(ra_ui_t *ui)
 
 static void build_progress(ra_ui_t *ui)
 {
-    /* Clean footer: only page arrows when there is somewhere to go and a
-     * centered page count. No separator rule, no permanent progress bar. */
+    /* Explicit page-navigation bar above the bottom bar (y 344..386). Two
+     * large, always-visible text targets: "‹ Prev" and "Next ›", with the
+     * page count between them. Never hidden (disabled state is dimmed), so
+     * the user does not have to guess a gesture. Does not overlap anything. */
     ui->progress_bar = NULL;
 
-    ui->prev_btn = mk_button(ui->root, 8, 388, 44, 28,
-                             COL_PAPER, LV_OPA_TRANSP, COL_PAPER, 0, COL_PAPER_HOVER, 8,
-                             LV_SYMBOL_LEFT, COL_INK_SOFT, &lv_font_montserrat_16, &ui->prev_label);
-    ui->next_btn = mk_button(ui->root, RA_UI_W - 52, 388, 44, 28,
-                             COL_PAPER, LV_OPA_TRANSP, COL_PAPER, 0, COL_PAPER_HOVER, 8,
-                             LV_SYMBOL_RIGHT, COL_INK_SOFT, &lv_font_montserrat_16, &ui->next_label);
+    ui->prev_btn = mk_text_button(ui->root, 0, 344, 120, 42,
+                                  LV_SYMBOL_LEFT " Prev", COL_INK_SOFT, &lv_font_montserrat_14,
+                                  LV_TEXT_ALIGN_LEFT, &ui->prev_label);
+    ui->next_btn = mk_text_button(ui->root, 120, 344, 120, 42,
+                                  "Next " LV_SYMBOL_RIGHT, COL_INK_SOFT, &lv_font_montserrat_14,
+                                  LV_TEXT_ALIGN_RIGHT, &ui->next_label);
     wire_button(ui, ui->prev_btn, RA_UI_BTN_PAGE_PREV);
     wire_button(ui, ui->next_btn, RA_UI_BTN_PAGE_NEXT);
 
-    ui->page_label = mk_label(ui->root, 80, 392, 80, 18, "1 / 1", &lv_font_montserrat_14,
+    ui->page_label = mk_label(ui->root, 84, 356, 72, 18, "1 / 1", &lv_font_montserrat_14,
                               COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
 }
 
 static void build_actions(ra_ui_t *ui)
 {
-    /* Quiet reading-mode line: demo disclosure / wrong-audio warning / notice. */
-    ui->demo_label = mk_label(ui->root, 16, 415, 208, 17, "", &lv_font_montserrat_14,
+    /* Legacy notice/status labels: kept hidden for host introspection APIs. */
+    ui->demo_label = mk_label(ui->root, 0, 0, 1, 1, "", &lv_font_montserrat_14,
                               COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
+    lv_obj_add_flag(ui->demo_label, LV_OBJ_FLAG_HIDDEN);
 
-    /* Status text is kept for introspection and the chrome drawer; reading mode
-     * uses demo_label instead of a permanent status line. */
-    ui->status_label = mk_label(ui->root, 16, 404, 146, 18, "", &lv_font_montserrat_14,
+    ui->status_label = mk_label(ui->root, 0, 0, 200, 18, "", &lv_font_montserrat_14,
                                 COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
     lv_obj_add_flag(ui->status_label, LV_OBJ_FLAG_HIDDEN);
 
-    /* On-demand Follow pill: only exists while browsing with valid audio. */
-    ui->follow_btn = mk_button(ui->root, 84, 388, 72, 26,
-                               COL_ACCENT, LV_OPA_COVER, COL_ACCENT, 0, COL_ACCENT_DARK, 13,
-                               "Follow", COL_CREAM, &lv_font_montserrat_14, &ui->follow_label);
+    /* Right bottom cell: plain text Follow affordance, visible only while
+     * browsing with valid audio. No filled pill, no overlap with page arrows. */
+    ui->follow_btn = mk_text_button(ui->root, 132, 388, 108, 44,
+                                    "Follow", COL_ACCENT, &lv_font_montserrat_14,
+                                    LV_TEXT_ALIGN_RIGHT, &ui->follow_label);
     wire_button(ui, ui->follow_btn, RA_UI_BTN_FOLLOW);
-}
+    lv_obj_add_flag(ui->follow_btn, LV_OBJ_FLAG_HIDDEN);
 
-static void chrome_strip_cb(lv_event_t *e);
+    ui->meta_label = mk_label(ui->root, 108, 401, 116, 18, "", &lv_font_montserrat_14,
+                              COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_RIGHT);
+}
 
 static void build_chrome(ra_ui_t *ui)
 {
-    /* Invisible tap strips at the top/bottom page margin reveal the chrome.
-     * They never overlap sentence labels (text column starts at y=74). */
-    ui->chrome_strip_top = mk_button(ui->root, 0, 0, RA_UI_W, 20,
-                                     COL_PAPER, LV_OPA_TRANSP, COL_PAPER, 0, COL_PAPER_HOVER, 0,
-                                     "", COL_INK, &lv_font_montserrat_14, NULL);
-    strip_scroll(ui->chrome_strip_top);
-    lv_obj_add_event_cb(ui->chrome_strip_top, chrome_strip_cb, LV_EVENT_CLICKED, ui);
+    /* Persistent two-bar chrome (never hidden, never auto-dismissed):
+     *   top    36 px : "‹ Library"           | "Ch N of M" (opens Contents)
+     *   bottom 44 px : "Playing/Paused"      | "Follow" / time-left / warning
+     * Both bars are plain text on paper; no pills, no hairlines, no overlap. */
 
-    ui->chrome_strip_bottom = NULL;   /* top strip alone toggles chrome; footer has page controls */
+    ui->chrome_strip_top = NULL;
+    ui->chrome_strip_bottom = NULL;
 
-    /* ---- Top nav bar: exactly two text columns ---------------------------- */
-    ui->chrome_top = mk_box(ui->root, 0, 0, RA_UI_W, 40, COL_CHROME, LV_OPA_COVER, 0);
+    /* ---- Top bar: exactly two text columns ------------------------------- */
+    ui->chrome_top = mk_box(ui->root, 0, 0, RA_UI_W, 36, COL_PAPER, LV_OPA_COVER, 0);
 
-    ui->chrome_library_btn = mk_button(ui->chrome_top, 0, 3, 120, 34,
-                                      COL_CHROME, LV_OPA_TRANSP, COL_CHROME, 0, COL_PAPER_HOVER, 8,
-                                      LV_SYMBOL_LEFT " Library", COL_ACCENT,
-                                      &lv_font_montserrat_14, &ui->chrome_library_label);
+    ui->chrome_library_btn = mk_text_button(ui->chrome_top, 0, 0, 120, 36,
+                                            LV_SYMBOL_LEFT " Library", COL_ACCENT,
+                                            &lv_font_montserrat_14, LV_TEXT_ALIGN_LEFT,
+                                            &ui->chrome_library_label);
     wire_button(ui, ui->chrome_library_btn, RA_UI_BTN_LIBRARY);
 
-    /* The 240 px bar has room for only two actions; the mock badge lives in
-     * the drawer/time readout instead of a third centre column. */
     ui->book_label = mk_label(ui->chrome_top, 0, 0, 1, 1, "", &lv_font_montserrat_14,
                               COL_INK, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
     lv_obj_add_flag(ui->book_label, LV_OBJ_FLAG_HIDDEN);
@@ -371,69 +409,63 @@ static void build_chrome(ra_ui_t *ui)
     ui->badge_label = mk_label(ui->badge, 0, 0, 1, 1, "", &lv_font_montserrat_14,
                                COL_BADGE_INK, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
 
-    ui->menu_btn = mk_button(ui->chrome_top, 120, 3, 120, 34,
-                             COL_CHROME, LV_OPA_TRANSP, COL_CHROME, 0, COL_PAPER_HOVER, 8,
-                             "Contents", COL_ACCENT, &lv_font_montserrat_14, &ui->menu_label);
+    ui->menu_btn = mk_text_button(ui->chrome_top, 120, 0, 120, 36,
+                                  "Contents", COL_ACCENT, &lv_font_montserrat_14,
+                                  LV_TEXT_ALIGN_RIGHT, &ui->menu_label);
     wire_button(ui, ui->menu_btn, RA_UI_BTN_DRAWER_TOGGLE);
 
-    /* ---- Bottom toolbar: exactly two text columns, no filled pill --------- */
-    ui->chrome_bottom = mk_box(ui->root, 0, 392, RA_UI_W, RA_UI_H - 392, COL_CHROME, LV_OPA_COVER, 0);
+    /* ---- Bottom bar: two text columns, no filled pills ------------------- */
+    ui->chrome_bottom = mk_box(ui->root, 0, 388, RA_UI_W, RA_UI_H - 388, COL_PAPER, LV_OPA_COVER, 0);
 
-    ui->chrome_rewind_btn = mk_button(ui->chrome_bottom, 0, 3, 120, 34,
-                                      COL_CHROME, LV_OPA_TRANSP, COL_CHROME, 0, COL_PAPER_HOVER, 8,
-                                      "-15s", COL_ACCENT, &lv_font_montserrat_14, &ui->rewind_label);
-    wire_button(ui, ui->chrome_rewind_btn, RA_UI_BTN_REWIND15);
+    ui->chrome_rewind_btn = NULL;     /* removed from the visible transport */
+    ui->chrome_bookmark_btn = NULL;
 
-    ui->chrome_play_btn = mk_button(ui->chrome_bottom, 120, 3, 120, 34,
-                                    COL_CHROME, LV_OPA_TRANSP, COL_CHROME, 0, COL_PAPER_HOVER, 8,
-                                    "Pause", COL_ACCENT, &lv_font_montserrat_14, &ui->chrome_play_label);
+    ui->chrome_play_btn = mk_text_button(ui->chrome_bottom, 0, 0, 132, 44,
+                                         "Paused", COL_ACCENT, &lv_font_montserrat_14,
+                                         LV_TEXT_ALIGN_LEFT, &ui->chrome_play_label);
     wire_button(ui, ui->chrome_play_btn, RA_UI_BTN_PLAY_PAUSE);
 
-    ui->chrome_bookmark_btn = NULL;   /* bookmark/save lives in Contents */
+    /* Legacy controls kept only as hidden test hooks (never drawn/clickable). */
+    ui->rewind_btn = mk_text_button(ui->root, 0, 0, 1, 1, "", COL_ACCENT,
+                                    &lv_font_montserrat_14, LV_TEXT_ALIGN_LEFT, &ui->rewind_label);
+    lv_obj_add_flag(ui->rewind_btn, LV_OBJ_FLAG_HIDDEN);
+    wire_button(ui, ui->rewind_btn, RA_UI_BTN_REWIND15);
+    ui->save_btn = mk_text_button(ui->root, 0, 0, 1, 1, "", COL_ACCENT,
+                                  &lv_font_montserrat_14, LV_TEXT_ALIGN_LEFT, &ui->save_label);
+    lv_obj_add_flag(ui->save_btn, LV_OBJ_FLAG_HIDDEN);
+    wire_button(ui, ui->save_btn, RA_UI_BTN_BOOKMARK);
 
-    lv_obj_add_flag(ui->chrome_top, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui->chrome_bottom, LV_OBJ_FLAG_HIDDEN);
-    ui->chrome_open = 0;
+    ui->chrome_open = 1;
 }
 
 static void build_drawer(ra_ui_t *ui)
 {
-    /* Subdued bottom sheet: transport, chapter list, bookmark, mock time. */
-    ui->drawer = mk_box(ui->root, 0, 142, RA_UI_W, RA_UI_H - 142, COL_DRAWER, LV_OPA_COVER, 16);
+    /* Full-screen Contents (the old bottom drawer is gone). One column of
+     * 48 px chapter rows, top bar "Contents" / "Back". */
+    ui->drawer = mk_box(ui->root, 0, 0, RA_UI_W, RA_UI_H, COL_PAPER, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(ui->drawer, 0, 0);
 
-    ui->drawer_handle = mk_box(ui->drawer, 102, 8, 36, 4, COL_INK_FAINT, LV_OPA_COVER, 2);
-
-    ui->drawer_title = mk_label(ui->drawer, 16, 17, 146, 28, "Listen", &lv_font_montserrat_20,
+    ui->drawer_title = mk_label(ui->drawer, 16, 9, 120, 20, "Contents", &lv_font_montserrat_16,
                                 COL_INK, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
 
-    ui->done_btn = mk_button(ui->drawer, 174, 16, 52, 28,
-                             COL_DRAWER, LV_OPA_TRANSP, COL_DRAWER, 0, COL_PAPER_HOVER, 8,
-                             "Done", COL_ACCENT, &lv_font_montserrat_14, &ui->done_label);
+    ui->done_btn = mk_text_button(ui->drawer, 120, 0, 120, 36,
+                                  LV_SYMBOL_LEFT " Back", COL_ACCENT,
+                                  &lv_font_montserrat_14, LV_TEXT_ALIGN_RIGHT, &ui->done_label);
     wire_button(ui, ui->done_btn, RA_UI_BTN_DRAWER_DONE);
 
-    /* Play/pause and rewind for the MOCK transport (no physical buttons). */
-    ui->play_btn = mk_button(ui->drawer, 0, 48, 120, 40,
-                             COL_DRAWER, LV_OPA_TRANSP, COL_DRAWER, 0, COL_PAPER_HOVER, 8,
-                             "Play", COL_ACCENT, &lv_font_montserrat_14, &ui->play_label);
-    wire_button(ui, ui->play_btn, RA_UI_BTN_PLAY_PAUSE);
+    ui->drawer_handle = NULL;
+    ui->play_btn = NULL;
+    ui->info_label = NULL;
 
-    ui->rewind_btn = mk_button(ui->drawer, 120, 48, 120, 40,
-                               COL_DRAWER, LV_OPA_TRANSP, COL_DRAWER, 0, COL_PAPER_HOVER, 8,
-                               "Rewind 15s", COL_ACCENT, &lv_font_montserrat_14, &ui->rewind_label);
-    wire_button(ui, ui->rewind_btn, RA_UI_BTN_REWIND15);
-
-    ui->chapters_label = mk_label(ui->drawer, 16, 102, 208, 18, "Chapters",
-                                  &lv_font_montserrat_14, COL_INK_SOFT,
-                                  LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
-
-    /* Scrollable chapter list (two rows visible, more scroll). */
-    ui->chapter_list = mk_box(ui->drawer, 16, 120, 208, 80, COL_DRAWER, LV_OPA_TRANSP, 0);
+    ui->chapter_list = mk_box(ui->drawer, 0, 40, RA_UI_W, RA_UI_H - 40, COL_PAPER, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(ui->chapter_list, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(ui->chapter_list, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(ui->chapter_list, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_pad_row(ui->chapter_list, 4, 0);
-    lv_obj_set_style_pad_right(ui->chapter_list, 2, 0);
+    lv_obj_set_style_pad_row(ui->chapter_list, 0, 0);
+    lv_obj_set_style_pad_left(ui->chapter_list, 0, 0);
+    lv_obj_set_style_pad_right(ui->chapter_list, 0, 0);
+    lv_obj_set_style_pad_top(ui->chapter_list, 0, 0);
+    lv_obj_set_style_pad_bottom(ui->chapter_list, 8, 0);
     lv_obj_set_flex_flow(ui->chapter_list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(ui->chapter_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_START);
@@ -450,25 +482,25 @@ static void build_drawer(ra_ui_t *ui)
         lv_obj_t *row = lv_button_create(ui->chapter_list);
         lv_obj_remove_style_all(row);
         strip_scroll(row);
-        lv_obj_set_size(row, 204, 38);
-        lv_obj_set_style_radius(row, 10, 0);
-        lv_obj_set_style_bg_color(row, COL_PAPER_HEX(COL_CARD), 0);
+        lv_obj_set_size(row, RA_UI_W, 48);
+        lv_obj_set_style_radius(row, 0, 0);
         lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_color(row, COL_PAPER_HEX(COL_HAIR), 0);
-        lv_obj_set_style_border_width(row, 0, 0);
-        lv_obj_set_style_pad_left(row, 12, 0);
-        lv_obj_set_style_pad_right(row, 8, 0);
         lv_obj_set_style_bg_color(row, COL_PAPER_HEX(COL_PAPER_HOVER), LV_STATE_PRESSED);
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_style_border_width(row, 0, 0);
+        lv_obj_set_style_pad_left(row, 16, 0);
+        lv_obj_set_style_pad_right(row, 16, 0);
+        lv_obj_set_style_pad_top(row, 0, 0);
+        lv_obj_set_style_pad_bottom(row, 0, 0);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
                               LV_FLEX_ALIGN_CENTER);
 
         lv_obj_t *l = lv_label_create(row);
         lv_obj_remove_style_all(l);
-        lv_obj_set_width(l, 180);
-        lv_obj_set_height(l, 18);   /* one line; DOTS ellipsizes anything longer */
-        lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
+        lv_obj_set_width(l, RA_UI_W - 32);
+        lv_obj_set_height(l, 20);
+        lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
         lv_obj_set_style_text_color(l, COL_PAPER_HEX(COL_INK), 0);
         lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
         lv_label_set_text(l, text);
@@ -479,17 +511,9 @@ static void build_drawer(ra_ui_t *ui)
         wire_button(ui, row, RA_UI_BTN_CHAPTER_BASE + i);
     }
 
-    ui->save_btn = mk_button(ui->drawer, 0, 206, 240, 36,
-                             COL_DRAWER, LV_OPA_TRANSP, COL_DRAWER, 0, COL_PAPER_HOVER, 8,
-                             "Save listening position", COL_ACCENT, &lv_font_montserrat_14,
-                             &ui->save_label);
-    wire_button(ui, ui->save_btn, RA_UI_BTN_BOOKMARK);
-
-    ui->info_label = mk_label(ui->drawer, 16, 251, 208, 18, "", &lv_font_montserrat_14,
-                              COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
-
     lv_obj_add_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
     ui->drawer_open = 0;
+    ui->chapters_label = NULL;
 }
 
 ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
@@ -515,14 +539,14 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
 
     build_header(ui);
     build_reader(ui);
+    build_chrome(ui);      /* persistent bars first; overlays are added later */
     build_progress(ui);
     build_actions(ui);
-    build_chrome(ui);
-    build_drawer(ui);
+    build_drawer(ui);      /* full-screen Contents overlay on top */
 
     ui->notice_timer = lv_timer_create(notice_timer_cb, 2000, ui);
     if(ui->notice_timer) lv_timer_pause(ui->notice_timer);
-    ui->chrome_timer = lv_timer_create(chrome_timer_cb, 200, ui);
+    ui->chrome_timer = NULL;
 
     ra_state_init(&ui->st);
     return ui;
@@ -704,10 +728,13 @@ void ra_ui_refresh(ra_ui_t *ui)
 
     ra_chapter_t *ch = ui->chapter;
     if(ch == NULL || ui->st.chapter == NULL) {
-        lv_label_set_text(ui->chapter_label, "No chapter");
-        lv_label_set_text(ui->demo_label, "");
-        lv_label_set_text(ui->status_label, "");
+        if(ui->chapter_label) lv_label_set_text(ui->chapter_label, "");
+        if(ui->demo_label) lv_label_set_text(ui->demo_label, "");
+        if(ui->status_label) lv_label_set_text(ui->status_label, "");
         lv_label_set_text(ui->page_label, "0 / 0");
+        if(ui->chrome_play_label) lv_label_set_text(ui->chrome_play_label, "Paused");
+        if(ui->meta_label) lv_label_set_text(ui->meta_label, "");
+        if(ui->menu_label) lv_label_set_text(ui->menu_label, "Contents");
         return;
     }
 
@@ -722,48 +749,30 @@ void ra_ui_refresh(ra_ui_t *ui)
     }
     apply_highlight(ui);
 
-    /* Reading-mode chapter heading: Montserrat 16, bottom-aligned at y=40
-     * (one line sits at y=22, two lines start near the top). */
-    {
-        const char *title = ch->title;
-        lv_point_t sz;
-        lv_text_get_size(&sz, title, &lv_font_montserrat_16, 0, 0,
-                         RA_UI_TEXT_COL_W, LV_TEXT_FLAG_NONE);
-        int th = (int)sz.y;
-        if(th > 38) th = 38;
-        if(th < 18) th = 18;
-        lv_obj_set_pos(ui->chapter_label, 16, 40 - th);
-        lv_obj_set_size(ui->chapter_label, RA_UI_TEXT_COL_W, th);
-        lv_label_set_long_mode(ui->chapter_label, LV_LABEL_LONG_MODE_DOTS);
-        lv_label_set_text(ui->chapter_label, title);
-    }
-
-    /* Chrome top bar: honest MOCK/ERR badge only when relevant. */
-    lv_obj_add_flag(ui->badge, LV_OBJ_FLAG_HIDDEN);
+    /* Chapter position lives in the persistent top bar ("Ch N of M"). */
+    if(ui->chapter_label) lv_obj_add_flag(ui->chapter_label, LV_OBJ_FLAG_HIDDEN);
 
     char buf[64];
     lv_snprintf(buf, sizeof(buf), "%d / %d", page + 1, pages);
     lv_label_set_text(ui->page_label, buf);
 
-    /* Footer page arrows exist only when there is a page that way. */
-    if(page <= 0) lv_obj_add_flag(ui->prev_btn, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_remove_flag(ui->prev_btn, LV_OBJ_FLAG_HIDDEN);
-    if(page >= pages - 1) lv_obj_add_flag(ui->next_btn, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_remove_flag(ui->next_btn, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_style_text_color(ui->prev_label, COL_PAPER_HEX(COL_INK_SOFT), 0);
-    lv_obj_set_style_text_color(ui->next_label, COL_PAPER_HEX(COL_INK_SOFT), 0);
+    /* Page controls are always visible; unavailable direction is dimmed,
+     * never hidden, so back/forward affordances are always discoverable. */
+    lv_obj_remove_flag(ui->prev_btn, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(ui->next_btn, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_text_color(ui->prev_label,
+        COL_PAPER_HEX(page > 0 ? COL_INK_SOFT : COL_INK_FAINT), 0);
+    lv_obj_set_style_text_color(ui->next_label,
+        COL_PAPER_HEX(page < pages - 1 ? COL_INK_SOFT : COL_INK_FAINT), 0);
 
-    /* Status string (for tests / hosts) and Follow affordance. */
+    /* Status string (host/selftest API) and Follow affordance. */
     const char *status;
     int show_follow = 0;
-    uint32_t status_color = COL_INK_SOFT;
     if(wrong) {
         status = "Wrong audio";
-        status_color = COL_ACCENT;
     }
     else if(notice) {
         status = ui->notice;
-        status_color = COL_ACCENT;
     }
     else if(ui->st.chapter_ended && ui->st.follow) {
         status = "End of chapter";
@@ -779,71 +788,78 @@ void ra_ui_refresh(ra_ui_t *ui)
         status = "Browsing";
         show_follow = 1;
     }
-    lv_label_set_text(ui->status_label, status);
-    lv_obj_set_style_text_color(ui->status_label, COL_PAPER_HEX(status_color), 0);
+    if(ui->status_label) {
+        lv_label_set_text(ui->status_label, status);
+        lv_obj_add_flag(ui->status_label, LV_OBJ_FLAG_HIDDEN);
+    }
 
+    /* Bottom-left cell: explicit state, also a tap target for Play/Pause. */
+    if(ui->chrome_play_label) {
+        lv_label_set_text(ui->chrome_play_label, ui->st.playing ? "Playing" : "Paused");
+        lv_obj_set_style_text_color(ui->chrome_play_label,
+            COL_PAPER_HEX(ui->st.playing ? COL_ACCENT : COL_INK_SOFT), 0);
+    }
+
+    /* Bottom-right cell: Follow while browsing, otherwise time left / notice. */
     if(show_follow) {
         lv_obj_remove_flag(ui->follow_btn, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(ui->page_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(ui->meta_label, LV_OBJ_FLAG_HIDDEN);
     }
     else {
         lv_obj_add_flag(ui->follow_btn, LV_OBJ_FLAG_HIDDEN);
-        if(!ui->st.chapter || ui->st.has_audio) lv_obj_remove_flag(ui->page_label, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(ui->page_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(ui->meta_label, LV_OBJ_FLAG_HIDDEN);
+        const char *meta = "";
+        uint32_t meta_color = COL_INK_SOFT;
+        char tbuf[32];
+        if(wrong) {
+            meta = "Wrong audio";
+            meta_color = COL_ACCENT;
+        }
+        else if(!ui->st.has_audio) {
+            meta = "Audio unavailable";
+            meta_color = COL_ACCENT;
+        }
+        else if(notice) {
+            meta = ui->notice;
+            meta_color = COL_ACCENT;
+        }
+        else if(ui->st.chapter_ended && ui->st.follow) {
+            meta = "End of chapter";
+        }
+        else {
+            int32_t left = (int32_t)ch->audio_duration_ms - ui->st.media_ms;
+            if(left < 0) left = 0;
+            fmt_clock(tbuf, sizeof(tbuf), left);
+            lv_snprintf(buf, sizeof(buf), "%s left", tbuf);
+            meta = buf;
+        }
+        lv_label_set_text(ui->meta_label, meta);
+        lv_obj_set_style_text_color(ui->meta_label, COL_PAPER_HEX(meta_color), 0);
     }
 
-    /* Quiet footer status: only shown when something needs saying (notice,
-     * wrong audio, reader-only, end of chapter). Normal reading/playback keeps
-     * the bottom clean; MOCK honesty lives in the chrome badge and drawer. */
-    const char *quiet = "";
-    uint32_t quiet_color = COL_INK_SOFT;
-    if(wrong) {
-        quiet = "Wrong audio - follow off";
-        quiet_color = COL_ACCENT;
-    }
-    else if(notice) {
-        quiet = ui->notice;
-        quiet_color = COL_ACCENT;
-    }
-    else if(ui->st.chapter_ended && ui->st.follow) {
-        quiet = "End of chapter";
-    }
-    else if(!ui->st.has_audio) {
-        quiet = "Reader only - audio not linked";
-    }
-    lv_label_set_text(ui->demo_label, quiet);
-    lv_obj_set_style_text_color(ui->demo_label, COL_PAPER_HEX(quiet_color), 0);
-    if(quiet[0]) lv_obj_remove_flag(ui->demo_label, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(ui->demo_label, LV_OBJ_FLAG_HIDDEN);
-
-    /* Chrome bottom toolbar + drawer labels. */
-    if(ui->chrome_play_label) lv_label_set_text(ui->chrome_play_label, ui->st.playing ? "Pause" : "Play");
-    lv_label_set_text(ui->play_label, ui->st.playing ? "Pause" : "Play");
-
+    /* Top-right cell: chapter position; tapping it opens Contents. */
     int cur = ui->cbs.current_chapter ? ui->cbs.current_chapter(ui->cbs.ctx) : -1;
+    int total = ui->cbs.chapter_count ? ui->cbs.chapter_count(ui->cbs.ctx) : ui->chapter_btn_count;
+    if(cur >= 0 && total > 0) lv_snprintf(buf, sizeof(buf), "Ch %d of %d", cur + 1, total);
+    else lv_snprintf(buf, sizeof(buf), "Contents");
+    if(ui->menu_label) lv_label_set_text(ui->menu_label, buf);
+
+    /* Legacy hidden labels (kept for host introspection). */
+    if(ui->demo_label) {
+        lv_label_set_text(ui->demo_label, "");
+        lv_obj_add_flag(ui->demo_label, LV_OBJ_FLAG_HIDDEN);
+    }
+    if(ui->badge) lv_obj_add_flag(ui->badge, LV_OBJ_FLAG_HIDDEN);
+
+    /* Contents list: current chapter in accent text with a subtle row tint,
+     * no borders or separator lines. */
     for(int i = 0; i < ui->chapter_btn_count; i++) {
         lv_obj_t *row = ui->chapter_btn[i];
+        lv_obj_t *lab = ui->chapter_btn_label[i];
         int is_cur = (i == cur);
-        lv_obj_set_style_bg_color(row, COL_PAPER_HEX(is_cur ? COL_ROW_CURRENT : COL_CARD), 0);
+        lv_obj_set_style_bg_color(row, COL_PAPER_HEX(COL_ROW_CURRENT), 0);
         lv_obj_set_style_bg_opa(row, is_cur ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(row, is_cur ? 1 : 0, 0);
-        lv_obj_set_style_border_color(row, COL_PAPER_HEX(COL_ACCENT), 0);
-        lv_obj_set_style_border_opa(row, is_cur ? 90 : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(row, is_cur ? 1 : 0, LV_STATE_PRESSED);
-        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
-    }
-
-    char t_cur[16], t_tot[16];
-    fmt_clock(t_cur, sizeof(t_cur), wrong ? 0 : ui->st.media_ms);
-    fmt_clock(t_tot, sizeof(t_tot), (int32_t)ch->audio_duration_ms);
-    if(notice) {
-        lv_label_set_text(ui->info_label, ui->notice);
-        lv_obj_set_style_text_color(ui->info_label, COL_PAPER_HEX(COL_ACCENT), 0);
-    }
-    else {
-        lv_snprintf(buf, sizeof(buf), "MOCK audio \xE2\x80\xA2 %s / %s", t_cur, t_tot);
-        lv_label_set_text(ui->info_label, buf);
-        lv_obj_set_style_text_color(ui->info_label, COL_PAPER_HEX(COL_INK_SOFT), 0);
+        lv_obj_set_style_text_color(lab, COL_PAPER_HEX(is_cur ? COL_ACCENT : COL_INK), 0);
     }
 
     if(ui->drawer_open && cur >= 0 && cur < ui->chapter_btn_count && ui->cbs.current_chapter) {
@@ -908,7 +924,7 @@ void ra_ui_open_chapter(ra_ui_t *ui, ra_chapter_t *ch,
         ui->st.audio_ok = 0;
         ui->st.follow = 0;
     }
-    if(!ui->drawer_open) ra_ui_set_chrome_open(ui, 0);
+    ra_ui_set_chrome_open(ui, 1);
     ra_ui_refresh(ui);
 }
 
@@ -974,11 +990,6 @@ void ra_ui_on_tap_sentence(ra_ui_t *ui, int sentence)
         ra_ui_set_notice(ui, "Not narrated");
         ui_status(ui, "tap: not narrated (no seek)");
     }
-    /* A direct sentence tap returns to the clean reading surface. */
-    if(ui->chrome_open && !ui->drawer_open) {
-        ra_ui_set_chrome_open(ui, 0);
-        ra_ui_refresh(ui);
-    }
 }
 
 void ra_ui_on_play_pause(ra_ui_t *ui)
@@ -1037,29 +1048,19 @@ void ra_ui_on_chapter_button(ra_ui_t *ui, int index)
 
 void ra_ui_set_chrome_open(ra_ui_t *ui, int open)
 {
+    (void)open;
+    /* The two bars are persistent; there is no hidden chrome to toggle. */
     if(ui == NULL || ui->chrome_top == NULL || ui->chrome_bottom == NULL) return;
-    ui->chrome_open = open ? 1 : 0;
-    if(ui->chrome_open) {
-        lv_obj_remove_flag(ui->chrome_top, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(ui->chrome_bottom, LV_OBJ_FLAG_HIDDEN);
-        /* The nav bar overlays the page-heading area; hide the heading while
-         * chrome is up so its first line is never clipped behind the bar. */
-        if(ui->chapter_label) lv_obj_add_flag(ui->chapter_label, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_move_to_index(ui->chrome_top, -1);
-        lv_obj_move_to_index(ui->chrome_bottom, -1);
-        if(ui->drawer_open && ui->drawer) lv_obj_move_to_index(ui->drawer, -1);
-    }
-    else {
-        lv_obj_add_flag(ui->chrome_top, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(ui->chrome_bottom, LV_OBJ_FLAG_HIDDEN);
-        if(ui->chapter_label) lv_obj_remove_flag(ui->chapter_label, LV_OBJ_FLAG_HIDDEN);
-    }
+    ui->chrome_open = 1;
+    lv_obj_remove_flag(ui->chrome_top, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(ui->chrome_bottom, LV_OBJ_FLAG_HIDDEN);
+    if(ui->drawer_open && ui->drawer) lv_obj_move_to_index(ui->drawer, -1);
     ui->chrome_tick = lv_tick_get();
 }
 
 int ra_ui_chrome_open(const ra_ui_t *ui)
 {
-    return ui ? ui->chrome_open : 0;
+    return ui ? 1 : 0;
 }
 
 void ra_ui_set_mock_badge(ra_ui_t *ui, int on)
@@ -1079,30 +1080,10 @@ lv_obj_t *ra_ui_chrome_library(const ra_ui_t *ui)
     return ui ? ui->chrome_library_btn : NULL;
 }
 
-static void chrome_toggle(ra_ui_t *ui)
-{
-    if(ui == NULL) return;
-    ra_ui_set_chrome_open(ui, !ui->chrome_open);
-    ui_status(ui, ui->chrome_open ? "chrome show" : "chrome hide");
-    ra_ui_refresh(ui);
-}
-
-static void chrome_strip_cb(lv_event_t *e)
-{
-    ra_ui_t *ui = lv_event_get_user_data(e);
-    chrome_toggle(ui);
-}
-
 static void chrome_timer_cb(lv_timer_t *t)
 {
-    ra_ui_t *ui = lv_timer_get_user_data(t);
-    if(ui == NULL) return;
-    if(!ui->chrome_open || ui->drawer_open) return;
-    if(!ui->st.playing || ui->st.chapter == NULL) return;   /* stay while paused */
-    if(lv_tick_elaps(ui->chrome_tick) >= 3000u) {
-        ra_ui_set_chrome_open(ui, 0);
-        ui_status(ui, "chrome auto-hide");
-    }
+    (void)t;
+    /* Persistent bars: there is no auto-hide timer anymore. */
 }
 
 void ra_ui_set_drawer_open(ra_ui_t *ui, int open)
@@ -1111,13 +1092,10 @@ void ra_ui_set_drawer_open(ra_ui_t *ui, int open)
     ui->drawer_open = open ? 1 : 0;
     if(ui->drawer_open) {
         lv_obj_remove_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
-        if(!ui->chrome_open) ra_ui_set_chrome_open(ui, 1);
         lv_obj_move_to_index(ui->drawer, -1);
     }
     else {
         lv_obj_add_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
-        if(ui->chrome_open) lv_obj_move_to_index(ui->chrome_top, -1),
-                            lv_obj_move_to_index(ui->chrome_bottom, -1);
     }
     ui->chrome_tick = lv_tick_get();
     ra_ui_refresh(ui);

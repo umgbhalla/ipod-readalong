@@ -28,11 +28,11 @@ extern "C" {
 /* Geometry shared between pagination and widget layout.
  * Compact heading + Montserrat 16 body uses nearly the whole panel:
  * heading y12..36, text 46..382, footer controls + progress 384..432. */
-#define RA_UI_HEADER_H          42
+#define RA_UI_HEADER_H          36    /* persistent top bar: Library | Ch n of m */
 #define RA_UI_TEXT_COL_X        16
-#define RA_UI_TEXT_COL_Y        48
+#define RA_UI_TEXT_COL_Y        40
 #define RA_UI_TEXT_COL_W        208
-#define RA_UI_TEXT_COL_H        336   /* 48 .. 384 (clean footer controls below) */
+#define RA_UI_TEXT_COL_H        302   /* 40 .. 342; page bar 344..386; bottom bar 388..432 */
 #define RA_UI_COL_PAD_V         2
 #define RA_UI_PAGE_BUDGET       (RA_UI_TEXT_COL_H - 2 * RA_UI_COL_PAD_V)
 #define RA_UI_SENT_PAD_H        5

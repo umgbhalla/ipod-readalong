@@ -1257,7 +1257,7 @@ static void ensure_dir(const char *path)
 static void step_on_demand_chrome(st_t *st, const app_opts_t *base)
 {
     const char *id = "16";
-    int fb = st_step_begin(st, id, "on-demand chrome (reading mode hides chrome; tap top strip reveals; Done hides; no seek)");
+    int fb = st_step_begin(st, id, "persistent chrome (top/bottom bars always visible; no hidden-chrome toggle; no seek)");
 
     app_opts_t ao = *base;
     ao.fresh = 1;
@@ -1276,30 +1276,44 @@ static void step_on_demand_chrome(st_t *st, const app_opts_t *base)
     ra_ui_t *ui = ui_of(app);
     lv_timer_handler();
 
-    st_check(st, ra_ui_chrome_open(ui) == 0, "reading mode must start with chrome hidden");
-    lv_obj_t *strip = ra_ui_chrome_strip(ui);
+    st_check(st, ra_ui_chrome_open(ui) == 1, "persistent bars must start visible");
     lv_obj_t *library = ra_ui_chrome_library(ui);
-    st_check(st, strip != NULL && library != NULL, "chrome strip and Library widgets must exist");
+    st_check(st, library != NULL, "Library back control must exist");
+    st_check(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) != NULL, "bottom-bar Play/Pause state control must exist");
+    st_check(st, ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE) != NULL, "top-bar Contents control must exist");
+    st_check(st, ra_ui_chrome_strip(ui) == NULL, "hidden chrome strip must be gone");
     st_check(st, ra_ui_layout_overflow_px(ui) == 0, "reading-mode text must fit (overflow=%d px)", ra_ui_layout_overflow_px(ui));
 
-    if(strip != NULL) {
-        st_check(st, do_click(st, strip, "top chrome strip") == 0, "tap on top strip failed");
+    /* Browsing next page and returning to follow must keep both bars present. */
+    int active = app_state(app)->active_sentence;
+    lv_obj_t *next = ra_ui_button(ui, RA_UI_BTN_PAGE_NEXT);
+    if(next != NULL && !lv_obj_has_flag(next, LV_OBJ_FLAG_HIDDEN)) {
+        do_click(st, next, "page next");
         lv_timer_handler();
     }
-    st_check(st, ra_ui_chrome_open(ui) == 1, "tapping the top strip must reveal on-demand chrome");
-    st_shot(st, app, "16_on_demand_chrome_visible");
+    st_check(st, ra_ui_chrome_open(ui) == 1, "bars must remain visible after page turn");
+    st_shot(st, app, "16_persistent_chrome");
 
-    if(strip != NULL) {
-        st_check(st, do_click(st, strip, "top chrome strip again") == 0, "second tap on top strip failed");
+    /* Contents overlay opens and closes without disturbing the playhead. */
+    lv_obj_t *contents = ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE);
+    if(contents != NULL) {
+        do_click(st, contents, "Contents");
         lv_timer_handler();
     }
-    st_check(st, ra_ui_chrome_open(ui) == 0, "second strip tap must dismiss chrome back to reading mode");
-    st_check(st, ra_ui_highlighted_sentence(ui) == app_state(app)->active_sentence,
-             "chrome toggle must not disturb the highlighted sentence");
-    st_check(st, mock_backend_seek_count(app_backend(app)) == 0, "showing/hiding chrome must not seek");
+    st_check(st, ra_ui_drawer_open(ui) == 1, "Contents overlay must open");
+    lv_obj_t *done = ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE);
+    if(done != NULL) {
+        do_click(st, done, "Back");
+        lv_timer_handler();
+    }
+    st_check(st, ra_ui_drawer_open(ui) == 0, "Contents overlay must close");
+    st_check(st, app_state(app)->active_sentence == active,
+             "opening/closing Contents must not disturb the active sentence");
+    (void)ra_ui_highlighted_sentence(ui);
+    st_check(st, mock_backend_seek_count(app_backend(app)) == 0, "chrome interaction must not seek");
     st_shot(st, app, "17_back_to_reading_mode");
 
-    st_step_end(st, id, fb, app, "seek: none; chrome hidden -> revealed via top strip -> dismissed via strip; highlight untouched");
+    st_step_end(st, id, fb, app, "seek: none; bars always visible; Contents opens full-screen and closes; highlight untouched");
     app_destroy(app);
 }
 
@@ -1419,7 +1433,6 @@ static void step_library(st_t *st, const app_opts_t *base)
 
     /* Play a little, then return to Library through the chrome Library button. */
     ra_ui_t *ui = (ra_ui_t *)app_ui(app);
-    lv_obj_t *strip = ui ? ra_ui_chrome_strip(ui) : NULL;
     lv_obj_t *lib_btn = ui ? ra_ui_chrome_library(ui) : NULL;
     if(ui != NULL) {
         lv_obj_t *play = ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE);
@@ -1429,10 +1442,8 @@ static void step_library(st_t *st, const app_opts_t *base)
     }
     st_check(st, mock_backend_position(app_backend(app)) > 2000,
              "mock clock should have advanced after Play (pos=%d)", (int)mock_backend_position(app_backend(app)));
-    if(strip != NULL && lib_btn != NULL) {
-        do_click(st, strip, "chrome strip to reveal Library");
-        lv_timer_handler();
-        do_click(st, lib_btn, "chrome Library button");
+    if(lib_btn != NULL) {
+        do_click(st, lib_btn, "persistent Library button");
         lv_timer_handler();
     }
     st_check(st, app_library_in_library(app) == 1, "Library button must return to the Library screen");

@@ -19,6 +19,7 @@
  */
 #include "hb_sdk.h"
 #include "hb_prefs.h"
+#include "hb_shared.h"
 #include "lvgl/lvgl.h"
 #include <string.h>
 #include "readalong.h"
@@ -90,8 +91,7 @@ static int s_reader_ready;
 static uint32_t s_last_poll_ms;
 static uint32_t s_last_autosave_ms;
 static uint32_t s_last_pos_trace_ms;
-static int s_play_btn_down;
-static uint32_t s_media_suppress_ms;
+static uint32_t s_ra_media_seq;
 
 typedef struct {
     int broken;
@@ -1060,40 +1060,41 @@ static void cb_status(void *ctx, const char *text)
 
 static void cb_exit_to_library(void *ctx);
 
+static void ra_media_claim(int on)
+{
+    if (hb_shared && hb_shared->ra_media.magic == HB_RA_MEDIA_MAGIC) {
+        if (on) {
+            s_ra_media_seq = hb_shared->ra_media.seq;
+            hb_shared->ra_media.action = 0;
+            hb_shared->ra_media.claim = 1;
+        } else {
+            hb_shared->ra_media.claim = 0;
+            hb_shared->ra_media.action = 0;
+        }
+    }
+}
+
 static void on_frame(void)
 {
     uint32_t now = hb_time_uptime_ms();
 
-    /* Physical Play/Pause: RetailOS handles the key first (it may start the
-     * stock player underneath us), so poll the edge ourselves, toggle the
-     * in-app audio, and immediately pause any stock playback it started. */
-    int play_down = hb_button_pressed(HB_BTN_PLAY_PAUSE) ? 1 : 0;
-    if (play_down && !s_play_btn_down) {
-        hb_trace_log("RABTN", 1, s_audio_active ? 1u : 0u);
-        if (s_audio_active) {
-            ra_audio_state_t a;
-            memset(&a, 0, sizeof a);
-            ra_audio_get_state(&a);
-            if (a.playing) {
-                ra_audio_pause();
-                save_position_file("pause");
-            } else {
-                int32_t target = a.pos_ms;
-                if (a.ended || (a.duration_ms > 0 && target >= a.duration_ms - 50)) {
-                    target = (s_chapter_index >= 0 && s_chapter_index < s_pkg.chapter_count)
-                             ? (int32_t)s_pkg.chapters[s_chapter_index].start_ms : 0;
+    /* The patched resident intercepts the global HandlePlayPause action while
+     * ReadAlong is foreground and posts a toggle here (no stock player start,
+     * no Now Playing cover). Older residents do not publish the mailbox. */
+    if (hb_shared && hb_shared->ra_media.magic == HB_RA_MEDIA_MAGIC) {
+        uint32_t seq = hb_shared->ra_media.seq;
+        if (seq != s_ra_media_seq) {
+            s_ra_media_seq = seq;
+            if (hb_shared->ra_media.action) {
+                hb_shared->ra_media.action = 0;
+                hb_trace_log("RAPHKAPP", seq, s_audio_active ? 1u : 0u);
+                if (s_audio_active) {
+                    ra_audio_state_t ma;
+                    memset(&ma, 0, sizeof ma);
+                    ra_audio_get_state(&ma);
+                    cb_set_playing(NULL, ma.playing ? 0 : 1);
                 }
-                ra_audio_start_at(target);
             }
-            apply_backend_snapshot();
-        }
-    }
-    s_play_btn_down = play_down;
-    if (s_audio_active && now - s_media_suppress_ms >= 250u) {
-        s_media_suppress_ms = now;
-        if (hb_media_state() == 0) {
-            hb_media_set_paused(true);
-            hb_trace_log("RAMUTE", 1, 0);
         }
     }
 
@@ -1302,6 +1303,7 @@ static void cb_exit_to_library(void *ctx)
         ra_audio_close();
         s_audio_active = 0;
     }
+    ra_media_claim(0);
     if (s_be.mock) s_be.mock = 0;
     s_current_book = -1;
     s_chapter_index = -1;
@@ -1384,6 +1386,7 @@ static void open_book_index(int i)
         if (af && af->stream.present) {
             if (ra_audio_open(s_root, &af->stream)) {
                 s_audio_active = 1;
+                ra_media_claim(1);   /* physical Play/Pause belongs to this book while the reader is open */
                 ra_audio_seek(start_pos);
                 hb_trace_log("RAAUD", (uint32_t)start_pos, (uint32_t)af->stream.total_frames);
                 audio_id_present = 1;
@@ -1409,6 +1412,10 @@ static void open_book_index(int i)
 
 HB_APP_ENTRY(payload_entry)
 {
+    /* Keep the panel awake like RetailOS's own now-playing screen: without
+     * this the OS idle timer dims and sleeps the screen ~20-40 s into reading
+     * or listening, which also stops the frame callback that drives audio. */
+    hb_wake_lock(true);
     hb_trace_init();
     hb_fs_mkdir("/Data");
     hb_fs_mkdir(PKG_ROOT);
@@ -1424,6 +1431,7 @@ HB_APP_ENTRY(payload_entry)
     s_lib = ra_library_create(scr, &lcbs);
     if (!s_lib) return;
     show_library_screen();
+    ra_media_claim(0);   /* physical Play/Pause stays stock-owned on the Library */
 
     s_last_poll_ms = hb_time_uptime_ms();
     s_last_autosave_ms = s_last_poll_ms;

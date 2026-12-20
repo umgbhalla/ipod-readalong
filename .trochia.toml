@@ -1,0 +1,3 @@
+[bus]
+nudge = "optin"
+nudge_kinds = ["ask", "answer", "goal", "verify", "merge", "run-exit"]

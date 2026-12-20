@@ -24,3 +24,5 @@ fixture/regen-*/
 # raw mock selftest frames (PNG copies + selftest.log are tracked)
 mock/evidence/*.bmp
 mock/evidence/raw/
+
+/.bus/
