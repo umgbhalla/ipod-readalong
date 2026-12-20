@@ -287,6 +287,9 @@ Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
   silent 7056-frame block on itself via `play()`. The quiet block is only
   rebuilt/restarted when no voice holds its descriptor (with a 100 ms dead
   check to avoid two voices on one descriptor).
+- On a playing seek keep NEXT live while rendering the first new block
+  into the unheld quiet buffer. Swap PCM pointers with a free slot. Clear
+  this memory before the next pause. See G1 experiment 5.
 - `ra_out_start()` after pause: builds the first block, then chains it from
   the quiet descriptor (`quiet.NEXT = head`) instead of starting a second
   voice; `g_quiet_armed` is cleared. Handoff latency is the quiet block's
@@ -364,6 +367,8 @@ if two completed blocks never produced a valid counter read.
 | `RAOPEN` | segment_count | total_frames (MP3 frames) |
 | `RASTART` / `RARESUM` | requested ms | target PCM frame |
 | `RASEEK` | requested ms | target PCM frame |
+| `RAHAND` | sounding block left us before unlink | unlink to replacement return us |
+| `RAJUMP` | requested ms | total playing seek us |
 | `RAPAUS` | held ms | `hw_pos_valid` (1/0) |
 | `RASTOP` | held ms | held PCM frame |
 | `RAEND` | held ms | held PCM frame |

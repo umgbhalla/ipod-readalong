@@ -89,6 +89,44 @@ static void advance(void)
     assert(live && !live[SFX_OFF_PLAYING]);
     take(live);
 }
+
+/* Seek halfway through an old block. Make that voice follow NEXT during
+ * the new decode. Neither its PCM nor the chain can be reused yet. */
+static uint32_t on_seek(int16_t *dst, uint32_t n, void *ctx)
+{
+    int *calls = ctx;
+    if (!(*calls)++) {
+        assert(live && word(live, SFX_OFF_NEXT));
+        advance();
+        assert(live && desc_playing(&g_slot[g_q[1]]));
+        now += 10;
+    }
+    for (uint32_t i = 0; i < n * 2u; ++i) dst[i] = 4321;
+    return n;
+}
+
+static void test_seek(unsigned flags)
+{
+    assert(ra_out_start(22050, fill, NULL, flags));
+    for (int i = 0; i < 8; ++i) ra_out_tick();
+    assert(g_qn == SLOTS);
+    slot_t *old = &g_slot[g_q[1]];
+    int16_t *scratch = g_quiet.pcm;
+    int calls = 0;
+    assert(ra_out_start(22050, on_seek, &calls, flags));
+    assert(calls == 4 && buffers == 4 && g_qn == 1);
+    assert(g_slot[g_q[0]].pcm == scratch && g_quiet.pcm != scratch);
+    assert(old->state == SLOT_DRAINING && desc_playing(old));
+    assert(scratch[0] == 4321 && scratch[2 * BLOCK_FRAMES - 1] == 4321);
+    ra_out_pause();
+    for (uint32_t i = 0; i < QUIET_FRAMES * 2u; ++i) assert(!g_quiet.pcm[i]);
+    assert(!shared.prepare_unload());
+    advance();
+    for (int i = 0; i < SLOTS; ++i) g_slot[i].desc[SFX_OFF_PLAYING] = 0;
+    now += 320;
+    assert(shared.prepare_unload() && ctors == dtors && !buffers);
+}
+
 int main(int argc, char **argv)
 {
     (void)argv;
@@ -141,5 +179,6 @@ int main(int argc, char **argv)
     fprintf(stderr, "including quiet=%u destructors=%u buffers=%u\n", ctors, dtors, buffers);
     assert(ctors == SLOTS + 1 && ctors == dtors && !buffers);
     assert(shared.prepare_unload() && ctors == dtors);
+    test_seek(argc > 1 ? RA_OUT_MONO_44100 : 0);
     return 0;
 }

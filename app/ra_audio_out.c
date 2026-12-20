@@ -338,7 +338,6 @@ static bool buffers_ready(void)
     for (int i = 0; i < SLOTS; i++)
         if (!reserve(&g_slot[i].pcm, PCM_BLOCK_BYTES)) return false;
     if (!reserve(&g_quiet.pcm, PCM_BLOCK_BYTES)) return false;
-    for (uint32_t i = 0; i < QUIET_FRAMES * 2u; i++) g_quiet.pcm[i] = 0;
     g_quiet.frames = QUIET_FRAMES;
     return true;
 }
@@ -397,10 +396,9 @@ static void try_free_buffers(void)
 
 /* ---- rendering ----------------------------------------------------------- */
 
-/* Render one slice into slot idx. Returns true once the slot is READY. */
-static bool build_step(int idx)
+/* Render one slice. Returns true once the slot is READY. */
+static bool build_step(slot_t *b)
 {
-    slot_t *b = &g_slot[idx];
     if (b->state == SLOT_READY) return true;
     if (b->state != SLOT_FREE && b->state != SLOT_BUILD) return false;
     if (!s_pull || s_source_done) return false;
@@ -434,12 +432,14 @@ static bool build_step(int idx)
 
 /* Render a whole block synchronously (only when starting/resuming, where
  * there is no lead time to spread the work over). */
-static bool build_now(int idx)
+static bool build_now(slot_t *b)
 {
-    g_slot[idx].fill = 0;
-    g_slot[idx].state = SLOT_FREE;
-    for (int guard = 0; guard < 64; guard++)
-        if (build_step(idx)) return true;
+    b->fill = 0;
+    b->state = SLOT_FREE;
+    for (int guard = 0; guard < 64; guard++) {
+        if (build_step(b)) return true;
+        if (s_source_done) break;
+    }
     return false;
 }
 
@@ -625,6 +625,9 @@ static void arm_quiet(void)
         return;
     }
 
+    /* A playing seek can borrow the unheld quiet PCM for its first block.
+     * Clear the returned slot before entering the quiet loop. */
+    for (uint32_t i = 0; i < QUIET_FRAMES * 2u; ++i) g_quiet.pcm[i] = 0;
     desc_build(&g_quiet);
     desc_chain(&g_quiet, &g_quiet);
     play_quiet_direct();
@@ -825,6 +828,19 @@ static int find_free_slot_wait(void)
     }
 }
 
+static int head_hw_progress(slot_t *h, uint32_t *prog);
+
+static uint32_t sounding_us(void)
+{
+    for (uint8_t i = 0; i < g_qn; ++i) {
+        slot_t *b = &g_slot[g_q[i]];
+        uint32_t progress;
+        if (head_hw_progress(b, &progress))
+            return (uint32_t)((uint64_t)(b->frames - progress) * 1000000u / g_rate);
+    }
+    return 0;
+}
+
 int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
                  unsigned flags)
 {
@@ -833,13 +849,26 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
     if (!s_initialized) ra_out_init();
     if (!ra_out_acquire(sample_rate)) return 0;
 
+    bool replacing = g_active && g_qn;
+    s_pull = pull;
+    s_pull_ctx = ctx;
+    s_source_done = false;
+    /* The mixer can follow NEXT while the target decodes. Borrow only
+     * inactive PCM, never the quiet descriptor or a live voice buffer. */
+    bool staged = replacing && !g_quiet_armed && !desc_playing(&g_quiet) &&
+                  !g_slot[g_q[0]].pending_quiet;
+    slot_t first = {0};
+    if (staged) {
+        first.pcm = g_quiet.pcm;
+        build_now(&first);
+        retire_finished(ra_refill_ms());
+    }
+    uint32_t left = replacing ? sounding_us() : 0;
+    uint32_t unlink_us = hb_time_uptime_us();
     /* Fade out and detach whatever was playing; its slot drains silently. */
     silence_now();
     drop_queue();
 
-    s_pull = pull;
-    s_pull_ctx = ctx;
-    s_source_done = false;
     g_frames_done = 0;
     g_fade_in = (flags & RA_OUT_FADE_IN) != 0;
     g_mono = (flags & RA_OUT_MONO_44100) != 0;
@@ -868,7 +897,15 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
         return 0;
     }
 
-    if (!build_now(idx)) {
+    slot_t *next = &g_slot[idx];
+    if (staged && first.state == SLOT_READY) {
+        g_quiet.pcm = next->pcm;
+        next->pcm = first.pcm;
+        next->frames = first.frames;
+        next->fill = 0;
+        next->state = SLOT_READY;
+    }
+    if (staged ? next->state != SLOT_READY : !build_now(next)) {
         /* Nothing to play: immediate end-of-source or decode failure. */
         s_pull = 0;
         s_pull_ctx = 0;
@@ -908,6 +945,7 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
             return 0;
         }
     }
+    if (replacing) RA_TRACE("RAHAND", left, hb_time_uptime_us() - unlink_us);
     return 1;
 }
 
@@ -1062,7 +1100,7 @@ void ra_out_tick(void)
                 worked = true;
                 if (pass > 0) g_catchup_slices++;
                 g_tick_slices++;
-                if (build_step(b)) ready = b;
+                if (build_step(&g_slot[b])) ready = b;
             }
         }
         if (ready >= 0) {

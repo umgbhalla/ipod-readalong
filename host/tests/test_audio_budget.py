@@ -46,6 +46,23 @@ class BudgetTests(unittest.TestCase):
         self.assertLess(r["margin_us"], 0)
         self.assertEqual(425300, r["max_prefetch_call_bound_us"])
 
+    def test_active_seek_handoff_and_voice_events(self):
+        for name, count in (("seek-staged", 6), ("seek-scale", 8), ("seek-old", 6)):
+            rows = fixture(name)
+            events = ab.read_events(ROOT / "evidence/emulator/audio" / (name + ".csv"))
+            result = ab.seeks(rows, events)
+            self.assertEqual(count, result["jumps"])
+            if name == "seek-old":
+                self.assertIn("internal empty", result["errors"])
+                self.assertIn("handoff exceeded sounding block", result["errors"])
+            else:
+                self.assertEqual([], result["errors"])
+                self.assertEqual(count, result["replacements"])
+                self.assertGreater(result["min_handoff_margin_us"], 0)
+                self.assertTrue(ab.seeks(rows, events[:-1])["errors"])
+                corrupt = [(k, n+1 if k == "replace" else n) for k, n in events]
+                self.assertTrue(ab.seeks(rows, corrupt)["errors"])
+
     def test_prior_guest_has_no_first_link_time(self):
         rows = fixture("chapter")
         self.assertIn("missing RAPRIME", ab.budget(rows)["errors"])

@@ -2,6 +2,7 @@
 """Check sampled ReadAlong refill margin or a long-session heap report."""
 import argparse
 from collections import defaultdict
+import csv
 import json
 from pathlib import Path
 import sys
@@ -105,6 +106,56 @@ def budget(entries, steady_only=False):
     return report
 
 
+def seeks(entries, events):
+    """Grade playing jumps without pauses. An exit may cut off the last voice."""
+    data = records(entries)
+    errors = []
+    jumps = data["RAJUMP"]
+    handoffs = data["RAHAND"]
+    if not jumps or len(jumps) != len(handoffs):
+        errors.append("missing jump or handoff")
+    for tag in ("RAERR", "RADEC", "RAHWERR", "RAUND", "RALOST", "RAPAUS", "RARESUM"):
+        if data[tag]:
+            errors.append(tag)
+    if any(not cost or cost >= left for left, cost in handoffs):
+        errors.append("handoff exceeded sounding block")
+    if any(not elapsed for _, elapsed in jumps):
+        errors.append("missing seek cost")
+    previous = None
+    replaced = 0
+    for event, frame in events:
+        if previous:
+            kind, prior = previous
+            if (frame < prior or kind == "exit" or event in ("empty", "take") and
+                    (kind not in ("replace", "complete") or frame != prior)):
+                errors.append("discontinuous voice timeline")
+                break
+            if kind == "empty" and event != "exit":
+                errors.append("internal empty")
+                break
+            if kind == "replace" and event != "take":
+                errors.append("missing replacement voice")
+                break
+        elif (event, frame) != ("take", 0):
+            errors.append("missing initial take")
+        if event not in ("take", "replace", "complete", "empty", "exit"):
+            errors.append("unexpected event " + event)
+            break
+        replaced += event == "replace"
+        previous = event, frame
+    if not previous or previous[0] != "exit" or replaced != len(jumps):
+        errors.append("incomplete capture or unmatched replacements")
+    return dict(errors=errors, jumps=len(jumps), replacements=replaced,
+                max_jump_us=max((b for _, b in jumps), default=None),
+                max_handoff_us=max((b for _, b in handoffs), default=None),
+                min_handoff_margin_us=min((a-b for a, b in handoffs), default=None))
+
+
+def read_events(path):
+    with path.open(newline="") as f:
+        return [(row["event"], int(row["frame"])) for row in csv.DictReader(f)]
+
+
 def heap(entries):
     sample = {}
     for tag, a, b in entries:
@@ -137,12 +188,17 @@ def main():
     kind = parser.add_mutually_exclusive_group()
     kind.add_argument("--steady-only", action="store_true", help="omit startup check for older traces")
     kind.add_argument("--heap", action="store_true", help="grade the last rolling two-hour heap sample")
+    kind.add_argument("--seek-events", type=Path, metavar="CSV",
+                      help="grade playing seek handoffs against the guest SFX event CSV")
     args = parser.parse_args()
     try:
         entries, header, skipped = trace_check.load(args.trace)
-    except (OSError, trace_check.TraceError) as exc:
+        if args.seek_events:
+            result = seeks(entries, read_events(args.seek_events))
+        else:
+            result = heap(entries) if args.heap else budget(entries, args.steady_only)
+    except (OSError, ValueError, TypeError, KeyError, csv.Error, trace_check.TraceError) as exc:
         parser.error(str(exc))
-    result = heap(entries) if args.heap else budget(entries, args.steady_only)
     if skipped or (header and header.get("lost")):
         result["errors"].append("unreadable or lost trace rows")
     print(json.dumps(result, indent=2))

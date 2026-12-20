@@ -1150,7 +1150,10 @@ int ra_audio_seek(int32_t ms)
 
     if (s.playing) {
         RA_TRACE("RASEEK", (uint32_t)ms, (uint32_t)target);
-        return player_play_from(target);
+        uint32_t t = us_now();
+        int ok = player_play_from(target);
+        RA_TRACE("RAJUMP", (uint32_t)ms, us_now() - t);
+        return ok;
     }
 
     /* Paused / held / ended: just move the held position. */
