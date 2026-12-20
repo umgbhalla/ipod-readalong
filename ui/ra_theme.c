@@ -8,6 +8,7 @@
  *   active text on marker   7.5:1    7.7:1   (>= 7)
  *   marker vs paper         6.9:1    7.3:1   (>= 3)
  *   accent on paper         5.9:1    8.2:1   (>= 4.5)
+ *   check on cream disc     8.7:1    8.7:1   (>= 3, non-text mark)
  * The marker is a solid slate block with paper-coloured text in both themes:
  * a pale tint cannot reach 3:1 against paper while dark text on it keeps
  * 4.5:1, so the highlight inverts instead.
@@ -31,6 +32,7 @@ static const ra_palette_t s_light = {
     .card        = 0xF7F0E2u,
     .accent_dark = 0x394A5Cu,
     .cream       = 0xFFF9EEu,
+    .check_ink   = 0x394A5Cu,
     .track       = 0xE3D6BEu,
     .toast_bg    = 0x2A2520u,
     .toast_ink   = 0xFFF9EEu,
@@ -53,6 +55,7 @@ static const ra_palette_t s_dark = {
     .card        = 0x24211Cu,
     .accent_dark = 0x7E95ADu,
     .cream       = 0xFFF9EEu,
+    .check_ink   = 0x394A5Cu,   /* cream disc stays light: keep the dark ink */
     .track       = 0x3A342Cu,
     .toast_bg    = 0xE8E0D2u,
     .toast_ink   = 0x1B1916u,

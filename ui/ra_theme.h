@@ -54,7 +54,8 @@ typedef struct {
     uint32_t hair;         /* outlines, empty-state book                   */
     uint32_t card;         /* empty-state book page                        */
     uint32_t accent_dark;  /* audio-missing meta, real-cover border        */
-    uint32_t cream;        /* text on generated covers / check badge       */
+    uint32_t cream;        /* text on generated covers / check badge disc  */
+    uint32_t check_ink;    /* check glyph on the cream disc (real covers)  */
     uint32_t track;        /* progress track, scrollbar                    */
     uint32_t toast_bg;     /* transient notice box                         */
     uint32_t toast_ink;

@@ -28,6 +28,7 @@
 #define COL_ACCENT        (ra_theme()->accent)       /* progress fill, toggle  */
 #define COL_ACCENT_DARK   (ra_theme()->accent_dark)  /* audio-missing meta     */
 #define COL_CREAM         (ra_theme()->cream)        /* text on covers         */
+#define COL_CHECK_INK     (ra_theme()->check_ink)    /* check on cream disc    */
 #define COL_TRACK         (ra_theme()->track)        /* progress track         */
 #define COL_TOAST_BG      (ra_theme()->toast_bg)
 #define COL_TOAST_INK     (ra_theme()->toast_ink)
@@ -846,7 +847,7 @@ static void update_hero(ra_library_t *ui)
     lv_obj_set_style_opa(h->cover, cover_opa, 0);
     badge_update(h->cover, &h->badge, &h->badge_label,
                  state == RA_LIB_STATE_FINISHED, 90, 144, 20,
-                 (cover_dsc != NULL) ? COL_ACCENT_DARK : c);
+                 (cover_dsc != NULL) ? COL_CHECK_INK : c);
 
     /* Broken books are greyed out. */
     lv_obj_set_style_text_color(h->title, COL_HEX(broken ? COL_INK_SOFT : COL_INK), 0);
@@ -1037,7 +1038,7 @@ static void update_row(ra_library_t *ui, int i)
     /* Badge at cover (35,55), i.e. content (31,55) behind the 4 px spine. */
     badge_update(r->cover, &r->badge, &r->badge_label,
                  state == RA_LIB_STATE_FINISHED, 31, 55, 16,
-                 (cover_dsc != NULL) ? COL_ACCENT_DARK : c);
+                 (cover_dsc != NULL) ? COL_CHECK_INK : c);
 
     lv_obj_set_style_text_color(r->title, COL_HEX(broken ? COL_INK_SOFT : COL_INK), 0);
     lv_obj_set_style_text_color(r->author, COL_HEX(broken ? COL_INK_FAINT : COL_INK_SOFT), 0);
