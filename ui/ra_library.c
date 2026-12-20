@@ -525,7 +525,7 @@ static void compute_meta(int state, int progress, const char *raw,
     }
 }
 
-/* Number of lines a 14 px row title needs at width 144 (1 or 2). */
+/* Number of lines a 14 px row title needs at width 142 (1 or 2). */
 static int row_title_lines(const char *title)
 {
     lv_point_t sz;
@@ -533,7 +533,7 @@ static int row_title_lines(const char *title)
     sz.y = 0;
     lv_text_get_size(&sz, title ? title : "", &ra_font_ui14, 0, 0,
                      RA_LIB_ROW_TEXT_W, LV_TEXT_FLAG_NONE);
-    return (sz.y > 16) ? 2 : 1;
+    return (sz.y > lv_font_get_line_height(&ra_font_ui14)) ? 2 : 1;
 }
 
 /* Number of lines a 20 px hero title needs at width 208 (1 or 2). */
@@ -985,14 +985,20 @@ static void update_row(ra_library_t *ui, int i)
                            RA_LIB_ROW_COVER_W, RA_LIB_ROW_COVER_H, 2);
     }
 
-    /* Title: two lines when it wraps at width 142, otherwise one line. */
+    /* Title: two lines when it wraps at width 142, otherwise one line.
+     * Inter 14 lines are 18 px. One line: title 18..36, author 38, meta 58.
+     * Two lines: title 4..40 (2 full lines, descenders kept), author 42,
+     * meta 62..80; the bar stays at y=84 inside the 92 px row. */
     int tlines = row_title_lines(title);
+    int32_t lh = lv_font_get_line_height(&ra_font_ui14);
+    int32_t ty = (tlines > 1) ? 4 : 18;
+    int32_t th = tlines * lh;
     lv_label_set_text(r->title, title);
-    lv_obj_set_pos(r->title, RA_LIB_ROW_TEXT_X, (tlines > 1) ? 8 : 18);
-    lv_obj_set_height(r->title, (tlines > 1) ? 34 : 18);
+    lv_obj_set_pos(r->title, RA_LIB_ROW_TEXT_X, ty);
+    lv_obj_set_height(r->title, th);
     lv_label_set_text(r->author, author);
-    lv_obj_set_pos(r->author, RA_LIB_ROW_TEXT_X, (tlines > 1) ? 42 : 38);
-    lv_obj_set_pos(r->meta, RA_LIB_ROW_TEXT_X, (tlines > 1) ? 62 : 58);
+    lv_obj_set_pos(r->author, RA_LIB_ROW_TEXT_X, ty + th + 2);
+    lv_obj_set_pos(r->meta, RA_LIB_ROW_TEXT_X, ty + th + 22);
 
     /* Meta line. */
     char meta_buf[64];

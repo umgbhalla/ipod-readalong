@@ -1422,6 +1422,55 @@ static void st_rm_rf_sandbox(const char *path)
     (void)rc;
 }
 
+/* Library row text label (ra_font_ui14) whose text is exactly `text`. */
+static lv_obj_t *lib_row_label(lv_obj_t *obj, const char *text)
+{
+    if(obj == NULL) return NULL;
+    if(lv_obj_check_type(obj, &lv_label_class) && lv_obj_get_style_text_font(obj, LV_PART_MAIN) == &ra_font_ui14) {
+        const char *t = lv_label_get_text(obj);
+        if(t != NULL && strcmp(t, text) == 0) return obj;
+    }
+    uint32_t n = lv_obj_get_child_count(obj);
+    for(uint32_t i = 0; i < n; i++) {
+        lv_obj_t *hit = lib_row_label(lv_obj_get_child(obj, (int32_t)i), text);
+        if(hit != NULL) return hit;
+    }
+    return NULL;
+}
+
+/* Row title geometry for Inter 14 (18 px lines): a one-line title sits at
+ * y=18 with one line of height; a wrapped title holds lines*line_height; the
+ * author always starts 2 px below the title box. */
+static void check_row_title(st_t *st, lv_obj_t *row, const char *title, const char *author, int want_lines)
+{
+    /* The author label is the title's next sibling (create_row order); its
+     * text may already carry LVGL's DOTS truncation, so match its start only. */
+    lv_obj_t *tl = lib_row_label(row, title);
+    lv_obj_t *al = tl ? lv_obj_get_child(lv_obj_get_parent(tl), lv_obj_get_index(tl) + 1) : NULL;
+    const char *at = (al && lv_obj_check_type(al, &lv_label_class)) ? lv_label_get_text(al) : NULL;
+    int author_ok = at != NULL && strncmp(at, author, 8) == 0;
+    if(tl == NULL) {
+        for(uint32_t i = 0; i < lv_obj_get_child_count(row); i++) {
+            lv_obj_t *c = lv_obj_get_child(row, (int32_t)i);
+            if(lv_obj_check_type(c, &lv_label_class)) st_out(st, "      row label %u: '%s'", (unsigned)i, lv_label_get_text(c));
+        }
+    }
+    if(!st_check(st, tl != NULL && author_ok, "row labels '%s' / '%s' must exist (author got '%s')", title, author, at ? at : "?")) return;
+    lv_obj_update_layout(row);
+    int32_t lh = lv_font_get_line_height(&ra_font_ui14);
+    int32_t ty = lv_obj_get_y(tl), th = lv_obj_get_height(tl), ay = lv_obj_get_y(al);
+    lv_point_t sz = { 0, 0 };
+    lv_text_get_size(&sz, title, &ra_font_ui14, 0, 0, lv_obj_get_width(tl), LV_TEXT_FLAG_NONE);
+    int lines = (int)((sz.y + lh - 1) / lh);
+    st_check(st, lines == want_lines, "row title '%s' should wrap to %d line(s) at its width (got %d)", title, want_lines, lines);
+    if(want_lines == 1)
+        st_check(st, ty == 18 && th == lh, "one-line row title '%s' must sit at y=18 h=%d (got y=%d h=%d)", title, (int)lh, (int)ty, (int)th);
+    else
+        st_check(st, th >= 2 * lh, "two-line row title '%s' must be >= %d px tall (got %d)", title, (int)(2 * lh), (int)th);
+    st_check(st, ay == ty + th + 2, "row author '%s' must start at title y+h+2 = %d (got %d)", author, (int)(ty + th + 2), (int)ay);
+    st_check(st, ty + th + 22 + lh <= 84, "row meta must end above the progress bar (meta bottom %d)", (int)(ty + th + 22 + lh));
+}
+
 static void step_library(st_t *st, const app_opts_t *base)
 {
     const char *id = "17";
@@ -1473,6 +1522,8 @@ static void step_library(st_t *st, const app_opts_t *base)
     lv_obj_t *row0 = app_library_row(app, 0);
     lv_obj_t *row1 = app_library_row(app, 1);
     st_check(st, row0 != NULL && row1 != NULL, "library rows must exist for both books");
+    if(row0 != NULL) check_row_title(st, row0, "The Lantern Keeper", "ReadAlong Fixture Authors", 1);
+    if(row1 != NULL) check_row_title(st, row1, "The Tide Almanac", "Another Author", 1);
     if(row0 != NULL) {
         st_check(st, do_click(st, row0, "library row 0") == 0, "tap row 0 failed");
         lv_timer_handler();
@@ -1975,6 +2026,33 @@ static void step_fonts(st_t *st, const app_opts_t *base)
     ra_library_t *lib = (ra_library_t *)app_library(app);
     st_check(st, lib != NULL && ra_library_overflow_px(lib) == 0, "Library must not overflow with Inter metrics");
     st_shot(st, app, "30_fonts_library_typography");
+    app_destroy(app);
+
+    /* 5. Library rows: a second book whose title really wraps at 142 px. The
+     * one-line row keeps y=18/h=18; the wrapped one gets two full 18 px lines. */
+    static const char *LongT = "The Lighthouse Keeper\xE2\x80\x99s Almanac";
+    char pkg2[1700];
+    snprintf(pkg2, sizeof(pkg2), "%s/the-tide-almanac", books);
+    snprintf(cmd, sizeof(cmd), "cp -R '%s' '%s'", pkg, pkg2);
+    int staged2 = system(cmd) == 0;
+    snprintf(tmp, sizeof(tmp), "%s/manifest.json", pkg2);
+    staged2 = staged2 && st_replace_in_file(tmp, "the-lantern-keeper", "the-tide-almanac") == 0;
+    staged2 = staged2 && st_replace_in_file(tmp, "\"The Keeper\xE2\x80\x99s Lantern\"", "\"The Lighthouse Keeper\xE2\x80\x99s Almanac\"") == 0;
+    staged2 = staged2 && st_replace_in_file(tmp, "ReadAlong Fixture Authors", "Another Author") == 0;
+    st_check(st, staged2, "could not stage the long-title book under %s", pkg2);
+    app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "two-book typography library failed: %s", err)) return;
+    lv_timer_handler();
+    lib = (ra_library_t *)app_library(app);
+    st_check(st, app_library_book_count(app) == 2, "typography library must list 2 books (got %d)", app_library_book_count(app));
+    for(int i = 0; i < 2; i++) {
+        lv_obj_t *row = app_library_row(app, i);
+        if(row == NULL) { st_check(st, 0, "typography library row %d missing", i); continue; }
+        if(lib_row_label(row, LongT) != NULL) check_row_title(st, row, LongT, "Another Author", 2);
+        else check_row_title(st, row, "The Keeper\xE2\x80\x99s Lantern", "ReadAlong Fixture Authors", 1);
+    }
+    st_check(st, lib != NULL && ra_library_overflow_px(lib) == 0, "two-row Library must not overflow");
+    st_shot(st, app, "31_fonts_library_rows_wrap");
 
     st_step_end(st, id, fb, app, "fonts: Inter body16/ui14/head20, %d glyphs checked per font; typography unfolded in reader, Contents, Library",
                 (int)(0x7F - 0x20 + sizeof(book_cps) / sizeof(book_cps[0])));
