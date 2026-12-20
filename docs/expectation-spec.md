@@ -21,7 +21,7 @@ One screen, 240 × 432. From top to bottom:
 | Page bar | `‹ Prev`, `N / M`, `Next ›`. A direction with no page is dimmed, not hidden |
 | Bottom bar | `Playing` / `Paused` on the left. On the right, time left, or `Follow` while browsing |
 
-All controls are always visible. Nothing hides, slides in, or needs a swipe.
+All controls are always visible. Every swipe is a shortcut for a visible button; nothing needs a swipe. Contents and Settings open as full-screen panels with no sliding animation while audio plays. A swipe that starts within 20 px of an edge navigates; a swipe that starts in the page turns the page.
 
 During audio-only passages the highlight clears and the page stays put. A page
 holds whole sentences. Pages are worked out when the chapter loads.
@@ -35,10 +35,12 @@ holds whole sentences. Pages are worked out when the chapter loads.
 | `‹ Prev` / `Next ›` | Browse pages. Audio keeps playing, follow turns off |
 | `Follow` | Return to the narrated page |
 | `Ch N of M` | Contents. Pick a chapter to jump there |
-| `‹ Library` | Save, stop audio, go back to the Library |
+| `‹ Library`, or swipe right from the left edge | Save and go back to the Library. Narration keeps playing; the Library shows a "Now reading" row that returns to the book |
+| Swipe up from the bottom edge | Contents, full screen (Book ▸ Chapter ▸ page) |
+| Swipe down from the top edge, or the settings button | Settings, full screen: Light/Dark, speed ½× 1× 2×, sleep timer, figures on/off |
+| Swipe left / right in the middle of the page | Next / previous page (same as `Next ›` / `‹ Prev`) |
 
-Physical Play/Pause belongs to ReadAlong only while a book is open. Everywhere
-else, it and Home, volume and sleep behave as stock.
+Physical Play/Pause belongs to ReadAlong while a book is open or narrating: 1 click plays or pauses, 2 clicks go to the next narrated sentence, 3 clicks go back a sentence (or restart the current one if more than 2 s in). Each press shows a short ▶ ❚❚ » « tile at the left edge, next to the physical key. Everywhere else, Play/Pause, Home, volume and sleep behave as stock; volume always uses the stock overlay.
 
 ## Audio
 
