@@ -1,17 +1,10 @@
 /* Exercise the actual key reader and cue lookup without hardware or LVGL. */
 #include "ra_key_nav.h"
-#include "hb_sdk.h"
-#include "../../../tools/keys/ra_keys_dispatch.h"
+#include "key_fixture.h"
 #include <assert.h>
 #include <string.h>
 
 static ra_chapter_t ch[3];
-static uint32_t now;
-uint32_t hb_time_uptime_us(void) { return ++now; }
-void hb_trace_log(const char *tag, uint32_t a, uint32_t b)
-{
-    (void)tag; (void)a; (void)b;
-}
 static void run(int ci, int32_t pos, const char *codes, int dest, int32_t target,
                 ra_key_result_t expected)
 {
@@ -34,14 +27,13 @@ static void collect(void)
     ra_key_nav_t p = {0};
     hb_shared_t *m = &s.base;
     uint32_t seq;
-    ra_keys_reset(&s);
+    key_init(&s);
     m->ra_media.seq = UINT32_MAX - 1;
     assert(ra_keys_claim(m, &seq, 1) == 2);
-    const char *names[] = {"HandlePlayPause", "HandlePlayPauseDoubleClick",
-                           "HandlePlayPauseTripleClick"};
-    unsigned actions[] = {1,1,2,0,0,2};
+    unsigned actions[] = {RA_KEY_NEXT, RA_KEY_NEXT, RA_KEY_BACK,
+                          RA_KEY_TOGGLE, RA_KEY_TOGGLE, RA_KEY_BACK};
     for (unsigned i = 0; i < sizeof actions / sizeof actions[0]; ++i)
-        assert(ra_key_dispatch(&s, RA_KEYS_APP_ID, names[actions[i]], 0));
+        key_post(&s, actions[i], i + 1);
     assert(ra_key_collect(m, &seq, &p.batch) == 3);
     assert(!p.batch.lost && p.batch.last_seq == 1 && p.batch.first_us == 1);
     ra_key_begin(&p, 0, 1000);

@@ -12,6 +12,12 @@
 #define RA_KEYS_APP_ID  0x1009d54eu /* org.nanoapps.readalong */
 enum { RA_KEY_TOGGLE = 1, RA_KEY_NEXT = 2, RA_KEY_BACK = 3 };
 
+#ifdef HB_KEYS_V2
+/* New SDKs include the ring as part of hb_shared_t itself. */
+typedef hb_key_event_t ra_key_event_t;
+typedef hb_shared_t ra_keys_shared_t;
+_Static_assert(HB_KEYS_V2 == RA_KEYS_V2 && HB_KEYS_COUNT == RA_KEYS_COUNT, "key ABI");
+#else
 typedef struct {
     uint32_t seq, code, time_us;
 } ra_key_event_t;
@@ -21,6 +27,7 @@ typedef struct {
     uint32_t version, capacity;
     ra_key_event_t events[RA_KEYS_COUNT];
 } ra_keys_shared_t;
+#endif
 
 #if defined(__arm__)
 _Static_assert(offsetof(hb_shared_t, ra_media) == 0xe0, "ReadAlong v1 mailbox offset");
@@ -30,13 +37,23 @@ _Static_assert(offsetof(ra_keys_shared_t, events) == 0xf8, "ReadAlong v2 ring of
 static inline int ra_keys_v2(hb_shared_t *shared)
 {
     if (shared->ra_media.action != RA_KEYS_V2) return 0;
+#ifdef HB_KEYS_V2
+    return shared->key_version == 2 && shared->key_capacity == RA_KEYS_COUNT;
+#else
     ra_keys_shared_t *s = (ra_keys_shared_t *)shared;
     return s->version == 2 && s->capacity == RA_KEYS_COUNT;
+#endif
 }
 
 static inline int ra_keys_claim(hb_shared_t *shared, uint32_t *last, int on)
 {
     if (!shared || shared->ra_media.magic != HB_RA_MEDIA_MAGIC) return 0;
+    /* P2 reserves claim 2 for ReadAlong. Leave SDK claim 3 alone. */
+    if (__atomic_load_n(&shared->ra_media.claim, __ATOMIC_ACQUIRE) > 2) return 0;
+#ifdef HB_PLATFORM
+    if (shared->platform == HB_PLATFORM &&
+        (!shared->key_armed || shared->foreground != RA_KEYS_APP_ID)) return 0;
+#endif
     if (!on) {
         __atomic_store_n(&shared->ra_media.claim, 0, __ATOMIC_RELEASE);
         return 1;

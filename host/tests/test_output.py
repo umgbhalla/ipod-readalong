@@ -1,4 +1,5 @@
 """Run the device queue on the host with a simulated SFX consumer."""
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -9,6 +10,19 @@ APP = HERE.parents[1] / "app"
 
 
 class OutputTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("NANOAPPS_PLATFORM"), "requires P2 SDK checkout")
+    def test_p2_interop(self):
+        platform = pathlib.Path(os.environ["NANOAPPS_PLATFORM"])
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = pathlib.Path(tmp) / "p2"
+            subprocess.run([
+                "cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                "-I", APP, "-I", APP.parent / "core", "-I", platform / "sdk",
+                "-I", platform / "system/silver_resident",
+                HERE / "output/keys_p2.c", "-o", exe,
+            ], check=True)
+            subprocess.run([exe], check=True, timeout=5)
+
     def test_media_keys(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = pathlib.Path(tmp) / "keys"
