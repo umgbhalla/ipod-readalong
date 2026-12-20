@@ -217,10 +217,11 @@ static void close_drawer(st_t *st, app_t *app)
     st_check(st, ra_ui_drawer_open(app_ui(app)) == 0, "drawer should be closed after tapping Done");
 }
 
+/* The bottom strip offers Follow (one full-width target, always shown). */
 static int follow_btn_visible(app_t *app)
 {
     lv_obj_t *b = ra_ui_button(ui_of(app), RA_UI_BTN_FOLLOW);
-    return b != NULL && !lv_obj_has_flag(b, LV_OBJ_FLAG_HIDDEN);
+    return b != NULL && !lv_obj_has_flag(b, LV_OBJ_FLAG_HIDDEN) && ra_ui_strip_follow(ui_of(app));
 }
 
 /* ---- chapter / target selection helpers ---------------------------------- */
@@ -1773,10 +1774,10 @@ static void step_theme(st_t *st, const app_opts_t *base)
         if(s != hi) other = ra_ui_sentence_widget(ui, s);
     }
     st_check(st, th_text_is(other, D->ink_body), "dark inactive body text colour");
-    lv_obj_t *prev = ra_ui_button(ui, RA_UI_BTN_PAGE_PREV);
-    lv_obj_t *prev_l = prev ? lv_obj_get_child(prev, 0) : NULL;
-    int page = ra_ui_built_page(ui);
-    st_check(st, th_text_is(prev_l, page > 0 ? D->ink_soft : D->ink_faint), "dark Prev control colour (dimmed on page 1)");
+    lv_obj_t *strip = ra_ui_button(ui, RA_UI_BTN_STRIP);
+    lv_obj_t *strip_l = strip ? lv_obj_get_child(strip, 0) : NULL;
+    st_check(st, th_text_is(strip_l, ra_ui_state(ui)->playing ? D->accent : D->ink_soft),
+             "dark status strip colour (accent while playing)");
     st_check(st, th_text_is(lv_obj_get_child(ra_ui_chrome_library(ui), 0), D->accent), "dark '< Library' accent");
     st_check(st, ra_ui_layout_overflow_px(ui) == 0, "dark page must not overflow");
     st_shot(st, app, "24_theme_reader_dark");
@@ -2224,9 +2225,11 @@ static void step_figures(st_t *st, const app_opts_t *base)
     st_check(st, th_text_is(mw, L->accent), "marker text must use the accent colour");
     st_check(st, mw != NULL && lv_obj_get_style_border_width(mw, LV_PART_MAIN) == 2 &&
              lv_obj_get_style_border_side(mw, LV_PART_MAIN) == LV_BORDER_SIDE_LEFT, "marker must carry a 2 px left rule (no pill)");
-    st_check(st, mw != NULL && lv_obj_get_width(mw) >= 200 && lv_obj_get_height(mw) >= 24, "marker must be a full-width tap target");
+    st_check(st, mw != NULL && lv_obj_get_width(mw) >= RA_UI_TEXT_COL_W && lv_obj_get_height(mw) >= 24, "marker must be a full-width tap target");
     st_check(st, ra_ui_layout_overflow_px(ui) == 0, "page with a marker must not overflow (%d)", ra_ui_layout_overflow_px(ui));
-    do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "play");
+    /* Browsing to the marker page turns the strip into Follow; play with
+     * the physical-key path instead. */
+    ra_ui_on_play_pause(ui);
     advance_ms(st, app, 600);
     st_check(st, ra_ui_highlighted_sentence(ui) != ms, "marker must never be highlighted");
     ra_ui_follow(ui);
@@ -2557,6 +2560,363 @@ static void step_figures(st_t *st, const app_opts_t *base)
     ra_theme_set(RA_THEME_LIGHT);
 }
 
+
+/* ======================================================================== *
+ *  Phase K: swipes, the status strip and the Settings panel                 *
+ * ======================================================================== */
+
+/* A real LVGL pointer device driven by the test (one finger, like
+ * hb_lv_surface on the device), so swipes go through LVGL's own press,
+ * gesture and release processing instead of synthetic events. */
+static lv_indev_t *s_ptr;
+static lv_point_t s_ptr_pt;
+static int s_ptr_down;
+
+static void ptr_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    data->point = s_ptr_pt;
+    data->state = s_ptr_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+static void ptr_attach(void)
+{
+    s_ptr = lv_indev_create();
+    lv_indev_set_type(s_ptr, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(s_ptr, ptr_read_cb);
+    lv_indev_set_scroll_limit(s_ptr, 10);          /* as hb_lv_surface */
+    lv_timer_pause(lv_indev_get_read_timer(s_ptr)); /* read only when told */
+    s_ptr_down = 0;
+}
+
+static void ptr_detach(void)
+{
+    if(s_ptr) lv_indev_delete(s_ptr);
+    s_ptr = NULL;
+}
+
+static void ptr_step(app_t *app, int x, int y, int down, int ms)
+{
+    s_ptr_pt.x = x;
+    s_ptr_pt.y = y;
+    s_ptr_down = down;
+    if(ms > 0) {
+        lv_tick_inc((uint32_t)ms);
+        app_tick(app, (uint32_t)ms);
+    }
+    lv_indev_read(s_ptr);
+}
+
+/* Press at (x0, y0), move to (x1, y1) in n reads ms apart, lift. */
+static void ptr_swipe(app_t *app, int x0, int y0, int x1, int y1, int n, int ms)
+{
+    ptr_step(app, x0, y0, 1, 0);
+    for(int i = 1; i <= n; i++) ptr_step(app, x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, 1, ms);
+    ptr_step(app, x1, y1, 0, ms);
+    lv_timer_handler();
+}
+/* Fast: 20 px per read, LVGL's gesture recogniser fires. */
+#define SWIPE_FAST(app, x0, y0, x1, y1) ptr_swipe(app, x0, y0, x1, y1, 6, 16)
+/* Slow: 2 px per read (below gesture_min_velocity), only the delta path. */
+#define SWIPE_SLOW(app, x0, y0, x1, y1) ptr_swipe(app, x0, y0, x1, y1, 30, 10)
+
+static void ptr_tap(app_t *app, int x, int y)
+{
+    ptr_step(app, x, y, 1, 0);
+    ptr_step(app, x, y, 1, 30);
+    ptr_step(app, x, y, 0, 30);
+    lv_timer_handler();
+}
+
+static int sw_gap(lv_obj_t *a, lv_obj_t *b)
+{
+    lv_area_t A, B;
+    lv_obj_get_coords(a, &A);
+    lv_obj_get_coords(b, &B);
+    int gx = LV_MAX(A.x1 - B.x2, B.x1 - A.x2) - 1;
+    int gy = LV_MAX(A.y1 - B.y2, B.y1 - A.y2) - 1;
+    return LV_MAX(gx, gy);
+}
+
+/* Every pair of visible tappables at least 8 px apart; all but the two
+ * page margins (24 px wide by spec) at least 44 x 44. */
+static void sw_check_targets(st_t *st, lv_obj_t **t, const char **names, int n, int margins_from)
+{
+    for(int i = 0; i < n; i++) {
+        if(t[i] == NULL) { st_check(st, 0, "target %s missing", names[i]); continue; }
+        lv_obj_update_layout(t[i]);
+        int w = lv_obj_get_width(t[i]), h = lv_obj_get_height(t[i]);
+        if(i < margins_from) st_check(st, w >= 44 && h >= 44, "%s must be >= 44x44 (is %dx%d)", names[i], w, h);
+        else st_check(st, w >= RA_UI_MARGIN_W && h >= 200, "%s margin must be %d px wide, full height (is %dx%d)",
+                      names[i], RA_UI_MARGIN_W, w, h);
+        for(int j = 0; j < i; j++) {
+            if(t[j] == NULL) continue;
+            int g = sw_gap(t[i], t[j]);
+            st_check(st, g >= RA_UI_TARGET_GAP, "%s and %s must be >= %d px apart (gap %d)", names[i], names[j],
+                     RA_UI_TARGET_GAP, g);
+        }
+    }
+}
+
+static int sw_file_has(const char *path, const char *needle)
+{
+    char buf[256];
+    if(th_read_file(path, buf, sizeof(buf)) < 0) return 0;
+    return strstr(buf, needle) != NULL;
+}
+
+static app_t *sw_open_book(st_t *st, app_t *app)
+{
+    lv_obj_t *row = app_library_row(app, 0);
+    if(row != NULL) do_click(st, row, "library row 0");
+    lv_timer_handler();
+    return app;
+}
+
+static void step_swipes(st_t *st, const app_opts_t *base)
+{
+    const char *id = "21";
+    int fb = st_step_begin(st, id, "swipes (LVGL gesture + press/release fallback), edge navigation, status strip, Settings panel");
+
+    char libdir[1400], statedir[1400], booksdir[1500], b1[1500], cmd[3200];
+    snprintf(libdir, sizeof(libdir), "%s/swipe-lib", st->sandbox);
+    snprintf(statedir, sizeof(statedir), "%s/swipe-lib/state", st->sandbox);
+    snprintf(booksdir, sizeof(booksdir), "%s/books", libdir);
+    snprintf(b1, sizeof(b1), "%s/the-lantern-keeper", booksdir);
+    st_rm_rf_sandbox(libdir);
+    mkdir(libdir, 0755);
+    mkdir(statedir, 0755);
+    mkdir(booksdir, 0755);
+    snprintf(cmd, sizeof(cmd), "cp -R '%s' '%s'", st->o->package_dir, b1);
+    st_check(st, system(cmd) == 0, "could not stage the swipe library");
+
+    app_opts_t ao = *base;
+    ao.package_dir = NULL;
+    ao.library_dir = booksdir;
+    ao.state_dir = statedir;
+    ao.state_path = NULL;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.headless = st->o->use_window ? 0 : 1;
+    ao.theme = APP_THEME_LIGHT;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "swipe app failed: %s", err)) {
+        st_out(st, "  %s FAIL | seek: none | (no app)", id);
+        return;
+    }
+    ptr_attach();
+    lv_timer_handler();
+    sw_open_book(st, app);
+    ra_ui_t *ui = ui_of(app);
+    if(!st_check(st, ui != NULL, "reader must open from the Library")) {
+        ptr_detach();
+        app_destroy(app);
+        return;
+    }
+    const ra_chapter_t *ch = ch_of(app);
+    st_check(st, ch != NULL && ch->page_count >= 2, "fixture chapter needs >= 2 pages (has %d)", ch ? ch->page_count : 0);
+
+    /* 0. Pure classifier: the edge rule. */
+    st_check(st, ra_ui_swipe_classify(120, 200, -60, 4) == RA_UI_SWIPE_PAGE_NEXT, "classify: left in the page = next page");
+    st_check(st, ra_ui_swipe_classify(120, 200, 60, -4) == RA_UI_SWIPE_PAGE_PREV, "classify: right in the page = previous page");
+    st_check(st, ra_ui_swipe_classify(5, 200, 60, 0) == RA_UI_SWIPE_LIBRARY, "classify: right from the left edge = Library");
+    st_check(st, ra_ui_swipe_classify(19, 30, 60, 0) == RA_UI_SWIPE_LIBRARY, "classify: left edge is 20 px");
+    st_check(st, ra_ui_swipe_classify(20, 200, 60, 0) == RA_UI_SWIPE_PAGE_PREV, "classify: x=20 is the page, not the edge");
+    st_check(st, ra_ui_swipe_classify(120, RA_UI_H - 5, 0, -60) == RA_UI_SWIPE_CONTENTS, "classify: up from the bottom edge = Contents");
+    st_check(st, ra_ui_swipe_classify(120, 5, 0, 60) == RA_UI_SWIPE_SETTINGS, "classify: down from the top edge = Settings");
+    st_check(st, ra_ui_swipe_classify(120, 200, 0, -60) == RA_UI_SWIPE_NONE, "classify: vertical in the page does nothing");
+    st_check(st, ra_ui_swipe_classify(120, 200, 0, 60) == RA_UI_SWIPE_NONE, "classify: down in the page does nothing");
+
+    /* 1. Layout: one strip, page number in the top bar, target sizes/gaps. */
+    {
+        lv_obj_t *t[] = { ra_ui_button(ui, RA_UI_BTN_LIBRARY), ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE),
+                          ra_ui_button(ui, RA_UI_BTN_SETTINGS), ra_ui_button(ui, RA_UI_BTN_STRIP),
+                          ra_ui_button(ui, RA_UI_BTN_PAGE_PREV), ra_ui_button(ui, RA_UI_BTN_PAGE_NEXT) };
+        const char *nm[] = { "Library", "Ch/page", "Settings", "status strip", "prev margin", "next margin" };
+        sw_check_targets(st, t, nm, 6, 4);
+        lv_obj_t *strip = t[3];
+        st_check(st, strip && lv_obj_get_width(strip) == RA_UI_W && lv_obj_get_height(strip) >= 48,
+                 "status strip must span the full width and be >= 48 px tall");
+        st_check(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) == strip && ra_ui_button(ui, RA_UI_BTN_FOLLOW) == strip,
+                 "Play/Pause and Follow must be the one strip");
+        st_check(st, strstr(ra_ui_position_text(ui), "Ch 1 \xC2\xB7 ") == ra_ui_position_text(ui) &&
+                     strstr(ra_ui_position_text(ui), "/") != NULL,
+                 "top bar must read 'Ch 1 \xC2\xB7 p/n' (is '%s')", ra_ui_position_text(ui));
+        st_check(st, strstr(ra_ui_strip_text(ui), "Paused") != NULL && strstr(ra_ui_strip_text(ui), "left") != NULL,
+                 "paused strip reads '\xE2\x96\xB6 Paused \xC2\xB7 m:ss left' (is '%s')", ra_ui_strip_text(ui));
+    }
+
+    /* 2. Strip hitbox: its far corners both toggle play/pause. */
+    ptr_tap(app, 2, RA_UI_STRIP_Y + 2);
+    advance_ms(st, app, 200);
+    st_check(st, app_state(app)->playing == 1, "tap at the strip's top-left corner must play");
+    st_check(st, strstr(ra_ui_strip_text(ui), "Playing") != NULL, "playing strip reads 'Playing' (is '%s')", ra_ui_strip_text(ui));
+    st_shot(st, app, "40_strip_playing");
+    ptr_tap(app, RA_UI_W - 2, RA_UI_H - 2);
+    advance_ms(st, app, 200);
+    st_check(st, app_state(app)->playing == 0, "tap at the strip's bottom-right corner must pause");
+    ptr_tap(app, RA_UI_W / 2, RA_UI_STRIP_Y + RA_UI_STRIP_H / 2);
+    advance_ms(st, app, 300);
+    st_check(st, app_state(app)->playing == 1, "strip centre plays again");
+
+    /* 3. Page swipes while narration plays: both recognisers, no seek, no
+     * click on the sentence under the finger, no animation. */
+    int32_t seeks0 = mock_backend_seek_count(app_backend(app));
+    int page0 = ra_ui_built_page(ui);
+    ra_ui_swipe_stats_t ss0, ss;
+    ra_ui_swipe_stats(ui, &ss0);
+    SWIPE_FAST(app, 180, 150, 60, 154);
+    ra_ui_swipe_stats(ui, &ss);
+    st_check(st, ss.by_gesture == ss0.by_gesture + 1 && ss.last_action == RA_UI_SWIPE_PAGE_NEXT,
+             "fast swipe left must turn the page through LV_EVENT_GESTURE (gesture %u->%u, action %d)",
+             (unsigned)ss0.by_gesture, (unsigned)ss.by_gesture, ss.last_action);
+    st_check(st, ra_ui_built_page(ui) == page0 + 1, "fast swipe left: page %d -> %d", page0, ra_ui_built_page(ui));
+    st_check(st, ra_ui_strip_follow(ui), "browsing away turns the strip into Follow");
+    st_check(st, strncmp(ra_ui_strip_text(ui), "Follow", 6) == 0, "strip reads Follow while browsing (is '%s')", ra_ui_strip_text(ui));
+    st_shot(st, app, "41_swipe_next_follow_strip");
+    SWIPE_SLOW(app, 60, 150, 120, 152);
+    ra_ui_swipe_stats(ui, &ss);
+    st_check(st, ss.by_delta == ss0.by_delta + 1 && ss.last_action == RA_UI_SWIPE_PAGE_PREV,
+             "slow swipe right (2 px/read, no LVGL gesture) must turn back through the delta fallback (delta %u->%u)",
+             (unsigned)ss0.by_delta, (unsigned)ss.by_delta);
+    st_check(st, ra_ui_built_page(ui) == page0, "slow swipe right: back to page %d (is %d)", page0, ra_ui_built_page(ui));
+    SWIPE_SLOW(app, 150, 150, 90, 150);
+    st_check(st, ra_ui_built_page(ui) == page0 + 1, "slow swipe left: next page through the fallback");
+    SWIPE_FAST(app, 60, 150, 180, 150);
+    st_check(st, ra_ui_built_page(ui) == page0, "fast swipe right: previous page");
+    /* A swipe starting just inside the page (x=30) turns the page, never the Library. */
+    SWIPE_FAST(app, 30, 200, 150, 200);
+    st_check(st, app_library_in_library(app) == 0, "a swipe from x=30 must not leave the reader");
+    st_check(st, mock_backend_seek_count(app_backend(app)) == seeks0, "page swipes must never seek (seeks %d -> %d)",
+             (int)seeks0, (int)mock_backend_seek_count(app_backend(app)));
+    st_check(st, app_state(app)->playing == 1 && mock_backend_playing(app_backend(app)), "narration keeps playing through page swipes");
+    st_check(st, lv_anim_count_running() == 0, "no animation runs after swipes while audio plays (%d)", (int)lv_anim_count_running());
+
+    /* 4. Margin taps (fallback for page turns). */
+    int pg = ra_ui_built_page(ui);
+    ptr_tap(app, RA_UI_W - 6, 200);
+    st_check(st, ra_ui_built_page(ui) == (pg + 1 < ch->page_count ? pg + 1 : pg), "right margin tap: next page");
+    ptr_tap(app, 6, 200);
+    st_check(st, ra_ui_built_page(ui) == pg, "left margin tap: previous page");
+    st_check(st, mock_backend_seek_count(app_backend(app)) == seeks0, "margin taps never seek");
+
+    /* 5. Follow through the strip: the whole strip is the target. */
+    SWIPE_FAST(app, 180, 150, 60, 150);
+    if(ra_ui_strip_follow(ui)) {
+        ptr_tap(app, 10, RA_UI_H - 4);
+        advance_ms(st, app, 100);
+        st_check(st, app_state(app)->follow == 1 && !ra_ui_strip_follow(ui), "strip tap while browsing returns to the narration");
+    }
+
+    /* 6. Edge: swipe up from the bottom edge opens Contents (both paths);
+     * the strip under the finger is not clicked. */
+    int playing0 = app_state(app)->playing;
+    SWIPE_FAST(app, 120, RA_UI_H - 4, 120, 300);
+    st_check(st, ra_ui_drawer_open(ui), "fast swipe up from the bottom edge opens Contents");
+    st_check(st, app_state(app)->playing == playing0, "the strip must not toggle at the start of a swipe");
+    st_shot(st, app, "42_swipe_up_contents");
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), "Contents Back");
+    SWIPE_SLOW(app, 120, RA_UI_H - 6, 122, RA_UI_H - 70);
+    st_check(st, ra_ui_drawer_open(ui), "slow swipe up from the bottom edge opens Contents (fallback)");
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), "Contents Back");
+    /* Up from the middle of the page: nothing. */
+    SWIPE_FAST(app, 120, 300, 120, 150);
+    st_check(st, !ra_ui_drawer_open(ui) && !ra_ui_settings_open(ui), "a vertical swipe in the page opens nothing");
+
+    /* 7. Edge: swipe down from the top edge opens Settings (both paths);
+     * the Ch button under the finger is not clicked. */
+    SWIPE_FAST(app, 130, 4, 130, 140);
+    st_check(st, ra_ui_settings_open(ui), "fast swipe down from the top edge opens Settings");
+    st_check(st, !ra_ui_drawer_open(ui), "the Ch button under the finger must not open Contents");
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_SETTINGS_DONE), "Settings Back");
+    SWIPE_SLOW(app, 60, 6, 61, 70);
+    st_check(st, ra_ui_settings_open(ui), "slow swipe down from the top edge opens Settings (fallback)");
+    st_check(st, app_library_in_library(app) == 0, "the Library button under the finger must not fire");
+    st_check(st, app_state(app)->playing == 1 && mock_backend_seek_count(app_backend(app)) == seeks0,
+             "Contents/Settings swipes keep narration playing, no seek");
+    st_check(st, lv_anim_count_running() == 0, "Settings opens with no animation");
+    st_shot(st, app, "43_settings_light");
+
+    /* 8. Settings: every choice persists in settings.cfg; speed reaches the
+     * (mock) audio clock; the sleep timer pauses; theme restyles at once. */
+    {
+        lv_obj_t *t[11];
+        const char *nm[11] = { "Light", "Dark", "1/2x", "1x", "2x", "Off", "15", "30", "60", "Fig on", "Fig off" };
+        for(int i = 0; i < 11; i++) t[i] = ra_ui_button(ui, RA_UI_BTN_SET_LIGHT + i);
+        sw_check_targets(st, t, nm, 11, 11);
+        lv_obj_t *back[2] = { ra_ui_button(ui, RA_UI_BTN_SETTINGS_DONE), t[0] };
+        const char *bn[2] = { "Settings Back", "Light" };
+        sw_check_targets(st, back, bn, 2, 2);
+    }
+    const char *cfg = app_settings_path(app);
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_SET_SPEED_2X), "speed 2x");
+    st_check(st, sw_file_has(cfg, "speed=2\n"), "speed 2x must persist (speed=2)");
+    st_check(st, mock_backend_speed(app_backend(app)) == 2000, "speed 2x must reach the audio clock");
+    int32_t p0 = mock_backend_position(app_backend(app));
+    advance_ms(st, app, 1000);
+    int32_t adv = mock_backend_position(app_backend(app)) - p0;
+    st_check(st, adv >= 1900 && adv <= 2100, "at 2x one second plays ~2 s (%d ms)", (int)adv);
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_SET_SPEED_HALF), "speed 1/2x");
+    st_check(st, sw_file_has(cfg, "speed=0.5\n") && mock_backend_speed(app_backend(app)) == 500, "speed 1/2x persists and applies");
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_SET_SPEED_1X), "speed 1x");
+    st_check(st, !sw_file_has(cfg, "speed=") && mock_backend_speed(app_backend(app)) == 1000, "speed 1x is the default (no line)");
+
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_SET_SLEEP_15), "sleep 15");
+    st_check(st, sw_file_has(cfg, "sleep=15\n") && ra_ui_settings(ui)->sleep_min == 15, "sleep 15 persists");
+    advance_ms(st, app, 300);
+    int32_t left = ra_ui_sleep_left_ms(ui);
+    st_check(st, left > 14 * 60000 && left <= 15 * 60000, "sleep timer counts down from 15 min while playing (%d ms)", (int)left);
+    ra_ui_set_sleep_test_ms(ui, 600);    /* stand-in for 15 minutes */
+    advance_ms(st, app, 1000);
+    st_check(st, app_state(app)->playing == 0 && !mock_backend_playing(app_backend(app)), "the sleep timer pauses narration");
+    st_check(st, strcmp(ra_ui_notice_text(ui), "Sleep timer") == 0, "sleep timer pause says 'Sleep timer' (is '%s')", ra_ui_notice_text(ui));
+    ra_ui_set_sleep_test_ms(ui, 0);
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_SET_SLEEP_OFF), "sleep off");
+    st_check(st, !sw_file_has(cfg, "sleep="), "sleep off removes the line");
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_SET_FIG_OFF), "figures off");
+    st_check(st, sw_file_has(cfg, "figures=off\n") && app_figures_on(app) == 0, "figures off persists and reaches the host");
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_SET_FIG_ON), "figures on");
+    st_check(st, !sw_file_has(cfg, "figures=") && app_figures_on(app) == 1, "figures on is the default");
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_SET_DARK), "Dark");
+    st_check(st, ra_theme_get() == RA_THEME_DARK && sw_file_has(cfg, "theme=dark\n"), "Dark applies and persists");
+    st_check(st, th_bg_is(ra_ui_root(ui), ra_theme_palette(RA_THEME_DARK)->paper), "reader restyled dark at once");
+    st_shot(st, app, "44_settings_dark");
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_SETTINGS_DONE), "Settings Back");
+    st_shot(st, app, "45_reader_dark_after_settings");
+    ra_ui_set_settings_open(ui, 1);
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_SET_LIGHT), "Light");
+    st_check(st, ra_theme_get() == RA_THEME_LIGHT && sw_file_has(cfg, "theme=light\n"), "Light applies and persists");
+    ra_ui_set_settings_open(ui, 0);
+
+    /* 9. Idle: a paused reader does no LVGL work per poll after all this. */
+    if(app_state(app)->playing) ra_ui_on_play_pause(ui);
+    advance_ms(st, app, 2500);          /* let the 2 s "Sleep timer" notice expire */
+    ra_ui_reset_counters(ui);
+    advance_ms(st, app, 1000);
+    st_check(st, ra_ui_lv_set_count(ui) == 0, "S1: paused idle polls do 0 LVGL sets after swipes (%u)", (unsigned)ra_ui_lv_set_count(ui));
+
+    /* 10. Edge: swipe right from the left edge returns to the Library
+     * (fast), then again through the fallback after reopening. */
+    ra_ui_on_play_pause(ui);
+    advance_ms(st, app, 200);
+    SWIPE_FAST(app, 4, 200, 140, 204);
+    st_check(st, app_library_in_library(app) == 1, "fast swipe right from the left edge returns to the Library");
+    st_shot(st, app, "46_swipe_edge_library");
+    sw_open_book(st, app);
+    ui = ui_of(app);
+    st_check(st, ui != NULL && app_library_in_library(app) == 0, "the book reopens from the Library");
+    if(ui != NULL) {
+        SWIPE_SLOW(app, 8, 220, 60, 222);
+        st_check(st, app_library_in_library(app) == 1, "slow swipe right from the left edge returns to the Library (fallback)");
+    }
+
+    st_step_end(st, id, fb, NULL, "seek: none from swipes | gesture + delta paths for next/prev, Contents, Settings, Library; strip corners toggle; targets >= 44 px, gaps >= 8 px; settings persisted; speed 2x/0.5x reach the clock; sleep timer pauses");
+    ptr_detach();
+    app_destroy(app);
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -2669,6 +3029,9 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* ---------------- Phase J: F2 figures ---------------- */
     step_figures(&st, &base);
+
+    /* ---------------- Phase K: swipes, strip, Settings ---------------- */
+    step_swipes(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);

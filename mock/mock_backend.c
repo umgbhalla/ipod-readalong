@@ -42,6 +42,9 @@ struct mock_backend {
     int32_t last_req_ms;
     int32_t last_actual_ms;
 
+    int speed_permille;   /* narration rate (Settings speed); 1000 = 1x */
+    int32_t speed_carry;  /* sub-ms remainder of rate * elapsed */
+
     /* optional real audio (best effort, never the playhead source) */
     int afplay_enabled;
     char audio_path[1024];
@@ -142,7 +145,9 @@ static void mock_tick(void *ctx, uint32_t elapsed_ms)
     afplay_reap(b);
     if(!b->playing || elapsed_ms == 0) return;
 
-    int64_t next = (int64_t)b->position_ms + (int64_t)elapsed_ms;
+    int64_t scaled = (int64_t)elapsed_ms * (b->speed_permille > 0 ? b->speed_permille : 1000) + b->speed_carry;
+    b->speed_carry = (int32_t)(scaled % 1000);
+    int64_t next = (int64_t)b->position_ms + scaled / 1000;
     if(next >= (int64_t)b->duration_ms) {
         b->position_ms = b->duration_ms;
         b->playing = 0;   /* natural end of media */
@@ -228,6 +233,18 @@ void mock_backend_reanchor(mock_backend_t *b, int32_t position_ms)
     if(position_ms > b->duration_ms) position_ms = b->duration_ms;
     b->position_ms = position_ms;
     b->seek_serial++;
+}
+
+void mock_backend_set_speed(mock_backend_t *b, int permille)
+{
+    if(b == NULL) return;
+    b->speed_permille = permille > 0 ? permille : 1000;
+    b->speed_carry = 0;
+}
+
+int mock_backend_speed(const mock_backend_t *b)
+{
+    return (b && b->speed_permille > 0) ? b->speed_permille : 1000;
 }
 
 int32_t mock_backend_position(const mock_backend_t *b)

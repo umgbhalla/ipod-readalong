@@ -101,13 +101,37 @@ struct ra_ui {
     lv_obj_t *progress_bar;
     lv_obj_t *page_label;
 
-    /* bottom action row */
+    /* bottom status strip (one full-width target) */
     lv_obj_t *status_label;
-    lv_obj_t *follow_btn;
-    lv_obj_t *follow_label;
-    lv_obj_t *meta_label;       /* right bottom cell: time left / notice / wrong audio */
-    lv_obj_t *menu_btn;
+    lv_obj_t *strip_btn;
+    lv_obj_t *strip_label;
+    int strip_follow;           /* strip currently offers Follow */
+    lv_obj_t *menu_btn;         /* top bar "Ch N · p/n" (opens Contents) */
     lv_obj_t *menu_label;
+    lv_obj_t *gear_btn;         /* top bar Settings */
+
+    /* Settings panel */
+    lv_obj_t *settings;
+    lv_obj_t *settings_title;
+    lv_obj_t *settings_done;
+    lv_obj_t *seg[RA_UI_BTN_SET_FIG_OFF - RA_UI_BTN_SET_LIGHT + 1];
+    lv_obj_t *seg_label[RA_UI_BTN_SET_FIG_OFF - RA_UI_BTN_SET_LIGHT + 1];
+    int settings_open;
+    ra_settings_t set;
+
+    /* sleep timer: counts LVGL ticks of uninterrupted playback */
+    int sleep_running;
+    uint32_t sleep_t0;
+    uint32_t sleep_test_ms;
+
+    /* swipe tracker (one finger) */
+    struct {
+        int down;
+        int done;
+        int32_t x0, y0, x, y;
+        uint32_t t0;
+    } sw;
+    ra_ui_swipe_stats_t swipe_stats;
 
     /* transport drawer */
     lv_obj_t *drawer;
@@ -314,9 +338,8 @@ static lv_obj_t *find_button(ra_ui_t *ui, int id)
 /* Forward declarations of callbacks. */
 static void btn_event_cb(lv_event_t *e);
 static void sentence_event_cb(lv_event_t *e);
-static void gesture_event_cb(lv_event_t *e);
+static void root_event_cb(lv_event_t *e);
 static void notice_timer_cb(lv_timer_t *t);
-static void chrome_timer_cb(lv_timer_t *t);
 
 static void wire_button(ra_ui_t *ui, lv_obj_t *btn, int id)
 {
@@ -337,12 +360,22 @@ static void build_header(ra_ui_t *ui)
     lv_obj_add_flag(ui->chapter_label, LV_OBJ_FLAG_HIDDEN);
 }
 
+/* Press/release events of a reader control reach root_event_cb (swipes). */
+static void bubble(lv_obj_t *o)
+{
+    lv_obj_add_flag(o, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(o, LV_OBJ_FLAG_GESTURE_BUBBLE);
+}
+
 static void build_reader(ra_ui_t *ui)
 {
-    /* Paged text column: one clickable lv_label per sentence. */
+    /* Paged text column: one clickable lv_label per sentence. The box spans
+     * the full width; the column sits inside its left/right padding, which
+     * the page-turn margins (build_progress) cover. */
     ui->text_area = mk_box(ui->root, 0, RA_UI_TEXT_COL_Y, RA_UI_W, RA_UI_TEXT_COL_H,
                            COL_PAPER, LV_OPA_COVER, 0);
     lv_obj_add_flag(ui->text_area, LV_OBJ_FLAG_CLICKABLE);
+    bubble(ui->text_area);
     lv_obj_set_style_pad_left(ui->text_area, RA_UI_TEXT_COL_X, 0);
     lv_obj_set_style_pad_right(ui->text_area,
                                RA_UI_W - RA_UI_TEXT_COL_X - RA_UI_TEXT_COL_W, 0);
@@ -352,31 +385,26 @@ static void build_reader(ra_ui_t *ui)
     lv_obj_set_flex_flow(ui->text_area, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(ui->text_area, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_START);
-    lv_obj_add_event_cb(ui->text_area, gesture_event_cb, LV_EVENT_GESTURE, ui);
-
-    /* Page navigation lives in the compact footer (built in build_progress)
-     * and only appears when there is a page in that direction. */
 }
 
 static void build_progress(ra_ui_t *ui)
 {
-    /* Explicit page-navigation bar above the bottom bar (y 344..386). Two
-     * large, always-visible text targets: "‹ Prev" and "Next ›", with the
-     * page count between them. Never hidden (disabled state is dimmed), so
-     * the user does not have to guess a gesture. Does not overlap anything. */
+    /* No page bar. Page turns are swipes in the text, with the outer 24 px
+     * of the text area as tap fallback: two invisible full-height targets
+     * (pressed tint only), 8 px clear of the top bar and the strip. The
+     * page number lives in the top bar ("Ch N · p/n"). */
     ui->progress_bar = NULL;
-
-    ui->prev_btn = mk_text_button(ui->root, 0, 344, 120, 42,
-                                  LV_SYMBOL_LEFT " Prev", COL_INK_SOFT, &ra_font_ui14,
-                                  LV_TEXT_ALIGN_LEFT, &ui->prev_label);
-    ui->next_btn = mk_text_button(ui->root, 120, 344, 120, 42,
-                                  "Next " LV_SYMBOL_RIGHT, COL_INK_SOFT, &ra_font_ui14,
-                                  LV_TEXT_ALIGN_RIGHT, &ui->next_label);
+    int y = RA_UI_HEADER_H + RA_UI_TARGET_GAP;
+    int h = RA_UI_STRIP_Y - RA_UI_TARGET_GAP - y;
+    ui->prev_btn = mk_text_button(ui->root, 0, y, RA_UI_MARGIN_W, h, "", COL_INK_SOFT,
+                                  &ra_font_ui14, LV_TEXT_ALIGN_CENTER, &ui->prev_label);
+    ui->next_btn = mk_text_button(ui->root, RA_UI_W - RA_UI_MARGIN_W, y, RA_UI_MARGIN_W, h, "",
+                                  COL_INK_SOFT, &ra_font_ui14, LV_TEXT_ALIGN_CENTER, &ui->next_label);
+    bubble(ui->prev_btn);
+    bubble(ui->next_btn);
     wire_button(ui, ui->prev_btn, RA_UI_BTN_PAGE_PREV);
     wire_button(ui, ui->next_btn, RA_UI_BTN_PAGE_NEXT);
-
-    ui->page_label = mk_label(ui->root, 84, 356, 72, 18, "1 / 1", &ra_font_ui14,
-                              COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
+    ui->page_label = NULL;
 }
 
 static void build_actions(ra_ui_t *ui)
@@ -389,36 +417,27 @@ static void build_actions(ra_ui_t *ui)
     ui->status_label = mk_label(ui->root, 0, 0, 200, 18, "", &ra_font_ui14,
                                 COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
     lv_obj_add_flag(ui->status_label, LV_OBJ_FLAG_HIDDEN);
-
-    /* Right bottom cell: plain text Follow affordance, visible only while
-     * browsing with valid audio. No filled pill, no overlap with page arrows. */
-    ui->follow_btn = mk_text_button(ui->root, 132, 388, 108, 44,
-                                    "Follow", COL_ACCENT, &ra_font_ui14,
-                                    LV_TEXT_ALIGN_RIGHT, &ui->follow_label);
-    wire_button(ui, ui->follow_btn, RA_UI_BTN_FOLLOW);
-    lv_obj_add_flag(ui->follow_btn, LV_OBJ_FLAG_HIDDEN);
-
-    ui->meta_label = mk_label(ui->root, 108, 401, 116, 18, "", &ra_font_ui14,
-                              COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_RIGHT);
 }
 
 static void build_chrome(ra_ui_t *ui)
 {
-    /* Persistent two-bar chrome (never hidden, never auto-dismissed):
-     *   top    36 px : "‹ Library"           | "Ch N of M" (opens Contents)
-     *   bottom 44 px : "Playing/Paused"      | "Follow" / time-left / warning
-     * Both bars are plain text on paper; no pills, no hairlines, no overlap. */
+    /* Persistent chrome (never hidden, never auto-dismissed):
+     *   top    44 px : "‹ Library" | "Ch N · p/n" (Contents) | gear (Settings)
+     *   bottom 48 px : one full-width status strip (play/pause or Follow)
+     * Plain text on paper, every target >= 44 x 44, 8 px between them. */
 
     ui->chrome_strip_top = NULL;
     ui->chrome_strip_bottom = NULL;
 
-    /* ---- Top bar: exactly two text columns ------------------------------- */
-    ui->chrome_top = mk_box(ui->root, 0, 0, RA_UI_W, 36, COL_PAPER, LV_OPA_COVER, 0);
+    ui->chrome_top = mk_box(ui->root, 0, 0, RA_UI_W, RA_UI_HEADER_H, COL_PAPER, LV_OPA_COVER, 0);
+    bubble(ui->chrome_top);
 
-    ui->chrome_library_btn = mk_text_button(ui->chrome_top, 0, 0, 120, 36,
+    ui->chrome_library_btn = mk_text_button(ui->chrome_top, 0, 0, 80, RA_UI_HEADER_H,
                                             LV_SYMBOL_LEFT " Library", COL_ACCENT,
                                             &ra_font_ui14, LV_TEXT_ALIGN_LEFT,
                                             &ui->chrome_library_label);
+    lv_obj_set_style_pad_left(ui->chrome_library_btn, 12, 0);
+    bubble(ui->chrome_library_btn);
     wire_button(ui, ui->chrome_library_btn, RA_UI_BTN_LIBRARY);
 
     ui->book_label = mk_label(ui->chrome_top, 0, 0, 1, 1, "", &ra_font_ui14,
@@ -430,21 +449,40 @@ static void build_chrome(ra_ui_t *ui)
     ui->badge_label = mk_label(ui->badge, 0, 0, 1, 1, "", &ra_font_ui14,
                                COL_BADGE_INK, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
 
-    ui->menu_btn = mk_text_button(ui->chrome_top, 120, 0, 120, 36,
+    ui->menu_btn = mk_text_button(ui->chrome_top, 88, 0, 100, RA_UI_HEADER_H,
                                   "Contents", COL_ACCENT, &ra_font_ui14,
                                   LV_TEXT_ALIGN_RIGHT, &ui->menu_label);
+    lv_obj_set_style_pad_right(ui->menu_btn, 2, 0);
+    bubble(ui->menu_btn);
     wire_button(ui, ui->menu_btn, RA_UI_BTN_DRAWER_TOGGLE);
 
-    /* ---- Bottom bar: two text columns, no filled pills ------------------- */
-    ui->chrome_bottom = mk_box(ui->root, 0, 388, RA_UI_W, RA_UI_H - 388, COL_PAPER, LV_OPA_COVER, 0);
+    ui->gear_btn = mk_text_button(ui->chrome_top, RA_UI_W - 44, 0, 44, RA_UI_HEADER_H,
+                                  LV_SYMBOL_SETTINGS, COL_ACCENT, &ra_font_ui14,
+                                  LV_TEXT_ALIGN_CENTER, NULL);
+    bubble(ui->gear_btn);
+    wire_button(ui, ui->gear_btn, RA_UI_BTN_SETTINGS);
+
+    /* ---- Bottom: one status strip, the whole bar is the hitbox ------------ */
+    ui->chrome_bottom = mk_box(ui->root, 0, RA_UI_STRIP_Y, RA_UI_W, RA_UI_STRIP_H,
+                               COL_PAPER, LV_OPA_COVER, 0);
+    bubble(ui->chrome_bottom);
+    ui->strip_btn = mk_text_button(ui->chrome_bottom, 0, 0, RA_UI_W, RA_UI_STRIP_H,
+                                   "Paused", COL_ACCENT, &ra_font_ui14,
+                                   LV_TEXT_ALIGN_CENTER, &ui->strip_label);
+    lv_obj_set_style_border_side(ui->strip_btn, LV_BORDER_SIDE_TOP, 0);
+    lv_obj_set_style_border_width(ui->strip_btn, 1, 0);
+    lv_obj_set_style_border_color(ui->strip_btn, COL_PAPER_HEX(COL_INK_FAINT), 0);
+    lv_obj_set_style_border_opa(ui->strip_btn, LV_OPA_COVER, 0);
+    bubble(ui->strip_btn);
+    wire_button(ui, ui->strip_btn, RA_UI_BTN_STRIP);
+    /* Old ids keep working for hosts and tests: both are the strip now. */
+    ui->buttons[RA_UI_BTN_PLAY_PAUSE] = ui->strip_btn;
+    ui->buttons[RA_UI_BTN_FOLLOW] = ui->strip_btn;
+    ui->chrome_play_btn = ui->strip_btn;
+    ui->chrome_play_label = ui->strip_label;
 
     ui->chrome_rewind_btn = NULL;     /* removed from the visible transport */
     ui->chrome_bookmark_btn = NULL;
-
-    ui->chrome_play_btn = mk_text_button(ui->chrome_bottom, 0, 0, 132, 44,
-                                         "Paused", COL_ACCENT, &ra_font_ui14,
-                                         LV_TEXT_ALIGN_LEFT, &ui->chrome_play_label);
-    wire_button(ui, ui->chrome_play_btn, RA_UI_BTN_PLAY_PAUSE);
 
     /* Legacy controls kept only as hidden test hooks (never drawn/clickable). */
     ui->rewind_btn = mk_text_button(ui->root, 0, 0, 1, 1, "", COL_ACCENT,
@@ -468,10 +506,10 @@ static void build_drawer(ra_ui_t *ui)
     ui->drawer = mk_box(ui->root, 0, 0, RA_UI_W, RA_UI_H, COL_PAPER, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(ui->drawer, 0, 0);
 
-    ui->drawer_title = mk_label(ui->drawer, 16, 9, 120, 20, "Contents", &ra_font_body16,
+    ui->drawer_title = mk_label(ui->drawer, 16, 12, 120, 20, "Contents", &ra_font_body16,
                                 COL_INK, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
 
-    ui->done_btn = mk_text_button(ui->drawer, 120, 0, 120, 36,
+    ui->done_btn = mk_text_button(ui->drawer, 140, 0, 100, RA_UI_HEADER_H,
                                   LV_SYMBOL_LEFT " Back", COL_ACCENT,
                                   &ra_font_ui14, LV_TEXT_ALIGN_RIGHT, &ui->done_label);
     wire_button(ui, ui->done_btn, RA_UI_BTN_DRAWER_DONE);
@@ -480,7 +518,8 @@ static void build_drawer(ra_ui_t *ui)
     ui->play_btn = NULL;
     ui->info_label = NULL;
 
-    ui->chapter_list = mk_box(ui->drawer, 0, 40, RA_UI_W, RA_UI_H - 40, COL_PAPER, LV_OPA_TRANSP, 0);
+    ui->chapter_list = mk_box(ui->drawer, 0, RA_UI_HEADER_H + RA_UI_TARGET_GAP, RA_UI_W,
+                              RA_UI_H - RA_UI_HEADER_H - RA_UI_TARGET_GAP, COL_PAPER, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(ui->chapter_list, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(ui->chapter_list, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(ui->chapter_list, LV_SCROLLBAR_MODE_AUTO);
@@ -539,6 +578,53 @@ static void build_drawer(ra_ui_t *ui)
     ui->chapters_label = NULL;
 }
 
+/* Settings panel: full screen like Contents. Four rows of segmented
+ * choices, each segment >= 44 x 44 with 8 px between segments and rows. */
+static void build_settings(ra_ui_t *ui)
+{
+    ui->settings = mk_box(ui->root, 0, 0, RA_UI_W, RA_UI_H, COL_PAPER, LV_OPA_COVER, 0);
+    ui->settings_title = mk_label(ui->settings, 16, 12, 120, 20, "Settings", &ra_font_body16,
+                                  COL_INK, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
+    ui->settings_done = mk_text_button(ui->settings, 140, 0, 100, RA_UI_HEADER_H,
+                                       LV_SYMBOL_LEFT " Back", COL_ACCENT, &ra_font_ui14,
+                                       LV_TEXT_ALIGN_RIGHT, NULL);
+    wire_button(ui, ui->settings_done, RA_UI_BTN_SETTINGS_DONE);
+
+    static const struct {
+        const char *title;
+        int first, count;
+        const char *names[4];
+    } rows[4] = {
+        { "Theme",               RA_UI_BTN_SET_LIGHT,      2, { "Light", "Dark" } },
+        { "Speed",               RA_UI_BTN_SET_SPEED_HALF, 3, { "\xC2\xBD\xC3\x97", "1\xC3\x97", "2\xC3\x97" } },
+        { "Sleep timer (min)",   RA_UI_BTN_SET_SLEEP_OFF,  4, { "Off", "15", "30", "60" } },
+        { "Figures",             RA_UI_BTN_SET_FIG_ON,     2, { "On", "Off" } },
+    };
+    int y = RA_UI_HEADER_H + 12;
+    const int x0 = 16, span = RA_UI_W - 32, seg_h = 44;
+    for(int r = 0; r < 4; r++) {
+        mk_label(ui->settings, x0, y, span, 18, rows[r].title, &ra_font_ui14, COL_INK_SOFT,
+                 LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
+        y += 22;
+        int n = rows[r].count;
+        int w = (span - RA_UI_TARGET_GAP * (n - 1)) / n;
+        for(int k = 0; k < n; k++) {
+            int id = rows[r].first + k;
+            int x = x0 + k * (w + RA_UI_TARGET_GAP);
+            lv_obj_t *lab = NULL;
+            lv_obj_t *b = mk_button(ui->settings, x, y, w, seg_h, COL_ROW_CURRENT, LV_OPA_COVER,
+                                    COL_ROW_CURRENT, 0, COL_PAPER_HOVER, 8, rows[r].names[k],
+                                    COL_INK, &ra_font_ui14, &lab);
+            ui->seg[id - RA_UI_BTN_SET_LIGHT] = b;
+            ui->seg_label[id - RA_UI_BTN_SET_LIGHT] = lab;
+            wire_button(ui, b, id);
+        }
+        y += seg_h + 14;
+    }
+    lv_obj_add_flag(ui->settings, LV_OBJ_FLAG_HIDDEN);
+    ui->settings_open = 0;
+}
+
 ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
 {
     if(parent == NULL) parent = lv_screen_active();
@@ -554,6 +640,8 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     ui->mock_badge = 1;
     ui->chapter_btn_count = 0;
     ui->pal = ra_theme();
+    ra_settings_defaults(&ui->set);
+    ui->set.theme = ra_theme_get();
 
     /* Paint the parent with paper too so the window edge matches. */
     lv_obj_set_style_bg_color(parent, COL_PAPER_HEX(COL_PAPER), 0);
@@ -561,6 +649,11 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     lv_obj_remove_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
 
     ui->root = mk_box(parent, 0, 0, RA_UI_W, RA_UI_H, COL_PAPER, LV_OPA_COVER, 0);
+    /* Every press of a reader control bubbles here (swipe tracking), and
+     * LVGL gestures stop here instead of travelling on to the screen. */
+    lv_obj_add_flag(ui->root, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(ui->root, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(ui->root, root_event_cb, LV_EVENT_ALL, ui);
 
     build_header(ui);
     build_reader(ui);
@@ -568,6 +661,7 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     build_progress(ui);
     build_actions(ui);
     build_drawer(ui);      /* full-screen Contents overlay on top */
+    build_settings(ui);    /* full-screen Settings overlay */
 
     ui->notice_timer = lv_timer_create(notice_timer_cb, 2000, ui);
     if(ui->notice_timer) lv_timer_pause(ui->notice_timer);
@@ -920,6 +1014,37 @@ static void chapter_scroll_cb(lv_event_t *e)
     if(first != ui->chapter_first) display_chapters(ui, ui->scrolled_cur);
 }
 
+/* Settings panel segments: the chosen one filled with the accent. Only
+ * real changes reach LVGL (same S1 rule as the reader). */
+static int seg_selected(const ra_ui_t *ui, int id)
+{
+    const ra_settings_t *s = &ui->set;
+    switch(id) {
+        case RA_UI_BTN_SET_LIGHT:      return s->theme == RA_THEME_LIGHT;
+        case RA_UI_BTN_SET_DARK:       return s->theme == RA_THEME_DARK;
+        case RA_UI_BTN_SET_SPEED_HALF: return s->speed == RA_SPEED_HALF;
+        case RA_UI_BTN_SET_SPEED_1X:   return s->speed == RA_SPEED_1X;
+        case RA_UI_BTN_SET_SPEED_2X:   return s->speed == RA_SPEED_2X;
+        case RA_UI_BTN_SET_SLEEP_OFF:  return s->sleep_min == 0;
+        case RA_UI_BTN_SET_SLEEP_15:   return s->sleep_min == 15;
+        case RA_UI_BTN_SET_SLEEP_30:   return s->sleep_min == 30;
+        case RA_UI_BTN_SET_SLEEP_60:   return s->sleep_min == 60;
+        case RA_UI_BTN_SET_FIG_ON:     return s->figures_on != 0;
+        case RA_UI_BTN_SET_FIG_OFF:    return s->figures_on == 0;
+        default:                       return 0;
+    }
+}
+
+static void refresh_settings(ra_ui_t *ui)
+{
+    if(ui->settings == NULL || !ui->settings_open) return;
+    for(int id = RA_UI_BTN_SET_LIGHT; id <= RA_UI_BTN_SET_FIG_OFF; id++) {
+        int on = seg_selected(ui, id);
+        ui_set_bg_color(ui, ui->seg[id - RA_UI_BTN_SET_LIGHT], on ? COL_ACCENT : COL_ROW_CURRENT);
+        ui_set_text_color(ui, ui->seg_label[id - RA_UI_BTN_SET_LIGHT], on ? COL_PAPER : COL_INK);
+    }
+}
+
 void ra_ui_refresh(ra_ui_t *ui)
 {
     if(ui == NULL) return;
@@ -932,10 +1057,9 @@ void ra_ui_refresh(ra_ui_t *ui)
         ui_set_text(ui, ui->chapter_label, "");
         ui_set_text(ui, ui->demo_label, "");
         ui_set_text(ui, ui->status_label, "");
-        ui_set_text(ui, ui->page_label, "0 / 0");
-        ui_set_text(ui, ui->chrome_play_label, "Paused");
-        ui_set_text(ui, ui->meta_label, "");
+        ui_set_text(ui, ui->strip_label, "");
         ui_set_text(ui, ui->menu_label, "Contents");
+        refresh_settings(ui);
         return;
     }
 
@@ -954,15 +1078,10 @@ void ra_ui_refresh(ra_ui_t *ui)
     ui_set_hidden(ui, ui->chapter_label, 1);
 
     char buf[64];
-    lv_snprintf(buf, sizeof(buf), "%d / %d", page + 1, pages);
-    ui_set_text(ui, ui->page_label, buf);
 
-    /* Page controls are always visible; unavailable direction is dimmed,
-     * never hidden, so back/forward affordances are always discoverable. */
+    /* Margins: dimmed tint target only; nothing drawn at rest. */
     ui_set_hidden(ui, ui->prev_btn, 0);
     ui_set_hidden(ui, ui->next_btn, 0);
-    ui_set_text_color(ui, ui->prev_label, page > 0 ? COL_INK_SOFT : COL_INK_FAINT);
-    ui_set_text_color(ui, ui->next_label, page < pages - 1 ? COL_INK_SOFT : COL_INK_FAINT);
 
     /* Status string (host/selftest API) and Follow affordance. */
     const char *status;
@@ -990,53 +1109,56 @@ void ra_ui_refresh(ra_ui_t *ui)
     ui_set_text(ui, ui->status_label, status);
     ui_set_hidden(ui, ui->status_label, 1);
 
-    /* Bottom-left cell: explicit state, also a tap target for Play/Pause. */
-    ui_set_text(ui, ui->chrome_play_label, ui->st.playing ? "Playing" : "Paused");
-    ui_set_text_color(ui, ui->chrome_play_label, ui->st.playing ? COL_ACCENT : COL_INK_SOFT);
-
-    /* Bottom-right cell: Follow while browsing, otherwise time left / notice. */
-    if(show_follow) {
-        ui_set_hidden(ui, ui->follow_btn, 0);
-        ui_set_hidden(ui, ui->meta_label, 1);
+    /* Bottom strip: one target. Following: "❚❚ Playing · 0:32 left" (tap
+     * pauses) or "▶ Paused · 0:32 left" (tap plays). Browsing away:
+     * "Follow ‹ p 3" (tap returns to the spoken sentence's page). Warnings
+     * and notices take the whole strip. The text changes at most once a
+     * second while playing (time left), never per poll. */
+    const char *strip = buf;
+    uint32_t strip_color = COL_ACCENT;
+    if(wrong) {
+        strip = "Wrong audio";
+    }
+    else if(!ui->st.has_audio) {
+        strip = "Audio unavailable";
+    }
+    else if(notice) {
+        strip = ui->notice;
+    }
+    else if(show_follow) {
+        int ppage = ui->st.active_sentence >= 0 ?
+                    ra_chapter_page_for_sentence(ch, ui->st.active_sentence) : -1;
+        /* The arrow points to where the narration is. */
+        if(ppage >= 0 && ppage < page) lv_snprintf(buf, sizeof(buf), "Follow \xE2\x80\xB9 p %d", ppage + 1);
+        else if(ppage > page) lv_snprintf(buf, sizeof(buf), "Follow p %d \xE2\x80\xBA", ppage + 1);
+        else lv_snprintf(buf, sizeof(buf), "Follow");
+    }
+    else if(ui->st.chapter_ended && ui->st.follow) {
+        strip = LV_SYMBOL_PLAY "  End of chapter";
+        strip_color = COL_INK_SOFT;
     }
     else {
-        ui_set_hidden(ui, ui->follow_btn, 1);
-        ui_set_hidden(ui, ui->meta_label, 0);
-        const char *meta = "";
-        uint32_t meta_color = COL_INK_SOFT;
         char tbuf[32];
-        if(wrong) {
-            meta = "Wrong audio";
-            meta_color = COL_ACCENT;
-        }
-        else if(!ui->st.has_audio) {
-            meta = "Audio unavailable";
-            meta_color = COL_ACCENT;
-        }
-        else if(notice) {
-            meta = ui->notice;
-            meta_color = COL_ACCENT;
-        }
-        else if(ui->st.chapter_ended && ui->st.follow) {
-            meta = "End of chapter";
-        }
-        else {
-            int32_t left = (int32_t)ch->audio_duration_ms - ui->st.media_ms;
-            if(left < 0) left = 0;
-            fmt_clock(tbuf, sizeof(tbuf), left);
-            lv_snprintf(buf, sizeof(buf), "%s left", tbuf);
-            meta = buf;
-        }
-        ui_set_text(ui, ui->meta_label, meta);
-        ui_set_text_color(ui, ui->meta_label, meta_color);
+        int32_t left = (int32_t)ch->audio_duration_ms - ui->st.media_ms;
+        if(left < 0) left = 0;
+        fmt_clock(tbuf, sizeof(tbuf), left);
+        lv_snprintf(buf, sizeof(buf), "%s  %s \xC2\xB7 %s left",
+                    ui->st.playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY,
+                    ui->st.playing ? "Playing" : "Paused", tbuf);
+        if(!ui->st.playing) strip_color = COL_INK_SOFT;
     }
+    ui->strip_follow = show_follow;
+    ui_set_text(ui, ui->strip_label, strip);
+    ui_set_text_color(ui, ui->strip_label, strip_color);
 
-    /* Top-right cell: chapter position; tapping it opens Contents. */
+    /* Top bar right: chapter and page ("Ch 1 · 2/3"); opens Contents. */
     int cur = ui->cbs.current_chapter ? ui->cbs.current_chapter(ui->cbs.ctx) : -1;
     int total = ui->cbs.chapter_count ? ui->cbs.chapter_count(ui->cbs.ctx) : ui->chapter_btn_count;
-    if(cur >= 0 && total > 0) lv_snprintf(buf, sizeof(buf), "Ch %d of %d", cur + 1, total);
-    else lv_snprintf(buf, sizeof(buf), "Contents");
+    if(cur >= 0 && total > 0) lv_snprintf(buf, sizeof(buf), "Ch %d \xC2\xB7 %d/%d", cur + 1, page + 1, pages);
+    else lv_snprintf(buf, sizeof(buf), "%d/%d", page + 1, pages);
     ui_set_text(ui, ui->menu_label, buf);
+
+    refresh_settings(ui);
 
     /* Legacy hidden labels (kept for host introspection). */
     ui_set_text(ui, ui->demo_label, "");
@@ -1124,11 +1246,57 @@ void ra_ui_open_chapter(ra_ui_t *ui, ra_chapter_t *ch,
     ra_ui_refresh(ui);
 }
 
+/* ---- Sleep timer ----------------------------------------------------------
+ * No timer object: the check rides on the snapshot poll the host already
+ * runs while narration plays, so an idle (paused) reader does no work. The
+ * clock starts when playback starts (or the setting changes while playing)
+ * and stops on pause; at the limit it pauses like the Pause control. */
+static uint32_t sleep_limit_ms(const ra_ui_t *ui)
+{
+    if(ui->set.sleep_min <= 0) return 0;
+    if(ui->sleep_test_ms) return ui->sleep_test_ms;
+    return (uint32_t)ui->set.sleep_min * 60000u;
+}
+
+static void sleep_check(ra_ui_t *ui)
+{
+    uint32_t limit = sleep_limit_ms(ui);
+    if(!ui->st.playing || limit == 0) {
+        ui->sleep_running = 0;
+        return;
+    }
+    if(!ui->sleep_running) {
+        ui->sleep_running = 1;
+        ui->sleep_t0 = lv_tick_get();
+        return;
+    }
+    if(lv_tick_elaps(ui->sleep_t0) < limit) return;
+    ui->sleep_running = 0;
+    ui_status(ui, "sleep timer: pause");
+    if(ui->cbs.set_playing) ui->cbs.set_playing(ui->cbs.ctx, 0);
+    if(ui->cbs.save_position) ui->cbs.save_position(ui->cbs.ctx, "pause");
+    ra_ui_set_notice(ui, "Sleep timer");
+}
+
+int32_t ra_ui_sleep_left_ms(const ra_ui_t *ui)
+{
+    if(ui == NULL || !ui->sleep_running) return -1;
+    uint32_t limit = sleep_limit_ms(ui);
+    uint32_t el = lv_tick_elaps(ui->sleep_t0);
+    return el >= limit ? 0 : (int32_t)(limit - el);
+}
+
+void ra_ui_set_sleep_test_ms(ra_ui_t *ui, uint32_t ms)
+{
+    if(ui) ui->sleep_test_ms = ms;
+}
+
 uint32_t ra_ui_update(ra_ui_t *ui, const char *audio_id, int32_t media_ms,
                       int playing)
 {
     if(ui == NULL) return RA_CHANGE_NONE;
     uint32_t change = ra_state_update(&ui->st, audio_id, media_ms, playing);
+    sleep_check(ui);
     ra_ui_refresh(ui);
     return change;
 }
@@ -1285,17 +1453,15 @@ lv_obj_t *ra_ui_chrome_library(const ra_ui_t *ui)
     return ui ? ui->chrome_library_btn : NULL;
 }
 
-static void chrome_timer_cb(lv_timer_t *t)
-{
-    (void)t;
-    /* Persistent bars: there is no auto-hide timer anymore. */
-}
-
 void ra_ui_set_drawer_open(ra_ui_t *ui, int open)
 {
     if(ui == NULL || ui->drawer == NULL) return;
     ui->drawer_open = open ? 1 : 0;
     ui->scrolled_cur = -1;
+    if(ui->drawer_open && ui->settings_open) {
+        ui->settings_open = 0;
+        lv_obj_add_flag(ui->settings, LV_OBJ_FLAG_HIDDEN);
+    }
     if(ui->drawer_open) {
         lv_obj_remove_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_to_index(ui->drawer, -1);
@@ -1310,6 +1476,226 @@ void ra_ui_set_drawer_open(ra_ui_t *ui, int open)
 int ra_ui_drawer_open(const ra_ui_t *ui)
 {
     return ui ? ui->drawer_open : 0;
+}
+
+/* ---- Settings panel -------------------------------------------------------- */
+
+void ra_ui_set_settings_open(ra_ui_t *ui, int open)
+{
+    if(ui == NULL || ui->settings == NULL) return;
+    open = open ? 1 : 0;
+    if(open && ui->drawer_open) {
+        ui->drawer_open = 0;
+        lv_obj_add_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
+    }
+    if(ui->settings_open == open) return;
+    ui->settings_open = open;
+    if(open) {
+        lv_obj_remove_flag(ui->settings, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_to_index(ui->settings, -1);
+    }
+    else {
+        lv_obj_add_flag(ui->settings, LV_OBJ_FLAG_HIDDEN);
+    }
+    ui_status(ui, open ? "settings open" : "settings close");
+    ra_ui_refresh(ui);
+}
+
+int ra_ui_settings_open(const ra_ui_t *ui)
+{
+    return ui ? ui->settings_open : 0;
+}
+
+void ra_ui_set_settings(ra_ui_t *ui, const ra_settings_t *s)
+{
+    if(ui == NULL || s == NULL) return;
+    ui->set = *s;
+    if(!ra_settings_valid_sleep(ui->set.sleep_min)) ui->set.sleep_min = 0;
+    ui->sleep_running = 0;
+    refresh_settings(ui);
+}
+
+const ra_settings_t *ra_ui_settings(const ra_ui_t *ui)
+{
+    return ui ? &ui->set : NULL;
+}
+
+void ra_ui_choose_setting(ra_ui_t *ui, int what, int value)
+{
+    if(ui == NULL) return;
+    ra_settings_t *s = &ui->set;
+    switch(what) {
+        case RA_UI_SET_THEME:
+            value = value == RA_THEME_DARK ? RA_THEME_DARK : RA_THEME_LIGHT;
+            if(s->theme == value && ra_theme_get() == value) return;
+            s->theme = value;
+            ra_theme_set(value);
+            ra_ui_apply_theme(ui);       /* one restyle of the whole tree */
+            break;
+        case RA_UI_SET_SPEED:
+            if(value != RA_SPEED_HALF && value != RA_SPEED_2X) value = RA_SPEED_1X;
+            if(s->speed == value) return;
+            s->speed = value;
+            break;
+        case RA_UI_SET_SLEEP:
+            if(!ra_settings_valid_sleep(value)) return;
+            if(s->sleep_min == value) return;
+            s->sleep_min = value;
+            ui->sleep_running = 0;       /* restarts at the next playing poll */
+            sleep_check(ui);
+            break;
+        case RA_UI_SET_FIGURES:
+            value = value ? 1 : 0;
+            if(s->figures_on == value) return;
+            s->figures_on = value;
+            break;
+        default:
+            return;
+    }
+    if(ui->cbs.settings_changed) ui->cbs.settings_changed(ui->cbs.ctx, s, what);
+    ra_ui_refresh(ui);
+}
+
+static void on_settings_button(ra_ui_t *ui, int id)
+{
+    switch(id) {
+        case RA_UI_BTN_SET_LIGHT:      ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_LIGHT); break;
+        case RA_UI_BTN_SET_DARK:       ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK); break;
+        case RA_UI_BTN_SET_SPEED_HALF: ra_ui_choose_setting(ui, RA_UI_SET_SPEED, RA_SPEED_HALF); break;
+        case RA_UI_BTN_SET_SPEED_1X:   ra_ui_choose_setting(ui, RA_UI_SET_SPEED, RA_SPEED_1X); break;
+        case RA_UI_BTN_SET_SPEED_2X:   ra_ui_choose_setting(ui, RA_UI_SET_SPEED, RA_SPEED_2X); break;
+        case RA_UI_BTN_SET_SLEEP_OFF:  ra_ui_choose_setting(ui, RA_UI_SET_SLEEP, 0); break;
+        case RA_UI_BTN_SET_SLEEP_15:   ra_ui_choose_setting(ui, RA_UI_SET_SLEEP, 15); break;
+        case RA_UI_BTN_SET_SLEEP_30:   ra_ui_choose_setting(ui, RA_UI_SET_SLEEP, 30); break;
+        case RA_UI_BTN_SET_SLEEP_60:   ra_ui_choose_setting(ui, RA_UI_SET_SLEEP, 60); break;
+        case RA_UI_BTN_SET_FIG_ON:     ra_ui_choose_setting(ui, RA_UI_SET_FIGURES, 1); break;
+        case RA_UI_BTN_SET_FIG_OFF:    ra_ui_choose_setting(ui, RA_UI_SET_FIGURES, 0); break;
+        default: break;
+    }
+}
+
+/* ---- Swipes ---------------------------------------------------------------- */
+
+int ra_ui_swipe_classify(int x0, int y0, int dx, int dy)
+{
+    int ax = dx < 0 ? -dx : dx;
+    int ay = dy < 0 ? -dy : dy;
+    if(ax == 0 && ay == 0) return RA_UI_SWIPE_NONE;
+    if(ax >= ay) {
+        if(dx > 0 && x0 < RA_UI_EDGE_PX) return RA_UI_SWIPE_LIBRARY;
+        return dx < 0 ? RA_UI_SWIPE_PAGE_NEXT : RA_UI_SWIPE_PAGE_PREV;
+    }
+    if(dy < 0 && y0 >= RA_UI_H - RA_UI_EDGE_PX) return RA_UI_SWIPE_CONTENTS;
+    if(dy > 0 && y0 < RA_UI_EDGE_PX) return RA_UI_SWIPE_SETTINGS;
+    return RA_UI_SWIPE_NONE;
+}
+
+int ra_ui_on_swipe(ra_ui_t *ui, int x0, int y0, int dx, int dy, int path)
+{
+    if(ui == NULL || ui->drawer_open || ui->settings_open || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN))
+        return RA_UI_SWIPE_NONE;
+    int act = ra_ui_swipe_classify(x0, y0, dx, dy);
+    if(act == RA_UI_SWIPE_NONE) {
+        ui->swipe_stats.ignored++;
+        return act;
+    }
+    if(path == RA_UI_SWIPE_PATH_GESTURE) ui->swipe_stats.by_gesture++;
+    else ui->swipe_stats.by_delta++;
+    ui->swipe_stats.last_action = act;
+    ui->swipe_stats.last_path = path;
+    if(ui->cbs.swiped) ui->cbs.swiped(ui->cbs.ctx, act, path);
+    switch(act) {
+        case RA_UI_SWIPE_PAGE_NEXT: ra_ui_browse(ui, +1); break;
+        case RA_UI_SWIPE_PAGE_PREV: ra_ui_browse(ui, -1); break;
+        case RA_UI_SWIPE_CONTENTS:
+            ui_status(ui, "swipe: contents");
+            ra_ui_set_drawer_open(ui, 1);
+            break;
+        case RA_UI_SWIPE_SETTINGS:
+            ui_status(ui, "swipe: settings");
+            ra_ui_set_settings_open(ui, 1);
+            break;
+        case RA_UI_SWIPE_LIBRARY:
+            ui_status(ui, "swipe: library");
+            if(ui->cbs.exit_to_library) ui->cbs.exit_to_library(ui->cbs.ctx);
+            break;
+        default: break;
+    }
+    return act;
+}
+
+void ra_ui_swipe_stats(const ra_ui_t *ui, ra_ui_swipe_stats_t *out)
+{
+    if(out == NULL) return;
+    if(ui == NULL) { lv_memzero(out, sizeof(*out)); return; }
+    *out = ui->swipe_stats;
+}
+
+/* One-finger swipe tracking on the reader root. Two independent paths:
+ *  - LV_EVENT_GESTURE: LVGL's own recogniser (the root is where reader
+ *    gestures stop; every reader control has GESTURE_BUBBLE);
+ *  - the press/release delta: LVGL drops a gesture when the finger moves
+ *    fewer than gesture_min_velocity px between two reads (slow swipes, a
+ *    fast touch poll), so on release a move of >= RA_UI_SWIPE_MIN_PX within
+ *    RA_UI_SWIPE_MAX_MS counts too.
+ * Whichever fires first acts once per press, and the press then produces
+ * no click (no tap-to-seek or button action at the end of a swipe). */
+static void root_event_cb(lv_event_t *e)
+{
+    ra_ui_t *ui = lv_event_get_user_data(e);
+    if(ui == NULL) return;
+    lv_event_code_t code = lv_event_get_code(e);
+    if(code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING && code != LV_EVENT_RELEASED &&
+       code != LV_EVENT_PRESS_LOST && code != LV_EVENT_GESTURE) return;
+    lv_indev_t *indev = lv_indev_active();
+    if(indev == NULL) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+
+    switch(code) {
+        case LV_EVENT_PRESSED:
+            ui->sw.down = 1;
+            ui->sw.done = 0;
+            ui->sw.x0 = ui->sw.x = p.x;
+            ui->sw.y0 = ui->sw.y = p.y;
+            ui->sw.t0 = lv_tick_get();
+            break;
+        case LV_EVENT_PRESSING:
+            if(ui->sw.down) { ui->sw.x = p.x; ui->sw.y = p.y; }
+            break;
+        case LV_EVENT_PRESS_LOST:
+            ui->sw.down = 0;
+            break;
+        case LV_EVENT_GESTURE: {
+            if(!ui->sw.down || ui->sw.done) break;
+            lv_dir_t dir = lv_indev_get_gesture_dir(indev);
+            int dx = dir == LV_DIR_LEFT ? -RA_UI_SWIPE_MIN_PX : dir == LV_DIR_RIGHT ? RA_UI_SWIPE_MIN_PX : 0;
+            int dy = dir == LV_DIR_TOP ? -RA_UI_SWIPE_MIN_PX : dir == LV_DIR_BOTTOM ? RA_UI_SWIPE_MIN_PX : 0;
+            if(dx == 0 && dy == 0) break;
+            ui->sw.done = 1;
+            /* No click at the end of this press, whatever the swipe did. */
+            lv_indev_wait_release(indev);
+            ra_ui_on_swipe(ui, ui->sw.x0, ui->sw.y0, dx, dy, RA_UI_SWIPE_PATH_GESTURE);
+            break;
+        }
+        case LV_EVENT_RELEASED: {
+            if(!ui->sw.down) break;
+            ui->sw.down = 0;
+            if(ui->sw.done) break;
+            int dx = (int)(p.x - ui->sw.x0);
+            int dy = (int)(p.y - ui->sw.y0);
+            int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+            if(lv_tick_elaps(ui->sw.t0) > RA_UI_SWIPE_MAX_MS) break;
+            if(ax < RA_UI_SWIPE_MIN_PX && ay < RA_UI_SWIPE_MIN_PX) break;
+            ui->sw.done = 1;
+            /* Stop LVGL before it sends CLICKED to the pressed widget. */
+            lv_indev_reset(indev, NULL);
+            ra_ui_on_swipe(ui, ui->sw.x0, ui->sw.y0, dx, dy, RA_UI_SWIPE_PATH_DELTA);
+            break;
+        }
+        default:
+            break;
+    }
 }
 
 /* ---- LVGL event callbacks ------------------------------------------------ */
@@ -1336,6 +1722,7 @@ static void btn_event_cb(lv_event_t *e)
         case RA_UI_BTN_LIBRARY:
             ra_ui_set_chrome_open(ui, 0);
             if(ui->drawer_open) ra_ui_set_drawer_open(ui, 0);
+            if(ui->settings_open) ra_ui_set_settings_open(ui, 0);
             ui_status(ui, "library");
             if(ui->cbs.exit_to_library) ui->cbs.exit_to_library(ui->cbs.ctx);
             break;
@@ -1351,6 +1738,17 @@ static void btn_event_cb(lv_event_t *e)
         case RA_UI_BTN_PLAY_PAUSE:
             ra_ui_on_play_pause(ui);
             break;
+        case RA_UI_BTN_STRIP:
+            /* One target: Follow while browsing away, else play/pause. */
+            if(ui->strip_follow) ra_ui_follow(ui);
+            else ra_ui_on_play_pause(ui);
+            break;
+        case RA_UI_BTN_SETTINGS:
+            ra_ui_set_settings_open(ui, 1);
+            break;
+        case RA_UI_BTN_SETTINGS_DONE:
+            ra_ui_set_settings_open(ui, 0);
+            break;
         case RA_UI_BTN_REWIND15:
             ra_ui_on_rewind15(ui);
             break;
@@ -1358,6 +1756,7 @@ static void btn_event_cb(lv_event_t *e)
             ra_ui_on_bookmark(ui);
             break;
         default:
+            if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_FIG_OFF) on_settings_button(ui, id);
             break;
     }
 }
@@ -1369,17 +1768,6 @@ static void sentence_event_cb(lv_event_t *e)
     if(ui == NULL || target == NULL) return;
     int sentence = (int)(intptr_t)lv_obj_get_user_data(target);
     ra_ui_on_tap_sentence(ui, sentence);
-}
-
-static void gesture_event_cb(lv_event_t *e)
-{
-    ra_ui_t *ui = lv_event_get_user_data(e);
-    if(ui == NULL) return;
-    lv_indev_t *indev = lv_indev_active();
-    if(indev == NULL) return;
-    lv_dir_t dir = lv_indev_get_gesture_dir(indev);
-    if(dir == LV_DIR_LEFT) ra_ui_browse(ui, +1);
-    else if(dir == LV_DIR_RIGHT) ra_ui_browse(ui, -1);
 }
 
 /* ---- Introspection ------------------------------------------------------- */
@@ -1473,6 +1861,22 @@ int ra_ui_figure_slot(const ra_ui_t *ui, int sentence)
     if(ui == NULL || ui->figure_slot == NULL || ui->chapter == NULL) return -1;
     if(sentence < 0 || sentence >= ui->chapter->sentence_count) return -1;
     return ui->figure_slot[sentence] ? (int)ui->figure_slot[sentence] - 1 : -1;
+}
+
+const char *ra_ui_strip_text(const ra_ui_t *ui)
+{
+    return (ui && ui->strip_label) ? lv_label_get_text(ui->strip_label) : "";
+}
+
+int ra_ui_strip_follow(const ra_ui_t *ui)
+{
+    if(ui == NULL || ui->st.chapter == NULL || wrong_audio(ui)) return 0;
+    return ui->strip_follow;
+}
+
+const char *ra_ui_position_text(const ra_ui_t *ui)
+{
+    return (ui && ui->menu_label) ? lv_label_get_text(ui->menu_label) : "";
 }
 
 int ra_ui_chapter_button_count(const ra_ui_t *ui)

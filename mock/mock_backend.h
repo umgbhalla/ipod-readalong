@@ -48,6 +48,9 @@ int mock_backend_set_playing(mock_backend_t *b, int playing);
  * through seek_ms, bump seek_serial, keep playing state. */
 void mock_backend_reanchor(mock_backend_t *b, int32_t position_ms);
 int32_t mock_backend_position(const mock_backend_t *b);
+/* Narration rate (Settings speed): the clock advances elapsed * permille/1000. */
+void mock_backend_set_speed(mock_backend_t *b, int permille);
+int mock_backend_speed(const mock_backend_t *b);
 int32_t mock_backend_duration(const mock_backend_t *b);
 int mock_backend_playing(const mock_backend_t *b);
 int32_t mock_backend_seek_serial(const mock_backend_t *b);

@@ -30,12 +30,11 @@ One screen, 240 × 432. From top to bottom:
 
 | Area | Shows |
 | --- | --- |
-| Top bar | `‹ Library` on the left, `Ch N of M` on the right (opens Contents) |
-| Text | The current page in Inter 16 (the book font set, docs/fonts.md): curly quotes, dashes, ellipsis and the accents the packaged books use draw as themselves, never as boxes. The narrated sentence is highlighted with a solid marker |
-| Page bar | `‹ Prev`, `N / M`, `Next ›`. A direction with no page is dimmed, not hidden |
-| Bottom bar | `Playing` / `Paused` on the left. On the right, time left, or `Follow` while browsing |
+| Top bar (44 px) | `‹ Library` on the left, `Ch N · p/n` (chapter and page; opens Contents), the settings gear on the right |
+| Text | The current page in Inter 16 (the book font set, docs/fonts.md): curly quotes, dashes, ellipsis and the accents the packaged books use draw as themselves, never as boxes. The narrated sentence is highlighted with a solid marker. The outer 24 px on the left and right are page-turn tap margins |
+| Status strip (48 px) | One full-width target. Following: `❚❚ Playing · 0:32 left` (tap pauses) or `▶ Paused · 0:32 left` (tap plays). Browsing away: `Follow ‹ p 3` (tap returns to the spoken sentence). Warnings and notices use the whole strip |
 
-All controls are always visible. Every swipe is a shortcut for a visible button; nothing needs a swipe. Contents and Settings open as full-screen panels with no sliding animation while audio plays. A swipe that starts within 20 px of an edge navigates; a swipe that starts in the page turns the page.
+Every tappable control is at least 44 × 44 px with at least 8 px to its neighbour (the two page margins are 24 px wide by design). There is no page bar: pages turn with a horizontal swipe in the page, or a tap on the left/right margin. Contents and Settings open as full-screen panels with no sliding animation. A swipe that starts within 20 px of an edge navigates; any other horizontal swipe turns the page. Swipes are recognised from LVGL gestures and, as a fallback, from the press/release movement (≥ 30 px within 600 ms), so slow swipes count too; a swipe never also taps what it started on.
 
 A figure shows in the text as its own row, `[Figure N] caption`, in the accent
 colour with a thin rule on its left. It is laid out like any other line and is
@@ -48,15 +47,14 @@ holds whole sentences. Pages are worked out when the chapter loads.
 
 | Input | Action |
 | --- | --- |
-| `Playing` / `Paused`, or physical Play/Pause | Play or pause |
+| Physical Play/Pause (primary), or the status strip while following | Play or pause |
 | Tap a sentence | Seek to its narration and follow it. Unnarrated sentence: shows `Not narrated` |
-| `‹ Prev` / `Next ›` | Browse pages. Audio keeps playing, follow turns off |
-| `Follow` | Return to the narrated page |
-| `Ch N of M` | Contents. Pick a chapter to jump there |
+| Swipe left / right in the page, or tap the right / left margin | Next / previous page. Audio keeps playing, follow turns off |
+| The status strip while browsing (`Follow ‹ p N`) | Return to the narrated page |
+| `Ch N · p/n` | Contents. Pick a chapter to jump there |
 | `‹ Library`, or swipe right from the left edge | Save and go back to the Library. Narration keeps playing; the Library shows a "Now reading" row that returns to the book |
 | Swipe up from the bottom edge | Contents, full screen (Book ▸ Chapter ▸ page) |
-| Swipe down from the top edge, or the settings button | Settings, full screen: Light/Dark, speed ½× 1× 2×, sleep timer, figures on/off |
-| Swipe left / right in the middle of the page | Next / previous page (same as `Next ›` / `‹ Prev`) |
+| Swipe down from the top edge, or the gear | Settings, full screen: Light/Dark, speed ½× 1× 2×, sleep timer off/15/30/60 min (pauses after that much uninterrupted playback), figures on/off. All saved in `settings.cfg` (`theme=`, `figures=off`, `speed=0.5|2`, `sleep=15|30|60`) |
 | Tap a `[Figure N]` row | Open the figure viewer. Audio keeps playing |
 
 Physical Play/Pause belongs to ReadAlong while a book is open or narrating: 1 click plays or pauses, 2 clicks go to the next narrated sentence, 3 clicks go back a sentence (or restart the current one if more than 2 s in). Each press shows a short ▶ ❚❚ » « tile at the left edge, next to the physical key. Everywhere else, Play/Pause, Home, volume and sleep behave as stock; volume always uses the stock overlay.

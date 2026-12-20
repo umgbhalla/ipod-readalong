@@ -15,6 +15,7 @@
 
 #include "lvgl.h"
 #include "readalong.h"
+#include "ra_theme.h"
 
 #include <stdint.h>
 
@@ -25,14 +26,30 @@ extern "C" {
 #define RA_UI_W 240
 #define RA_UI_H 432
 
-/* Geometry shared between pagination and widget layout.
- * Compact heading + Inter 16 body (ra_font_body16) uses nearly the whole panel:
- * heading y12..36, text 46..382, footer controls + progress 384..432. */
-#define RA_UI_HEADER_H          36    /* persistent top bar: Library | Ch n of m */
-#define RA_UI_TEXT_COL_X        16
-#define RA_UI_TEXT_COL_Y        40
-#define RA_UI_TEXT_COL_W        208
-#define RA_UI_TEXT_COL_H        302   /* 40 .. 342; page bar 344..386; bottom bar 388..432 */
+/* Geometry shared between pagination and widget layout (240 x 432):
+ *   top bar      0..44   "‹ Library" | "Ch N · p/n" (Contents) | gear (Settings)
+ *   text        52..376  page text; the outer 24 px left/right are page-turn
+ *                        margins (tap = prev/next page), the column sits between
+ *   status strip 384..432 one full-width target: play/pause, or Follow
+ * Every tappable control is at least 44 x 44 with 8 px between neighbours. */
+#define RA_UI_HEADER_H          44
+#define RA_UI_TEXT_COL_X        24
+#define RA_UI_TEXT_COL_Y        52
+#define RA_UI_TEXT_COL_W        192
+#define RA_UI_TEXT_COL_H        324   /* 52 .. 376 */
+#define RA_UI_STRIP_Y           384
+#define RA_UI_STRIP_H           48
+#define RA_UI_MARGIN_W          24    /* page-turn tap margins left and right */
+#define RA_UI_TARGET_GAP        8
+
+/* Swipes. A swipe that starts within RA_UI_EDGE_PX of a screen edge
+ * navigates (left edge rightwards: Library; bottom edge upwards: Contents;
+ * top edge downwards: Settings); any other horizontal swipe turns the page.
+ * Recognised from LVGL gesture events and, as a fallback, from the
+ * press/release delta (>= RA_UI_SWIPE_MIN_PX within RA_UI_SWIPE_MAX_MS). */
+#define RA_UI_EDGE_PX           20
+#define RA_UI_SWIPE_MIN_PX      30
+#define RA_UI_SWIPE_MAX_MS      600
 #define RA_UI_COL_PAD_V         2
 #define RA_UI_PAGE_BUDGET       (RA_UI_TEXT_COL_H - 2 * RA_UI_COL_PAD_V)
 #define RA_UI_SENT_PAD_H        5
@@ -83,7 +100,23 @@ typedef struct {
      * host opens its figure viewer (ui/ra_figure.h) on top of the reader and
      * loads the pixels on demand. A marker never seeks. */
     void (*open_figure)(void *ctx, int slot, int sentence);
+
+    /* Optional: a choice in the Settings panel changed (what = RA_UI_SET_*).
+     * The UI already holds the new values and, for the theme, has already
+     * called ra_theme_set() and restyled itself. The host persists s to
+     * settings.cfg and applies what it owns: speed to the audio engine,
+     * figures to the next chapter load, the theme to its other screens. */
+    void (*settings_changed)(void *ctx, const ra_settings_t *s, int what);
+
+    /* Optional trace hook: a swipe was recognised and acted on (action =
+     * RA_UI_SWIPE_*, path = RA_UI_SWIPE_PATH_*), called before the action. */
+    void (*swiped)(void *ctx, int action, int path);
 } ra_ui_callbacks_t;
+
+#define RA_UI_SET_THEME   1
+#define RA_UI_SET_SPEED   2
+#define RA_UI_SET_SLEEP   3
+#define RA_UI_SET_FIGURES 4
 
 typedef enum {
     RA_UI_BTN_DRAWER_TOGGLE = 0,
@@ -95,6 +128,20 @@ typedef enum {
     RA_UI_BTN_BOOKMARK,
     RA_UI_BTN_DRAWER_DONE,
     RA_UI_BTN_LIBRARY,
+    RA_UI_BTN_STRIP,            /* bottom status strip (FOLLOW / PLAY_PAUSE alias it) */
+    RA_UI_BTN_SETTINGS,         /* gear in the top bar */
+    RA_UI_BTN_SETTINGS_DONE,
+    RA_UI_BTN_SET_LIGHT,
+    RA_UI_BTN_SET_DARK,
+    RA_UI_BTN_SET_SPEED_HALF,
+    RA_UI_BTN_SET_SPEED_1X,
+    RA_UI_BTN_SET_SPEED_2X,
+    RA_UI_BTN_SET_SLEEP_OFF,
+    RA_UI_BTN_SET_SLEEP_15,
+    RA_UI_BTN_SET_SLEEP_30,
+    RA_UI_BTN_SET_SLEEP_60,
+    RA_UI_BTN_SET_FIG_ON,
+    RA_UI_BTN_SET_FIG_OFF,
     RA_UI_BTN_CHAPTER_BASE,
     RA_UI_BTN_COUNT = RA_UI_BTN_CHAPTER_BASE + RA_UI_MAX_CHAPTER_BUTTONS
 } ra_ui_button_id_t;
@@ -154,6 +201,48 @@ void ra_ui_on_chapter_button(ra_ui_t *ui, int index);
 
 void ra_ui_set_drawer_open(ra_ui_t *ui, int open);
 int ra_ui_drawer_open(const ra_ui_t *ui);
+
+/* Settings panel (full screen, no animation). */
+void ra_ui_set_settings_open(ra_ui_t *ui, int open);
+int ra_ui_settings_open(const ra_ui_t *ui);
+/* Seed the panel from the host's settings.cfg (no callback fired). */
+void ra_ui_set_settings(ra_ui_t *ui, const ra_settings_t *s);
+const ra_settings_t *ra_ui_settings(const ra_ui_t *ui);
+/* Same path as tapping a Settings choice (fires settings_changed). */
+void ra_ui_choose_setting(ra_ui_t *ui, int what, int value);
+/* Sleep timer: playing time (ms of LVGL tick) left before it pauses, or -1
+ * when off/not running. The test hook shortens the timer (0 = minutes). */
+int32_t ra_ui_sleep_left_ms(const ra_ui_t *ui);
+void ra_ui_set_sleep_test_ms(ra_ui_t *ui, uint32_t ms);
+
+/* Swipes (see RA_UI_EDGE_PX). */
+#define RA_UI_SWIPE_NONE      0
+#define RA_UI_SWIPE_PAGE_NEXT 1
+#define RA_UI_SWIPE_PAGE_PREV 2
+#define RA_UI_SWIPE_LIBRARY   3
+#define RA_UI_SWIPE_CONTENTS  4
+#define RA_UI_SWIPE_SETTINGS  5
+#define RA_UI_SWIPE_PATH_GESTURE 1   /* LVGL LV_EVENT_GESTURE */
+#define RA_UI_SWIPE_PATH_DELTA   2   /* press/release delta fallback */
+/* Pure classification of a swipe that starts at (x0, y0) (screen
+ * coordinates) and moves by (dx, dy). */
+int ra_ui_swipe_classify(int x0, int y0, int dx, int dy);
+/* Classify and act (no-op with a panel open). Returns RA_UI_SWIPE_*. */
+int ra_ui_on_swipe(ra_ui_t *ui, int x0, int y0, int dx, int dy, int path);
+typedef struct {
+    uint32_t by_gesture;    /* swipes acted on from LV_EVENT_GESTURE */
+    uint32_t by_delta;      /* swipes acted on from the press/release delta */
+    uint32_t ignored;       /* recognised moves that mapped to no action */
+    int last_action;        /* RA_UI_SWIPE_* */
+    int last_path;          /* RA_UI_SWIPE_PATH_* */
+} ra_ui_swipe_stats_t;
+void ra_ui_swipe_stats(const ra_ui_t *ui, ra_ui_swipe_stats_t *out);
+
+/* Bottom status strip: its text, and 1 while it offers Follow. */
+const char *ra_ui_strip_text(const ra_ui_t *ui);
+int ra_ui_strip_follow(const ra_ui_t *ui);
+/* Top bar right text ("Ch 1 · 2/3"). */
+const char *ra_ui_position_text(const ra_ui_t *ui);
 
 /* Transient status notice (e.g. "Not narrated", "Position saved"). It hides
  * the Follow button and clears itself after ~2 s of LVGL time. */

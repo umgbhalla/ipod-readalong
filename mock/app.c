@@ -90,6 +90,8 @@ struct app {
 
     /* F2 figures */
     int figures_on;                /* global setting (settings.cfg figures=) */
+    int speed;                     /* global setting (settings.cfg speed=), RA_SPEED_* */
+    int sleep_min;                 /* global setting (settings.cfg sleep=) */
     ra_figure_t *fig;
     int fig_slot;
     ra_figure_meta_t fig_meta;     /* copy: survives a chapter change */
@@ -258,6 +260,47 @@ static void cb_exit_to_library(void *ctx)
 {
     app_t *a = (app_t *)ctx;
     if(a != NULL) app_show_library(a);
+}
+
+static void mock_current_settings(const app_t *a, ra_settings_t *s)
+{
+    ra_settings_defaults(s);
+    s->theme = ra_theme_get();
+    s->figures_on = a->figures_on;
+    s->speed = a->speed;
+    s->sleep_min = a->sleep_min;
+}
+
+/* One small write of the whole settings.cfg, only on a user choice. */
+static int mock_save_settings(app_t *a)
+{
+    ra_settings_t s;
+    mock_current_settings(a, &s);
+    char buf[96];
+    int n = ra_settings_write(&s, buf, (int)sizeof(buf));
+    FILE *f = n > 0 ? fopen(a->settings_path, "wb") : NULL;
+    int ok = 0;
+    if(f != NULL) {
+        ok = (fwrite(buf, 1, (size_t)n, f) == (size_t)n);
+        ok = (fclose(f) == 0) && ok;
+    }
+    return ok;
+}
+
+/* Reader Settings panel: persist, then apply what the host owns. */
+static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
+{
+    app_t *a = (app_t *)ctx;
+    if(a == NULL || s == NULL) return;
+    a->figures_on = s->figures_on ? 1 : 0;
+    a->speed = s->speed;
+    a->sleep_min = s->sleep_min;
+    if(a->backend) mock_backend_set_speed(a->backend, ra_speed_permille(a->speed));
+    if(what == RA_UI_SET_THEME && a->lib) ra_library_apply_theme(a->lib);
+    int ok = mock_save_settings(a);
+    app_log(a, "settings: theme=%s figures=%s speed=%d%% sleep=%d (what=%d) -> %s %s",
+            ra_theme_name(ra_theme_get()), a->figures_on ? "on" : "off", ra_speed_permille(a->speed) / 10,
+            a->sleep_min, what, a->settings_path, ok ? "saved" : "SAVE FAILED");
 }
 
 /* ---- Snapshot polling at 10 Hz ------------------------------------------- */
@@ -800,6 +843,7 @@ static ra_ui_callbacks_t make_callbacks(app_t *a)
     cbs.status = cb_status;
     cbs.exit_to_library = cb_exit_to_library;
     cbs.open_figure = cb_open_figure;
+    cbs.settings_changed = cb_settings_changed;
     return cbs;
 }
 
@@ -902,6 +946,12 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
     ra_ui_callbacks_t cbs = make_callbacks(a);
     a->ui = ra_ui_create(lv_screen_active(), &cbs);
     if(a->ui == NULL) { set_err(err, err_cap, "cannot create UI"); return -1; }
+    {
+        ra_settings_t s;
+        mock_current_settings(a, &s);
+        ra_ui_set_settings(a->ui, &s);
+        mock_backend_set_speed(a->backend, ra_speed_permille(a->speed));
+    }
 
     ra_media_t m;
     memset(&m, 0, sizeof(m));
@@ -959,8 +1009,12 @@ static void mock_load_theme(app_t *a)
         size_t n = fread(buf, 1, sizeof(buf) - 1, f);
         fclose(f);
         buf[n] = '\0';
-        theme = ra_theme_parse(buf, (int)n, RA_THEME_LIGHT);
-        a->figures_on = ra_settings_parse_figures(buf, (int)n, 1);
+        ra_settings_t s;
+        ra_settings_parse(buf, (int)n, &s);
+        theme = s.theme;
+        a->figures_on = s.figures_on;
+        a->speed = s.speed;
+        a->sleep_min = s.sleep_min;
     }
     if(a->opts.theme == APP_THEME_DARK) theme = RA_THEME_DARK;
     else if(a->opts.theme == APP_THEME_LIGHT) theme = RA_THEME_LIGHT;
@@ -975,15 +1029,14 @@ static void mock_load_theme(app_t *a)
 static void lib_cb_set_theme(void *ctx, int theme)
 {
     app_t *a = (app_t *)ctx;
-    char buf[48];
-    int n = ra_settings_format(theme, a->figures_on, buf, (int)sizeof(buf));
-    FILE *f = fopen(a->settings_path, "wb");
-    int ok = 0;
-    if(f != NULL) {
-        ok = (fwrite(buf, 1, (size_t)n, f) == (size_t)n);
-        ok = (fclose(f) == 0) && ok;
+    (void)theme;   /* already ra_theme_get() */
+    int ok = mock_save_settings(a);
+    if(a->ui != NULL) {
+        ra_settings_t s;
+        mock_current_settings(a, &s);
+        ra_ui_set_settings(a->ui, &s);
+        ra_ui_apply_theme(a->ui);
     }
-    if(a->ui != NULL) ra_ui_apply_theme(a->ui);
     app_log(a, "theme: %s -> %s %s", ra_theme_name(theme), a->settings_path, ok ? "saved" : "SAVE FAILED");
 }
 
@@ -998,14 +1051,7 @@ static void lib_cb_set_figures(void *ctx, int on)
 {
     app_t *a = (app_t *)ctx;
     a->figures_on = on ? 1 : 0;
-    char buf[48];
-    int n = ra_settings_format(ra_theme_get(), a->figures_on, buf, (int)sizeof(buf));
-    FILE *f = fopen(a->settings_path, "wb");
-    int ok = 0;
-    if(f != NULL) {
-        ok = (fwrite(buf, 1, (size_t)n, f) == (size_t)n);
-        ok = (fclose(f) == 0) && ok;
-    }
+    int ok = mock_save_settings(a);
     app_log(a, "figures: %s -> %s %s", a->figures_on ? "on" : "off", a->settings_path, ok ? "saved" : "SAVE FAILED");
 }
 
@@ -1037,6 +1083,8 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
     a->opts = *opts;
     a->current_book = -1;
     a->figures_on = 1;
+    a->speed = RA_SPEED_1X;
+    a->sleep_min = 0;
     a->fig_heap_largest = MOCK_FIG_HEAP_DEFAULT;
     for(int i = 0; i < RA_PKG_MAX_CHAPTERS; i++) a->chapter_pos[i] = -1;
 
