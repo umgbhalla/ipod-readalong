@@ -1592,8 +1592,9 @@ static void th_palette_checks(st_t *st)
         double acc = th_ratio(p->accent, p->paper);
         double soft = th_ratio(p->ink_soft, p->paper);
         double toast = th_ratio(p->toast_ink, p->toast_bg);
-        st_out(st, "    contrast %-5s body/paper %.2f ink/paper %.2f active/marker %.2f marker/paper %.2f accent %.2f soft %.2f toast %.2f",
-               nm, body, ink, act, mark, acc, soft, toast);
+        double check = th_ratio(p->check_ink, p->cream);
+        st_out(st, "    contrast %-5s body/paper %.2f ink/paper %.2f active/marker %.2f marker/paper %.2f accent %.2f soft %.2f toast %.2f check %.2f",
+               nm, body, ink, act, mark, acc, soft, toast, check);
         st_check(st, body >= 7.0, "%s: body text on paper must be >= 7:1 (%.2f)", nm, body);
         st_check(st, ink >= 7.0, "%s: ink on paper must be >= 7:1 (%.2f)", nm, ink);
         st_check(st, act >= 7.0, "%s: active sentence text on the marker must be >= 7:1 (%.2f)", nm, act);
@@ -1601,6 +1602,7 @@ static void th_palette_checks(st_t *st)
         st_check(st, acc >= 4.5, "%s: accent controls on paper must be >= 4.5:1 (%.2f)", nm, acc);
         st_check(st, soft >= 3.0, "%s: secondary text on paper must be >= 3:1 (%.2f)", nm, soft);
         st_check(st, toast >= 7.0, "%s: notice text on its box must be >= 7:1 (%.2f)", nm, toast);
+        st_check(st, check >= 3.0, "%s: finished check on the cream badge disc must be >= 3:1 (%.2f)", nm, check);
         /* The reader recolour maps fields by value: they must be unique. */
         const uint32_t *f = (const uint32_t *)p;
         int dup = 0;
