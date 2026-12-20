@@ -734,11 +734,36 @@ static int lines_per_page(int para)
     return (RA_UI_PAGE_BUDGET - item_padding(para) + RA_UI_TEXT_LINE_SPACE) / pitch;
 }
 
+/* Use LVGL's line breaks without measuring every glyph a second time
+ * for a maximum width we never use. Yield by line, even in one long item. */
+#define LINES_PER_SLICE 128
+static int wrapped_lines(const char *text, unsigned *pending)
+{
+    if(!text || !*text) return 1;
+    lv_text_attributes_t attrs;
+    lv_text_attributes_init(&attrs);
+    attrs.max_width = RA_UI_SENT_TEXT_W;
+    attrs.line_space = RA_UI_TEXT_LINE_SPACE;
+    int rows = 0;
+    while(*text) {
+        uint32_t n = lv_text_get_next_line(text, LV_TEXT_LEN_MAX, ra_font_body, NULL, &attrs);
+        if(!n) return 0;
+        text += n;
+        rows++;
+        if(++*pending == LINES_PER_SLICE) {
+            ra_font_yield();
+            *pending = 0;
+        }
+    }
+    return rows + (text[-1] == '\n' || text[-1] == '\r');
+}
+
 int ra_ui_paginate(ra_chapter_t *ch, const char *const *texts,
                    const uint8_t *para_start, int *out_max_used_px)
 {
     uint16_t starts[RA_MAX_SENTENCES];
     int page = 0, used = 0, max_used = 0;
+    unsigned pending = 0;
     int pitch = lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE;
     if(out_max_used_px) *out_max_used_px = 0;
     if(!ch || !texts || ch->sentence_count <= 0 || ch->sentence_count > RA_MAX_SENTENCES)
@@ -746,10 +771,9 @@ int ra_ui_paginate(ra_chapter_t *ch, const char *const *texts,
 
     for(int i = 0; i < ch->sentence_count; i++) {
         int para = para_start && para_start[i];
-        lv_point_t sz;
-        lv_text_get_size(&sz, texts[i] ? texts[i] : "", ra_font_body, 0,
-                         RA_UI_TEXT_LINE_SPACE, RA_UI_SENT_TEXT_W, LV_TEXT_FLAG_NONE);
-        int height = sz.y + item_padding(para);
+        int rows = wrapped_lines(texts[i], &pending);
+        if(!rows) return RA_ERR_ARG;
+        int height = rows * pitch - RA_UI_TEXT_LINE_SPACE + item_padding(para);
         if(used && used + RA_UI_SENT_GAP + height > RA_UI_PAGE_BUDGET) {
             page++;
             used = 0;
@@ -759,7 +783,6 @@ int ra_ui_paginate(ra_chapter_t *ch, const char *const *texts,
         if(height > RA_UI_PAGE_BUDGET) {
             /* Each part stands alone. Preserve the sentence, its cue and
              * the first page as the follow/seek anchor. */
-            int rows = (sz.y + RA_UI_TEXT_LINE_SPACE) / pitch;
             int fit = lines_per_page(para);
             if(fit < 1) return RA_ERR_FULL;
             page += (rows + fit - 1) / fit;
@@ -889,8 +912,10 @@ static void set_page_text(ra_ui_t *ui, lv_obj_t *label, int sentence, int page)
     int fit = lines_per_page(ui->para_start && ui->para_start[sentence]);
     int skip = (page - start) * fit;
     const char *first = text;
-    for(int i = 0; i < skip && *first; i++)
+    for(int i = 0; i < skip && *first; i++) {
         first += lv_text_get_next_line(first, LV_TEXT_LEN_MAX, ra_font_body, NULL, &attrs);
+        if((i + 1) % LINES_PER_SLICE == 0) ra_font_yield();
+    }
     const char *end = first;
     for(int i = 0; i < fit && *end; i++)
         end += lv_text_get_next_line(end, LV_TEXT_LEN_MAX, ra_font_body, NULL, &attrs);

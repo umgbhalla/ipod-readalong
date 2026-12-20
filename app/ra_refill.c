@@ -305,6 +305,21 @@ void ra_refill_frame(void)
     leave();
 }
 
+void ra_refill_checkpoint(void)
+{
+    if (!last.playing) return;
+    if (!thread) {
+        ra_refill_frame();
+        return;
+    }
+    /* A single 1 ms yield can preempt a just-started decode. Let the
+     * worker finish its tick, but never wait indefinitely on storage. */
+    for (unsigned i = 0; i < 18; ++i) {
+        sleep_us(1000);
+        if (!__atomic_load_n(&gate, __ATOMIC_ACQUIRE)) break;
+    }
+}
+
 int ra_refill_try_hold(void)
 {
     if (!enter()) return 0;

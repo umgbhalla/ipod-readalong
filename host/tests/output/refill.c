@@ -90,6 +90,11 @@ int main(int argc, char **argv)
     if (fail_spawn) {
         ra_refill_frame();
         assert(atomic_load(&hits) == 1 && flushed == 1);
+        ra_refill_checkpoint();
+        assert(atomic_load(&hits) == 2 && flushed == 2);
+        assert(ra_refill_pause());
+        ra_refill_checkpoint();
+        assert(atomic_load(&hits) == 2);
         ra_refill_close();
         assert(ra_refill_shutdown());
         assert(!atomic_load(&detached));
@@ -128,6 +133,9 @@ int main(int argc, char **argv)
     assert(ra_refill_start_at(600));
     while (!atomic_load(&holding)) sleep_us(1000);
     ra_refill_frame();
+    /* A sleeping decoder cannot trap a layout pass inside the gate. */
+    ra_refill_checkpoint();
+    assert(atomic_load(&holding));
     assert(!ra_refill_get_state(&a));
     assert(a.playing && a.pos_ms == 600);
     assert(!ra_refill_shutdown());

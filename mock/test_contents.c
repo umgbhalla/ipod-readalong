@@ -157,6 +157,42 @@ static void check_pages(void)
     ra_ui_destroy(ui);
 }
 
+static unsigned yields;
+static void count_yield(void) { yields++; }
+
+static void check_line_count(int family)
+{
+    ra_font_family_set(family);
+    static char long_item[65536];
+    const char phrase[] = "Café lights — the rain, then sun. ";
+    size_t len = 0;
+    while(len + sizeof phrase < sizeof long_item) {
+        memcpy(long_item + len, phrase, sizeof phrase);
+        len += sizeof phrase - 1;
+    }
+    const char *cases[] = {"A", "B\n", "C\r", "D\n\nE", "Wide W / slim i", long_item};
+    int pitch = lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE;
+    int padding = 2 * RA_UI_SENT_PAD_V;
+    int fit = (RA_UI_PAGE_BUDGET - padding + RA_UI_TEXT_LINE_SPACE) / pitch;
+    assert(!ra_chapter_init(&chapter, "ch1", "Title", "main", 1000, 0, 1000));
+    assert(ra_chapter_add_sentence(&chapter, "A") == 0);
+    ra_font_set_yield(count_yield);
+    for(unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        lv_point_t size;
+        lv_text_get_size(&size, cases[i], ra_font_body, 0, RA_UI_TEXT_LINE_SPACE,
+                         RA_UI_SENT_TEXT_W, LV_TEXT_FLAG_NONE);
+        int rows = (size.y + RA_UI_TEXT_LINE_SPACE) / pitch;
+        int height = 0;
+        yields = 0;
+        assert(!ra_ui_paginate(&chapter, &cases[i], NULL, &height));
+        assert(chapter.page_count == (rows + fit - 1) / fit);
+        assert(height == (rows < fit ? rows : fit) * pitch - RA_UI_TEXT_LINE_SPACE + padding);
+        if(cases[i] == long_item) assert(yields >= 10);
+        else assert(yields == 0);
+    }
+    ra_font_set_yield(NULL);
+}
+
 static void check_continuations(int family)
 {
     ra_font_family_set(family);
@@ -231,6 +267,8 @@ int main(void)
     check_book(128);
     check_book(2);
     check_pages();
+    check_line_count(RA_FONT_VIBES);
+    check_line_count(RA_FONT_INTER);
     check_continuations(RA_FONT_VIBES);
     check_continuations(RA_FONT_INTER);
     lv_display_delete(display);

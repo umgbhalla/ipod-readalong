@@ -8,9 +8,20 @@ static const lv_font_t *const k_roles[2][3] = {
 };
 
 static int s_family = RA_FONT_VIBES;
+static void (*s_yield)(void);
 const lv_font_t *ra_font_body = &ra_font_vibes14;
 const lv_font_t *ra_font_ui = &ra_font_vibes_ui14;
 const lv_font_t *ra_font_head = &ra_font_vibes20b;
+
+void ra_font_set_yield(void (*callback)(void))
+{
+    s_yield = callback;
+}
+
+void ra_font_yield(void)
+{
+    if(s_yield) s_yield();
+}
 
 void ra_font_family_set(int family)
 {
@@ -31,7 +42,7 @@ const lv_font_t *ra_font_family_font(int family, int role)
     return k_roles[family == RA_FONT_INTER ? RA_FONT_INTER : RA_FONT_VIBES][role];
 }
 
-static int restyle(lv_obj_t *obj, int from)
+static int restyle(lv_obj_t *obj, int from, unsigned *pending)
 {
     int writes = 0;
     lv_style_value_t v;
@@ -40,12 +51,21 @@ static int restyle(lv_obj_t *obj, int from)
             if(v.ptr == k_roles[from][r] && k_roles[from][r] != k_roles[s_family][r]) {
                 lv_obj_set_style_text_font(obj, k_roles[s_family][r], 0);
                 writes++;
+                /* LVGL lays out the entire screen, including hidden panels.
+                 * Bound both the style writes and the deferred layout. */
+                if(++*pending == 10) {
+                    ra_font_yield();
+                    lv_obj_update_layout(obj);
+                    ra_font_yield();
+                    *pending = 0;
+                }
                 break;
             }
         }
     }
     uint32_t n = lv_obj_get_child_count(obj);
-    for(uint32_t i = 0; i < n; i++) writes += restyle(lv_obj_get_child(obj, (int32_t)i), from);
+    for(uint32_t i = 0; i < n; i++)
+        writes += restyle(lv_obj_get_child(obj, (int32_t)i), from, pending);
     return writes;
 }
 
@@ -54,5 +74,8 @@ int ra_font_family_restyle(lv_obj_t *root, int from)
     if(root == NULL) return 0;
     from = from == RA_FONT_INTER ? RA_FONT_INTER : RA_FONT_VIBES;
     if(from == s_family) return 0;
-    return restyle(root, from);
+    unsigned pending = 0;
+    int writes = restyle(root, from, &pending);
+    if(pending) ra_font_yield();
+    return writes;
 }

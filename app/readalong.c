@@ -1436,6 +1436,7 @@ static void load_theme_setting(void)
     s_cfg = s;                 /* motion= and key_y_* (F7) ride along */
     int theme = s.theme;
     ra_theme_set(theme);
+    ra_font_set_yield(ra_refill_checkpoint);
     ra_font_family_set(s.font);            /* F8: before any widget exists */
     s_figures_on = s.figures_on;
     s_speed = s.speed;
