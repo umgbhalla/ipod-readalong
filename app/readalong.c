@@ -1254,7 +1254,11 @@ static void on_frame_work(void)
     if (now - s_last_pos_trace_ms >= 1000u) {
         s_last_pos_trace_ms = now;
         if (a.playing) hb_trace_log("RATICK", snapshot_ms, (uint32_t)a.pos_ms);
-        hb_trace_log("RAPOS", (uint32_t)a.pos_ms, (uint32_t)a.playing);
+        /* Keep 1x and held records byte-compatible. The rate at the head
+         * is self-contained even if the ring lost the Settings request. */
+        uint32_t flags = a.playing ? 1u : 0u;
+        if (a.playing && a.speed_pct != 100) flags |= a.speed_pct << 16;
+        hb_trace_log("RAPOS", (uint32_t)a.pos_ms, flags);
     }
 
     if (a.playing && now - s_last_autosave_ms >= 5000u) {

@@ -6,9 +6,9 @@
  * with minimp3 in-app and plays the PCM through the RetailOS SFX voice
  * engine using ra_audio_out.c's chained LPCM descriptors.
  *
- * Position is authoritative: start frame + frames of blocks the OS has
- * finished + in-block progress read from the voice's remaining-sample
- * counter (voice+0x50). No wall-clock playhead is used anywhere.
+ * Position maps completed output blocks and the voice's remaining-sample
+ * counter (voice+0x50) through any speed changes in the queued audio.
+ * No wall-clock playhead is used anywhere.
  *
  * State model:
  *   - "playing": audio output is active.
@@ -51,6 +51,7 @@ typedef struct {
     int ended;                   /* reached total_frames */
     int32_t pos_ms;              /* authoritative position from real audio consumption */
     int32_t duration_ms;
+    unsigned speed_pct;          /* speed at the audible position, 50 / 100 / 200 */
 } ra_audio_state_t;
 
 /* Open a stream for `book_root` (e.g. "/Data/ReadAlong/books/thinking-in-systems").
@@ -72,6 +73,10 @@ int  ra_audio_start_at(int32_t ms);
  * the paused state (the DAC-side voice chain stays alive on a silent block).
  * Returns 1. */
 int  ra_audio_pause(void);
+
+/* A playing change follows queued PCM without discarding any speech.
+ * Returns 0 for a closed player, unsupported stream or unsupported speed. */
+int  ra_audio_set_speed(unsigned percent);
 
 /* If playing: fade/silence and continue playing from `ms` (re-seeked decoder).
  * If paused/held/ended: just update the held position; returns 1.

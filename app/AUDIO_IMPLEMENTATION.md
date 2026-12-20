@@ -1,6 +1,6 @@
 # ReadAlong on-device audio engine
 
-`app/ra_audio.c` + `app/ra_audio_out.c` + `app/minimp3_impl.c` +
+`app/ra_audio.c` + `app/ra_tempo.c` + `app/ra_audio_out.c` + `app/minimp3_impl.c` +
 `third_party/minimp3.h` play the package's CBR MP3 segment stream on the iPod
 nano 7 (RetailOS 1.1.2, 39A10023) through the OS SFX voice engine:
 
@@ -49,13 +49,14 @@ decoder. `RA_ARM_VFP=0` omits the ARM variant. See
 
 `ra_stream_info_t` mirrors the manifest `audio.files[].stream` block.
 `ra_audio_state_t` carries `{audio_ok, playing, paused, ended, pos_ms,
-duration_ms}`.
+duration_ms, speed_pct}`.
 
 | Call | Behaviour |
 |---|---|
 | `ra_audio_open(book_root, info)` | Validate metadata, allocate the 262144-byte segment buffer from the OS heap (`hb_os_alloc`, guarded by `hb_os_heap_largest() >= bytes + 128 KiB`), check segment 0 exists. Returns 1 / 0 (`audio_ok`). Requires `format=="mp3-cbr-segments"`, `codec=="mp3"`, `sample_rate` 8000–48000, `frame_samples` 1–1152, `frames_per_segment` 16–1e6, `preroll_frames` 4–64, `total_frames>=1`, `segment_count>=1`. |
 | `ra_audio_close()` | Silence, detach pull, free segment buffer, ask output layer to free the PCM blocks (deferred until no OS voice holds them). |
-| `ra_audio_start_at(ms)` | Clamp `ms` to `[0, duration_ms]`, decode-seek to `floor(ms*rate/1000)` PCM frames and PLAY (also resumes from paused/stopped/ended). At/after the end it goes straight to `ended=1`. Returns 1, or 0 on decode/heap error with audio silent and position held at the target. |
+| `ra_audio_start_at(ms)` | Clamp `ms` to `[0, duration_ms]`. Seek to the first source frame at or after the cue, `ceil(ms*rate/1000)`. A resume at the held position keeps its exact sample. At the end, set `ended=1`. Return 0 on decode or heap error with audio silent and position held at the target. |
+| `ra_audio_set_speed(percent)` | Accept 50, 100 or 200 for the standard 22050 Hz mono stream. Other formats support 100 only. Return 0 on failure and keep the previous selection. The UI calls the serialized `ra_refill_set_speed` wrapper. |
 | `ra_audio_pause()` | If playing: capture the real current position, fade/silence, drop queue, hold position in the paused state and arm the quiet loop (voice chain stays alive). Returns 1. |
 | `ra_audio_seek(ms)` | If playing: fade, decoder-seek to `ms`, continue playing. If paused/held/ended: only update the held position (`pos_ms == ms`). Returns 1, or 0 if a playing seek failed (audio stopped, position held at target). |
 | `ra_audio_stop()` | If playing: capture position, fade/silence, release the voice chain and go idle (`paused=1, ended=0`, position held). |
@@ -311,7 +312,7 @@ Adapted from entrain's `platform/audio_device.c`; geometry for ReadAlong:
   not.
 - **Starve recovery**: if the frame callback does not run for > 9 block times
   (2.88 s on 22050), queued blocks are dropped and `g_starved` is set. The
-  player then re-seeks the decoder to `base_frame + completed_frames`, zeroes
+  player then re-seeks the decoder to the source sample mapped from the completed frames, zeroes
   the output's completed counter and re-bases, so content and position stay
   together instead of skipping pulled-ahead audio.
 - Sounds that sound while paused: the faded old head voice finishes silently
@@ -340,12 +341,36 @@ SDRAM, voice+0x78 points back to this descriptor and the count is in range.
 Otherwise report only completed blocks. A single zero-progress RAHWPOS
 cannot establish that the counter advances.
 
-`ra_audio.c` reports `pos_ms = (base_frame + completed + in_block) * 1000 /
-sample_rate` clamped to `duration_ms`, with 64-bit arithmetic. While paused
+`ra_audio.c` maps `completed + in_block` through the last speed change the
+voice has reached. Each change records an output frame, source frame and
+speed. Add the number of output frames since the change times the speed
+to that source frame. Round down to completed source samples. Convert to
+ms with 64-bit arithmetic and clamp to `duration_ms`. While paused
 the position is frozen at the captured held ms. End position is `duration_ms`
 when the full stream drained, otherwise ms of the last consumed frame.
 `RAHWPOS` logs the first successful hardware counter read; `RAHWERR` logs once
 if two completed blocks never produced a valid counter read.
+
+### Speech speed
+
+At 1x the decoder passes the original waveform to the interpolator.
+At half or double speed, `ra_tempo.c` compares adjacent periods of 55 to
+340 samples. The coarse search averages groups of four. The final search
+uses individual samples. At 2x, blend two consecutive periods into one.
+At half speed, keep the first period and insert a blend from the second
+back to the first. The final fragment shorter than 110 samples drains
+by skipping or repeating samples. The fixed windows hold 680 input and
+680 output samples. No heap allocation occurs in this stage.
+
+The change takes effect after queued PCM and the last overlap already
+in progress, typically within one second. Retain unused input lookahead.
+No new voice, decoder seek or wall clock is needed. Up to six pulls fit in
+the three slots. The eight mapping entries cover those pulls, the audible
+speed and a pending change. Repeated requests at one boundary replace
+the last one. Seeking or restarting clears the old windows and mappings.
+At 2x, prepare an extra half block on cold start. One worker pull can then
+link the second block within the first 320 ms. A playing seek still stages
+only the first replacement block.
 
 ## Trace tags (`hb_trace_log`, ≤8 chars)
 
@@ -378,6 +403,9 @@ if two completed blocks never produced a valid counter read.
 | `RACLOSE` | held ms | held PCM frame |
 | `RAERR` | code (1 args, 2 metadata, 3 segment/decode seek, 4 heap, 5 seg0 missing, 6 output start) | detail |
 | `RARATE` | descriptor Hz | mixer Hz |
+| `RASPEED` | Settings choice in thousandths | engine accepted the choice (1/0) |
+| `RATEMPO` | accepted change in percent | effective logical output frame in this run, low 32 bits, zero when held |
+| `RAPOS` | media ms | bit 0 playing, upper 16 bits audible percent when playing at a speed other than 1x |
 | `RAHWPOS` | first valid in-block frames | block frames |
 | `RAHWERR` | learned mixer out rate | missed blocks |
 | `RADEC` | segment index | 2/3/4 decode/advance/zero-frame failure |

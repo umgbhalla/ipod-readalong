@@ -10,6 +10,8 @@ void ra_refill_close(void);
 int ra_refill_start_at(int32_t ms);
 int ra_refill_seek(int32_t ms);
 int ra_refill_pause(void);
+#define RA_REFILL_HAS_SPEED 1
+int ra_refill_set_speed(unsigned percent);
 /* Returns zero and the last UI snapshot if a refill owns the engine.
  * A cached snapshot must never receive a fresh trace timestamp. */
 int ra_refill_get_state(ra_audio_state_t *out);

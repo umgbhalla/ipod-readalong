@@ -271,6 +271,12 @@ int ra_refill_pause(void)
     return finish(ra_audio_pause());
 }
 
+int ra_refill_set_speed(unsigned percent)
+{
+    if (!control()) return 0;
+    return finish(ra_audio_set_speed(percent));
+}
+
 int ra_refill_get_state(ra_audio_state_t *out)
 {
     int fresh = 0;

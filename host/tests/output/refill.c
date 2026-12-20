@@ -43,6 +43,13 @@ int ra_audio_start_at(int32_t ms)
     return 1;
 }
 int ra_audio_pause(void) { engine.playing = 0; return 1; }
+int ra_audio_set_speed(unsigned percent)
+{
+    assert(!atomic_load(&holding));
+    if (percent != 50 && percent != 100 && percent != 200) return 0;
+    engine.speed_pct = percent;
+    return 1;
+}
 void ra_audio_stop(void)
 {
     assert(!pthread_equal(pthread_self(), ui));
@@ -76,6 +83,8 @@ int main(int argc, char **argv)
     sample_heap(1);
     assert(heap.playing_ms == 7200000);
     assert(ra_refill_open("book", NULL));
+    assert(ra_refill_set_speed(200));
+    assert(!ra_refill_set_speed(0));
     assert(ra_refill_start_at(500));
     if (fail_spawn) {
         ra_refill_frame();
@@ -94,7 +103,7 @@ int main(int argc, char **argv)
     ra_audio_state_t a;
     /* A pump can hold the gate for one empty tick just after the seek. */
     while (!ra_refill_get_state(&a)) sleep_us(1000);
-    assert(!a.playing && a.pos_ms == 1234);
+    assert(!a.playing && a.pos_ms == 1234 && a.speed_pct == 200);
     ra_refill_close();
     /* A hidden panel leaves the claim set. Home removes the claim and
      * stops frames before the next app requests prepare_unload. */

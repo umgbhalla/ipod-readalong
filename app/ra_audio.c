@@ -34,10 +34,9 @@
  *     against a continuous decode, while P = 2 or 3 leave the first 1-2 real
  *     frames of every segment k > 0 unprimed (packer default is 4).
  *
- * Position is always: base_frame (PCM stream frame at the start of the current
- * output run) + completed block frames + in-block progress from the voice's
- * remaining-source counter (voice+0x50), read via ra_audio_out.c. No
- * wall-clock playhead is used.
+ * Position maps completed output blocks plus in-block progress from the
+ * voice's remaining-source counter (voice+0x50) to source PCM samples.
+ * Only a speed change adds a new mapping. No wall-clock playhead is used.
  */
 #include "hb_sdk.h"
 #include "hb_heap.h"
@@ -45,6 +44,7 @@
 #include "ra_audio.h"
 #include "ra_audio_out.h"
 #include "ra_refill.h"
+#include "ra_tempo.h"
 #include "minimp3.h"
 #include <stddef.h>
 #include <string.h>
@@ -96,6 +96,14 @@
 #define PF_READY   2
 #define PF_FAILED  3
 
+/* Three slots of two pulls each can contain six changes plus the current
+ * speed. Changes requested before another pull replace the pending one. */
+#define RATE_MARKS 8
+typedef struct {
+    uint64_t output, source;
+    unsigned percent;
+} rate_mark_t;
+
 static struct {
     int ok;
     int playing;
@@ -124,8 +132,11 @@ static struct {
     uint32_t seg_total;                /* seg_pre + seg_real (expected file frames) */
     uint32_t seg_frame;                /* next file frame index to decode */
 
-    uint64_t base_frame;               /* PCM stream frame at start of this run */
-    uint64_t cur_frame;                /* next PCM stream frame handed to output */
+    uint64_t cur_frame;                /* next decoded sample, including lookahead */
+    uint64_t rendered;                 /* logical frames handed to the output queue */
+    unsigned speed, rate_count;
+    rate_mark_t rates[RATE_MARKS];
+    ra_tempo_t tempo;
     uint64_t held_frame;               /* PCM frame position while held/paused/ended */
     int32_t  held_ms;                  /* ms position while held/paused/ended */
     int      dec_err_logged;
@@ -785,6 +796,10 @@ static int decoder_seek(uint64_t target)
     }
     if (s.mono_44100) s.previous = s.pcm[s.pcm_pos];
     s.cur_frame = target;
+    s.rendered = 0;
+    s.rates[0] = (rate_mark_t){0, target, s.speed};
+    s.rate_count = 1;
+    memset(&s.tempo, 0, sizeof s.tempo);
     return 1;
 }
 
@@ -810,9 +825,8 @@ static int advance_segment_for_play(void)
 
 /* ---- pull callback (source -> output blocks) ----------------------------- */
 
-static uint32_t player_pull(int16_t *dst, uint32_t want, void *ctx)
+static unsigned read_source(int16_t *dst, unsigned want)
 {
-    (void)ctx;
     if (!s.ok || !dst || !want || !s.seg_buf) return 0;
     uint64_t total = total_pcm_frames();
     uint32_t got = 0;
@@ -829,26 +843,17 @@ static uint32_t player_pull(int16_t *dst, uint32_t want, void *ctx)
             if ((uint64_t)n > left) n = (uint32_t)left;
             if (n == 0) break;
             const int16_t *src = s.pcm + (size_t)s.pcm_pos * (size_t)s.pcm_ch;
-            int16_t *d = dst + (size_t)got * 2u;
             if (s.mono_44100) {
-                /* Causal linear interpolation. The last sample is carried
-                 * across the MP3 join. No read past the current frame. */
-                int last = s.previous;
-                for (uint32_t i = 0; i < n; i++) {
-                    int value = src[i];
-                    d[2 * i] = (int16_t)((last + value) >> 1);
-                    d[2 * i + 1] = (int16_t)value;
-                    last = value;
-                }
-                s.previous = (int16_t)last;
+                memcpy(dst + got, src, n * sizeof *src);
             } else if (s.pcm_ch == 1) {
+                int16_t *d = dst + (size_t)got * 2u;
                 for (uint32_t i = 0; i < n; i++) {
                     int16_t v = src[i];
                     d[2 * i] = v;
                     d[2 * i + 1] = v;
                 }
             } else {
-                for (uint32_t i = 0; i < n * 2u; i++) d[i] = src[i];
+                memcpy(dst + (size_t)got * 2u, src, n * 2u * sizeof *src);
             }
             s.pcm_pos += (int)n;
             s.cur_frame += (uint64_t)n;
@@ -884,7 +889,45 @@ static uint32_t player_pull(int16_t *dst, uint32_t want, void *ctx)
     return got;
 }
 
+static uint32_t player_pull(int16_t *dst, uint32_t want, void *ctx)
+{
+    (void)ctx;
+    unsigned got;
+    if (s.mono_44100) {
+        /* Store 22.05 kHz samples in the upper half of the caller's buffer.
+         * Write 44.1 kHz pairs forward, always behind the next unread value. */
+        int16_t *mono = dst + want;
+        got = ra_tempo_pull(&s.tempo, s.speed, mono, want, read_source);
+        int last = s.previous;
+        for (unsigned i = 0; i < got; ++i) {
+            int value = mono[i];
+            dst[2 * i] = (int16_t)((last + value) >> 1);
+            dst[2 * i + 1] = (int16_t)value;
+            last = value;
+        }
+        s.previous = (int16_t)last;
+    } else {
+        got = read_source(dst, want);
+    }
+    s.rendered += got;
+    return got;
+}
+
 /* ---- player state -------------------------------------------------------- */
+
+static uint64_t media_frame(uint64_t done, unsigned *speed)
+{
+    unsigned i = s.rate_count - 1;
+    while (i && s.rates[i].output > done) --i;
+    const rate_mark_t *m = &s.rates[i];
+    if (speed) *speed = m->percent;
+    uint64_t delta = done - m->output;
+    if (m->percent == 50) delta /= 2;
+    if (m->percent == 200) delta *= 2;
+    /* The final 2x pair may have only one source sample. */
+    uint64_t frame = m->source + delta;
+    return frame < s.cur_frame ? frame : s.cur_frame;
+}
 
 static void finish_playback(uint64_t frame, int ended, int paused)
 {
@@ -908,7 +951,7 @@ static void sync_playing_end(void)
     ra_out_pos_t p;
     ra_out_get_pos(&p);
     uint64_t total = total_pcm_frames();
-    uint64_t f = s.base_frame + p.completed_frames;
+    uint64_t f = media_frame(p.completed_frames, NULL);
     if (f > total) f = total;
     finish_playback(f, 1, 0);
     report_decode();
@@ -920,7 +963,7 @@ static void capture_current_position(void)
     ra_out_pos_t p;
     ra_out_get_pos(&p);
     uint64_t total = total_pcm_frames();
-    uint64_t f = s.base_frame + p.completed_frames + (uint64_t)p.in_block_frames;
+    uint64_t f = media_frame(p.completed_frames + p.in_block_frames, NULL);
     if (f > total) f = total;
     s.held_frame = f;
     s.held_ms = frame_to_ms(f);
@@ -944,11 +987,10 @@ static int player_play_from(uint64_t target)
         RA_TRACE("RAERR", 3, (uint32_t)(target / ((uint64_t)s.info.frame_samples * fps)));
         return 0;
     }
-    s.base_frame = target;
-    s.cur_frame = target;
     s.dec_err_logged = 0;
 
     unsigned flags = RA_OUT_FADE_IN | (s.mono_44100 ? RA_OUT_MONO_44100 : 0);
+    if (s.speed == 200) flags |= RA_OUT_PRIME_NEXT;
     if (!ra_out_start((uint32_t)s.info.sample_rate, player_pull, &s, flags)) {
         ra_out_stop();
         finish_playback(target, 0, 1);
@@ -1085,7 +1127,7 @@ int ra_audio_open(const char *book_root, const ra_stream_info_t *info)
     s.playing = 0;
     s.paused = 1;
     s.ended = 0;
-    s.base_frame = 0;
+    s.speed = 100;
     s.cur_frame = 0;
     s.held_frame = 0;
     s.held_ms = 0;
@@ -1142,7 +1184,7 @@ int ra_audio_pause(void)
     ra_out_pos_t p;
     ra_out_get_pos(&p);
     uint64_t total = total_pcm_frames();
-    uint64_t f = s.base_frame + p.completed_frames + (uint64_t)p.in_block_frames;
+    uint64_t f = media_frame(p.completed_frames + p.in_block_frames, NULL);
     if (f > total) f = total;
     finish_playback(f, 0, 1);
     ra_out_pause();
@@ -1150,6 +1192,38 @@ int ra_audio_pause(void)
     if (s.pf_state != PF_READY) pf_cancel();
     s.perf_valid = 0;
     RA_TRACE("RAPAUS", (uint32_t)s.held_ms, p.hw_pos_valid ? 1u : 0u);
+    return 1;
+}
+
+int ra_audio_set_speed(unsigned percent)
+{
+    if (!s.ok || (percent != 50 && percent != 100 && percent != 200)) return 0;
+    if (percent != 100 && !s.mono_44100) return 0;
+    if (percent == s.speed) return 1;
+    sync_playing_end();
+    uint64_t boundary = 0;
+    if (s.playing) {
+        ra_out_pos_t p;
+        ra_out_get_pos(&p);
+        /* Keep the mark for the current block, even on a transiently
+         * unreadable in-block counter. Discard only fully retired changes. */
+        unsigned skip = 0;
+        while (skip + 1 < s.rate_count &&
+               s.rates[skip + 1].output <= p.completed_frames) ++skip;
+        if (skip) {
+            s.rate_count -= skip;
+            memmove(s.rates, s.rates + skip, s.rate_count * sizeof *s.rates);
+        }
+        boundary = s.rendered + s.tempo.remaining;
+        uint64_t source = s.cur_frame - s.tempo.buffered;
+        if (s.rates[s.rate_count - 1].output == boundary) --s.rate_count;
+        if (s.rate_count == RATE_MARKS) return 0;
+        s.rates[s.rate_count++] = (rate_mark_t){boundary, source, percent};
+    }
+    s.speed = percent;
+    /* The output-frame boundary lets a second decoder replay the exact
+     * handoff without rounding a position or estimating UI latency. */
+    RA_TRACE("RATEMPO", percent, (uint32_t)boundary);
     return 1;
 }
 
@@ -1282,7 +1356,7 @@ void ra_audio_tick(void)
     uint64_t done = 0;
     if (ra_out_take_starved(&done)) {
         uint64_t total = total_pcm_frames();
-        uint64_t f = s.base_frame + done;
+        uint64_t f = media_frame(done, NULL);
         if (f > total) f = total;
         if (f >= total) {
             ra_out_stop();
@@ -1296,8 +1370,6 @@ void ra_audio_tick(void)
             RA_TRACE("RAERR", 3, (uint32_t)f);
             return;
         }
-        s.base_frame = f;
-        s.cur_frame = f;
         s.dec_err_logged = 0;
     }
 
@@ -1349,13 +1421,14 @@ void ra_audio_get_state(ra_audio_state_t *out)
     if (!s.ok) return;
 
     out->audio_ok = 1;
+    out->speed_pct = s.speed;
     sync_playing_end();
 
     if (s.playing) {
         ra_out_pos_t p;
         ra_out_get_pos(&p);
         uint64_t total = total_pcm_frames();
-        uint64_t f = s.base_frame + p.completed_frames + (uint64_t)p.in_block_frames;
+        uint64_t f = media_frame(p.completed_frames + p.in_block_frames, &out->speed_pct);
         if (f > total) f = total;
         int32_t ms = frame_to_ms(f);
         if (ms > s.duration_ms) ms = s.duration_ms;

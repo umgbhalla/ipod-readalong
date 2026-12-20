@@ -920,6 +920,18 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
         return 1;
     }
 
+    /* At 2x one pull can use the whole tick budget. Prepare one extra
+     * slice on a cold start so the first worker tick can publish NEXT.
+     * Never wait for an additional slot or extend a playing seek. */
+    if ((flags & RA_OUT_PRIME_NEXT) && !replacing && !s_source_done) {
+        for (int i = 0; i < SLOTS; ++i) {
+            if (g_slot[i].state == SLOT_FREE && g_slot[i].pcm) {
+                build_step(&g_slot[i]);
+                break;
+            }
+        }
+    }
+
     /* First play to the first NEXT link. A short final block needs no link. */
     g_prime_start_us = hb_time_uptime_us();
     g_prime_pending = !s_source_done;

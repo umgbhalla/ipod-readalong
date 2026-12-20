@@ -41,6 +41,7 @@
 #include "hb_shared.h"
 #include "../ra_audio.h"
 #include "../ra_audio_out.h"
+#include "../ra_tempo.h"
 #include "minimp3.h"
 
 #ifndef RA_SEG_PREFETCH
@@ -486,6 +487,7 @@ typedef struct {
     uint64_t target;      /* PCM frame the run started at */
     int      first_voice; /* voices with index >= this belong to the run */
     int      resume;      /* started from paused: data may ride the quiet voice */
+    unsigned percent;
     uint64_t start_us;
     uint32_t plays0;
     uint32_t und0, starve0;
@@ -525,6 +527,7 @@ static ra_out_stats_t ostats(void) { ra_out_stats_t s; ra_out_get_stats(&s); ret
 static void run_begin(run_t *r, uint64_t target, int resume)
 {
     r->target = target;
+    r->percent = 100;
     r->first_voice = nV;
     r->resume = resume;
     r->start_us = g_now_us;
@@ -621,7 +624,7 @@ static void drive(const pkg_t *pk, const run_t *r, const drive_t *d, uint64_t du
             res->polls++;
             if (st.ended) { res->ended = 1; break; }
             if (d->check_pos && st.playing) {
-                uint64_t truth = r->target + run_played(r, NULL, 0);
+                uint64_t truth = r->target + run_played(r, NULL, 0) * r->percent / 100;
                 int32_t want = (int32_t)((truth * 1000u) / (uint64_t)pk->info.sample_rate);
                 if (want > pk->info.duration_ms) want = pk->info.duration_ms;
                 int near_end = truth + 2u * 7056u >= pk->total_pcm;
@@ -1023,6 +1026,130 @@ static void t_pause_resume(const pkg_t *pk)
 
 /* Distinguish RetailOS EOF on a chunk boundary from a real reader failure.
  * Failed prefetch must still fall back to a whole-segment read. */
+static const int16_t *speed_src;
+static size_t speed_left;
+
+static unsigned read_reference(int16_t *dst, unsigned n)
+{
+    if (n > speed_left) n = (unsigned)speed_left;
+    memcpy(dst, speed_src, n * sizeof *dst);
+    speed_src += n;
+    speed_left -= n;
+    return n;
+}
+
+/* Compare the actual voice across MP3 segment joins to one continuous
+ * decode transformed with unrelated 137-sample pulls. */
+static void check_speed_pcm(const pkg_t *pk, const run_t *r)
+{
+    size_t n = run_played(r, NULL, 0), bad = 0;
+    int16_t *recording = malloc((n + 1) * sizeof *recording);
+    run_played(r, recording, n);
+    ra_tempo_t t = {0};
+    speed_src = pk->ref + r->target;
+    speed_left = pk->ref_n - r->target;
+    for (size_t i = 0; i < n; ) {
+        int16_t ref[137];
+        unsigned count = ra_tempo_pull(&t, r->percent, ref, 137, read_reference);
+        if (!count) { bad += n - i; break; }
+        for (unsigned j = 0; j < count && i < n; ++j, ++i)
+            if (i >= 1764 && recording[i] != ref[j]) ++bad;
+    }
+    free(recording);
+    CHECK(n > 1764 && !bad, "speed %u: bad %zu of %zu frames", r->percent, bad, n);
+}
+
+static void t_speed(const pkg_t *pk)
+{
+    printf("[speed] speech at half and double rate, transitions behind queued audio\n");
+    for (unsigned percent = 50; percent <= 200; percent *= 4) {
+        sim_reset();
+        CHECK(!ra_audio_set_speed(percent), "reject closed player");
+        CHECK(ra_audio_open(pk->root, &pk->info), "speed open");
+        CHECK(ra_audio_set_speed(percent) && ra_audio_set_speed(percent), "set speed");
+        CHECK(!ra_audio_set_speed(0) && !ra_audio_set_speed(150), "reject unsupported rates");
+        run_t r;
+        run_begin(&r, 0, 0);
+        r.percent = percent;
+        CHECK(ra_audio_start_at(0), "speed start");
+        drive_t d = drive_default();
+        d.stall_us = 150000;
+        drive_res_t res = {0};
+        drive(pk, &r, &d, (uint64_t)pk->info.duration_ms * 3000, &res);
+        ra_audio_state_t st;
+        ra_audio_get_state(&st);
+        size_t n = run_played(&r, NULL, 0);
+        CHECK(st.ended && st.pos_ms == pk->info.duration_ms && st.speed_pct == percent,
+              "speed %u: end at %d", percent, st.pos_ms);
+        CHECK(n == (pk->total_pcm * 100 + percent - 1) / percent, "speed %u: %zu frames", percent, n);
+        CHECK(!res.pos_bad && !res.pos_nonmono, "speed %u: position %u/%u", percent,
+              res.pos_bad, res.pos_nonmono);
+        CHECK(g_plays == 1 && ostats().underruns == r.und0 && ostats().starves == r.starve0,
+              "speed %u: plays=%u underruns=%u", percent, g_plays, ostats().underruns - r.und0);
+        check_speed_pcm(pk, &r);
+        printf("  %u%% at %d segments: %zu frames, %u polls, %u stalls simulated, tick <= %u us\n",
+               percent, pk->info.segment_count, n, res.polls, res.stalls, res.max_tick_us);
+        ra_audio_close();
+    }
+    sim_reset();
+    CHECK(ra_audio_open(pk->root, &pk->info), "speed changes open");
+    run_t r;
+    run_begin(&r, 0, 0);
+    CHECK(ra_audio_start_at(0), "speed changes start");
+    int32_t last = 0;
+    unsigned errors = 0, observed = 0;
+    for (unsigned i = 0; i < 750; ++i) {
+        static const unsigned rates[] = {200, 50, 100};
+        ra_audio_tick();
+        if (i % 3 == 0) {
+            if (!ra_audio_set_speed(50) || !ra_audio_set_speed(rates[(i/3) % 3])) ++errors;
+        }
+        ra_audio_state_t st;
+        ra_audio_get_state(&st);
+        if (st.pos_ms < last || st.pos_ms - last > 170 || !st.playing) ++errors;
+        observed |= st.speed_pct == 50 ? 1 : st.speed_pct == 100 ? 2 : st.speed_pct == 200 ? 4 : 0;
+        last = st.pos_ms;
+        sim_advance(20000);
+    }
+    CHECK(!errors && observed == 7 && g_plays == 1 && ostats().underruns == r.und0,
+          "rapid changes: errors=%u speeds=%u voices=%u", errors, observed, g_plays);
+    CHECK(ra_audio_pause() && ra_audio_set_speed(200), "change while held");
+    ra_audio_state_t st;
+    ra_audio_get_state(&st);
+    sim_advance(1300000);
+    ra_audio_state_t held;
+    ra_audio_get_state(&held);
+    CHECK(held.paused && held.pos_ms == st.pos_ms && held.speed_pct == 200, "pause must freeze");
+    CHECK(ra_audio_seek(32481), "held seek");
+    run_begin(&r, ms_to_frame(pk, 32481), 1);
+    r.percent = 200;
+    CHECK(ra_audio_start_at(32481), "resume at double speed");
+    drive_t d = drive_default();
+    drive_res_t res = {0};
+    drive(pk, &r, &d, 4500000u, &res);
+    CHECK(!res.pos_bad && !res.pos_nonmono, "resumed double-speed position");
+    check_speed_pcm(pk, &r);
+    ra_audio_close();
+
+    /* End in the extra slice prepared before first play. Exercise an
+     * incomplete final block and an odd number of remaining samples. */
+    sim_reset();
+    int32_t tail = pk->info.duration_ms - 787;
+    while (!(ms_to_frame(pk, tail) & 1u)) ++tail;
+    CHECK(ra_audio_open(pk->root, &pk->info) && ra_audio_set_speed(200), "speed tail open");
+    run_begin(&r, ms_to_frame(pk, tail), 0);
+    r.percent = 200;
+    CHECK(ra_audio_start_at(tail), "speed tail start");
+    memset(&res, 0, sizeof res);
+    drive(pk, &r, &d, 1800000u, &res);
+    ra_audio_get_state(&st);
+    CHECK(st.ended && st.pos_ms == pk->info.duration_ms && g_plays == 1 &&
+          run_played(&r, NULL, 0) == (pk->total_pcm - r.target + 1) / 2,
+          "double speed final block at %d", st.pos_ms);
+    check_speed_pcm(pk, &r);
+    ra_audio_close();
+}
+
 static void t_fallback(const pkg_t *pk)
 {
 #if RA_SEG_PREFETCH
@@ -1181,6 +1308,7 @@ int main(int argc, char **argv)
     }
     if (WANT("seek")) { t_seek(&big, "big"); t_seek(&small, "small"); t_slow_seek_end(&big); }
     if (WANT("pause")) t_pause_resume(&big);
+    if (WANT("speed")) { t_speed(&big); t_speed(&small); }
     if (WANT("fallback")) t_fallback(&big);
     if (WANT("traces")) t_traces(&big);
     if (WANT("info")) t_stall_table(&big);
