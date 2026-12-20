@@ -119,6 +119,7 @@ typedef struct {
 #define RA_UI_SET_SPEED   2
 #define RA_UI_SET_SLEEP   3
 #define RA_UI_SET_FIGURES 4
+#define RA_UI_SET_MOTION  5
 
 typedef enum {
     RA_UI_BTN_DRAWER_TOGGLE = 0,
@@ -144,6 +145,8 @@ typedef enum {
     RA_UI_BTN_SET_SLEEP_60,
     RA_UI_BTN_SET_FIG_ON,
     RA_UI_BTN_SET_FIG_OFF,
+    RA_UI_BTN_SET_MOTION_FULL,  /* F7: key echo animates */
+    RA_UI_BTN_SET_MOTION_REDUCED, /* F7: static tick instead of the dent */
     RA_UI_BTN_CHAPTER_BASE,
     RA_UI_BTN_COUNT = RA_UI_BTN_CHAPTER_BASE + RA_UI_MAX_CHAPTER_BUTTONS
 } ra_ui_button_id_t;
@@ -239,6 +242,26 @@ typedef struct {
     int last_path;          /* RA_UI_SWIPE_PATH_* */
 } ra_ui_swipe_stats_t;
 void ra_ui_swipe_stats(const ra_ui_t *ui, ra_ui_swipe_stats_t *out);
+
+/* F7 hardware-key echo (ui/ra_edge.h, docs/ux/edge-press): a dent on the
+ * left screen edge beside the physical key, a ▶ ❚❚ » « tile in it for
+ * 600 ms, and a static tab beside Play/Pause while paused. The host calls
+ * ra_ui_key_echo() from its existing Play/Pause click event. Actions match
+ * the device key path (app/readalong.c key_feedback). */
+#define RA_UI_KEY_ECHO 1
+#define RA_UI_ECHO_UNAVAILABLE 0
+#define RA_UI_ECHO_PLAY        1   /* narration starts: ▶ */
+#define RA_UI_ECHO_PAUSE       2   /* narration pauses: ❚❚ */
+#define RA_UI_ECHO_NEXT        3   /* next sentence: » */
+#define RA_UI_ECHO_PREV        4   /* previous sentence / restart: « */
+/* Flags: the host's audio lead is low (< 2 blocks): never animate. */
+#define RA_UI_ECHO_LOW_LEAD    1
+void ra_ui_key_echo(ra_ui_t *ui, int action);
+void ra_ui_key_echo_flags(ra_ui_t *ui, int action, int flags);
+/* Raw key edges (platform adapter, RA_EDGE_KEY_*): down 1 / up 0. */
+void ra_ui_key_edge(ra_ui_t *ui, int key, int down, int flags);
+struct ra_edge;
+struct ra_edge *ra_ui_edge(const ra_ui_t *ui);
 
 /* Bottom status strip: its text, and 1 while it offers Follow. */
 const char *ra_ui_strip_text(const ra_ui_t *ui);

@@ -35,6 +35,7 @@
 #include "ra_fonts.h"
 #include "ra_audio_out.h"
 #include "ra_figure.h"
+#include "ra_edge.h"
 #include "hb_heap.h"
 
 #define PKG_ROOT       "/Data/ReadAlong"
@@ -174,6 +175,10 @@ static struct {
 static int s_figures_on = 1;
 static int s_speed = RA_SPEED_1X;   /* settings.cfg speed= (RA_SPEED_*) */
 static int s_sleep_min = 0;         /* settings.cfg sleep= (minutes, 0 = off) */
+static ra_settings_t s_cfg = {       /* the rest of settings.cfg (F7 motion, key_y) */
+    .figures_on = 1, .speed = RA_SPEED_1X,
+    .key_y = { RA_EDGE_Y_VOLUP, RA_EDGE_Y_PLAY, RA_EDGE_Y_VOLDOWN },
+};
 
 static ra_figure_t *s_fig;
 static fig_meta_t s_fig_cur;
@@ -1068,14 +1073,60 @@ static void ra_media_claim(int on)
 /* F7 owns the LVGL feedback layer. Never move a widget from the worker.
  * A reader without that layer still reports the exact action in the ring. */
 enum { KEY_UNAVAILABLE, KEY_PLAY, KEY_PAUSE, KEY_FORWARD, KEY_BACK };
+/* F7: the echo animates (≤ 6 small redraw steps) only with at least two
+ * PCM blocks queued; with less it shows a static tick (no motion). */
+#define EDGE_LOW_LEAD_FRAMES (2u * 7056u)
+static uint32_t s_edge_steps_seen;   /* RAEDGEUS: refreshes that drew an edge step */
 static void key_feedback(int action)
 {
 #ifdef RA_UI_KEY_ECHO
-    if (s_ui) ra_ui_key_echo(s_ui, action);
+    _Static_assert(KEY_UNAVAILABLE == RA_UI_ECHO_UNAVAILABLE && KEY_PLAY == RA_UI_ECHO_PLAY &&
+                   KEY_PAUSE == RA_UI_ECHO_PAUSE && KEY_FORWARD == RA_UI_ECHO_NEXT &&
+                   KEY_BACK == RA_UI_ECHO_PREV, "key echo actions");
+    if (!s_ui) return;
+    uint32_t lead = s_audio_active ? ra_out_lead_frames() : 0xffffffffu;
+    int flags = lead < EDGE_LOW_LEAD_FRAMES ? RA_UI_ECHO_LOW_LEAD : 0;
+    ra_ui_key_echo_flags(s_ui, action, flags);
+    ra_edge_stats_t es;
+    ra_edge_stats(ra_ui_edge(s_ui), &es);
+    hb_trace_log("RAEDGE", (uint32_t)action | ((uint32_t)flags << 8) |
+                 ((uint32_t)ra_ui_settings(s_ui)->reduce_motion << 9), lead);
 #else
     (void)action;
 #endif
 }
+
+#ifdef RA_EDGE_RAW_KEYS
+/* Platform P2b drop-in (NanoApps-platform sdk/hb_key_edges.h): physical
+ * down/up of the three side keys, frame-sampled. Off by default; the click
+ * event above stays the input of record. */
+#include "hb_key_edges.h"
+static hb_edges_t s_raw_edges;
+static void raw_key_frame(void)
+{
+    hb_edge_t ev[3];
+    unsigned n = hb_key_edges(&s_raw_edges, ev);
+    for (unsigned i = 0; i < n && s_ui; ++i) {
+        int key = (int)(ev[i].code - 1) / 2;          /* PLUS, PLAY, MINUS */
+        int down = (ev[i].code & 1u) != 0;
+        uint32_t lead = s_audio_active ? ra_out_lead_frames() : 0xffffffffu;
+        ra_ui_key_edge(s_ui, key, down, lead < EDGE_LOW_LEAD_FRAMES ? RA_UI_ECHO_LOW_LEAD : 0);
+        hb_trace_log("RAEDGRAW", ev[i].code, ev[i].seq);
+    }
+}
+#endif
+
+#ifdef RA_EDGE_EMU_STRIP
+/* Emulator evidence build only: NanoEmu's stock resident has no ReadAlong
+ * key mailbox (RAKEY 2), so the status-strip play/pause stands in for the
+ * physical click and runs the same key_feedback() echo. Never shipped. */
+static void cb_set_playing(void *ctx, int playing);
+static void cb_strip_set_playing(void *ctx, int playing)
+{
+    key_feedback(playing ? KEY_PLAY : KEY_PAUSE);
+    cb_set_playing(ctx, playing);
+}
+#endif
 
 static void key_error(const char *message)
 {
@@ -1178,6 +1229,15 @@ static void measure_display(lv_event_t *e)
             draw.full_area = 1;
     } else if (code == LV_EVENT_REFR_READY && draw.flushed) {
         uint32_t cost = hb_time_uptime_us() - draw.refresh_start;
+        if (s_ui) {
+            /* F7 redraw cost: a refresh that drew a new edge-press step. */
+            ra_edge_stats_t es;
+            ra_edge_stats(ra_ui_edge(s_ui), &es);
+            if (es.steps_total != s_edge_steps_seen) {
+                s_edge_steps_seen = es.steps_total;
+                hb_trace_log("RAEDGEUS", cost, (uint32_t)es.steps_last | (es.px_last << 8));
+            }
+        }
         if (draw.full_area) {
             ++draw.full;
             if (cost > draw.max_full) draw.max_full = cost;
@@ -1228,6 +1288,9 @@ static void on_frame_work(void)
     uint32_t now = hb_time_uptime_ms();
 
     key_frame();
+#ifdef RA_EDGE_RAW_KEYS
+    raw_key_frame();
+#endif
 
     if (s_be.mock) {
         if (now - s_last_poll_ms < 100) return;
@@ -1364,12 +1427,13 @@ static void lib_status(void *ctx, const char *text)
 /* Read once at launch, before any widget exists. Missing file: light. */
 static void load_theme_setting(void)
 {
-    char buf[64];
+    char buf[192];
     uint32_t n = hb_fs_read(SETTINGS_FILE, buf, sizeof buf - 1);
     if (n > sizeof buf - 1) n = 0;
     buf[n] = 0;
     ra_settings_t s;
     ra_settings_parse(buf, (int)n, &s);
+    s_cfg = s;                 /* motion= and key_y_* (F7) ride along */
     int theme = s.theme;
     ra_theme_set(theme);
     s_figures_on = s.figures_on;
@@ -1398,7 +1462,7 @@ static void trace_fonts(void)
  * the Library only shows after "< Library" closed the book. */
 static void current_settings(ra_settings_t *s)
 {
-    ra_settings_defaults(s);
+    *s = s_cfg;
     s->theme = ra_theme_get();
     s->figures_on = s_figures_on;
     s->speed = s_speed;
@@ -1410,7 +1474,7 @@ static int save_settings(void)
 {
     ra_settings_t s;
     current_settings(&s);
-    char buf[96];
+    char buf[192];
     int n = ra_settings_write(&s, buf, (int)sizeof buf);
     if (n > 0) hb_fs_write(SETTINGS_FILE, buf, (uint32_t)n);
     return n;
@@ -1464,6 +1528,7 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
 {
     (void)ctx;
     if (!s) return;
+    s_cfg = *s;                              /* motion=, key_y_* */
     s_figures_on = s->figures_on ? 1 : 0;   /* next chapter load */
     s_speed = s->speed;
     s_sleep_min = s->sleep_min;              /* the reader runs the timer */
@@ -1490,7 +1555,11 @@ static ra_ui_callbacks_t make_reader_cbs(void)
     static ra_ui_callbacks_t cbs;
     memset(&cbs, 0, sizeof cbs);
     cbs.seek = cb_seek;
+#ifdef RA_EDGE_EMU_STRIP
+    cbs.set_playing = cb_strip_set_playing;
+#else
     cbs.set_playing = cb_set_playing;
+#endif
     cbs.save_position = cb_save_position;
     cbs.chapter_count = cb_chapter_count;
     cbs.chapter_title = cb_chapter_title;

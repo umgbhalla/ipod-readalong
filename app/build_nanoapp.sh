@@ -18,6 +18,7 @@ cp "$HERE/ra_refill.c" "$TARGET/"
 cp "$HERE/ra_tempo.c" "$HERE/ra_tempo.h" "$TARGET/"
 cp "$HERE/minimp3_impl.c" "$REPO/third_party/minimp3.h" "$TARGET/"
 cp "$REPO/ui/ra_ui.c" "$REPO/ui/ra_ui.h" "$TARGET/"
+cp "$REPO/ui/ra_edge.c" "$REPO/ui/ra_edge.h" "$TARGET/"
 cp "$REPO/ui/ra_library.c" "$REPO/ui/ra_library.h" "$TARGET/" 2>/dev/null || true
 cp "$REPO/ui/ra_theme.c" "$REPO/ui/ra_theme.h" "$TARGET/"
 cp "$REPO/ui/ra_figure.c" "$REPO/ui/ra_figure.h" "$TARGET/"

@@ -93,6 +93,8 @@ struct app {
     int figures_on;                /* global setting (settings.cfg figures=) */
     int speed;                     /* global setting (settings.cfg speed=), RA_SPEED_* */
     int sleep_min;                 /* global setting (settings.cfg sleep=) */
+    ra_settings_t cfg;             /* the rest of settings.cfg: motion=, key_y_* (F7) */
+    volatile int key_pending;      /* window: pending simulated physical key (RA key code) */
     ra_figure_t *fig;
     int fig_slot;
     ra_figure_meta_t fig_meta;     /* copy: survives a chapter change */
@@ -180,6 +182,14 @@ static int SDLCALL sdl_quit_watch(void *userdata, SDL_Event *ev)
         else if(k == SDLK_MINUS || k == SDLK_KP_MINUS) a->fig_key_pinch = -1;
         if(a->fig_key_pinch) SDL_GetMouseState(&a->fig_key_x, &a->fig_key_y);
     }
+    /* F7: P = physical Play/Pause click, ] = double click (next sentence),
+     * [ = triple click (previous sentence). Applied from app_tick. */
+    if(ev->type == SDL_KEYDOWN && a->fig == NULL) {
+        SDL_Keycode k = ev->key.keysym.sym;
+        if(k == SDLK_p || k == SDLK_SPACE) a->key_pending = APP_KEY_TOGGLE;
+        else if(k == SDLK_RIGHTBRACKET) a->key_pending = APP_KEY_NEXT;
+        else if(k == SDLK_LEFTBRACKET) a->key_pending = APP_KEY_BACK;
+    }
     if(closing && !a->quit_saved && a->ui != NULL && lv_is_initialized()) {
         a->quit_saved = 1;          /* save once, before LVGL tears the UI down */
         app_save_position(a, "quit");
@@ -265,7 +275,7 @@ static void cb_exit_to_library(void *ctx)
 
 static void mock_current_settings(const app_t *a, ra_settings_t *s)
 {
-    ra_settings_defaults(s);
+    *s = a->cfg;
     s->theme = ra_theme_get();
     s->figures_on = a->figures_on;
     s->speed = a->speed;
@@ -277,7 +287,7 @@ static int mock_save_settings(app_t *a)
 {
     ra_settings_t s;
     mock_current_settings(a, &s);
-    char buf[96];
+    char buf[192];
     int n = ra_settings_write(&s, buf, (int)sizeof(buf));
     FILE *f = n > 0 ? fopen(a->settings_path, "wb") : NULL;
     int ok = 0;
@@ -293,6 +303,7 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
 {
     app_t *a = (app_t *)ctx;
     if(a == NULL || s == NULL) return;
+    a->cfg = *s;
     a->figures_on = s->figures_on ? 1 : 0;
     a->speed = s->speed;
     a->sleep_min = s->sleep_min;
@@ -366,8 +377,68 @@ static void poll_timer_cb(lv_timer_t *t)
     if(app != NULL) app_poll_now(app);
 }
 
+/* ---- F7 physical keys (synthetic) ------------------------------------------- */
+
+/* Text cue start nearest after (dir > 0) or before (dir < 0) the active one;
+ * back restarts the current sentence after 2 s (device ra_key_step rule). */
+static int32_t key_target(const ra_chapter_t *ch, int32_t pos, int dir)
+{
+    int active = ra_cue_at(ch, pos);
+    if(active >= 0 && ch->cues[active].kind != RA_CUE_TEXT) active = -1;
+    if(dir < 0 && active >= 0 && pos - (int32_t)ch->cues[active].start_ms > 2000)
+        return (int32_t)ch->cues[active].start_ms;
+    int i = active >= 0 ? active + dir : (dir > 0 ? 0 : ch->cue_count - 1);
+    for(; i >= 0 && i < ch->cue_count; i += dir) {
+        const ra_cue_t *q = ch->cues + i;
+        if(q->kind != RA_CUE_TEXT) continue;
+        if(active < 0 && (dir > 0 ? (int32_t)q->start_ms <= pos : (int32_t)q->start_ms >= pos)) continue;
+        return (int32_t)q->start_ms;
+    }
+    return -1;
+}
+
+int app_key_press(app_t *app, int code, int low_lead)
+{
+    if(app == NULL || app->ui == NULL || app->backend == NULL) return -1;
+    const ra_state_t *s = ra_ui_state(app->ui);
+    int flags = low_lead ? RA_UI_ECHO_LOW_LEAD : 0;
+    if(s == NULL || s->chapter == NULL) return -1;
+    if(!s->audio_ok) {
+        ra_ui_key_echo_flags(app->ui, RA_UI_ECHO_UNAVAILABLE, flags);
+        ra_ui_set_notice(app->ui, s->has_audio ? "Wrong audio" : "Audio not linked");
+        return RA_UI_ECHO_UNAVAILABLE;
+    }
+    if(code == APP_KEY_TOGGLE) {
+        int playing = mock_backend_playing(app->backend);
+        int action = playing ? RA_UI_ECHO_PAUSE : RA_UI_ECHO_PLAY;
+        ra_ui_key_echo_flags(app->ui, action, flags);
+        cb_set_playing(app, !playing);
+        if(playing) cb_save_position(app, "pause");
+        app_log(app, "key: play/pause -> %s (echo %s)", playing ? "pause" : "play", low_lead ? "static" : "dent");
+        return action;
+    }
+    int dir = code == APP_KEY_NEXT ? 1 : -1;
+    int32_t target = app->loaded ? key_target(&app->loaded->ch, mock_backend_position(app->backend), dir) : -1;
+    if(target < 0) {
+        ra_ui_key_echo_flags(app->ui, RA_UI_ECHO_UNAVAILABLE, flags);
+        ra_ui_set_notice(app->ui, dir > 0 ? "The end" : "Start of book");
+        return RA_UI_ECHO_UNAVAILABLE;
+    }
+    int action = dir > 0 ? RA_UI_ECHO_NEXT : RA_UI_ECHO_PREV;
+    ra_ui_key_echo_flags(app->ui, action, flags);
+    cb_seek(app, target);
+    ra_ui_follow(app->ui);
+    app_log(app, "key: %s sentence -> %d ms", dir > 0 ? "next" : "previous", (int)target);
+    return action;
+}
+
 void app_tick(app_t *app, uint32_t elapsed_ms)
 {
+    if(app != NULL && app->key_pending) {
+        int code = app->key_pending;
+        app->key_pending = 0;
+        app_key_press(app, code, 0);
+    }
     if(app != NULL && app->fig != NULL && app->fig_key_pinch != 0) {
         /* Simulated pinch: two contacts 60 px apart around the pointer
          * spread to 90 px (or squeeze to 40 px). */
@@ -1016,6 +1087,7 @@ static void mock_load_theme(app_t *a)
         buf[n] = '\0';
         ra_settings_t s;
         ra_settings_parse(buf, (int)n, &s);
+        a->cfg = s;
         theme = s.theme;
         a->figures_on = s.figures_on;
         a->speed = s.speed;
@@ -1090,6 +1162,7 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
     a->figures_on = 1;
     a->speed = RA_SPEED_1X;
     a->sleep_min = 0;
+    ra_settings_defaults(&a->cfg);
     a->fig_heap_largest = MOCK_FIG_HEAP_DEFAULT;
     for(int i = 0; i < RA_PKG_MAX_CHAPTERS; i++) a->chapter_pos[i] = -1;
 

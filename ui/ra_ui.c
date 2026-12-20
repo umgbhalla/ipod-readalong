@@ -22,6 +22,7 @@
  * widgets that already exist, once per switch. */
 #include "ra_theme.h"
 #include "ra_fonts.h"
+#include "ra_edge.h"
 #define COL_PAPER         (ra_theme()->paper)
 #define COL_PAPER_HOVER   (ra_theme()->paper_hover)
 #define COL_ROW_CURRENT   (ra_theme()->row_current)
@@ -114,10 +115,13 @@ struct ra_ui {
     lv_obj_t *settings;
     lv_obj_t *settings_title;
     lv_obj_t *settings_done;
-    lv_obj_t *seg[RA_UI_BTN_SET_FIG_OFF - RA_UI_BTN_SET_LIGHT + 1];
-    lv_obj_t *seg_label[RA_UI_BTN_SET_FIG_OFF - RA_UI_BTN_SET_LIGHT + 1];
+    lv_obj_t *seg[RA_UI_BTN_SET_MOTION_REDUCED - RA_UI_BTN_SET_LIGHT + 1];
+    lv_obj_t *seg_label[RA_UI_BTN_SET_MOTION_REDUCED - RA_UI_BTN_SET_LIGHT + 1];
     int settings_open;
     ra_settings_t set;
+
+    /* F7 key echo beside the physical keys */
+    ra_edge_t *edge;
 
     /* sleep timer: counts LVGL ticks of uninterrupted playback */
     int sleep_running;
@@ -598,18 +602,20 @@ static void build_settings(ra_ui_t *ui)
         const char *title;
         int first, count;
         const char *names[4];
-    } rows[4] = {
-        { "Theme",               RA_UI_BTN_SET_LIGHT,      2, { "Light", "Dark" } },
-        { "Speed",               RA_UI_BTN_SET_SPEED_HALF, 3, { "\xC2\xBD\xC3\x97", "1\xC3\x97", "2\xC3\x97" } },
-        { "Sleep timer (min)",   RA_UI_BTN_SET_SLEEP_OFF,  4, { "Off", "15", "30", "60" } },
-        { "Figures",             RA_UI_BTN_SET_FIG_ON,     2, { "On", "Off" } },
+    } rows[5] = {
+        { "Theme",               RA_UI_BTN_SET_LIGHT,       2, { "Light", "Dark" } },
+        { "Speed",               RA_UI_BTN_SET_SPEED_HALF,  3, { "\xC2\xBD\xC3\x97", "1\xC3\x97", "2\xC3\x97" } },
+        { "Sleep timer (min)",   RA_UI_BTN_SET_SLEEP_OFF,   4, { "Off", "15", "30", "60" } },
+        { "Figures",             RA_UI_BTN_SET_FIG_ON,      2, { "On", "Off" } },
+        { "Key echo motion",     RA_UI_BTN_SET_MOTION_FULL, 2, { "Full", "Reduced" } },
     };
-    int y = RA_UI_HEADER_H + 12;
+    /* Five rows of 44 px segments, 8 px between a row and the next title. */
+    int y = RA_UI_HEADER_H + 4;
     const int x0 = 16, span = RA_UI_W - 32, seg_h = 44;
-    for(int r = 0; r < 4; r++) {
+    for(int r = 0; r < 5; r++) {
         mk_label(ui->settings, x0, y, span, 18, rows[r].title, &ra_font_ui14, COL_INK_SOFT,
                  LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
-        y += 22;
+        y += 20;
         int n = rows[r].count;
         int w = (span - RA_UI_TARGET_GAP * (n - 1)) / n;
         for(int k = 0; k < n; k++) {
@@ -623,7 +629,7 @@ static void build_settings(ra_ui_t *ui)
             ui->seg_label[id - RA_UI_BTN_SET_LIGHT] = lab;
             wire_button(ui, b, id);
         }
-        y += seg_h + 14;
+        y += seg_h + 8;
     }
     lv_obj_add_flag(ui->settings, LV_OBJ_FLAG_HIDDEN);
     ui->settings_open = 0;
@@ -664,8 +670,11 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     build_chrome(ui);      /* persistent bars first; overlays are added later */
     build_progress(ui);
     build_actions(ui);
+    /* F7: under Contents/Settings (the dent moves to the front per press). */
+    ui->edge = ra_edge_create(ui->root, ui->set.key_y);
     build_drawer(ui);      /* full-screen Contents overlay on top */
     build_settings(ui);    /* full-screen Settings overlay */
+    ra_edge_to_front(ui->edge);   /* dent + tile above everything, tab stays below */
 
     ui->notice_timer = lv_timer_create(notice_timer_cb, 2000, ui);
     if(ui->notice_timer) lv_timer_pause(ui->notice_timer);
@@ -686,6 +695,8 @@ void ra_ui_destroy(ra_ui_t *ui)
         lv_timer_delete(ui->chrome_timer);
         ui->chrome_timer = NULL;
     }
+    ra_edge_destroy(ui->edge);
+    ui->edge = NULL;
     if(ui->root) {
         lv_obj_delete(ui->root);
         ui->root = NULL;
@@ -955,6 +966,7 @@ int ra_ui_apply_theme(ra_ui_t *ui)
     const ra_palette_t *to = ra_theme();
     if(ui->pal == to) return 0;
     int writes = ra_theme_recolor_tree(ui->root, ui->pal, to);
+    writes += ra_edge_apply_theme(ui->edge);
     lv_obj_t *parent = lv_obj_get_parent(ui->root);
     if(parent != NULL) {
         lv_obj_set_style_bg_color(parent, COL_PAPER_HEX(to->paper), 0);
@@ -1035,6 +1047,8 @@ static int seg_selected(const ra_ui_t *ui, int id)
         case RA_UI_BTN_SET_SLEEP_60:   return s->sleep_min == 60;
         case RA_UI_BTN_SET_FIG_ON:     return s->figures_on != 0;
         case RA_UI_BTN_SET_FIG_OFF:    return s->figures_on == 0;
+        case RA_UI_BTN_SET_MOTION_FULL:    return s->reduce_motion == 0;
+        case RA_UI_BTN_SET_MOTION_REDUCED: return s->reduce_motion != 0;
         default:                       return 0;
     }
 }
@@ -1042,7 +1056,7 @@ static int seg_selected(const ra_ui_t *ui, int id)
 static void refresh_settings(ra_ui_t *ui)
 {
     if(ui->settings == NULL || !ui->settings_open) return;
-    for(int id = RA_UI_BTN_SET_LIGHT; id <= RA_UI_BTN_SET_FIG_OFF; id++) {
+    for(int id = RA_UI_BTN_SET_LIGHT; id <= RA_UI_BTN_SET_MOTION_REDUCED; id++) {
         int on = seg_selected(ui, id);
         ui_set_bg_color(ui, ui->seg[id - RA_UI_BTN_SET_LIGHT], on ? COL_ACCENT : COL_ROW_CURRENT);
         ui_set_text_color(ui, ui->seg_label[id - RA_UI_BTN_SET_LIGHT], on ? COL_PAPER : COL_INK);
@@ -1063,6 +1077,7 @@ void ra_ui_refresh(ra_ui_t *ui)
         ui_set_text(ui, ui->status_label, "");
         ui_set_text(ui, ui->strip_label, "");
         ui_set_text(ui, ui->menu_label, "Contents");
+        ui->stat_lv_sets += (uint32_t)ra_edge_set_tab(ui->edge, 0);
         refresh_settings(ui);
         return;
     }
@@ -1168,6 +1183,10 @@ void ra_ui_refresh(ra_ui_t *ui)
     /* A notice owns the strip: its tap is play/pause, never a hidden Follow. */
     if(notice || wrong || !ui->st.has_audio) show_follow = 0;
     ui->strip_follow = show_follow;
+    /* F7: a small static tab beside Play/Pause while paused ("waiting for
+     * your press"). One write on the state change, none per poll. */
+    ui->stat_lv_sets += (uint32_t)ra_edge_set_tab(ui->edge, ui->st.has_audio && ui->st.audio_ok &&
+                                                  !wrong && !ui->st.playing);
     ui_set_text(ui, ui->strip_label, strip);
     ui_set_text_color(ui, ui->strip_label, strip_color);
 
@@ -1448,7 +1467,10 @@ void ra_ui_set_chrome_open(ra_ui_t *ui, int open)
     ui->chrome_open = 1;
     lv_obj_remove_flag(ui->chrome_top, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(ui->chrome_bottom, LV_OBJ_FLAG_HIDDEN);
-    if(ui->drawer_open && ui->drawer) lv_obj_move_to_index(ui->drawer, -1);
+    if(ui->drawer_open && ui->drawer) {
+        lv_obj_move_to_index(ui->drawer, -1);
+        ra_edge_to_front(ui->edge);
+    }
     ui->chrome_tick = lv_tick_get();
 }
 
@@ -1486,6 +1508,7 @@ void ra_ui_set_drawer_open(ra_ui_t *ui, int open)
     if(ui->drawer_open) {
         lv_obj_remove_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_to_index(ui->drawer, -1);
+        ra_edge_to_front(ui->edge);     /* the key echo stays visible */
     }
     else {
         lv_obj_add_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
@@ -1514,6 +1537,7 @@ void ra_ui_set_settings_open(ra_ui_t *ui, int open)
     if(open) {
         lv_obj_remove_flag(ui->settings, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_to_index(ui->settings, -1);
+        ra_edge_to_front(ui->edge);     /* the key echo stays visible */
     }
     else {
         lv_obj_add_flag(ui->settings, LV_OBJ_FLAG_HIDDEN);
@@ -1532,6 +1556,7 @@ void ra_ui_set_settings(ra_ui_t *ui, const ra_settings_t *s)
     if(ui == NULL || s == NULL) return;
     ui->set = *s;
     if(!ra_settings_valid_sleep(ui->set.sleep_min)) ui->set.sleep_min = 0;
+    ra_edge_set_key_y(ui->edge, ui->set.key_y);
     ui->sleep_running = 0;
     refresh_settings(ui);
 }
@@ -1570,6 +1595,11 @@ void ra_ui_choose_setting(ra_ui_t *ui, int what, int value)
             if(s->figures_on == value) return;
             s->figures_on = value;
             break;
+        case RA_UI_SET_MOTION:
+            value = value ? 1 : 0;
+            if(s->reduce_motion == value) return;
+            s->reduce_motion = value;
+            break;
         default:
             return;
     }
@@ -1591,6 +1621,8 @@ static void on_settings_button(ra_ui_t *ui, int id)
         case RA_UI_BTN_SET_SLEEP_60:   ra_ui_choose_setting(ui, RA_UI_SET_SLEEP, 60); break;
         case RA_UI_BTN_SET_FIG_ON:     ra_ui_choose_setting(ui, RA_UI_SET_FIGURES, 1); break;
         case RA_UI_BTN_SET_FIG_OFF:    ra_ui_choose_setting(ui, RA_UI_SET_FIGURES, 0); break;
+        case RA_UI_BTN_SET_MOTION_FULL:    ra_ui_choose_setting(ui, RA_UI_SET_MOTION, 0); break;
+        case RA_UI_BTN_SET_MOTION_REDUCED: ra_ui_choose_setting(ui, RA_UI_SET_MOTION, 1); break;
         default: break;
     }
 }
@@ -1799,7 +1831,7 @@ static void btn_event_cb(lv_event_t *e)
             ra_ui_on_bookmark(ui);
             break;
         default:
-            if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_FIG_OFF) on_settings_button(ui, id);
+            if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_MOTION_REDUCED) on_settings_button(ui, id);
             break;
     }
 }
@@ -1930,4 +1962,42 @@ int ra_ui_chapter_button_count(const ra_ui_t *ui)
 lv_obj_t *ra_ui_root(const ra_ui_t *ui)
 {
     return ui ? ui->root : NULL;
+}
+
+/* ---- F7 hardware-key echo --------------------------------------------------- */
+
+void ra_ui_key_echo_flags(ra_ui_t *ui, int action, int flags)
+{
+    if(ui == NULL || ui->edge == NULL) return;
+    /* Nothing to see under the Library: no work either. */
+    if(lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) return;
+    int glyph;
+    switch(action) {
+        case RA_UI_ECHO_PLAY:  glyph = RA_EDGE_GLYPH_PLAY; break;
+        case RA_UI_ECHO_PAUSE: glyph = RA_EDGE_GLYPH_PAUSE; break;
+        case RA_UI_ECHO_NEXT:  glyph = RA_EDGE_GLYPH_NEXT; break;
+        case RA_UI_ECHO_PREV:  glyph = RA_EDGE_GLYPH_PREV; break;
+        default:               glyph = RA_EDGE_GLYPH_NA; break;
+    }
+    int still = ui->set.reduce_motion || (flags & RA_UI_ECHO_LOW_LEAD);
+    ra_edge_press(ui->edge, RA_EDGE_KEY_PLAY, glyph, still ? RA_EDGE_STATIC : 0);
+}
+
+void ra_ui_key_echo(ra_ui_t *ui, int action)
+{
+    ra_ui_key_echo_flags(ui, action, 0);
+}
+
+void ra_ui_key_edge(ra_ui_t *ui, int key, int down, int flags)
+{
+    if(ui == NULL || ui->edge == NULL) return;
+    if(lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) return;
+    int still = ui->set.reduce_motion || (flags & RA_UI_ECHO_LOW_LEAD);
+    if(down) ra_edge_key_down(ui->edge, key, still ? RA_EDGE_STATIC : 0);
+    else ra_edge_key_up(ui->edge, key);
+}
+
+struct ra_edge *ra_ui_edge(const ra_ui_t *ui)
+{
+    return ui ? ui->edge : NULL;
 }
