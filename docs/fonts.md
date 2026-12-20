@@ -1,7 +1,10 @@
-# Book fonts (F1)
+# Book fonts (F1, F8)
 
-ReadAlong draws every screen with three Inter 4.1 bitmap fonts made by
-`tools/font_prep.py` (lv_font_conv 1.5.3, 4 bpp, kerning kept):
+ReadAlong has two font families. **Vibes Mono** (F8, the default) and
+**Inter** (F1), chosen in Settings → Font and kept in settings.cfg as
+`font=inter` (no line = Vibes Mono). See "Vibes Mono (F8)" below. F1 made
+three Inter 4.1 bitmap fonts with `tools/font_prep.py` (lv_font_conv 1.5.3,
+4 bpp, kerning kept):
 
 | Font | Source | Used for |
 | --- | --- | --- |
@@ -86,8 +89,78 @@ moves emphasis to F5 (rich EPUB rendering). When emphasis is added, generate
 `Inter-Italic` 16 / `Inter-SemiBold` 16 with the same glyph set (add them
 to FONTS in font_prep.py) and render only styled sentences as span groups.
 
+## Vibes Mono (F8)
+
+Source: github.com/petolofsson/vibes-mono at 4e3bb72 (2026-12-12),
+`fonts/vibes-mono/VibesMono-Regular.ttf` and `VibesMono-Bold.ttf`, SIL Open
+Font License 1.1 (`fonts/vibes-mono/OFL.txt`, shipped with the fonts, and
+`AUTHORS.txt`). The font is monospaced: 9.1 px cells at 14 px, so the 176 px
+text column holds 19 characters a line.
+
+| Font | Source | Role | Falls back to |
+| --- | --- | --- | --- |
+| `ra_font_vibes14` | Vibes Mono Regular 14 px (line 17) | body: reader sentences, Contents rows, panel titles | `ra_font_ui14` |
+| `ra_font_vibes_ui14` | same glyph data, its own `lv_font_t` | ui: bars, buttons, Library rows | `ra_font_ui14` |
+| `ra_font_vibes20b` | Vibes Mono Bold 20 px (line 24) | head: Library header, hero title, monograms | `ra_font_head20` |
+
+Each Vibes font carries only the glyphs Vibes Mono has (124 of the 129 in the
+set). LVGL's font fallback chain (`lv_font_t.fallback`, patched in by
+font_prep.py) draws the rest from the Inter font of the same role:
+U+2010, U+2012, U+2015, U+2032, U+2033 and the FontAwesome LV_SYMBOLs
+(▶ ❚❚ ‹ › ✓ and the gear). `ra_font_covers()` and `ra_fonts.json` "covered"
+are unchanged: every codepoint in them draws in both families. The alias
+`ra_font_vibes_ui14` exists so a family switch can tell a body label from
+a UI label (both are Vibes 14, but Inter uses 16 for body and 14 for UI).
+
+**Switching.** `ui/fonts/ra_font_family.c` holds the current family and three
+role pointers (`ra_font_body`, `ra_font_ui`, `ra_font_head`); every widget
+takes its font from them. The host reads settings.cfg before any widget
+exists. A Settings tap calls `ra_ui_apply_fonts()` once: one walk of the
+widget tree moves each local `text_font` to the same role in the new family.
+Then the bound chapter is paginated again with the new metrics, and the
+reader stays on the playhead page (or, while browsing, on the page of the
+first sentence shown). The Library rebuilds its body on its next refresh. No
+timer, no per-poll work: idle polls after a switch do 0 LVGL sets (selftest
+step 23). The switch is one tap's work: on NanoEmu the loop that runs it takes
+about 320 ms while narrating (repaginating the fixture chapter and rebuilding
+the page), with no underrun (min lead 602 ms). A long chapter costs about as
+much as opening it.
+
+**Layout changes for a monospace font.**
+- Settings: Theme and Font share the first line (two 46 x 44 segments
+  each, 8 px apart), so six choices still fit 432 px.
+- Top bar: "‹ Library" gets 4 px of left padding in an 86 px target and the
+  Contents button is 94 px wide. If "Ch N · p/n" doesn't fit with a 10 px gap
+  to Library, it falls back to "ChN·p/n", then "p/n". The text is measured only
+  when it changes.
+- Library rows: titles wrap at 15 columns, so short titles take two lines.
+  Longer titles end with LVGL's dots after line two.
+
+**Size.** Device build, same tree before and after F8:
+
+| | text | .hbapp | ReadAlong.zip |
+| --- | --- | --- | --- |
+| Before (F7 tip 7b88914, Inter only) | 329,468 B | 342,960 B | 239,858 B |
+| After (+ Vibes Mono 14 and Bold 20, family switch) | 347,684 B | 361,380 B | 250,819 B |
+
+So F8 adds 18,420 B to the .hbapp (+5.4%) and 11.0 KB to the zip. Of that,
+16,494 B is glyph bitmaps and descriptors. Glyph
+bitmaps are 4,729 B (Vibes 14) and 9,765 B (Vibes Bold 20). RLE would make
+them 3,925 / 7,215 B, but RLE is unusable here (see Compression above). The
+alias costs one 40 B descriptor. Nothing is on the heap.
+
+Regenerate the fonts the same way as for F1 (`python3 tools/font_prep.py`).
+The Vibes TTFs must be in `fonts/vibes-mono/`.
+
 ## Evidence
 
+- Mock selftest step 23 (F8): default family, monospace widths, the fallback
+  resolves to Inter for U+2010/U+2032/LV_SYMBOLs, settings.cfg `font=` round
+  trip, a live switch with no Vibes font left in the tree, same text on
+  screen after repagination, 0 idle sets, and a relaunch with `font=inter`.
+  Goldens: mock/evidence/59-69 and the sheet evidence/mock/f8-vibes-sheet.png.
+- NanoEmu: evidence/emulator/F8 (Library, reader, Contents and Settings in
+  light and dark, the RAFAM trace for the family and its live switch).
 - Mock selftest step 19 (`make -C mock selftest`): all ASCII and book
   codepoints are in all three fonts, typography reaches the reader labels,
   Contents and the Library title unfolded, no page overflow, 0 LVGL sets
