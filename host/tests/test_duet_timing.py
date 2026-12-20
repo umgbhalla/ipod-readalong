@@ -38,7 +38,7 @@ class DuetTimingTests(unittest.TestCase):
 
         self.target = duet_pack.hp.make_text_id("ch01", self.mid)
 
-    def pack(self, reviewed=None):
+    def pack(self, reviewed=None, *, sentences=3):
         src, out = self.root / "book.json", self.root / "package"
         src.write_text(json.dumps(self.duet))
         args = ["--duet-json", str(src), "--audio", str(self.audio), "--book-id", "sample",
@@ -51,11 +51,11 @@ class DuetTimingTests(unittest.TestCase):
             duet_pack.main(args)
         report = json.loads((out / "alignment-report.json").read_text())
         rows = [r.split("\t") for r in (out / "chapters/ch01.cues").read_text().splitlines()]
-        self.assertEqual(report["summary"]["sentences"], 3)
+        self.assertEqual(report["summary"]["sentences"], sentences)
         return report["timing_evidence"], rows
 
-    def reviewed(self):
-        audit, _ = self.pack()
+    def reviewed(self, *, sentences=3):
+        audit, _ = self.pack(sentences=sentences)
         return dict(**audit["sources"], intervals=[
             {"tid": self.target, "start_ms": 2800, "end_ms": 3700}
         ])
@@ -102,6 +102,55 @@ class DuetTimingTests(unittest.TestCase):
         self.duet["cues"].insert(0, {**self.duet["cues"][0], "t": 0, "end": 0.5})
         _, rows = self.pack()
         self.assertEqual((rows[0][2], rows[1][1]), ("500", "1000"))
+
+    def test_heard_but_uncaptioned_at_unique_join(self):
+        self.duet["cues"][0]["text"] = self.first
+        review = self.reviewed()
+        review["intervals"][0].update(heard="Sail home!", end_ms=4200)
+        audit, rows = self.pack(review)
+        self.assertEqual(rows[1], [self.target, "2800", "4200", "text"])
+        self.assertEqual((rows[0][2], rows[2][1]), ("2800", "4200"))
+        self.assertEqual(audit["omitted_ids"], 1)
+        self.assertEqual(audit["candidates"], [])
+        self.assertEqual(audit["recovered"], [
+            dict(tid=self.target, start_ms=2800, end_ms=4200, uncaptioned=True)
+        ])
+
+    def test_heard_requires_exact_words_and_a_straddled_boundary(self):
+        self.duet["cues"][0]["text"] = self.first
+        for changes in (dict(heard=None), dict(heard=True), dict(heard="..."),
+                        dict(heard="Sail."), dict(heard="Home sail."),
+                        dict(end_ms=4000), dict(start_ms=4000)):
+            with self.subTest(changes=changes):
+                review = self.reviewed()
+                review["intervals"][0].update(heard=self.mid, end_ms=4200)
+                review["intervals"][0].update(changes)
+                with self.assertRaises(SystemExit):
+                    self.pack(review)
+
+    def test_heard_cannot_bypass_missing_context(self):
+        original = self.duet
+        for bad in ("near", "gap", "same", "captioned", "repeat", "multiple"):
+            with self.subTest(bad=bad):
+                self.duet = json.loads(json.dumps(original))
+                left, right = self.duet["cues"]
+                if bad != "captioned":
+                    left["text"] = self.first
+                if bad == "near":
+                    right["kind"] = "near"
+                elif bad == "gap":
+                    right["t"] += 0.01
+                elif bad == "same":
+                    left.update(text=f"{self.first} {self.last}", end=8)
+                    self.duet["cues"].pop()
+                elif bad == "repeat":
+                    self.duet["paragraphs"][0]["text"] += " " + self.text
+                elif bad == "multiple":
+                    self.duet["paragraphs"][0]["text"] = self.text.replace(self.mid, self.mid + " Stop here.")
+                review = self.reviewed(sentences=4 if bad == "multiple" else 3)
+                review["intervals"][0].update(heard=self.mid, end_ms=4200)
+                with self.assertRaises(SystemExit):
+                    self.pack(review)
 
     def test_bad_review_cannot_erase_existing_package(self):
         for field in ("duet_sha256", "audio_sha256", "epub_sha256"):

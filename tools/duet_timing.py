@@ -53,6 +53,13 @@ def _unique_keys(pairs):
     return data
 
 
+@dataclass(frozen=True)
+class Review:
+    start: int
+    end: int
+    heard: str | None
+
+
 def read_review(path, hashes):
     """Accept only explicit millisecond intervals for these three sources."""
     data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys)
@@ -64,15 +71,19 @@ def read_review(path, hashes):
     if not isinstance(data["intervals"], list):
         raise ValueError("expected a list of intervals")
     result = {}
+    fields = {"tid", "start_ms", "end_ms"}
     for row in data["intervals"]:
-        if not isinstance(row, dict) or set(row) != {"tid", "start_ms", "end_ms"}:
-            raise ValueError("expected tid, start_ms and end_ms")
+        if not isinstance(row, dict) or set(row) not in (fields, fields | {"heard"}):
+            raise ValueError("expected tid, start_ms, end_ms and optional heard transcript")
         tid, start, end = row["tid"], row["start_ms"], row["end_ms"]
         if not isinstance(tid, str) or not tid or tid in result:
             raise ValueError(f"missing or duplicate text ID {tid}")
         if type(start) is not int or type(end) is not int or start < 0 or end - start < 120:
             raise ValueError(f"invalid interval for {tid}")
-        result[tid] = start, end
+        heard = row.get("heard")
+        if "heard" in row and (not isinstance(heard, str) or not words(heard)):
+            raise ValueError(f"empty or invalid heard transcript for {tid}")
+        result[tid] = Review(start, end, heard)
     return result
 
 
@@ -93,7 +104,7 @@ def scan(paragraphs, para_info, cues, chapters, reviewed):
     seen = Counter(s.tid for s in spans)
     covered = {row["text_id"] for ch in chapters for row in ch["rows"] if row["kind"] == "text"}
     missed = {s.tid for s in spans} - covered
-    skipped = []
+    skipped, single_joins = [], {}
     # Look for six words on each side, adjacent in the actual captions.
     # Do not assign any of the omitted passages to an adjacent cue.
     for (_, present), group in groupby(spans, key=lambda s: (s.chapter, s.tid in covered)):
@@ -115,28 +126,44 @@ def scan(paragraphs, para_info, cues, chapters, reviewed):
         ids = [s.tid for s in part if seen[s.tid] == 1]
         if ids:
             skipped.append({"ids": ids, "caption_pair": [a, b]})
+            if len(part) == 1 and b == a + 1:
+                single_joins[first.tid] = a, b
 
     candidates, recovered = [], []
     for prev, s, nxt in zip(spans, spans[1:], spans[2:]):
         if (s.tid not in missed or seen[s.tid] != 1 or s.end <= s.start or
                 prev.chapter != s.chapter or nxt.chapter != s.chapter):
             continue
-        margin = 2
+        review = reviewed.get(s.tid)
+        heard = review.heard if review else None
+        margin = 6 if heard else 2
         if s.start < margin or s.end + margin > len(book):
             continue
         phrase = book[s.start-margin:s.end+margin]
-        i = captions.unique(phrase)
-        if i is None or text.unique(phrase) != s.start-margin:
+        if text.unique(phrase) != s.start-margin:
             continue
-        left, right = origins[i+margin], origins[i+len(phrase)-margin-1]
+        if heard:
+            # The twelve surrounding words occur together in the captions.
+            # A listener separately transcribed the intervening recording.
+            if s.tid not in single_joins or words(heard) != book[s.start:s.end]:
+                raise ValueError(f"no matching single omission for {s.tid}")
+            left, right = single_joins[s.tid]
+            context = cues[left:right+1]
+        else:
+            i = captions.unique(phrase)
+            if i is None:
+                continue
+            left, right = origins[i+margin], origins[i+len(phrase)-margin-1]
+            context = cues[origins[i]:origins[i+len(phrase)-1]+1]
         if any(c.get("p") not in para_info or abs(c["p"] - s.paragraph) > 1 or
                para_info[c["p"]]["ci"] != s.chapter or c.get("kind") != "match"
                for c in cues[left:right+1]):
             continue
         lo = round(1000 * cues[left]["t"])
         hi = round(1000 * cues[right]["end"])
-        candidate = dict(tid=s.tid, start_ms=lo, end_ms=hi)
-        candidates.append(candidate)
+        if not heard:
+            candidate = dict(tid=s.tid, start_ms=lo, end_ms=hi)
+            candidates.append(candidate)
         if prev.tid not in covered or nxt.tid not in covered:
             continue
         rows = chapters[s.chapter]["rows"]
@@ -147,13 +174,18 @@ def scan(paragraphs, para_info, cues, chapters, reviewed):
         if len(joined) != 1:
             continue
         j, a, b = joined[0]
-        candidate["join_ms"] = a["end"]
-        if s.tid not in reviewed:
+        if not heard:
+            candidate["join_ms"] = a["end"]
+        if review is None:
             continue
-        start, end = reviewed[s.tid]
+        start, end = review.start, review.end
+        if heard:
+            join = a["end"]
+            if (not start < join < end or round(1000 * cues[left]["end"]) != join or
+                    round(1000 * cues[right]["t"]) != join):
+                raise ValueError(f"heard interval must straddle the caption join for {s.tid}")
         # The start or end of a spoken word can cross a caption edge.
         # Stay inside the matched context and the two original text rows.
-        context = cues[origins[i]:origins[i+len(phrase)-1]+1]
         if (start - a["start"] < 120 or b["end"] - end < 120 or
                 start >= hi or end <= lo or start < round(1000 * context[0]["t"]) or
                 end > round(1000 * context[-1]["end"])):
@@ -175,6 +207,8 @@ def scan(paragraphs, para_info, cues, chapters, reviewed):
         rows.insert(j+1, dict(ci=s.chapter, text_id=s.tid, kind="text",
                               start=start, end=end, dkind="reviewed"))
         recovered.append(dict(tid=s.tid, start_ms=start, end_ms=end))
+        if heard:
+            recovered[-1]["uncaptioned"] = True
     unused = set(reviewed) - {r["tid"] for r in recovered}
     if unused:
         raise ValueError(f"no unique joined match for {sorted(unused)}")
