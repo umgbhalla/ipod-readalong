@@ -526,19 +526,24 @@ static int load_manifest(void)
 static struct {
     uint32_t refresh_start, frame_start, window_start;
     uint32_t full, part, max_full, max_part, frames, sum_us, max_us;
+    uint32_t last_us;              /* previous frame, hook to post, always kept */
     int flushed, full_area;
 } draw;
 
 /* ---- F2 figures: on-demand viewer ----------------------------------------
  * Pixels stay on disk until a marker is tapped. Then one heap-checked OS block
  * holds the RGB565 file, filled by a private sequential reader at most one
- * 8 KiB read per frame and only while the frame has spent < 4 ms, so the
- * audio refill in the same frame keeps its headroom. The zoomed view (one
+ * 8 KiB read per frame. fig_pump runs at the end of on_frame, after
+ * ra_audio_tick and the 10 Hz poll, and reads only when ra_figure_pace()
+ * allows it: the frame so far has spent <= RA_FIG_FRAME_US (4 ms), no pinch
+ * or pan is redrawing the view, and neither the previous frame (> 25 ms) nor
+ * a view redraw asks for a pause (soft, at most 4 frames in a row). Skips are
+ * counted in the RAFIGK trace. The zoomed view (one
  * body-sized buffer) and the sharper -2x copy are allocated only when the
  * reader zooms past Fit, each behind hb_os_heap_largest(). Back frees all. */
 #define FIG_RESERVE     (128u * 1024u)
 #define FIG_CHUNK       8192u
-#define FIG_FRAME_US    4000u
+#define FIG_SLOW_FRAME_US 25000u  /* previous frame this long: pause a read */
 
 static int s_figures_on = 1;
 
@@ -556,6 +561,8 @@ static uint32_t s_fig_touch_seq;
 static int s_fig_pinching;
 static int s_fig_pxy[4];
 static uint32_t s_fig_max_us;
+static ra_figure_pace_t s_fig_pace;
+static int s_fig_pace_logged;      /* first skip of each kind traced per load */
 
 typedef void (*fig_fobj_open_fn) (void *o, const char *path, int a2, int a3,
                                   uint32_t a4, uint32_t a5, void *a6);
@@ -646,6 +653,8 @@ static int fig_start_load(const char *rel, uint32_t w, uint32_t h, int detail)
     s_fig_need = need;
     s_fig_got = 0;
     s_fig_load_detail = detail;
+    ra_figure_pace_reset(&s_fig_pace, s_fig);
+    s_fig_pace_logged = 0;
     return 0;
 }
 
@@ -661,12 +670,25 @@ static void fig_set_dsc(lv_image_dsc_t *d, uint8_t *px, uint32_t w, uint32_t h)
     d->data_size = w * h * 2u;
 }
 
-/* One bounded read per frame, called first thing in on_frame. */
+/* At most one bounded read per frame, called last in on_frame (after the
+ * audio tick and the poll), so frame_start really measures this frame. */
 static void fig_pump(void)
 {
     if (!s_fig || !s_fig_load || !s_fig_rd_live) return;
     uint32_t t0 = hb_time_uptime_us();
-    if (t0 - draw.frame_start > FIG_FRAME_US) return;
+    uint32_t spent = t0 - draw.frame_start;
+    uint32_t sb = s_fig_pace.skip_budget, sy = s_fig_pace.skip_busy;
+    if (!ra_figure_pace(&s_fig_pace, s_fig, spent, draw.last_us > FIG_SLOW_FRAME_US)) {
+        /* RAFIGK 1 = over budget (b = us spent), 2 = busy (b = prev frame us). */
+        if (s_fig_pace.skip_budget != sb && !(s_fig_pace_logged & 1)) {
+            s_fig_pace_logged |= 1;
+            hb_trace_log("RAFIGK", 1u, spent);
+        } else if (s_fig_pace.skip_busy != sy && !(s_fig_pace_logged & 2)) {
+            s_fig_pace_logged |= 2;
+            hb_trace_log("RAFIGK", 2u, draw.last_us);
+        }
+        return;
+    }
     uint32_t want = s_fig_need - s_fig_got;
     if (want > FIG_CHUNK) want = FIG_CHUNK;
     int32_t got = fig_rd_read(s_fig_load + s_fig_got, want);
@@ -682,6 +704,9 @@ static void fig_pump(void)
     s_fig_got += (uint32_t)got;
     if (s_fig_got < s_fig_need) return;
     fig_rd_close();
+    /* RAFIGK 3: a = 0x03000000 | reads, b = over-budget skips << 16 | busy skips. */
+    hb_trace_log("RAFIGK", 0x03000000u | (s_fig_pace.reads & 0xffffffu),
+                 (s_fig_pace.skip_budget << 16) | (s_fig_pace.skip_busy & 0xffffu));
     lv_image_dsc_t d;
     if (s_fig_load_detail) {
         fig_set_dsc(&d, s_fig_load, s_fig_cur.w2, s_fig_cur.h2);
@@ -1420,6 +1445,7 @@ static void measure_display(lv_event_t *e)
 
 static void after_frame(void)
 {
+    draw.last_us = hb_time_uptime_us() - draw.frame_start;
     if (!s_audio_active) {
         draw.frames = 0;
         return;
@@ -1443,11 +1469,18 @@ static void after_frame(void)
     draw.frames = 0;
 }
 
+static void on_frame_work(void);
+
 static void on_frame(void)
 {
     draw.frame_start = hb_time_uptime_us();
+    on_frame_work();
+    if (s_fig_load) fig_pump();          /* last: measured against this frame */
+}
+
+static void on_frame_work(void)
+{
     uint32_t now = hb_time_uptime_ms();
-    if (s_fig_load) fig_pump();
 
     if (s_audio_active && ra_keys_take(hb_shared, &s_ra_media_seq)) {
         ra_audio_state_t ma;

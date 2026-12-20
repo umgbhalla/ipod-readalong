@@ -41,6 +41,8 @@ struct ra_figure {
     /* drag (pan) */
     int drag, drag_moved;
     int d_x0, d_y0, d_ox0, d_oy0;
+    int pan_applied, pan_pending;   /* throttled like pinch: RA_FIG_PINCH_MS */
+    uint32_t pan_last;
 
     int base_w, base_h;
     int fit, max, zoom;       /* q8 of base size */
@@ -356,8 +358,9 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
 
     f->msg = lv_label_create(f->body);
     lv_obj_remove_style_all(f->msg);
-    lv_obj_set_pos(f->msg, 16, RA_FIG_BODY_H / 2 - 20);
-    lv_obj_set_size(f->msg, RA_FIG_BODY_W - 32, 40);
+    /* Height follows the wrapped text (two lines of Inter 14 for the longer
+     * notes); ra_figure_set_message() re-aligns it after each change. */
+    lv_obj_set_size(f->msg, RA_FIG_BODY_W - 32, LV_SIZE_CONTENT);
     lv_obj_set_style_text_font(f->msg, &ra_font_ui14, 0);
     lv_obj_set_style_text_color(f->msg, HEX(p->ink_soft), 0);
     lv_obj_set_style_text_align(f->msg, LV_TEXT_ALIGN_CENTER, 0);
@@ -394,8 +397,11 @@ void ra_figure_set_message(ra_figure_t *f, const char *msg)
     if(f == NULL) return;
     lv_strlcpy(f->msg_text, msg ? msg : "", sizeof(f->msg_text));
     lv_label_set_text(f->msg, f->msg_text);
-    /* Over a shown figure the note sits at the foot of the body on paper. */
-    lv_obj_set_y(f->msg, f->dsc != NULL ? RA_FIG_BODY_H - 44 : RA_FIG_BODY_H / 2 - 20);
+    /* Centred in the empty body; over a shown figure the note sits at the
+     * foot of the body on paper. The label is LV_SIZE_CONTENT high, so a
+     * wrapped second line grows it instead of being clipped. */
+    if(f->dsc != NULL) lv_obj_align(f->msg, LV_ALIGN_BOTTOM_MID, 0, -4);
+    else lv_obj_align(f->msg, LV_ALIGN_CENTER, 0, 0);
     if(f->msg_text[0]) {
         lv_obj_remove_flag(f->msg, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_to_index(f->msg, -1);
@@ -476,6 +482,8 @@ void ra_figure_drag(ra_figure_t *f, int phase, int x, int y)
         f->drag_moved = 0;
         f->d_x0 = x; f->d_y0 = y;
         f->d_ox0 = f->ox; f->d_oy0 = f->oy;
+        f->pan_applied = 0;
+        f->pan_pending = 0;
         return;
     }
     if(!f->drag || f->pinch) return;
@@ -486,6 +494,19 @@ void ra_figure_drag(ra_figure_t *f, int phase, int x, int y)
         return;
     }
     f->drag_moved = 1;
+    /* Each pan step resamples the whole view (up to 240x352 px), so moves are
+     * applied at most every RA_FIG_PINCH_MS like a pinch: the first move at
+     * once, later ones only after the interval (LVGL keeps sending PRESSING
+     * while the finger is down, so a held position still lands), the release
+     * always. */
+    uint32_t now = lv_tick_get();
+    if(phase == RA_FIG_DRAG_MOVE && f->pan_applied && (uint32_t)(now - f->pan_last) < RA_FIG_PINCH_MS) {
+        f->pan_pending = 1;
+        return;
+    }
+    f->pan_applied = 1;
+    f->pan_last = now;
+    f->pan_pending = 0;
     ra_figure_pan(f, (f->d_ox0 - dx) - f->ox, (f->d_oy0 - dy) - f->oy);
     if(phase == RA_FIG_DRAG_END) f->drag = 0;
 }
@@ -571,6 +592,41 @@ lv_obj_t *ra_figure_fit_button(const ra_figure_t *f) { return f ? f->fit_btn : N
 lv_obj_t *ra_figure_zoom_in_button(const ra_figure_t *f) { return f ? f->in_btn : NULL; }
 lv_obj_t *ra_figure_zoom_out_button(const ra_figure_t *f) { return f ? f->out_btn : NULL; }
 const char *ra_figure_message(const ra_figure_t *f) { return f ? f->msg_text : ""; }
+lv_obj_t *ra_figure_message_label(const ra_figure_t *f) { return f ? f->msg : NULL; }
+int ra_figure_pan_pending(const ra_figure_t *f) { return f ? f->pan_pending : 0; }
+
+/* ---- load pacing ------------------------------------------------------------ */
+
+void ra_figure_pace_reset(ra_figure_pace_t *p, const ra_figure_t *f)
+{
+    if(p == NULL) return;
+    lv_memzero(p, sizeof(*p));
+    p->applies = f ? f->applies : 0;
+}
+
+int ra_figure_pace(ra_figure_pace_t *p, const ra_figure_t *f, uint32_t spent_us, int prev_slow)
+{
+    if(p == NULL) return 1;
+    uint32_t ap = f ? f->applies : 0;
+    int redrew = ap != p->applies;
+    p->applies = ap;
+    if(spent_us > RA_FIG_FRAME_US) {           /* hard: never past the budget */
+        p->skip_budget++;
+        return 0;
+    }
+    if(f != NULL && (f->pinch || (f->drag && f->drag_moved))) {
+        p->skip_busy++;                         /* a gesture is redrawing the view */
+        return 0;
+    }
+    if((redrew || prev_slow) && p->busy_run < RA_FIG_SOFT_SKIP_MAX) {
+        p->busy_run++;
+        p->skip_busy++;
+        return 0;
+    }
+    p->busy_run = 0;
+    p->reads++;
+    return 1;
+}
 const lv_image_dsc_t *ra_figure_dsc(const ra_figure_t *f) { return f ? f->dsc : NULL; }
 int ra_figure_scroll_x(const ra_figure_t *f) { return f ? f->ox : 0; }
 int ra_figure_scroll_y(const ra_figure_t *f) { return f ? f->oy : 0; }

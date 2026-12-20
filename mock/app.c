@@ -17,9 +17,12 @@
 #include "ra_theme.h"
 #include "ra_figure.h"
 
-/* F2 figure loading in the mock mirrors the device: one bounded read per
- * timer tick into a buffer allocated only after a largest-block check. The
- * mock has no OS heap, so "largest free block" is a settable stand-in. */
+/* F2 figure loading in the mock mirrors the device: at most one bounded read
+ * per timer tick, gated by the device's ra_figure_pace() (frame budget, no
+ * read while a pinch/pan redraws), into a buffer allocated only after a
+ * largest-block check. The mock has no OS heap, so "largest free block" is a
+ * settable stand-in, and the work a frame has already done before the read
+ * is a settable stand-in too (app_set_frame_work_us). */
 #define MOCK_FIG_CHUNK        8192
 #define MOCK_FIG_RESERVE      (128u * 1024u)
 #define MOCK_FIG_HEAP_DEFAULT (4u * 1024u * 1024u)
@@ -106,6 +109,8 @@ struct app {
     volatile int fig_key_pinch;    /* window: pending simulated pinch (+1/-1) */
     int fig_key_x, fig_key_y;
     int fig_opens, fig_frees, fig_refused, fig_detail_loads, fig_max_read;
+    ra_figure_pace_t fig_pace;     /* same pacing decision as the device */
+    uint32_t fig_frame_work_us;    /* selftest: simulated earlier work this frame */
 };
 
 static void set_err(char *err, size_t cap, const char *fmt, ...)
@@ -596,6 +601,7 @@ static void fig_timer_cb(lv_timer_t *t)
 {
     app_t *a = (app_t *)lv_timer_get_user_data(t);
     if(a == NULL || a->fig_f == NULL || a->fig_load_px == NULL) return;
+    if(!ra_figure_pace(&a->fig_pace, a->fig, a->fig_frame_work_us, 0)) return;
     size_t want = a->fig_need - a->fig_got;
     if(want > MOCK_FIG_CHUNK) want = MOCK_FIG_CHUNK;
     size_t got = fread(a->fig_load_px + a->fig_got, 1, want, a->fig_f);
@@ -678,6 +684,7 @@ static int fig_start_load(app_t *a, const char *rel, int w, int h, int detail)
     a->fig_need = need;
     a->fig_got = 0;
     a->fig_load_detail = detail;
+    ra_figure_pace_reset(&a->fig_pace, a->fig);
     if(a->fig_timer == NULL) a->fig_timer = lv_timer_create(fig_timer_cb, 10, a);
     lv_timer_resume(a->fig_timer);
     return 0;
@@ -1407,3 +1414,6 @@ lv_obj_t *app_library_figures_button(const app_t *app)
     return (app && app->lib) ? ra_library_figures_button(app->lib) : NULL;
 }
 void app_close_figure(app_t *app) { if(app) fig_close_now(app); }
+void app_set_frame_work_us(app_t *app, uint32_t us) { if(app) app->fig_frame_work_us = us; }
+const ra_figure_pace_t *app_figure_pace(const app_t *app) { return app ? &app->fig_pace : NULL; }
+size_t app_figure_got(const app_t *app) { return app ? app->fig_got : 0; }

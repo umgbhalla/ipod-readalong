@@ -1,2 +1,1 @@
-{"frames": 823998, "duration_ms": 18684.762, "completed": 58, "issues": []}
-rc=0
+{"frames": 828875, "duration_ms": 18795.351, "completed": 58, "issues": []}

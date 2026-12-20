@@ -1,11 +1,11 @@
-trace_check: /Users/zeus/hub/NanoEmu/runs/ra-npmrxtx4/trace.txt  (254 entries)
+trace_check: /Users/zeus/hub/ipod-readalong-claude/evidence/emulator/F2/trace.txt  (254 entries)
   A1 speed: timestamped (RATICK)
-    rate 1.000 over 16 intervals (16808 ms of position)
-    step ms: min 996 median 1030 p95 1130 max 1147 (n=16)
-    run @196: 17 samples, rate 1.000
+    rate 1.000 over 16 intervals (16883 ms of position)
+    step ms: min 1000 median 1053 p95 1117 max 1155 (n=16)
+    run @190: 17 samples, rate 1.000
   stalls: 0  jumps: 0
   errors: RAERR 0  RAHWERR 0  RADEC 0
   underruns: 0  starves: 0
-  RAPERF (3): worst loop 82 ms (avg 13), worst tick 35.9 ms, min lead 197 ms
-  RASEG (1): slowest OS call 24.7 ms (seg 0, 24 ms total), max total 24 ms; kinds {'sync-seek': 1}
+  RAPERF (3): worst loop 83 ms (avg 13), worst tick 35.9 ms, min lead 200 ms
+  RASEG (1): slowest OS call 24.4 ms (seg 0, 24 ms total), max total 24 ms; kinds {'sync-seek': 1}
 RESULT: PASS

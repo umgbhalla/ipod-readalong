@@ -79,8 +79,10 @@ int  ra_out_take_starved(uint64_t *completed_frames);
  * own buffers/state before the output layer frees the PCM blocks. */
 void ra_out_set_pre_unload(ra_out_hook_fn fn);
 /* Second hook for the app's own OS-heap blocks (F2 figure pixels), called
- * right after the player's. The app calls ra_out_init() first so the
- * prepare_unload hook is installed even before any audio has played. */
+ * only on the prepare_unload path that returns 1 (unload certain), never
+ * while voices are still busy and the app keeps running. The app calls
+ * ra_out_init() first so the prepare_unload hook is installed even before
+ * any audio has played. */
 void ra_out_set_app_unload(ra_out_hook_fn fn);
 
 /* 1 while any OS voice still holds one of our descriptors. */

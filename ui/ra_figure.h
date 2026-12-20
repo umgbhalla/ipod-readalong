@@ -101,8 +101,9 @@ void ra_figure_zoom_step(ra_figure_t *f, int dir);   /* +1 in, -1 out */
 /* Pan the zoomed figure by (dx, dy) display pixels (clamped). */
 void ra_figure_pan(ra_figure_t *f, int dx, int dy);
 /* One-finger drag in screen pixels (the body's press events call it): after
- * RA_FIG_DRAG_SLOP px it pans and the release is not a tap. Ignored while a
- * pinch is active. */
+ * RA_FIG_DRAG_SLOP px it pans and the release is not a tap. Pan steps are
+ * applied at most every RA_FIG_PINCH_MS (first move and release at once).
+ * Ignored while a pinch is active. */
 void ra_figure_drag(ra_figure_t *f, int phase, int x, int y);
 /* Two-finger input in screen pixels. BEGIN locks the pair, stops any drag
  * and records the start distance; MOVE scales by the distance
@@ -114,6 +115,25 @@ void ra_figure_pinch(ra_figure_t *f, int phase, int x0, int y0, int x1, int y1);
  * Fit <-> 2 x fit around the tap. */
 void ra_figure_tap(ra_figure_t *f, int x, int y);
 
+/* ---- Load pacing (device and mock share it) --------------------------------
+ * The host streams figure pixels in chunks from its per-frame hook, after its
+ * audio and poll work. Before each chunk it asks ra_figure_pace():
+ *  - spent_us (time this frame has already used) > RA_FIG_FRAME_US: skip, always;
+ *  - a pinch or a one-finger pan is in progress: skip (the view is redrawing);
+ *  - the view was redrawn since the last call, or the host says the previous
+ *    frame was slow (prev_slow): skip, but at most RA_FIG_SOFT_SKIP_MAX frames
+ *    in a row so a busy screen cannot starve the load.
+ * Returns 1 when one chunk may be read now. Counters are for traces/tests. */
+#define RA_FIG_FRAME_US      4000u
+#define RA_FIG_SOFT_SKIP_MAX 4
+typedef struct {
+    uint32_t applies;          /* view updates seen at the last call */
+    int busy_run;              /* consecutive soft skips */
+    uint32_t reads, skip_budget, skip_busy;
+} ra_figure_pace_t;
+void ra_figure_pace_reset(ra_figure_pace_t *p, const ra_figure_t *f);
+int ra_figure_pace(ra_figure_pace_t *p, const ra_figure_t *f, uint32_t spent_us, int prev_slow);
+
 /* ---- Introspection (selftest) -------------------------------------------- */
 lv_obj_t *ra_figure_root(const ra_figure_t *f);
 lv_obj_t *ra_figure_body(const ra_figure_t *f);
@@ -123,6 +143,8 @@ lv_obj_t *ra_figure_fit_button(const ra_figure_t *f);
 lv_obj_t *ra_figure_zoom_in_button(const ra_figure_t *f);
 lv_obj_t *ra_figure_zoom_out_button(const ra_figure_t *f);
 const char *ra_figure_message(const ra_figure_t *f);
+lv_obj_t *ra_figure_message_label(const ra_figure_t *f);
+int ra_figure_pan_pending(const ra_figure_t *f);       /* a drag move waits for the pan throttle */
 const lv_image_dsc_t *ra_figure_dsc(const ra_figure_t *f);
 int ra_figure_scroll_x(const ra_figure_t *f);
 int ra_figure_scroll_y(const ra_figure_t *f);

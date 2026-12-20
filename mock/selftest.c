@@ -2095,6 +2095,32 @@ static lv_obj_t *fg_show_sentence(st_t *st, app_t *app, int s)
     return ra_ui_sentence_widget(ui, s);
 }
 
+/* Spec: readable text. A viewer note must fit its label (no clipped second
+ * line): text height <= the label's content height, label inside the body. */
+static void fg_msg_fits(st_t *st, ra_figure_t *fig, const char *what)
+{
+    lv_obj_t *m = fig ? ra_figure_message_label(fig) : NULL;
+    if(m == NULL) { st_check(st, 0, "viewer message label (%s)", what); return; }
+    lv_obj_update_layout(m);
+    if(lv_obj_has_flag(m, LV_OBJ_FLAG_HIDDEN)) return;
+    int32_t text_h = lv_obj_get_self_height(m), cont_h = lv_obj_get_content_height(m);
+    int32_t y = lv_obj_get_y(m), h = lv_obj_get_height(m);
+    st_check(st, text_h > 0 && text_h <= cont_h && y >= 0 && y + h <= RA_FIG_BODY_H,
+             "viewer message '%s' fits its label (%s: text %d px, content %d px, y %d..%d of %d)", ra_figure_message(fig), what,
+             (int)text_h, (int)cont_h, (int)y, (int)(y + h), RA_FIG_BODY_H);
+}
+
+static void fg_all_msgs_fit(st_t *st, ra_figure_t *fig, const char *what, const char *restore)
+{
+    static const char *const msgs[] = { "Loading figure\xE2\x80\xA6", "Not enough memory for this figure",
+                                        "Not enough memory to zoom", "Could not read this figure" };
+    for(int k = 0; k < (int)(sizeof(msgs) / sizeof(msgs[0])); k++) {
+        ra_figure_set_message(fig, msgs[k]);
+        fg_msg_fits(st, fig, what);
+    }
+    ra_figure_set_message(fig, restore);
+}
+
 static int fg_wait_loaded(st_t *st, app_t *app, int max_ms)
 {
     for(int t = 0; t < max_ms; t += 20) {
@@ -2206,6 +2232,23 @@ static void step_figures(st_t *st, const app_opts_t *base)
     st_check(st, strcmp(ra_ui_notice_text(ui), "Not narrated") != 0, "a marker tap must not report 'Not narrated'");
     st_check(st, fig != NULL && app_figure_loading(app) && strstr(ra_figure_message(fig), "Loading") != NULL,
              "viewer must show 'Loading figure' while the pixels stream in");
+    fg_msg_fits(st, fig, "loading");
+    /* Frame budget (ra_figure_pace, shared with the device): a frame that has
+     * already spent more than RA_FIG_FRAME_US reads no chunk at all. */
+    {
+        size_t got0 = app_figure_got(app);
+        uint32_t sb0 = app_figure_pace(app)->skip_budget, rd0 = app_figure_pace(app)->reads;
+        app_set_frame_work_us(app, RA_FIG_FRAME_US + 2000u);
+        advance_ms(st, app, 200);
+        st_check(st, app_figure_loading(app) && app_figure_got(app) == got0 && app_figure_pace(app)->reads == rd0 &&
+                 app_figure_pace(app)->skip_budget >= sb0 + 15,
+                 "no chunk is read on a frame already over the %u us budget (%zu B read, %u skips)", RA_FIG_FRAME_US,
+                 app_figure_got(app) - got0, (unsigned)(app_figure_pace(app)->skip_budget - sb0));
+        app_set_frame_work_us(app, RA_FIG_FRAME_US);
+        advance_ms(st, app, 30);
+        st_check(st, app_figure_got(app) > got0, "a frame at the budget reads again");
+        app_set_frame_work_us(app, 0);
+    }
     st_check(st, fg_wait_loaded(st, app, 2000), "figure load must finish");
     int opens = 0, frees = 0, refused = 0, details = 0, maxread = 0;
     app_figure_stats(app, &opens, &frees, &refused, &details, &maxread);
@@ -2232,10 +2275,23 @@ static void step_figures(st_t *st, const app_opts_t *base)
              "idle polls with the viewer open must do 0 LVGL sets (got %u)", (unsigned)ra_ui_lv_set_count(ui));
     st_shot(st, app, "34_figures_viewer_fit");
 
-    /* 4. Zoom in: LVGL scales at once, the sharper copy streams in and replaces the base. */
+    /* 4. Zoom in: the viewer samples the base into its view buffer at once
+     * (no LVGL scaling: the NanoApps LVGL cannot scale RGB565); the sharper
+     * copy streams in and replaces the base. */
     do_click(st, ra_figure_zoom_in_button(fig), "Zoom in");
     st_check(st, ra_figure_zoom(fig) == 384, "Zoom in = x1.5 (got %d)", ra_figure_zoom(fig));
     st_check(st, app_figure_loading(app), "first zoom past Fit must start the detail load");
+    /* No chunk read while a pan is redrawing the view; the load resumes after. */
+    {
+        size_t got0 = app_figure_got(app);
+        uint32_t sy0 = app_figure_pace(app)->skip_busy;
+        ra_figure_drag(fig, RA_FIG_DRAG_BEGIN, 150, 250);
+        ra_figure_drag(fig, RA_FIG_DRAG_MOVE, 120, 220);
+        advance_ms(st, app, 100);
+        st_check(st, app_figure_loading(app) && app_figure_got(app) == got0 && app_figure_pace(app)->skip_busy > sy0,
+                 "no chunk is read while a pan is in progress (%zu B read)", app_figure_got(app) - got0);
+        ra_figure_drag(fig, RA_FIG_DRAG_END, 150, 250);       /* back where it was */
+    }
     fg_wait_loaded(st, app, 3000);
     dsc = ra_figure_dsc(fig);
     st_check(st, dsc != NULL && dsc->header.w == 313 && dsc->header.h == 418, "detail copy 313x418 must replace the base");
@@ -2284,15 +2340,28 @@ static void step_figures(st_t *st, const app_opts_t *base)
     st_check(st, ra_figure_zoom(fig) == z1, "taps right after a pinch are ignored");
     st_shot(st, app, "36_figures_viewer_pinch");
 
-    /* 6. Drag pans: finger moves left/up by 40/60 px -> view moves right/down. */
+    /* 6. Drag pans: finger moves left/up by 40/60 px -> view moves right/down.
+     * Pan redraws are throttled like pinch: first move at once, then at most
+     * one per RA_FIG_PINCH_MS, and the release always lands. */
     uint32_t ap0 = ra_figure_apply_count(fig);
     ra_figure_drag(fig, RA_FIG_DRAG_BEGIN, 150, 250);
     ra_figure_drag(fig, RA_FIG_DRAG_MOVE, 147, 248);
     st_check(st, ra_figure_scroll_x(fig) == sx0, "a %d px wobble is not a pan", 3);
     ra_figure_drag(fig, RA_FIG_DRAG_MOVE, 130, 220);
+    st_check(st, ra_figure_apply_count(fig) == ap0 + 1 && ra_figure_scroll_x(fig) == sx0 + 20 && ra_figure_scroll_y(fig) == sy0 + 30,
+             "the first pan move redraws at once");
+    ra_figure_drag(fig, RA_FIG_DRAG_MOVE, 120, 205);
+    st_check(st, ra_figure_apply_count(fig) == ap0 + 1 && ra_figure_pan_pending(fig) && ra_figure_scroll_x(fig) == sx0 + 20,
+             "a pan move within %d ms of the last redraw is deferred", RA_FIG_PINCH_MS);
+    advance_ms(st, app, RA_FIG_PINCH_MS + 4);
+    ra_figure_drag(fig, RA_FIG_DRAG_MOVE, 115, 197);
+    st_check(st, ra_figure_apply_count(fig) == ap0 + 2 && !ra_figure_pan_pending(fig) && ra_figure_scroll_x(fig) == sx0 + 35 &&
+             ra_figure_scroll_y(fig) == sy0 + 53, "after %d ms the next pan move redraws", RA_FIG_PINCH_MS);
+    ra_figure_drag(fig, RA_FIG_DRAG_MOVE, 112, 193);
     ra_figure_drag(fig, RA_FIG_DRAG_END, 110, 190);
     lv_timer_handler();
-    st_check(st, ra_figure_apply_count(fig) == ap0 + 2, "each drag step redraws the view once (got %u)", (unsigned)(ra_figure_apply_count(fig) - ap0));
+    st_check(st, ra_figure_apply_count(fig) == ap0 + 3, "5 drag events, 3 redraws: throttled, release applied (got %u)",
+             (unsigned)(ra_figure_apply_count(fig) - ap0));
     st_check(st, ra_figure_scroll_x(fig) == sx0 + 40 && ra_figure_scroll_y(fig) == sy0 + 60,
              "drag pans the zoomed figure (%d,%d -> %d,%d)", sx0, sy0, ra_figure_scroll_x(fig), ra_figure_scroll_y(fig));
 
@@ -2332,9 +2401,12 @@ static void step_figures(st_t *st, const app_opts_t *base)
     fig = app_figure(app);
     st_check(st, fig && strstr(ra_figure_message(fig), "Not enough memory") != NULL && !app_figure_loading(app) &&
              app_figure_live_bytes(app) == 0, "low memory: viewer says so and allocates nothing");
+    fg_msg_fits(st, fig, "low memory");
     st_shot(st, app, "37_figures_viewer_low_memory");
+    fg_all_msgs_fit(st, fig, "empty body", "Not enough memory for this figure");
     fg_back(st, app);
-    /* Base fits but the detail copy does not: zoom scales the base with LVGL. */
+    /* Base fits but the view buffer does not: zoom is refused, the viewer
+     * stays at Fit and says so over the figure. */
     app_set_heap_largest(app, 240u * 320u * 2u + 128u * 1024u + 4096u);
     fg_open_marker(st, app, "marker tap (no room to zoom)");
     fig = app_figure(app);
@@ -2343,7 +2415,9 @@ static void step_figures(st_t *st, const app_opts_t *base)
     st_check(st, fig && ra_figure_zoom(fig) == ra_figure_fit_zoom(fig) && strstr(ra_figure_message(fig), "Not enough memory to zoom") &&
              ra_figure_dsc(fig) && ra_figure_dsc(fig)->header.w == 240, "no room for the view buffer: stays at Fit and says so");
     st_check(st, fig && th_text_is(lv_obj_get_child(ra_figure_zoom_in_button(fig), 0), L->ink_faint), "Zoom in dimmed when zoom is impossible");
+    fg_msg_fits(st, fig, "no zoom");
     st_shot(st, app, "37b_figures_viewer_no_zoom");
+    fg_all_msgs_fit(st, fig, "over a figure", "Not enough memory to zoom");
     fg_back(st, app);
     app_set_heap_largest(app, 240u * 320u * 2u + RA_FIG_VIEW_BYTES + 128u * 1024u + 4096u);
     fg_open_marker(st, app, "marker tap (no room for detail)");

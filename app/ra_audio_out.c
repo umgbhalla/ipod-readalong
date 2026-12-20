@@ -753,7 +753,6 @@ static int out_prepare_unload(void)
     if (!ra_refill_shutdown()) return 0;
 #endif
     if (g_pre_unload) g_pre_unload();
-    if (g_app_unload) g_app_unload();
 
     if (s_initialized) {
         silence_now();
@@ -777,6 +776,9 @@ static int out_prepare_unload(void)
         free_buffers();
         g_free_pending = false;
     }
+    /* Only now is the unload certain: on the busy-voice path above (return 0)
+     * the app keeps running and its viewer still draws from these blocks. */
+    if (g_app_unload) g_app_unload();
     g_unload_wait_logged = false;
     RA_TRACE("RAUNLD", 1, 0);
     return 1;
