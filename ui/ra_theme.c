@@ -177,15 +177,95 @@ int ra_settings_parse_figures(const char *buf, int len, int fallback)
 
 int ra_settings_format(int theme, int figures_on, char *buf, int cap)
 {
-    int n = ra_theme_format(theme, buf, cap);
-    if(n <= 0 || figures_on) return n;
-    const char *line = "figures=off\n";
+    ra_settings_t s;
+    ra_settings_defaults(&s);
+    s.theme = theme;
+    s.figures_on = figures_on ? 1 : 0;
+    return ra_settings_write(&s, buf, cap);
+}
+
+void ra_settings_defaults(ra_settings_t *s)
+{
+    if(s == NULL) return;
+    s->theme = RA_THEME_LIGHT;
+    s->figures_on = 1;
+    s->speed = RA_SPEED_1X;
+    s->sleep_min = 0;
+}
+
+int ra_settings_valid_sleep(int minutes)
+{
+    return minutes == 0 || minutes == 15 || minutes == 30 || minutes == 60;
+}
+
+int ra_speed_permille(int speed)
+{
+    return speed == RA_SPEED_HALF ? 500 : speed == RA_SPEED_2X ? 2000 : 1000;
+}
+
+void ra_settings_parse(const char *buf, int len, ra_settings_t *s)
+{
+    if(s == NULL) return;
+    ra_settings_defaults(s);
+    s->theme = ra_theme_parse(buf, len, RA_THEME_LIGHT);
+    s->figures_on = ra_settings_parse_figures(buf, len, 1);
+    if(buf == NULL || len <= 0) return;
+    int i = 0;
+    while(i < len) {
+        int ls = i;
+        while(i < len && buf[i] != '\n' && buf[i] != 0) i++;
+        int le = i;
+        if(i < len) i++;
+        while(ls < le && is_space(buf[ls])) ls++;
+        while(le > ls && is_space(buf[le - 1])) le--;
+        if(ls >= le || buf[ls] == '#') continue;
+        int eq = ls;
+        while(eq < le && buf[eq] != '=') eq++;
+        if(eq >= le) continue;
+        int ke = eq;
+        while(ke > ls && is_space(buf[ke - 1])) ke--;
+        int vs = eq + 1;
+        while(vs < le && is_space(buf[vs])) vs++;
+        const char *v = buf + vs;
+        int vn = le - vs;
+        if(word_eq(buf + ls, ke - ls, "speed")) {
+            if(word_eq(v, vn, "0.5")) s->speed = RA_SPEED_HALF;
+            else if(word_eq(v, vn, "1")) s->speed = RA_SPEED_1X;
+            else if(word_eq(v, vn, "2")) s->speed = RA_SPEED_2X;
+        }
+        else if(word_eq(buf + ls, ke - ls, "sleep")) {
+            if(word_eq(v, vn, "off")) s->sleep_min = 0;
+            else if(word_eq(v, vn, "15")) s->sleep_min = 15;
+            else if(word_eq(v, vn, "30")) s->sleep_min = 30;
+            else if(word_eq(v, vn, "60")) s->sleep_min = 60;
+        }
+    }
+}
+
+static int put_str(char *buf, int cap, int o, const char *t)
+{
+    if(o < 0) return o;
     int m = 0;
-    while(line[m]) m++;
-    if(cap < n + m + 1) return 0;
-    for(int k = 0; k < m; k++) buf[n + k] = line[k];
-    buf[n + m] = 0;
-    return n + m;
+    while(t[m]) m++;
+    if(o + m + 1 > cap) return -1;
+    for(int k = 0; k < m; k++) buf[o + k] = t[k];
+    buf[o + m] = 0;
+    return o + m;
+}
+
+int ra_settings_write(const ra_settings_t *s, char *buf, int cap)
+{
+    if(s == NULL || buf == NULL) return 0;
+    int o = ra_theme_format(s->theme, buf, cap);
+    if(o <= 0) return 0;
+    if(!s->figures_on) o = put_str(buf, cap, o, "figures=off\n");
+    if(s->speed == RA_SPEED_HALF) o = put_str(buf, cap, o, "speed=0.5\n");
+    else if(s->speed == RA_SPEED_2X) o = put_str(buf, cap, o, "speed=2\n");
+    if(s->sleep_min == 15) o = put_str(buf, cap, o, "sleep=15\n");
+    else if(s->sleep_min == 30) o = put_str(buf, cap, o, "sleep=30\n");
+    else if(s->sleep_min == 60) o = put_str(buf, cap, o, "sleep=60\n");
+    if(o < 0) { buf[0] = 0; return 0; }
+    return o;
 }
 
 static int map_color(const ra_palette_t *from, const ra_palette_t *to, lv_color_t c, lv_color_t *out)

@@ -7,9 +7,9 @@
    "source": "Inter-Regular.ttf",
    "size": 16,
    "bpp": 4,
-   "glyphs": 128,
-   "bitmap_bytes": 5060,
-   "bitmap_bytes_if_rle": 4091,
+   "glyphs": 129,
+   "bitmap_bytes": 5145,
+   "bitmap_bytes_if_rle": 4162,
    "compressed": false
   },
   {
@@ -17,9 +17,9 @@
    "source": "Inter-Regular.ttf",
    "size": 14,
    "bpp": 4,
-   "glyphs": 131,
-   "bitmap_bytes": 4204,
-   "bitmap_bytes_if_rle": 3528,
+   "glyphs": 135,
+   "bitmap_bytes": 4558,
+   "bitmap_bytes_if_rle": 3769,
    "compressed": false
   },
   {
@@ -27,9 +27,9 @@
    "source": "Inter-SemiBold.ttf",
    "size": 20,
    "bpp": 4,
-   "glyphs": 128,
-   "bitmap_bytes": 7735,
-   "bitmap_bytes_if_rle": 5918,
+   "glyphs": 129,
+   "bitmap_bytes": 7863,
+   "bitmap_bytes_if_rle": 6021,
    "compressed": false
   }
  ],
@@ -137,6 +137,7 @@
   "U+00B1",
   "U+00B7",
   "U+00BB",
+  "U+00BD",
   "U+00D7",
   "U+00E1",
   "U+00E9",
@@ -181,7 +182,8 @@
   "U+2026"
  ],
  "scanned_packages": {
-  "the-lantern-keeper": 0
+  "the-lantern-keeper": 0,
+  "the-lantern-keeper-figures": 1
  },
  "missing_in_ttf": {}
 }

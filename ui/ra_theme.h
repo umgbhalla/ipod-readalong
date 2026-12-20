@@ -89,6 +89,30 @@ int ra_theme_format(int theme, char *buf, int cap);
 int ra_settings_parse_figures(const char *buf, int len, int fallback);
 int ra_settings_format(int theme, int figures_on, char *buf, int cap);
 
+/* All global settings in settings.cfg (Reader Settings panel + Library).
+ * Lines are written only when they differ from the default, so a light,
+ * figures-on, 1x, no-sleep file stays exactly "theme=light\n":
+ *   theme=light|dark   figures=off   speed=0.5|2   sleep=15|30|60
+ * speed is the narration rate choice (RA_SPEED_*); sleep_min is the sleep
+ * timer in minutes (0 = off) that pauses narration after that much
+ * uninterrupted playback. */
+#define RA_SPEED_HALF 0
+#define RA_SPEED_1X   1
+#define RA_SPEED_2X   2
+typedef struct {
+    int theme;        /* RA_THEME_LIGHT / RA_THEME_DARK */
+    int figures_on;   /* 1 / 0 */
+    int speed;        /* RA_SPEED_* */
+    int sleep_min;    /* 0, 15, 30 or 60 */
+} ra_settings_t;
+void ra_settings_defaults(ra_settings_t *s);
+/* Starts from the defaults; unknown keys and bad values are ignored. */
+void ra_settings_parse(const char *buf, int len, ra_settings_t *s);
+/* Whole file into buf (NUL-terminated); length, or 0 if cap is too small. */
+int ra_settings_write(const ra_settings_t *s, char *buf, int cap);
+int ra_settings_valid_sleep(int minutes);
+int ra_speed_permille(int speed);   /* 500 / 1000 / 2000 */
+
 /* Walk obj and all its children once and replace every local bg/text/border
  * colour (parts MAIN, INDICATOR, SCROLLBAR; states DEFAULT and PRESSED) that
  * equals a reader-set colour of from with the same field of to. Returns the
