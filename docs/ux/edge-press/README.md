@@ -18,3 +18,26 @@ Adaptation for ReadAlong on the nano 7 (240×432, keys on the LEFT edge):
 - Needs raw key down/up (codex-platform P2b). Until then: play the whole contact→release sequence on the click event.
 - Volume keys: dent only (no level UI) unless P2b(A) exposes the level; stock volume overlay remains.
 - Reduce motion setting: replace the dent with a static 2 px edge tick for 600 ms.
+
+## Implementation (F7)
+
+- `ui/ra_edge.h` / `ui/ra_edge.c`: the presets (Play/Pause 4/72/26, 88/145 ms; volume 3/54/24, 75/130 ms), the
+  key centres (`RA_EDGE_Y_VOLUP/PLAY/VOLDOWN` = 40/115/189, the one place they live) and the curve of `edge.js`,
+  precomputed once at create into 6x80 A8 frames (50 %, 100 %, 60 %, 25 % depth and the static tick), drawn as
+  an image recoloured with `ra_theme()->bezel` (light #050607, dark #E9E7E2).
+- Sequence per click: contact 50 % (t 0) -> full depth + glyph tile (t attack/2) -> tile off, 60 % (+600 ms) -> 25 %
+  (+release/2) -> gone (+release). 5 redraw steps of the 6x80 region; the 18x26 tile adds its show/hide. A
+  static press (Reduce motion, or audio lead < 2 blocks = 14112 frames) is 2 steps: tick + tile, then nothing.
+  A Play press from pause always finds the queue empty, so it is static by design: playback start is when the
+  refill needs the CPU most.
+- Paused tab: 3x24 px at the Play/Pause key, one hidden-flag write on the play-state change.
+- Calibration: `key_y_volup=`, `key_y_play=`, `key_y_voldown=` in `state/settings.cfg` (0..431; kept by every
+  later settings write; anything else falls back to the defaults). Reduce motion: `motion=reduce`, Settings row
+  "Key echo motion: Full / Reduced".
+- Input: the existing Play/Pause mailbox click (`key_feedback` in `app/readalong.c`). Building with
+  `-DRA_EDGE_RAW_KEYS` and the platform `sdk/hb_key_edges.h` on the include path adds the raw down/up adapter
+  (dent follows the finger, the click adds the tile); off by default.
+- Traces (tags are at most 8 characters): `RAEDGE action|flags<<8|reduce<<9 lead_frames` per echo, `RAEDGEUS cost_us steps|px<<8` for each LVGL
+  refresh that drew a new step, `RAEDGRAW code seq` (raw adapter only).
+- Evidence: mock goldens `mock/evidence/48_*..58_*` (each frame, light and dark), `evidence/mock/edge-press-sheet.png`
+  (4x crops), NanoEmu run `evidence/emulator/F7`.

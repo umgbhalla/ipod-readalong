@@ -1,0 +1,13 @@
+trace_check: /Users/zeus/hub/ipod-readalong-claude/evidence/emulator/F7/trace.txt  (256 entries)
+  A1 speed: timestamped (RATICK)
+    rate 1.000 over 11 intervals (11313 ms of position)
+    step ms: min 1007 median 1019 p95 1103 max 1103 (n=11)
+    run @157: 2 samples, rate 1.001 (expected 1.00x)
+    run @183: 5 samples, rate 1.000 (expected 1.00x)
+    run @222: 7 samples, rate 1.000 (expected 1.00x)
+  stalls: 0  jumps: 0
+  errors: RAERR 0  RAHWERR 0  RADEC 0
+  underruns: 0  starves: 0
+  RAPERF (2): worst loop 110 ms (avg 41), worst tick 10.1 ms, min lead 640 ms
+  RASEG (1): slowest OS call 16.8 ms (seg 0, 16 ms total), max total 16 ms; kinds {'sync-seek': 1}
+RESULT: PASS
