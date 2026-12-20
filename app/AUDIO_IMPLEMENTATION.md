@@ -166,13 +166,21 @@ Engine fixes found by the host test:
   came from `g_duration_bad` disabling the voice counter. Descriptor +0x34
   now stays 0 and position follows source consumption at `voice+0x50`, so
   there is no duration or overrun logic left to misfire.
-- **Block played during one long stall**: `desc_build` zeroes
-  `desc+0x48`, and setSource writes the voice pointer there. A head whose
-  flag was never seen set but whose voice pointer is non-zero has played,
-  so it is retired. Before, it stayed in the queue and the orphan check
-  replayed it (duplicate audio, wrong position).
-- **restart_head** keeps the blocks queued behind the head chained. Before,
-  every following block was orphaned and restarted one by one.
+- **Block played during one long stall**: a UI stall longer than one
+  320 ms block (but under the 2.88 s starve limit) lets the voice finish the
+  head and move on without the tick ever seeing the head's `+0x64` set.
+  Completion (0x08631574..7c) clears `desc+0x48` together with `+0x64`, so
+  the voice pointer cannot be used to detect this (an earlier version of this
+  branch tried, which only worked against a host double that left `+0x48`
+  set). `retire_finished` now treats such a head as consumed when its
+  `+0x40` source latch is set (`desc_build` zeroes it, setSource latches it,
+  completion leaves it) or any later block in the FIFO chain has been taken
+  (`+0x64` or `+0x40`). Otherwise the orphan check replayed the head and
+  started a second voice over the one already playing (duplicate audio,
+  wrong position). No `+0x48` or duration logic is involved.
+- **restart_head** keeps the blocks queued behind the head chained, but only
+  when the next block has not been taken by a voice. Before, every following
+  block was orphaned and restarted one by one.
 
 ### Host test (S5): `make -C app test-host`
 
@@ -186,7 +194,8 @@ The simulation has:
 
 - a virtual µs clock;
 - voices that follow the `+0x54` chain, set/clear `+0x64`, write the
-  voice pointer to `+0x48`, latch the source frame count in `+0x40`, point
+  voice pointer to `+0x48` (cleared with `+0x64` at completion, as RetailOS
+  does), latch the source frame count in `+0x40`, point
   `voice+0x78` at the descriptor and count down `voice+0x50` per consumed
   source frame; a non-zero `+0x34` fails the test, and `RA_SFX_DTOR` on a
   descriptor a voice still holds fails it too. The voice is read-only;
@@ -207,7 +216,8 @@ segments of 96 frames. The test asserts:
 - `RAPERF` every 5 s;
 - `RAUND` on a forced 1.2 s stall and on a starve.
 
-It covers stalls of 50/100/150 ms, 10 fps frames, slow storage, playing seeks
+It covers stalls of 50/100/150 ms, one 400 ms stall (longer than a block:
+the head plays out unseen and must be retired, not replayed), 10 fps frames, slow storage, playing seeks
 across segment boundaries (both packages), held seek + quiet-handoff
 resume, and reader failure fallbacks. A `-DRA_SEG_PREFETCH=0` build prints
 the old path as a baseline:

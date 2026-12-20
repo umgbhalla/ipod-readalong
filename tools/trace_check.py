@@ -16,8 +16,10 @@ second, no stalls, no underruns):
             100 ms poll at least 1000 ms after the previous one, so the true
             interval is 1000..~1100 ms. The report gives the nominal rate
             (cadence-ms) and the slow bound (cadence-ms + slack-ms). If a
-            RATICK tag (v1 = uptime ms, v2 = pos ms) is present, its real
-            timestamps are used instead.
+            RATICK tag (v1 = uptime ms, v2 = pos ms; the app logs it every
+            5 s while playing) gives at least --min-samples intervals, its
+            real timestamps set the rate instead; RAPOS is still scanned for
+            stalls, backward steps and jumps.
   stalls    any RAPOS that does not advance while playing (outside a pause or
             seek) fails; a jump above 2 x cadence warns.
   errors    any RAERR fails (playback aborted); RAHWERR or RADEC fail when
@@ -217,24 +219,27 @@ def grade(entries, *, cadence_ms=1000, slack_ms=100, tol=0.05, min_samples=5,
 
     # ---- speed (A1) -------------------------------------------------------
     deltas, stalls, jumps, backwards, per_run = [], [], [], [], []
-    tick_runs = ratick_runs(entries)
-    timestamped = any(len(r) >= 2 for r in tick_runs)
+
+    def trimmed(run):
+        # Drop the first 'warmup' intervals: the first sample after a start
+        # lands before the queue has played its first block.
+        return run[warmup:] if len(run) > warmup + 1 else run
+
+    tick_runs = [trimmed(r) for r in ratick_runs(entries)]
+    # RATICK (app: every 5 s while playing) is used when it gives enough
+    # intervals on its own; short runs fall back to the RAPOS cadence grade.
+    timestamped = sum(max(0, len(r) - 1) for r in tick_runs) >= min_samples
     sum_dpos = sum_dt = 0
     intervals = 0
     if timestamped:
         mode = "timestamped (RATICK)"
-        for run in tick_runs:
-            use = run[warmup:] if len(run) > warmup + 1 else run
+        for use in tick_runs:
             rp = rt = 0
             for (_, ta, pa), (ib, tb, pb) in zip(use, use[1:]):
                 dt, dp = (tb - ta) & 0xFFFFFFFF, pb - pa
                 if dt == 0:
                     continue
                 deltas.append(dp)
-                if dp < 0:
-                    backwards.append({"index": ib, "pos_ms": pb, "delta": dp})
-                if dp <= 0:
-                    stalls.append({"index": ib, "pos_ms": pb, "delta": dp})
                 rp += dp
                 rt += dt
                 intervals += 1
@@ -244,27 +249,32 @@ def grade(entries, *, cadence_ms=1000, slack_ms=100, tol=0.05, min_samples=5,
             sum_dt += rt
     else:
         mode = "cadence-inferred (RAPOS every %d ms, +%d ms slack)" % (cadence_ms, slack_ms)
-        for run in playing_runs(entries):
-            # Drop the first 'warmup' intervals: the first RAPOS after a start
-            # lands before the queue has played its first block.
-            use = run[warmup:] if len(run) > warmup + 1 else run
-            rp = ri = 0
-            for (_, pa), (ib, pb) in zip(use, use[1:]):
-                dp = pb - pa
+
+    # RAPOS (every ~1 s) is always scanned for stalls, backward steps and
+    # jumps; it only sets the rate when there is no usable RATICK.
+    for run in playing_runs(entries):
+        use = trimmed(run)
+        rp = ri = 0
+        for (_, pa), (ib, pb) in zip(use, use[1:]):
+            dp = pb - pa
+            if not timestamped:
                 deltas.append(dp)
-                if dp < 0:
-                    backwards.append({"index": ib, "pos_ms": pb, "delta": dp})
-                if dp <= 0:
-                    stalls.append({"index": ib, "pos_ms": pb, "delta": dp})
-                elif dp > 2 * cadence_ms:
-                    jumps.append({"index": ib, "pos_ms": pb, "delta": dp})
-                rp += dp
-                ri += 1
-            if ri:
-                per_run.append({"start_index": use[0][0], "samples": ri + 1,
-                                "rate": rp / (ri * cadence_ms)})
-            sum_dpos += rp
-            intervals += ri
+            if dp < 0:
+                backwards.append({"index": ib, "pos_ms": pb, "delta": dp})
+            if dp <= 0:
+                stalls.append({"index": ib, "pos_ms": pb, "delta": dp})
+            elif dp > 2 * cadence_ms:
+                jumps.append({"index": ib, "pos_ms": pb, "delta": dp})
+            rp += dp
+            ri += 1
+        if timestamped:
+            continue
+        if ri:
+            per_run.append({"start_index": use[0][0], "samples": ri + 1,
+                            "rate": rp / (ri * cadence_ms)})
+        sum_dpos += rp
+        intervals += ri
+    if not timestamped:
         sum_dt = intervals * cadence_ms
 
     speed = {"mode": mode, "intervals": intervals, "sum_pos_ms": sum_dpos,

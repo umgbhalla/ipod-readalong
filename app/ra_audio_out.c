@@ -30,6 +30,7 @@
 #include "hb_heap.h"
 #include "hb_shared.h"
 #include "ra_audio_out.h"
+#include "ra_refill.h"
 #include <stddef.h>
 
 /* ---- RetailOS SFX entry points (entrain / research §3) ------------------- */
@@ -240,7 +241,7 @@ static void learn_rate(const slot_t *s)
     uint32_t r = RA_VOICE_RD32(voice, VOICE_OFF_RATE);
     if (r >= OUT_RATE_MIN && r <= OUT_RATE_MAX) {
         g_out_rate = r;
-        hb_trace_log("RARATE", g_rate, r);
+        RA_TRACE("RARATE", g_rate, r);
     }
 }
 
@@ -287,6 +288,24 @@ static void desc_chain(slot_t *s, slot_t *next)
 {
     *(volatile uint32_t *)(s->desc + SFX_OFF_NEXT) =
         next ? RA_PTR32(next->desc) : 0u;
+}
+
+/* A voice has taken this descriptor at some point: it holds it now (+0x64),
+ * or setSource latched its source count into +0x40 (desc_build zeroes it;
+ * completion clears only +0x48/+0x64, G1.md). */
+static bool desc_taken(const slot_t *s)
+{
+    return desc_playing(s) || source_taken(s);
+}
+
+/* The chain is FIFO: if any block queued behind the head has been taken by a
+ * voice, the head was already consumed even if we never saw its flag set (it
+ * played out during one UI stall longer than a block). */
+static bool later_block_taken(void)
+{
+    for (uint8_t i = 1; i < g_qn; i++)
+        if (desc_taken(&g_slot[g_q[i]])) return true;
+    return false;
 }
 
 /* ---- buffers (OS heap, guarded) ------------------------------------------ */
@@ -471,7 +490,9 @@ static bool chain_slot(int idx)
 }
 
 /* Re-start the voice on an already-queued head that never got picked up
- * (e.g. a quiet handoff raced with the quiet voice tearing down). */
+ * (e.g. a quiet handoff raced with the quiet voice tearing down). Never links
+ * the new voice into a block another voice has already taken: that would put
+ * two voices on one descriptor or replay audio that has played. */
 static void restart_head(uint32_t now)
 {
     if (!g_qn) return;
@@ -483,7 +504,7 @@ static void restart_head(uint32_t now)
     /* desc_build cleared NEXT: keep the blocks already queued behind the
      * head linked, otherwise every following block would end up orphaned
      * and restarted one by one (a gap + fade per block). */
-    if (g_qn > 1) desc_chain(b, &g_slot[g_q[1]]);
+    if (g_qn > 1 && !desc_taken(&g_slot[g_q[1]])) desc_chain(b, &g_slot[g_q[1]]);
     void *player = RA_SFX_PLAYER_INST();
     if (!player) return;
     RA_SFX_PLAY(player, b->desc);
@@ -657,11 +678,13 @@ static void retire_finished(uint32_t now)
         }
         if (!h->seen_playing) {
             /* Flag clear and never seen set: either not picked up yet, or
-             * the whole block played during one stall longer than a block.
-             * A voice pointer in desc+0x48 (zeroed by desc_build) means a
-             * voice took it, so it has finished: retire it instead of letting
-             * the orphan check replay it. */
-            if (*(volatile const uint32_t *)(h->desc + SFX_OFF_VOICE) == 0u) break;
+             * the whole block played during one UI stall longer than a block.
+             * Completion clears desc+0x48 together with +0x64, so the voice
+             * pointer cannot tell these apart. The +0x40 source latch (zeroed
+             * by desc_build, kept by completion) or a later block in this FIFO
+             * chain being taken can: then the head was consumed, retire it so
+             * the orphan check never replays it. */
+            if (!source_taken(h) && !later_block_taken()) break;
             h->seen_playing = true;
         }
 
@@ -670,7 +693,7 @@ static void retire_finished(uint32_t now)
         if (!h->hw_seen && !g_hwpos_logged && g_out_rate) {
             if (++g_hwpos_miss >= 2u && !g_hwmiss_logged) {
                 g_hwmiss_logged = true;
-                hb_trace_log("RAHWERR", g_out_rate, g_hwpos_miss);
+                RA_TRACE("RAHWERR", g_out_rate, g_hwpos_miss);
             }
         }
 
@@ -714,7 +737,7 @@ static int out_prepare_unload(void)
             g_free_pending = true;
             if (!g_unload_wait_logged) {
                 g_unload_wait_logged = true;
-                hb_trace_log("RAUNLD", 0, 0);
+                RA_TRACE("RAUNLD", 0, 0);
             }
             return 0;
         }
@@ -722,7 +745,7 @@ static int out_prepare_unload(void)
         g_free_pending = false;
     }
     g_unload_wait_logged = false;
-    hb_trace_log("RAUNLD", 1, 0);
+    RA_TRACE("RAUNLD", 1, 0);
     return 1;
 }
 
@@ -811,7 +834,7 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
         s_pull_ctx = 0;
         g_active = false;
         release_quiet();
-        hb_trace_log("RAERR", 6, 0);
+        RA_TRACE("RAERR", 6, 0);
         return 0;
     }
 
@@ -846,7 +869,7 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
             s_pull_ctx = 0;
             g_active = false;
             release_quiet();
-            hb_trace_log("RAERR", 6, 1);
+            RA_TRACE("RAERR", 6, 1);
             return 0;
         }
     }
@@ -1066,7 +1089,7 @@ void ra_out_get_pos(ra_out_pos_t *out)
     h->hw_seen = true;
     if (!g_hwpos_logged) {
         g_hwpos_logged = true;
-        hb_trace_log("RAHWPOS", prog, h->frames);
+        RA_TRACE("RAHWPOS", prog, h->frames);
     }
 }
 

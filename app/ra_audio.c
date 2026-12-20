@@ -44,6 +44,7 @@
 #include "hb_shared.h"
 #include "ra_audio.h"
 #include "ra_audio_out.h"
+#include "ra_refill.h"
 #include "minimp3.h"
 #include <stddef.h>
 #include <string.h>
@@ -279,7 +280,7 @@ static void decode_err(uint32_t code)
 {
     if (s.dec_err_logged) return;
     s.dec_err_logged = 1;
-    hb_trace_log("RADEC", (uint32_t)(s.seg_k < 0 ? 0 : s.seg_k), code);
+    RA_TRACE("RADEC", (uint32_t)(s.seg_k < 0 ? 0 : s.seg_k), code);
 }
 
 /* ---- segments ------------------------------------------------------------ */
@@ -328,7 +329,7 @@ static uint32_t clamp16(uint32_t v) { return v > 0xffffu ? 0xffffu : v; }
  * (total OS ms for this segment). About one per 33 s while playing. */
 static void seg_trace(uint32_t kind, int k, uint32_t max_us, uint32_t sum_us)
 {
-    hb_trace_log("RASEG", (kind << 24) | ((uint32_t)(k < 0 ? 0 : k) & 0xffffffu),
+    RA_TRACE("RASEG", (kind << 24) | ((uint32_t)(k < 0 ? 0 : k) & 0xffffffu),
                  (clamp16(max_us / 100u) << 16) | clamp16(sum_us / 1000u));
 }
 
@@ -808,7 +809,7 @@ static void sync_playing_end(void)
     uint64_t f = s.base_frame + p.completed_frames;
     if (f > total) f = total;
     finish_playback(f, 1, 0);
-    hb_trace_log("RAEND", (uint32_t)s.held_ms, (uint32_t)s.held_frame);
+    RA_TRACE("RAEND", (uint32_t)s.held_ms, (uint32_t)s.held_frame);
 }
 
 static void capture_current_position(void)
@@ -831,13 +832,13 @@ static int player_play_from(uint64_t target)
     if (target >= total) {
         ra_out_stop();
         finish_playback(total, 1, 0);
-        hb_trace_log("RAEND", (uint32_t)s.held_ms, (uint32_t)s.held_frame);
+        RA_TRACE("RAEND", (uint32_t)s.held_ms, (uint32_t)s.held_frame);
         return 1;
     }
     if (!decoder_seek(target)) {
         ra_out_stop();
         finish_playback(target, 0, 1);
-        hb_trace_log("RAERR", 3, (uint32_t)(target / ((uint64_t)s.info.frame_samples * fps)));
+        RA_TRACE("RAERR", 3, (uint32_t)(target / ((uint64_t)s.info.frame_samples * fps)));
         return 0;
     }
     s.base_frame = target;
@@ -847,7 +848,7 @@ static int player_play_from(uint64_t target)
     if (!ra_out_start((uint32_t)s.info.sample_rate, player_pull, &s, 1)) {
         ra_out_stop();
         finish_playback(target, 0, 1);
-        hb_trace_log("RAERR", 6, (uint32_t)target);
+        RA_TRACE("RAERR", 6, (uint32_t)target);
         return 0;
     }
 
@@ -865,7 +866,7 @@ static int player_play_from(uint64_t target)
         if (!s.nxt_buf) {
             s.nxt_denied = 1;
             s.perf.prefetch_enabled = 0;
-            hb_trace_log("RASEG", SEGK_PF_OFF << 24, hb_os_heap_largest());
+            RA_TRACE("RASEG", SEGK_PF_OFF << 24, hb_os_heap_largest());
         }
     }
 #endif
@@ -915,7 +916,7 @@ int ra_audio_open(const char *book_root, const ra_stream_info_t *info)
     s.perf.min_lead_ms = 0xffffffffu;
 
     if (!book_root || !book_root[0] || !info || !info->present) {
-        hb_trace_log("RAERR", 1, 0);
+        RA_TRACE("RAERR", 1, 0);
         return 0;
     }
     s.info = *info;
@@ -941,7 +942,7 @@ int ra_audio_open(const char *book_root, const ra_stream_info_t *info)
     if (!s.info.dir[0] || !s.info.pattern[0]) bad = 1;
     if (cstr_len(book_root) >= sizeof s.root) bad = 1;
     if (bad) {
-        hb_trace_log("RAERR", 2, 0);
+        RA_TRACE("RAERR", 2, 0);
         return 0;
     }
     size_t rl = cstr_len(book_root);
@@ -954,12 +955,12 @@ int ra_audio_open(const char *book_root, const ra_stream_info_t *info)
 
     /* Segment buffer from the OS heap, with entrain's largest-block margin. */
     if (hb_os_heap_largest() < SEG_BUF_CAP + RESERVE_MARGIN) {
-        hb_trace_log("RAERR", 4, hb_os_heap_largest());
+        RA_TRACE("RAERR", 4, hb_os_heap_largest());
         return 0;
     }
     s.seg_buf = hb_os_alloc(SEG_BUF_CAP);
     if (!s.seg_buf) {
-        hb_trace_log("RAERR", 4, 0);
+        RA_TRACE("RAERR", 4, 0);
         return 0;
     }
 
@@ -968,7 +969,7 @@ int ra_audio_open(const char *book_root, const ra_stream_info_t *info)
     if (!build_seg_path(path, (int)sizeof path, 0) || !hb_fs_exists(path)) {
         hb_os_free(s.seg_buf);
         s.seg_buf = 0;
-        hb_trace_log("RAERR", 5, 0);
+        RA_TRACE("RAERR", 5, 0);
         return 0;
     }
 
@@ -980,7 +981,7 @@ int ra_audio_open(const char *book_root, const ra_stream_info_t *info)
     s.cur_frame = 0;
     s.held_frame = 0;
     s.held_ms = 0;
-    hb_trace_log("RAOPEN", (uint32_t)s.info.segment_count, (uint32_t)s.info.total_frames);
+    RA_TRACE("RAOPEN", (uint32_t)s.info.segment_count, (uint32_t)s.info.total_frames);
     return 1;
 }
 
@@ -997,7 +998,7 @@ void ra_audio_close(void)
         s.nxt_buf = 0;
     }
     s.nxt_denied = 0;
-    if (s.ok) hb_trace_log("RACLOSE", (uint32_t)s.held_ms, (uint32_t)s.held_frame);
+    if (s.ok) RA_TRACE("RACLOSE", (uint32_t)s.held_ms, (uint32_t)s.held_frame);
     s.ok = 0;
     s.playing = 0;
     s.paused = 0;
@@ -1017,7 +1018,7 @@ int ra_audio_start_at(int32_t ms)
     if (ms > s.duration_ms) ms = s.duration_ms;
     uint64_t target = ms_to_frame(ms);
     const char *tag = (s.paused && s.ever_played) ? "RARESUM" : "RASTART";
-    hb_trace_log(tag, (uint32_t)ms, (uint32_t)target);
+    RA_TRACE(tag, (uint32_t)ms, (uint32_t)target);
     return player_play_from(target);
 }
 
@@ -1037,7 +1038,7 @@ int ra_audio_pause(void)
     /* Keep a completed prefetch; do not hold a file open while paused. */
     if (s.pf_state != PF_READY) pf_cancel();
     s.perf_valid = 0;
-    hb_trace_log("RAPAUS", (uint32_t)s.held_ms, p.hw_pos_valid ? 1u : 0u);
+    RA_TRACE("RAPAUS", (uint32_t)s.held_ms, p.hw_pos_valid ? 1u : 0u);
     return 1;
 }
 
@@ -1050,7 +1051,7 @@ int ra_audio_seek(int32_t ms)
     uint64_t target = ms_to_frame(ms);
 
     if (s.playing) {
-        hb_trace_log("RASEEK", (uint32_t)ms, (uint32_t)target);
+        RA_TRACE("RASEEK", (uint32_t)ms, (uint32_t)target);
         return player_play_from(target);
     }
 
@@ -1078,7 +1079,7 @@ void ra_audio_stop(void)
     ra_out_stop();
     pf_cancel();
     s.perf_valid = 0;
-    hb_trace_log("RASTOP", (uint32_t)s.held_ms, (uint32_t)s.held_frame);
+    RA_TRACE("RASTOP", (uint32_t)s.held_ms, (uint32_t)s.held_frame);
 }
 
 static uint32_t frames_to_ms32(uint32_t frames)
@@ -1104,7 +1105,7 @@ static void und_check(uint32_t now)
     s.und_last_us = now;
     s.und_any_logged = 1;
     uint32_t pos_s = (uint32_t)(frame_to_ms(s.cur_frame) / 1000);
-    hb_trace_log("RAUND", st.underruns, (clamp16(st.starves) << 16) | clamp16(pos_s));
+    RA_TRACE("RAUND", st.underruns, (clamp16(st.starves) << 16) | clamp16(pos_s));
 }
 
 /* RAPERF every 5 s while playing:
@@ -1144,7 +1145,7 @@ static void perf_account(uint32_t t0, uint32_t t1)
     if (t0 - s.perf_win_start_us >= PERF_PERIOD_US && s.win_n) {
         uint32_t avg = s.win_sum_loop_us / s.win_n;
         uint32_t minl = s.win_min_lead == 0xffffffffu ? 0u : s.win_min_lead;
-        hb_trace_log("RAPERF",
+        RA_TRACE("RAPERF",
                      (clamp16(s.win_max_loop_us / 1000u) << 16) | clamp16(avg / 1000u),
                      (clamp16(s.win_max_tick_us / 100u) << 16) | clamp16(minl));
         s.perf.perf_traces++;
@@ -1171,13 +1172,13 @@ void ra_audio_tick(void)
         if (f >= total) {
             ra_out_stop();
             finish_playback(total, 1, 0);
-            hb_trace_log("RAEND", (uint32_t)s.held_ms, (uint32_t)s.held_frame);
+            RA_TRACE("RAEND", (uint32_t)s.held_ms, (uint32_t)s.held_frame);
             return;
         }
         if (!decoder_seek(f)) {
             ra_out_stop();
             finish_playback(f, 0, 1);
-            hb_trace_log("RAERR", 3, (uint32_t)f);
+            RA_TRACE("RAERR", 3, (uint32_t)f);
             return;
         }
         s.base_frame = f;

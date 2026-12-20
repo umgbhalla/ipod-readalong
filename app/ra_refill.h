@@ -18,4 +18,16 @@ int ra_refill_shutdown(void);
 uint32_t ra_refill_ms(void);
 void ra_refill_log(const char *tag, uint32_t a, uint32_t b);
 
+/* Trace breadcrumbs from code the pump thread may run (ra_audio_tick and
+ * everything below it: RASEG, RAUND, RAPERF, RADEC, RAHWPOS, ...). The SDK
+ * trace ring is single-writer, so once the worker is built in
+ * (-DRA_REFILL_WORKER, together with ra_refill.c in SRCS) they go through
+ * ra_refill_log, which defers them to the UI-side drain while in the pump and
+ * writes directly otherwise. Tags must be string literals. */
+#if defined(RA_REFILL_WORKER)
+#define RA_TRACE(tag, a, b) ra_refill_log((tag), (a), (b))
+#else
+#define RA_TRACE(tag, a, b) hb_trace_log((tag), (a), (b))
+#endif
+
 #endif

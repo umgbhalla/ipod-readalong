@@ -189,6 +189,45 @@ class Speed(unittest.TestCase):
         self.assertAlmostEqual(rep["speed"]["rate"], 1.0)
         self.assertEqual(rep["status"], "pass", rep["failures"])
 
+    def test_ratick_sets_rate_over_slow_rapos_cadence(self):
+        # Emulator: RAPOS lands every ~1060 ms (poll jitter), so the cadence
+        # grade reads 1.06; RATICK every 5 s carries real time and wins.
+        lines = [line("RAPLAY", 1, 1), line("RASTART", 0, 0), line("RAHWPOS", 1, 7056)]
+        t, pos = 5000, 0
+        for i in range(60):
+            t += 1060
+            pos += 1060
+            lines.append(line("RAPOS", pos, 1))
+            if i % 5 == 0:
+                lines.append(line("RATICK", t, pos))
+        rep = grade_lines(lines)
+        self.assertTrue(rep["speed"]["mode"].startswith("timestamped"), rep["speed"]["mode"])
+        self.assertAlmostEqual(rep["speed"]["rate"], 1.0)
+        self.assertEqual(rep["status"], "pass", rep["failures"])
+
+    def test_few_ratick_falls_back_to_cadence(self):
+        lines = play(steady(10))
+        lines[3:3] = [line("RATICK", 1000, 0)]
+        lines.append(line("RATICK", 6000, 5000))
+        rep = grade_lines(lines)
+        self.assertTrue(rep["speed"]["mode"].startswith("cadence"), rep["speed"]["mode"])
+        self.assertEqual(rep["status"], "pass", rep["failures"])
+
+    def test_ratick_still_catches_rapos_stall(self):
+        lines = [line("RAPLAY", 1, 1), line("RASTART", 0, 0), line("RAHWPOS", 1, 7056)]
+        t, pos = 5000, 0
+        for i in range(40):
+            t += 1000
+            if i != 20:
+                pos += 1000
+            lines.append(line("RAPOS", pos, 1))
+            if i % 5 == 0:
+                lines.append(line("RATICK", t, pos))
+        rep = grade_lines(lines, tol=0.2)
+        self.assertTrue(rep["speed"]["mode"].startswith("timestamped"))
+        self.assertEqual(len(rep["speed"]["stalls"]), 1)
+        self.assertEqual(rep["status"], "fail")
+
 
 class Errors(unittest.TestCase):
     def test_raerr_fails(self):

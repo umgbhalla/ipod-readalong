@@ -8,7 +8,7 @@
  *     and the voices consume samples while it advances (the OS audio task
  *     runs "during" a slow tick, exactly like on the device);
  *   - voices follow descriptor+0x54 NEXT chains, set/clear desc+0x64, write
- *     the voice pointer to desc+0x48, latch the source frame count into
+ *     the voice pointer to desc+0x48 (cleared again with +0x64 at completion), latch the source frame count into
  *     desc+0x40, point voice+0x78 at the descriptor and decrement the
  *     remaining-source counter voice+0x50 per consumed sample (RetailOS
  *     39A10023 model, docs/research/G1.md). desc+0x34 must stay 0 (a positive
@@ -210,6 +210,9 @@ static void mix_one(void)
             v->remain--;
         }
         if (v->pos >= v->frames) {
+            /* RetailOS completion (0x08631574..7c) clears desc+0x48 and +0x64
+             * together before following NEXT (G1.md). */
+            wr32(v->desc + 0x48, 0);
             v->desc[0x64] = 0;
             uint32_t nx = rd32(v->desc + 0x54);
             if (nx) set_source(v, (uint8_t *)ptr_of(nx));
@@ -788,6 +791,21 @@ static void t_play_through(const pkg_t *big, const pkg_t *small)
         g_tick_budget_us = TICK_BUDGET_US;
 #endif
         cfg = save;
+    }
+    {
+        /* One UI stall longer than a 320 ms block (well under the 2.88 s
+         * starve limit): the voice finishes the head and moves on to the next
+         * chained block while nobody looks. The engine must retire the head
+         * from FIFO order alone (no desc+0x48 / duration logic): no replay,
+         * no second voice, position continuous and bit-exact content. */
+        drive_t d = drive_default();
+        d.stall_us = 400000;
+        d.stall_every_us = 2730000;
+        report_t r = play_through("big: one 400ms stall per 2.7s", big, &d);
+        print_report(&r);
+        CHECK(r.und == 0 && r.starves == 0, "%s: underruns=%u starves=%u", r.name, r.und, r.starves);
+        CHECK(r.plays == 1, "%s: data voices started=%u (a replayed head starts a second voice)",
+              r.name, r.plays);
     }
 }
 

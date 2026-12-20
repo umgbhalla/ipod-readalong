@@ -92,6 +92,7 @@ static int s_reader_ready;
 static uint32_t s_last_poll_ms;
 static uint32_t s_last_autosave_ms;
 static uint32_t s_last_pos_trace_ms;
+static uint32_t s_last_tick_trace_ms;
 static uint32_t s_ra_media_seq;
 
 typedef struct {
@@ -1172,6 +1173,14 @@ static void on_frame(void)
         s_last_pos_trace_ms = now;
         if (a.playing) hb_trace_log("RATICK", snapshot_ms, (uint32_t)a.pos_ms);
         hb_trace_log("RAPOS", (uint32_t)a.pos_ms, (uint32_t)a.playing);
+    }
+    /* Timestamped position for tools/trace_check.py A1 (RAPOS carries no
+     * time). Every 5 s while playing keeps the 256-slot ring light. */
+    if (a.playing && now - s_last_tick_trace_ms >= 5000u) {
+        s_last_tick_trace_ms = now;
+        hb_trace_log("RATICK", now, (uint32_t)a.pos_ms);
+    } else if (!a.playing) {
+        s_last_tick_trace_ms = now - 5000u;
     }
 
     if (a.playing && now - s_last_autosave_ms >= 5000u) {
