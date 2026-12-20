@@ -40,7 +40,12 @@ typedef struct {
     int headless;              /* 1 = plain LVGL display (no SDL window); used by selftest */
     int create_ui;             /* 1 = create the UI (default); 0 = internal only (tests) */
     int quiet;                 /* 1 = suppress app_log output */
+    int theme;                 /* --theme: APP_THEME_FILE (settings file / light), _LIGHT or _DARK */
 } app_opts_t;
+
+#define APP_THEME_FILE  0
+#define APP_THEME_LIGHT 1
+#define APP_THEME_DARK  2
 
 /* Create controller, LVGL display (SDL window unless headless), load manifest,
  * restore saved position when valid, load the first/restored chapter, build
@@ -98,6 +103,12 @@ lv_obj_t *app_library_row(const app_t *app, int index);
 int app_library_in_library(const app_t *app);
 int app_open_library_book(app_t *app, int index);
 int app_show_library(app_t *app);
+/* Global settings file (library mode: <state_dir>/settings.cfg, else
+ * $TMPDIR/readalong-settings.cfg) and the Library theme toggle. */
+const char *app_settings_path(const app_t *app);
+lv_obj_t *app_library_theme_button(const app_t *app);
+struct ra_library;
+const struct ra_library *app_library(const app_t *app);
 
 /* Logging helper: prints "[readalong-mock] ..." to stdout unless quiet. */
 void app_log(app_t *app, const char *fmt, ...);

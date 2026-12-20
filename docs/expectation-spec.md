@@ -10,6 +10,16 @@ Opens on the books in `/Data/ReadAlong/books`. Each shows its real cover, title,
 author and progress. Tapping a book opens it where you left it. Each book keeps
 its own position.
 
+| Area | Shows |
+| --- | --- |
+| Top bar | `Library` on the left, `Dark` (or `Light` in the dark theme) on the right |
+
+`Dark` / `Light` switches the whole app between the light and dark theme at once:
+Library, Reader, Contents and the figure viewer. The choice is global, saved in
+`/Data/ReadAlong/state/settings.cfg` (`theme=dark`) and kept across launches.
+Both themes keep body text at 7:1 or more against the page, and the highlight
+at 3:1 or more against the page with its text at 7:1 or more.
+
 ## Reader
 
 One screen, 240 × 432. From top to bottom:
@@ -17,7 +27,7 @@ One screen, 240 × 432. From top to bottom:
 | Area | Shows |
 | --- | --- |
 | Top bar | `‹ Library` on the left, `Ch N of M` on the right (opens Contents) |
-| Text | The current page in Montserrat 16. The narrated sentence is highlighted |
+| Text | The current page in Montserrat 16. The narrated sentence is highlighted with a solid marker |
 | Page bar | `‹ Prev`, `N / M`, `Next ›`. A direction with no page is dimmed, not hidden |
 | Bottom bar | `Playing` / `Paused` on the left. On the right, time left, or `Follow` while browsing |
 

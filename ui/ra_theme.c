@@ -1,0 +1,197 @@
+/*
+ * ra_theme.c — Light/Dark palettes and the one-shot recolour walk.
+ * See ra_theme.h. Only lvgl.h + stdint.h; no libc.
+ *
+ * Contrast (WCAG 2 relative luminance, checked by the mock selftest):
+ *                          light    dark
+ *   body text on paper     12.1:1   10.3:1   (>= 7)
+ *   active text on marker   7.5:1    7.7:1   (>= 7)
+ *   marker vs paper         6.9:1    7.3:1   (>= 3)
+ *   accent on paper         5.9:1    8.2:1   (>= 4.5)
+ * The marker is a solid slate block with paper-coloured text in both themes:
+ * a pale tint cannot reach 3:1 against paper while dark text on it keeps
+ * 4.5:1, so the highlight inverts instead.
+ */
+#include "ra_theme.h"
+
+static const ra_palette_t s_light = {
+    .paper       = 0xF6F0E4u,
+    .paper_hover = 0xEADDC3u,
+    .row_current = 0xE6DAC2u,
+    .ink         = 0x2A2520u,
+    .ink_body    = 0x332C25u,
+    .ink_soft    = 0x8C8170u,
+    .ink_faint   = 0xC5B9A4u,
+    .hilite      = 0x41546Au,
+    .ink_active  = 0xFFFAF0u,
+    .accent      = 0x4A5E73u,
+    .badge       = 0xE8DCC6u,
+    .badge_ink   = 0x7A6E5Au,
+    .hair        = 0xDCCFB8u,
+    .card        = 0xF7F0E2u,
+    .accent_dark = 0x394A5Cu,
+    .cream       = 0xFFF9EEu,
+    .track       = 0xE3D6BEu,
+    .toast_bg    = 0x2A2520u,
+    .toast_ink   = 0xFFF9EEu,
+};
+
+static const ra_palette_t s_dark = {
+    .paper       = 0x1B1916u,
+    .paper_hover = 0x2E2A24u,
+    .row_current = 0x2A2620u,
+    .ink         = 0xF2EADBu,
+    .ink_body    = 0xCFC5B4u,
+    .ink_soft    = 0x8F8574u,
+    .ink_faint   = 0x4F483Eu,
+    .hilite      = 0x93A9C1u,
+    .ink_active  = 0x141210u,
+    .accent      = 0x9DB4CCu,
+    .badge       = 0x3A342Cu,
+    .badge_ink   = 0xB5A88Fu,
+    .hair        = 0x3A352Eu,
+    .card        = 0x24211Cu,
+    .accent_dark = 0x7E95ADu,
+    .cream       = 0xFFF9EEu,
+    .track       = 0x3A342Cu,
+    .toast_bg    = 0xE8E0D2u,
+    .toast_ink   = 0x1B1916u,
+};
+
+static int s_theme = RA_THEME_LIGHT;
+
+const ra_palette_t *ra_theme_palette(int theme)
+{
+    return theme == RA_THEME_DARK ? &s_dark : &s_light;
+}
+
+const ra_palette_t *ra_theme(void)
+{
+    return ra_theme_palette(s_theme);
+}
+
+int ra_theme_get(void)
+{
+    return s_theme;
+}
+
+void ra_theme_set(int theme)
+{
+    s_theme = (theme == RA_THEME_DARK) ? RA_THEME_DARK : RA_THEME_LIGHT;
+}
+
+const char *ra_theme_name(int theme)
+{
+    return theme == RA_THEME_DARK ? "dark" : "light";
+}
+
+static int is_space(char c)
+{
+    return c == ' ' || c == '\t' || c == '\r';
+}
+
+/* Case-sensitive compare of [p, p+n) against a NUL-terminated word. */
+static int word_eq(const char *p, int n, const char *w)
+{
+    int i = 0;
+    for(; i < n; i++) {
+        if(w[i] == 0 || w[i] != p[i]) return 0;
+    }
+    return w[i] == 0;
+}
+
+int ra_theme_parse(const char *buf, int len, int fallback)
+{
+    int result = fallback;
+    if(buf == NULL || len <= 0) return result;
+    int i = 0;
+    while(i < len) {
+        int ls = i;
+        while(i < len && buf[i] != '\n' && buf[i] != 0) i++;
+        int le = i;
+        if(i < len) i++;
+        while(ls < le && is_space(buf[ls])) ls++;
+        while(le > ls && is_space(buf[le - 1])) le--;
+        if(ls >= le || buf[ls] == '#') continue;
+        int eq = ls;
+        while(eq < le && buf[eq] != '=') eq++;
+        if(eq >= le) continue;
+        int ke = eq;
+        while(ke > ls && is_space(buf[ke - 1])) ke--;
+        int vs = eq + 1;
+        while(vs < le && is_space(buf[vs])) vs++;
+        if(!word_eq(buf + ls, ke - ls, "theme")) continue;
+        if(word_eq(buf + vs, le - vs, "dark")) result = RA_THEME_DARK;
+        else if(word_eq(buf + vs, le - vs, "light")) result = RA_THEME_LIGHT;
+    }
+    return result;
+}
+
+int ra_theme_format(int theme, char *buf, int cap)
+{
+    const char *name = ra_theme_name(theme);
+    const char *key = "theme=";
+    int n = 0;
+    while(key[n]) n++;
+    int m = 0;
+    while(name[m]) m++;
+    int total = n + m + 1;
+    if(buf == NULL || cap < total + 1) return 0;
+    int o = 0;
+    for(int k = 0; k < n; k++) buf[o++] = key[k];
+    for(int k = 0; k < m; k++) buf[o++] = name[k];
+    buf[o++] = '\n';
+    buf[o] = 0;
+    return o;
+}
+
+static int map_color(const ra_palette_t *from, const ra_palette_t *to, lv_color_t c, lv_color_t *out)
+{
+    const uint32_t *f = (const uint32_t *)from;
+    const uint32_t *t = (const uint32_t *)to;
+    for(int k = 0; k < RA_THEME_RECOLOR_FIELDS; k++) {
+        if(lv_color_eq(c, lv_color_hex(f[k]))) {
+            *out = lv_color_hex(t[k]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int recolor_obj(lv_obj_t *obj, const ra_palette_t *from, const ra_palette_t *to)
+{
+    static const lv_style_prop_t props[3] = {
+        LV_STYLE_BG_COLOR, LV_STYLE_TEXT_COLOR, LV_STYLE_BORDER_COLOR
+    };
+    static const lv_style_selector_t sels[4] = {
+        LV_PART_MAIN | LV_STATE_DEFAULT,
+        LV_PART_MAIN | LV_STATE_PRESSED,
+        LV_PART_INDICATOR | LV_STATE_DEFAULT,
+        LV_PART_SCROLLBAR | LV_STATE_DEFAULT,
+    };
+    int writes = 0;
+    for(int s = 0; s < 4; s++) {
+        for(int p = 0; p < 3; p++) {
+            lv_style_value_t v;
+            if(lv_obj_get_local_style_prop(obj, props[p], &v, sels[s]) != LV_STYLE_RES_FOUND) continue;
+            lv_color_t nc;
+            if(!map_color(from, to, v.color, &nc)) continue;
+            if(lv_color_eq(nc, v.color)) continue;
+            lv_style_value_t nv;
+            nv.color = nc;
+            lv_obj_set_local_style_prop(obj, props[p], nv, sels[s]);
+            writes++;
+        }
+    }
+    uint32_t n = lv_obj_get_child_count(obj);
+    for(uint32_t i = 0; i < n; i++) {
+        writes += recolor_obj(lv_obj_get_child(obj, (int32_t)i), from, to);
+    }
+    return writes;
+}
+
+int ra_theme_recolor_tree(lv_obj_t *obj, const ra_palette_t *from, const ra_palette_t *to)
+{
+    if(obj == NULL || from == NULL || to == NULL || from == to) return 0;
+    return recolor_obj(obj, from, to);
+}

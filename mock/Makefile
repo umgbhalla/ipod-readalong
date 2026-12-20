@@ -70,12 +70,12 @@ LV_SRCS  := $(shell find $(LVGL_DIR)/src -name '*.c' | sort)
 LV_OBJS  := $(patsubst $(LVGL_DIR)/src/%.c,$(LVOBJ)/%.o,$(LV_SRCS))
 
 CORE_SRCS := $(REPO_DIR)/core/readalong.c
-UI_SRCS   := $(REPO_DIR)/ui/ra_ui.c $(REPO_DIR)/ui/ra_library.c
+UI_SRCS   := $(REPO_DIR)/ui/ra_ui.c $(REPO_DIR)/ui/ra_library.c $(REPO_DIR)/ui/ra_theme.c
 HOST_SRCS := $(MOCK_DIR)/mock_backend.c $(MOCK_DIR)/ra_package.c $(MOCK_DIR)/app.c \
              $(MOCK_DIR)/selftest.c $(MOCK_DIR)/main.c
 HOST_OBJS := $(patsubst $(MOCK_DIR)/%.c,$(OBJ)/%.o,$(HOST_SRCS))
 CORE_OBJS := $(OBJ)/core_readalong.o
-UI_OBJS   := $(OBJ)/ui_ra_ui.o $(OBJ)/ui_ra_library.o
+UI_OBJS   := $(OBJ)/ui_ra_ui.o $(OBJ)/ui_ra_library.o $(OBJ)/ui_ra_theme.o
 
 .PHONY: all clean run selftest lvgl-only print-config
 
@@ -103,13 +103,17 @@ $(OBJ)/core_readalong.o: $(CORE_SRCS) $(REPO_DIR)/core/readalong.h
 	@mkdir -p $(dir $@) $(DEPS)
 	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/core_readalong.d -c $< -o $@
 
-$(OBJ)/ui_ra_ui.o: $(REPO_DIR)/ui/ra_ui.c $(REPO_DIR)/ui/ra_ui.h $(REPO_DIR)/core/readalong.h $(MOCK_DIR)/lv_conf.h
+$(OBJ)/ui_ra_ui.o: $(REPO_DIR)/ui/ra_ui.c $(REPO_DIR)/ui/ra_ui.h $(REPO_DIR)/ui/ra_theme.h $(REPO_DIR)/core/readalong.h $(MOCK_DIR)/lv_conf.h
 	@mkdir -p $(dir $@) $(DEPS)
 	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_ui.d -c $< -o $@
 
-$(OBJ)/ui_ra_library.o: $(REPO_DIR)/ui/ra_library.c $(REPO_DIR)/ui/ra_library.h $(MOCK_DIR)/lv_conf.h
+$(OBJ)/ui_ra_library.o: $(REPO_DIR)/ui/ra_library.c $(REPO_DIR)/ui/ra_library.h $(REPO_DIR)/ui/ra_theme.h $(MOCK_DIR)/lv_conf.h
 	@mkdir -p $(dir $@) $(DEPS)
 	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_library.d -c $< -o $@
+
+$(OBJ)/ui_ra_theme.o: $(REPO_DIR)/ui/ra_theme.c $(REPO_DIR)/ui/ra_theme.h $(MOCK_DIR)/lv_conf.h
+	@mkdir -p $(dir $@) $(DEPS)
+	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_theme.d -c $< -o $@
 
 lvgl-only: $(LVLIB)
 

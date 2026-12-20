@@ -27,6 +27,7 @@
 #include "readalong_player.h"
 #include "ra_ui.h"
 #include "ra_library.h"
+#include "ra_theme.h"
 #include "ra_audio.h"
 
 #define PKG_ROOT       "/Data/ReadAlong"
@@ -39,6 +40,7 @@
 #define MAX_CHAPTERS   32
 #define MAX_BOOKS      12
 #define MOCK_FLAG      PKG_ROOT "/.mock_clock"
+#define SETTINGS_FILE  STATE_DIR "/settings.cfg"   /* global: theme=light|dark */
 
 typedef struct {
     char id[RA_AUDIO_ID_CAP];
@@ -1266,6 +1268,35 @@ static void lib_status(void *ctx, const char *text)
     hb_trace_log("RALIB", (uint32_t)(uintptr_t)text, 0);
 }
 
+/* ---- global settings (theme) --------------------------------------------- */
+
+/* Read once at launch, before any widget exists. Missing file: light. */
+static void load_theme_setting(void)
+{
+    char buf[64];
+    uint32_t n = hb_fs_read(SETTINGS_FILE, buf, sizeof buf - 1);
+    if (n > sizeof buf - 1) n = 0;
+    buf[n] = 0;
+    int theme = ra_theme_parse(buf, (int)n, RA_THEME_LIGHT);
+    ra_theme_set(theme);
+    hb_trace_log("RATHEME", (uint32_t)theme, n);
+}
+
+/* Library toggle: the Library already switched the palette and restyled
+ * itself. Persist (one tiny write, only on a tap) and restyle the hidden
+ * reader once so it is ready when a book opens. Audio is stopped here:
+ * the Library only shows after "< Library" closed the book. */
+static void lib_set_theme(void *ctx, int theme)
+{
+    (void)ctx;
+    char buf[32];
+    int n = ra_theme_format(theme, buf, (int)sizeof buf);
+    if (n > 0) hb_fs_write(SETTINGS_FILE, buf, (uint32_t)n);
+    lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(ra_theme()->paper), 0);
+    int writes = s_ui ? ra_ui_apply_theme(s_ui) : 0;
+    hb_trace_log("RATHEME", (uint32_t)theme | 0x100u, (uint32_t)writes);
+}
+
 static ra_ui_callbacks_t make_reader_cbs(void)
 {
     static ra_ui_callbacks_t cbs;
@@ -1296,6 +1327,7 @@ static ra_library_cbs_t make_library_cbs(void)
     cbs.book_cover = lib_book_cover;
     cbs.open_book = lib_open_book;
     cbs.status = lib_status;
+    cbs.set_theme = lib_set_theme;
     return cbs;
 }
 
@@ -1463,8 +1495,9 @@ HB_APP_ENTRY(payload_entry)
     hb_fs_mkdir(BOOKS_DIR);
     hb_fs_mkdir(STATE_DIR);
 
+    load_theme_setting();
     lv_obj_t *scr = lv_screen_active();
-    lv_obj_set_style_bg_color(scr, lv_color_hex(0xf6f0e4), 0);
+    lv_obj_set_style_bg_color(scr, lv_color_hex(ra_theme()->paper), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
 
     scan_library();

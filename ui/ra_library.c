@@ -16,18 +16,21 @@
  */
 #include "ra_library.h"
 
-/* ---- Palette (same hex values as ui/ra_ui.c) ------------------------------ */
-#define COL_PAPER         0xF6F0E4u  /* screen background                         */
-#define COL_PAPER_HOVER   0xEADDC3u  /* pressed row fill                          */
-#define COL_CARD          0xF7F0E2u  /* outline rows / empty book page            */
-#define COL_INK           0x2A2520u  /* primary text                              */
-#define COL_INK_SOFT      0x8C8170u  /* secondary text                            */
-#define COL_INK_FAINT     0xC5B9A4u  /* footnotes / disabled text                 */
-#define COL_HAIR          0xDCCFB8u  /* hairlines, borders                        */
-#define COL_ACCENT        0x4A5E73u  /* slate: progress fill, fallback cover      */
-#define COL_ACCENT_DARK   0x394A5Cu  /* pressed accent / audio-missing meta       */
-#define COL_CREAM         0xFFF9EEu  /* text on accent / covers                   */
-#define COL_TRACK         0xE3D6BEu  /* progress track                            */
+/* ---- Palette (global theme, ui/ra_theme.h) ------------------------------- */
+#include "ra_theme.h"
+#define COL_PAPER         (ra_theme()->paper)        /* screen background      */
+#define COL_PAPER_HOVER   (ra_theme()->paper_hover)  /* pressed row fill       */
+#define COL_CARD          (ra_theme()->card)         /* empty book page        */
+#define COL_INK           (ra_theme()->ink)          /* primary text           */
+#define COL_INK_SOFT      (ra_theme()->ink_soft)     /* secondary text         */
+#define COL_INK_FAINT     (ra_theme()->ink_faint)    /* disabled text          */
+#define COL_HAIR          (ra_theme()->hair)         /* outlines               */
+#define COL_ACCENT        (ra_theme()->accent)       /* progress fill, toggle  */
+#define COL_ACCENT_DARK   (ra_theme()->accent_dark)  /* audio-missing meta     */
+#define COL_CREAM         (ra_theme()->cream)        /* text on covers         */
+#define COL_TRACK         (ra_theme()->track)        /* progress track         */
+#define COL_TOAST_BG      (ra_theme()->toast_bg)
+#define COL_TOAST_INK     (ra_theme()->toast_ink)
 
 #define COL_HEX(c) lv_color_hex(c)
 
@@ -58,6 +61,11 @@
 #define RA_LIB_HERO_COVER_Y   (68 - RA_LIB_LIST_Y)         /* list-relative */
 #define RA_LIB_HERO_COVER_W   120
 #define RA_LIB_HERO_COVER_H   168
+
+#define RA_LIB_THEME_X        144   /* header theme toggle target            */
+#define RA_LIB_THEME_Y        8
+#define RA_LIB_THEME_W        96
+#define RA_LIB_THEME_H        40
 
 #define RA_LIB_TOAST_Y        384
 #define RA_LIB_TOAST_H        32
@@ -114,6 +122,9 @@ typedef struct {
 
 struct ra_library {
     ra_library_cbs_t cbs;
+    const ra_palette_t *pal;  /* palette the current widgets were painted with */
+    lv_obj_t *theme_btn;      /* header right: "Dark" / "Light" (NULL: no cb)  */
+    lv_obj_t *theme_label;
 
     lv_obj_t *root;
     lv_obj_t *title_label;
@@ -1034,6 +1045,59 @@ static void update_row(ra_library_t *ui, int i)
 
 /* ---- Public API ------------------------------------------------------------- */
 
+/* ---- Theme toggle ---------------------------------------------------------- */
+
+/* The toggle names the theme a tap switches to. */
+static const char *theme_btn_text(void)
+{
+    return ra_theme_get() == RA_THEME_DARK ? "Light" : "Dark";
+}
+
+static void theme_btn_cb(lv_event_t *e)
+{
+    ra_library_t *ui = lv_event_get_user_data(e);
+    if(ui == NULL) return;
+    int next = (ra_theme_get() == RA_THEME_DARK) ? RA_THEME_LIGHT : RA_THEME_DARK;
+    ra_theme_set(next);
+    ra_library_apply_theme(ui);
+    library_status(ui, next == RA_THEME_DARK ? "theme dark" : "theme light");
+    if(ui->cbs.set_theme != NULL) ui->cbs.set_theme(ui->cbs.ctx, next);
+}
+
+int ra_library_apply_theme(ra_library_t *ui)
+{
+    if(ui == NULL || ui->root == NULL) return 0;
+    if(ui->pal == ra_theme()) return 0;
+    ui->pal = ra_theme();
+
+    lv_obj_t *parent = lv_obj_get_parent(ui->root);
+    if(parent != NULL) lv_obj_set_style_bg_color(parent, COL_HEX(COL_PAPER), 0);
+    lv_obj_set_style_bg_color(ui->root, COL_HEX(COL_PAPER), 0);
+    lv_obj_set_style_text_color(ui->title_label, COL_HEX(COL_INK), 0);
+    lv_obj_set_style_text_color(ui->count_label, COL_HEX(COL_INK_SOFT), 0);
+    if(ui->theme_btn != NULL) {
+        lv_obj_set_style_bg_color(ui->theme_btn, COL_HEX(COL_PAPER_HOVER), LV_STATE_PRESSED);
+        lv_obj_set_style_text_color(ui->theme_label, COL_HEX(COL_ACCENT), 0);
+        lv_label_set_text(ui->theme_label, theme_btn_text());
+    }
+    lv_obj_set_style_bg_color(ui->list, COL_HEX(COL_PAPER), 0);
+    lv_obj_set_style_bg_color(ui->list, COL_HEX(COL_TRACK), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(ui->toast, COL_HEX(COL_TOAST_BG), 0);
+    lv_obj_set_style_text_color(ui->toast_label, COL_HEX(COL_TOAST_INK), 0);
+
+    /* Body widgets (rows / hero / empty state) carry many per-state colours:
+     * rebuild them once from the new palette instead of patching each. */
+    clear_body(ui);
+    ui->mode = RA_LIB_MODE_NONE;
+    ra_library_refresh(ui);
+    return 1;
+}
+
+lv_obj_t *ra_library_theme_button(const ra_library_t *ui)
+{
+    return (ui != NULL) ? ui->theme_btn : NULL;
+}
+
 ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
 {
     if(parent == NULL) parent = lv_screen_active();
@@ -1044,6 +1108,7 @@ ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
     ui->cbs = *cbs;
     ui->mode = RA_LIB_MODE_NONE;
     ui->visible = 1;
+    ui->pal = ra_theme();
 
     /* Paint the parent with paper too so the window edge matches. */
     lv_obj_set_style_bg_color(parent, COL_HEX(COL_PAPER), 0);
@@ -1063,6 +1128,29 @@ ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
     lv_obj_add_flag(ui->count_label, LV_OBJ_FLAG_HIDDEN);
     ui->header_line = NULL;
 
+    /* Theme toggle: the header's second column ("Library" | "Dark"). A plain
+     * text target (no pill, no border), 96x40, label right-aligned at x=224.
+     * It names the theme a tap switches to. With a toggle the book count
+     * leaves the header so the bar keeps exactly two columns. */
+    if(ui->cbs.set_theme != NULL) {
+        lv_obj_t *b = lv_button_create(ui->root);
+        lv_obj_remove_style_all(b);
+        strip_scroll(b);
+        lv_obj_set_pos(b, RA_LIB_THEME_X, RA_LIB_THEME_Y);
+        lv_obj_set_size(b, RA_LIB_THEME_W, RA_LIB_THEME_H);
+        lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_color(b, COL_HEX(COL_PAPER_HOVER), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_style_radius(b, 0, 0);
+        lv_obj_set_style_border_width(b, 0, 0);
+        lv_obj_set_style_pad_all(b, 0, 0);
+        lv_obj_add_event_cb(b, theme_btn_cb, LV_EVENT_CLICKED, ui);
+        ui->theme_btn = b;
+        ui->theme_label = mk_label(b, 0, 12, RA_LIB_THEME_W - 16, 18, theme_btn_text(),
+                                   &lv_font_montserrat_14, COL_ACCENT,
+                                   LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_RIGHT);
+    }
+
     /* Scrollable list area y 61..432 (body children are added on refresh). */
     ui->list = mk_box(ui->root, 0, RA_LIB_LIST_Y, RA_LIB_W, RA_LIB_LIST_H,
                       COL_PAPER, LV_OPA_COVER, 0);
@@ -1077,9 +1165,9 @@ ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
 
     /* Transient notice overlay (top layer, hidden until set_notice). */
     ui->toast = mk_box(ui->root, 60, RA_LIB_TOAST_Y, 120, RA_LIB_TOAST_H,
-                       COL_INK, LV_OPA_90, 10);
+                       COL_TOAST_BG, LV_OPA_90, 10);
     ui->toast_label = mk_label(ui->toast, 8, 8, 104, 16, "",
-                               &lv_font_montserrat_14, COL_CREAM,
+                               &lv_font_montserrat_14, COL_TOAST_INK,
                                LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_CENTER);
     lv_obj_add_flag(ui->toast, LV_OBJ_FLAG_HIDDEN);
 
@@ -1110,8 +1198,15 @@ void ra_library_refresh(ra_library_t *ui)
 
     int n = read_count(ui);
 
-    /* Header count: "1 book" / "3 books"; hidden for the empty state. */
-    if(n <= 0) {
+    /* One-time restyle when the global theme changed since the last paint. */
+    if(ui->pal != ra_theme()) {
+        ra_library_apply_theme(ui);
+        return;
+    }
+
+    /* Header count: "1 book" / "3 books"; hidden for the empty state and
+     * whenever the theme toggle holds the header's second column. */
+    if(n <= 0 || ui->theme_btn != NULL) {
         lv_label_set_text(ui->count_label, "");
         lv_obj_add_flag(ui->count_label, LV_OBJ_FLAG_HIDDEN);
     }
@@ -1265,11 +1360,11 @@ int ra_library_overflow_px(const ra_library_t *ui)
     int worst = 0;
 
     /* Header labels must stay inside the 240x60 header band. */
-    lv_obj_t *hdr[2] = { ui->title_label, ui->count_label };
-    for(int k = 0; k < 2; k++) {
+    lv_obj_t *hdr[3] = { ui->title_label, ui->count_label, ui->theme_btn };
+    for(int k = 0; k < 3; k++) {
         lv_obj_t *l = hdr[k];
         if(l == NULL) continue;
-        if(k == 1 && lv_obj_has_flag(l, LV_OBJ_FLAG_HIDDEN)) continue;
+        if(k >= 1 && lv_obj_has_flag(l, LV_OBJ_FLAG_HIDDEN)) continue;
         lv_area_t a;
         lv_obj_get_coords(l, &a);
         int over = over_rect((int)a.x1, (int)a.y1, (int)a.x2, (int)a.y2,

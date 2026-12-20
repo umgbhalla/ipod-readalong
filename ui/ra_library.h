@@ -15,7 +15,9 @@
  * image descriptor it is shown instead, for rows and for the hero cover.
  *
  * Layout (240x432, warm paper palette shared with ui/ra_ui.c):
- *   y   0..59  header: "Library" (montserrat_20 ink) + right-aligned count
+ *   y   0..55  header: "Library" (montserrat_20 ink) on the left; on the
+ *              right the "Dark"/"Light" theme toggle when the host gives a
+ *              set_theme callback, else the "N books" count
  *   y  60..60  hairline
  *   y  61..431 scrollable list (rows, hero or empty state)
  *   bottom     transient notice overlay (2 s)
@@ -90,6 +92,14 @@ typedef struct {
 
     /* Optional trace/log hook. May be NULL. */
     void (*status)(void *ctx, const char *text);
+
+    /* Optional global theme toggle (ui/ra_theme.h). When set, the header
+     * shows a "Dark" / "Light" text button as its second column (the book
+     * count leaves the header). A tap sets the theme with ra_theme_set(),
+     * restyles the Library once, then calls this so the host can persist the
+     * choice and restyle any other live screen (ra_ui_apply_theme). theme is
+     * RA_THEME_LIGHT or RA_THEME_DARK. NULL: no toggle, count stays. */
+    void (*set_theme)(void *ctx, int theme);
 } ra_library_cbs_t;
 
 typedef struct ra_library ra_library_t;
@@ -128,6 +138,15 @@ int ra_library_row_count(const ra_library_t *ui);
  * leaves the 60 px header band, or (empty/hero) if body content leaves the
  * screen. Scrollable content below the fold is not counted as overflow. */
 int ra_library_overflow_px(const ra_library_t *ui);
+
+/* Restyle the whole Library from the current ra_theme(), once: header and
+ * toast are recoloured, the body (rows / hero / empty state) is rebuilt.
+ * Returns 1 if it restyled, 0 if the widget already used that palette.
+ * ra_library_refresh() also calls it when the theme changed. */
+int ra_library_apply_theme(ra_library_t *ui);
+
+/* Header theme toggle ("Dark" / "Light"); NULL without a set_theme cb. */
+lv_obj_t *ra_library_theme_button(const ra_library_t *ui);
 
 /* Transient notice near the bottom of the Library (dark tinted box, cream
  * text) that hides itself after ~2 s of LVGL time. NULL or "" clears it. */
