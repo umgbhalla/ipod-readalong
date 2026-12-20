@@ -21,5 +21,6 @@ fixture/.tmp/
 fixture/regen-*/
 .DS_Store
 
-# local mock selftest frames (selected PNGs live in evidence/mock/)
-mock/evidence/
+# raw mock selftest frames (PNG copies + selftest.log are tracked)
+mock/evidence/*.bmp
+mock/evidence/raw/
