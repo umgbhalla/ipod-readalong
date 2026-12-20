@@ -2,10 +2,12 @@
  * ra_edge.h — F7 hardware-key echo: the "edge press" dent beside the
  * physical keys on the LEFT edge of the nano 7 (docs/ux/edge-press).
  *
- * A press pushes the glass edge in next to the key (the dent, in the bezel
- * colour), a glyph tile (▶ ❚❚ » «) sits in the dent for RA_EDGE_TILE_MS,
- * then the edge springs back. A small static tab marks Play/Pause while
- * narration is paused.
+ * A press pushes the glass edge in next to the key (the dent, 14 x 96, up
+ * to 12 px deep, in the bezel colour = ink), a 20 x 32 tile in accent_fill
+ * with a 16 px icon in on_accent (play, pause, next_sentence, prev_sentence,
+ * unavailable) sits in the dent for RA_EDGE_TILE_MS, then the edge springs
+ * back. A static 6 x 40 accent_fill tab marks Play/Pause while narration is
+ * paused (polish spec 12).
  *
  * Budget (north star: the iPod never chokes):
  *   - the curve is precomputed into A8 frames once at create; a step
@@ -14,8 +16,8 @@
  *     RA_EDGE_REGION_W x RA_EDGE_REGION_H region (plus the tile on the two
  *     steps that show / hide it);
  *   - no timer runs and nothing is invalidated while idle;
- *   - Reduce motion, or a low audio lead, replaces the animation with a static
- *     2 px tick and the tile (2 steps).
+ *   - Key echo "Less", or a low audio lead, replaces the animation with a
+ *     static 3 px tick (bezel) and the tile (2 steps).
  *
  * Portability: shared by the macOS mock and the freestanding NanoApps build.
  * Only lvgl.h + stdint.h, no libc.

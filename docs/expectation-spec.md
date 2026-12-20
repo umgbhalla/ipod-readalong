@@ -6,23 +6,29 @@ narration. You can browse away at any time and come back to it with one tap.
 
 ## Library
 
-Opens on the books in `/Data/ReadAlong/books`. Each shows its real cover, title,
-author and progress. Tapping a book opens it where you left it. Each book keeps
-its own position.
+Opens on the books in `/Data/ReadAlong/books`, always as rows (one book too).
+Each row shows the cover (a monogram until the packer adds a 44 × 62 cover),
+title, a meta line (`Ch 3 · 12:04 · 41%`, `New` or a check and `Finished`),
+the resume snippet on the last-read book (the author on the others) and a 2 px
+progress line. Tapping a book opens it where you left it. Each book keeps its
+own position. While a book narrates or is paused mid-book, a `Now reading` row
+on top returns to it without reloading (docs/ux/polish-spec.md section 10).
 
 | Area | Shows |
 | --- | --- |
-| Top bar | `Library` on the left, `Dark` (or `Light` in the dark theme) on the right |
-| Bottom bar | `Figures: On` (or `Figures: Off`) on the left |
+| Top bar | `Library` on the left, the settings gear on the right (opens the same Settings panel as the reader) |
+| Bottom | No footer: theme and figures live in Settings |
 
-`Dark` / `Light` switches the whole app between the light and dark theme at once:
-Library, Reader, Contents and the figure viewer. The choice is global, saved in
+The theme switches the whole app between light and dark at once: Library,
+Reader, Contents, Settings and the figure viewer. The choice is global, saved in
 `/Data/ReadAlong/state/settings.cfg` (`theme=dark`) and kept across launches.
-Both themes keep body text at 7:1 or more against the page, and the highlight
-at 3:1 or more against the page with its text at 7:1 or more.
+Both themes keep body text at 7:1 or more against the page and secondary text
+at 4.5:1 or more; the current-mark bar is at 3:1 or more against the page and
+against the highlight tint, and text on the tint is at 7:1 or more. Disabled
+ink and control borders are at 3:1 or more.
 
-`Figures: On` / `Figures: Off` is global too (saved as `figures=off` in the
-same file). Off leaves the figure rows out of every chapter opened afterwards.
+Figures on or off is global too (saved as `figures=off` in the same file). Off
+leaves the figure rows out of every chapter opened afterwards.
 
 ## Reader
 
@@ -30,11 +36,11 @@ One screen, 240 × 432. From top to bottom:
 
 | Area | Shows |
 | --- | --- |
-| Top bar (44 px) | `‹ Library` on the left, `Ch N · p/n` (chapter and page; opens Contents; `ChN·p/n` when the monospace font cannot fit the spaced form), the settings gear on the right |
-| Text | The current page in Vibes Mono 14 by default, or Inter 16 when Settings → Font is Inter (the book font set, docs/fonts.md): curly quotes, dashes, ellipsis and the accents the packaged books use draw as themselves, never as boxes. The narrated sentence is highlighted with a solid marker. The outer 24 px on the left and right are page-turn tap margins; the text column (x 32..208) keeps 8 px of dead paper to each margin, so a tap near the seam never both seeks and turns |
-| Status strip (48 px) | One full-width target. Following: `❚❚ Playing · 0:32 left` (tap pauses) or `▶ Paused · 0:32 left` (tap plays). Browsing away: `Follow ‹ p 3` (tap returns to the spoken sentence). Warnings and notices use the whole strip |
+| Top bar (44 px) | Back icon and `Library` on the left, a Contents icon and `Ch N · p/n` (chapter and page, in Inter; shorter forms when it cannot fit), the settings gear on the right; all icons are images (`ui/icons`), not font glyphs |
+| Text | The current page in Vibes Mono 14 by default, or Inter 16 when Settings → Font is Inter (the book font set, docs/fonts.md): curly quotes, dashes, ellipsis and the accents the packaged books use draw as themselves, never as boxes. The narrated sentence is highlighted with a solid marker. The narrated sentence has a tint and a 4 px bar on its left. The outer 24 px on the left and right are page-turn tap margins; the text column is x 24..216 (192 px). A tap picks the sentence under the finger or within 8 px of it, so a one-line sentence gets a 44 px band; a tap more than 8 px below the last sentence turns the page. Leftover space at the bottom previews the first lines of the next sentence |
+| Status strip (48 px) | Two targets. A (0..48): the play or pause icon (tap plays or pauses). B (56..240): the state, highest first: error (warning icon, two lines), notice (icon, one line, 2.5 s), `Back to where I was` (5 s after a jump), `Now reading · p 3` while browsing (tap returns to the spoken sentence), `Resumed · 12:04` (3 s), book end, or `Playing` / `Paused` with `0:32 left`. The strip text is reported as icon ids, not ▶ ❚❚ glyphs |
 
-Every tappable control is at least 44 × 44 px with at least 8 px to its neighbour (the two page margins are 24 px wide by design). There is no page bar: pages turn with a horizontal swipe in the page, or a tap on the left/right margin. Contents and Settings open as full-screen panels with no sliding animation. A swipe that starts within 20 px of an edge navigates; any other horizontal swipe turns the page. Swipes are recognised from LVGL gestures and, as a fallback, from the press/release movement (≥ 30 px within 1 s), so slow swipes count too; a swipe never also taps what it started on, and any press whose finger travels ≥ 30 px is never a tap, however slow.
+Every tappable control is at least 44 × 44 px with at least 8 px to its neighbour (the two page margins are 24 px wide by design). There is no page bar: pages turn with a horizontal swipe in the page, or a tap on the left/right margin. Contents and Settings open as full-screen panels with no sliding animation. A swipe right that starts within 16 px of the left edge and travels 60 px or more goes to the Library (40..59 px turns back a page); any other horizontal swipe turns the page, along the dominant axis. Swipes are recognised from LVGL gestures and, as a fallback, from the press/release movement (≥ 40 px within 1 s), so slow swipes count too. A press that travels under 10 px is a tap (or a hold at 600 ms); 10..39 px does nothing, so a drift never seeks or turns.
 
 A figure shows in the text as its own row, `[Figure N] caption`, in the accent
 colour with a thin rule on its left. It is laid out like any other line and is
@@ -53,15 +59,15 @@ Follow returns to the first part because the cue times the whole sentence.
 | Physical Play/Pause (primary), or the status strip while following | Play or pause |
 | Tap a sentence | Seek to its narration and follow it. Unnarrated sentence: shows `Not narrated` |
 | Swipe left / right in the page, or tap the right / left margin | Next / previous page. Audio keeps playing, follow turns off |
-| The status strip while browsing (`Follow ‹ p N`) | Return to the narrated page |
+| The status strip while browsing (`Now reading · p N`) | Return to the narrated page |
 | `Ch N · p/n` | Contents. Pick a chapter to jump there |
 | `‹ Library`, or swipe right from the left edge | Save and go back to the Library. Narration keeps playing; the Library shows a "Now reading" row that returns to the book |
 | Swipe up from the bottom edge | Contents, full screen (Book ▸ Chapter ▸ page) |
-| Swipe down from the top edge, or tap the gear | Open Settings. Choose Light or Dark, Vibes Mono or Inter, speed 0.5x, 1x or 2x, sleep timer off, 15, 30 or 60 minutes, figures on or off, and Full or Reduced key echo motion. Choices persist in `settings.cfg`. |
+| Swipe down from the top edge, or tap the gear | Open Settings. Choose Light or Dark, Vibes Mono or Inter, speed 0.5x, 1x or 2x, sleep timer off, 15, 30 or 60 minutes, figures on or off, and Full or Less key echo motion. Choices persist in `settings.cfg`. |
 | Tap a `[Figure N]` row | Open the figure viewer. Audio keeps playing |
 
 The sleep timer counts uninterrupted playback. When it pauses, the strip
-shows `▶ Paused · Sleep timer` for two seconds. Tap the strip to resume.
+shows the play icon with `Paused · Sleep timer` for two seconds. Tap the strip to resume.
 The settings file stores non-default choices such as `font=inter`,
 `speed=0.5` or `speed=2`, `sleep=15`, `sleep=30` or `sleep=60`,
 `figures=off` and `motion=reduce`.
@@ -71,7 +77,7 @@ Choose the theme in Settings. Keep it across launches and apply it to
 the Library, Reader, Settings, Contents, figure viewer and key feedback.
 The current build offers Light and Dark.
 
-Physical Play/Pause belongs to ReadAlong while a book is open or narrating: 1 click plays or pauses, 2 clicks go to the next narrated sentence, 3 clicks go back a sentence (or restart the current one if more than 2 s in). Each press is echoed at the left screen edge beside the physical key (F7, docs/ux/edge-press): the edge dents in like glass pushed by the key (bezel colour: near-black on the light theme, white on the dark), a ▶ ❚❚ » « tile (– when the action is unavailable) sits in the dent for 600 ms, then the edge springs back; at most 6 small redraws per press and nothing while idle. With Reduce motion on, or when less than two blocks of audio are queued, the dent is replaced by a static 2 px tick under the same tile. While a book is paused a small static tab marks the Play/Pause key. The key centres default to y 40 / 115 / 189 (Vol+, Play/Pause, Vol−, `ui/ra_edge.h`) and a device calibration can override them with `key_y_volup=`, `key_y_play=`, `key_y_voldown=` in `settings.cfg`. Everywhere else, Play/Pause, Home, volume and sleep behave as stock; volume always uses the stock overlay.
+Physical Play/Pause belongs to ReadAlong while a book is open or narrating: 1 click plays or pauses, 2 clicks go to the next narrated sentence, 3 clicks go back a sentence (or restart the current one if more than 2 s in). Each press is echoed at the left screen edge beside the physical key (F7, docs/ux/edge-press): the edge (a 14 × 96 region) dents in up to 12 px like glass pushed by the key (bezel = ink: near-black on the light theme, off-white on the dark), a 20 × 32 tile in accent_fill with a 16 px play, pause, next-sentence or previous-sentence icon (an unavailable icon when the action cannot run) sits in the dent for 600 ms, then the edge springs back; at most 6 small redraws per press and nothing while idle. With Key echo set to Less, or when less than two blocks of audio are queued, the dent is replaced by a static 3 px tick under the same tile. While a book is paused a 6 × 40 accent_fill tab marks the Play/Pause key. The key centres default to y 40 / 115 / 189 (Vol+, Play/Pause, Vol−, `ui/ra_edge.h`) and a device calibration can override them with `key_y_volup=`, `key_y_play=`, `key_y_voldown=` in `settings.cfg`. Everywhere else, Play/Pause, Home, volume and sleep behave as stock; volume always uses the stock overlay.
 
 ## Figure viewer
 
@@ -80,9 +86,9 @@ Full screen, same theme as the reader. The figure loads when its row is tapped
 
 | Area | Shows |
 | --- | --- |
-| Top bar | `‹ Back` on the left, `Fit` on the right (dimmed at Fit) |
+| Top bar | Back icon and `Back` on the left, the figure title, `Fit` on the right (dimmed at Fit) |
 | Figure | Fitted to the screen at first. Drag pans when zoomed |
-| Bottom bar | `Zoom out` on the left, `Zoom in` on the right (dimmed at the limits) |
+| Bottom bar | Zoom-out and zoom-in icon buttons, left and right halves (dimmed and not tappable at the limits) |
 
 Pinch with two fingers zooms around the fingers. Double tap switches between
 Fit and 2×. `Zoom in` and `Zoom out` step by 1.5×, up to 4× Fit. When zoomed,
