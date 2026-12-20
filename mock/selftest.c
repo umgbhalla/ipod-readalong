@@ -23,6 +23,7 @@
 #include "ra_theme.h"
 #include "ra_fonts.h"
 #include "ra_figure.h"
+#include "ra_edge.h"
 
 #include <math.h>
 
@@ -3039,6 +3040,428 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     app_destroy(app);
 }
 
+/* ======================================================================== *
+ *  Phase L: F7 hardware-key echo (edge press)                               *
+ * ======================================================================== */
+
+/* Invalidated areas on the left edge (x < RA_UI_MARGIN_W) while counting. */
+static struct {
+    int on;
+    int areas, left_areas, left_max_w, left_max_h, full;
+    long left_px;
+} s_inv;
+
+static void ep_invalidate_cb(lv_event_t *e)
+{
+    if(!s_inv.on) return;
+    const lv_area_t *a = lv_event_get_param(e);
+    if(a == NULL) return;
+    s_inv.areas++;
+    int w = lv_area_get_width(a), h = lv_area_get_height(a);
+    if(w >= RA_UI_W && h >= RA_UI_H) s_inv.full++;
+    /* The edge layer lives left of the page margin; the strip text and
+     * the like (full width) are the play state, not the echo. */
+    if(a->x2 >= RA_UI_MARGIN_W) return;
+    s_inv.left_areas++;
+    s_inv.left_px += (long)w * h;
+    if(w > s_inv.left_max_w) s_inv.left_max_w = w;
+    if(h > s_inv.left_max_h) s_inv.left_max_h = h;
+}
+
+/* One pixel of an evidence BMP (32-bit top-down, see app_screenshot). */
+static uint32_t ep_pixel(const char *bmp, int x, int y)
+{
+    FILE *f = fopen(bmp, "rb");
+    if(f == NULL) return 0xFFFFFFFFu;
+    unsigned char p[4] = { 0, 0, 0, 0 };
+    fseek(f, 54L + ((long)y * RA_UI_W + x) * 4L, SEEK_SET);
+    size_t n = fread(p, 1, 4, f);
+    fclose(f);
+    if(n != 4) return 0xFFFFFFFFu;
+    return ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0];
+}
+
+static int ep_near(uint32_t a, uint32_t b, int tol)
+{
+    for(int k = 0; k < 3; k++) {
+        int x = (int)((a >> (8 * k)) & 0xFF), y = (int)((b >> (8 * k)) & 0xFF);
+        if(x - y > tol || y - x > tol) return 0;
+    }
+    return 1;
+}
+
+/* Shot (with or without an evidence dir) to a known path for pixel checks. */
+static const char *ep_shot(st_t *st, app_t *app, const char *name)
+{
+    static char path[1400];
+    int counting = s_inv.on;
+    s_inv.on = 0;                 /* a snapshot is not a redraw */
+    if(st->o->evidence_dir != NULL) {
+        st_shot(st, app, name);
+        snprintf(path, sizeof(path), "%s/%s.bmp", st->o->evidence_dir, name);
+    }
+    else {
+        snprintf(path, sizeof(path), "%s/%s.bmp", st->sandbox, name);
+        app_screenshot(app, path);
+    }
+    s_inv.on = counting;
+    return path;
+}
+
+static const char *ep_tile_text(ra_edge_t *e)
+{
+    lv_obj_t *t = ra_edge_tile(e);
+    lv_obj_t *l = t && lv_obj_get_child_count(t) ? lv_obj_get_child(t, 0) : NULL;
+    return l ? lv_label_get_text(l) : "";
+}
+
+/* Run one press through its frames, one evidence shot per frame. Returns the
+ * number of 10 ms ticks in which the left edge was invalidated. */
+static int ep_press_frames(st_t *st, app_t *app, int code, int low_lead, const char *prefix,
+                           const char *want_glyph, int want_action)
+{
+    ra_ui_t *ui = ui_of(app);
+    ra_edge_t *e = ra_ui_edge(ui);
+    const ra_palette_t *p = ra_theme();
+    int ky = ra_edge_key_y(e, RA_EDGE_KEY_PLAY);
+    ra_edge_stats_t es;
+    memset(&s_inv, 0, sizeof(s_inv));
+    s_inv.on = 1;
+    int action = app_key_press(app, code, low_lead);
+    st_check(st, action == want_action, "%s: key %d shows echo action %d (got %d)", prefix, code, want_action, action);
+    lv_timer_handler();
+    ra_edge_stats(e, &es);
+    int ticks = s_inv.left_areas ? 1 : 0;
+    char name[96];
+    if(es.level == 4) {
+        snprintf(name, sizeof(name), "%s_1_tick", prefix);
+        const char *b = ep_shot(st, app, name);
+        st_check(st, ep_near(ep_pixel(b, 0, ky), p->bezel, 8) && ep_near(ep_pixel(b, 1, ky - 10), p->bezel, 8),
+                 "%s: static tick in the bezel colour at the key", prefix);
+        st_check(st, !ep_near(ep_pixel(b, 2, ky - 30), p->bezel, 40), "%s: the tick has no curve", prefix);
+    }
+    else {
+        st_check(st, es.level == 0 && es.glyph == RA_EDGE_GLYPH_NONE, "%s: contact frame is the half-depth dent (level %d)", prefix, es.level);
+        snprintf(name, sizeof(name), "%s_1_contact", prefix);
+        const char *b = ep_shot(st, app, name);
+        st_check(st, ep_near(ep_pixel(b, 0, ky), p->bezel, 8), "%s: contact dent at the key in the bezel colour (%06x vs %06x)",
+                 prefix, (unsigned)ep_pixel(b, 0, ky), (unsigned)p->bezel);
+        st_check(st, ep_near(ep_pixel(b, 3, ky), p->paper, 8), "%s: contact dent is 2 px deep", prefix);
+        int s0 = s_inv.left_areas;
+        advance_ms(st, app, ra_edge_preset(RA_EDGE_KEY_PLAY)->attack_ms / 2);
+        ticks += s_inv.left_areas > s0;
+    }
+    ra_edge_stats(e, &es);
+    st_check(st, es.glyph != RA_EDGE_GLYPH_NONE && strcmp(ep_tile_text(e), want_glyph) == 0,
+             "%s: tile shows the glyph (%s)", prefix, ep_tile_text(e));
+    if(es.level != 4) {
+        st_check(st, es.level == 1, "%s: hold frame is the full-depth dent", prefix);
+        snprintf(name, sizeof(name), "%s_2_hold", prefix);
+        const char *b = ep_shot(st, app, name);
+        st_check(st, ep_near(ep_pixel(b, 3, ky - 14), p->bezel, 24), "%s: full dent 4 px deep beside the tile", prefix);
+        st_check(st, ep_near(ep_pixel(b, 1, ky + 38), p->paper, 8), "%s: dent ends within its 72 px span", prefix);
+        lv_obj_update_layout(ra_edge_tile(e));
+        lv_area_t ta;
+        lv_obj_get_coords(ra_edge_tile(e), &ta);
+        int flat = ra_edge_preset(RA_EDGE_KEY_PLAY)->flat;
+        st_check(st, ta.x2 == RA_EDGE_TILE_W - 1 && ta.y1 == ky - flat / 2 && ta.y2 == ta.y1 + flat - 1,
+                 "%s: tile sits in the dent at the key (x2 %d, y %d..%d)", prefix, (int)ta.x2, (int)ta.y1, (int)ta.y2);
+        int s1 = s_inv.left_areas;
+        advance_ms(st, app, RA_EDGE_TILE_MS);
+        ticks += s_inv.left_areas > s1;
+        ra_edge_stats(e, &es);
+        st_check(st, es.level == 2 && es.glyph == RA_EDGE_GLYPH_NONE, "%s: after 600 ms the tile goes and the edge springs back", prefix);
+        snprintf(name, sizeof(name), "%s_3_release", prefix);
+        ep_shot(st, app, name);
+        int s2 = s_inv.left_areas;
+        advance_ms(st, app, ra_edge_preset(RA_EDGE_KEY_PLAY)->release_ms / 2);
+        ticks += s_inv.left_areas > s2;
+        ra_edge_stats(e, &es);
+        st_check(st, es.level == 3, "%s: rest-up frame", prefix);
+        snprintf(name, sizeof(name), "%s_4_restup", prefix);
+        ep_shot(st, app, name);
+        int s3 = s_inv.left_areas;
+        advance_ms(st, app, ra_edge_preset(RA_EDGE_KEY_PLAY)->release_ms - ra_edge_preset(RA_EDGE_KEY_PLAY)->release_ms / 2);
+        ticks += s_inv.left_areas > s3;
+    }
+    else {
+        int s1 = s_inv.left_areas;
+        advance_ms(st, app, RA_EDGE_TILE_MS);
+        ticks += s_inv.left_areas > s1;
+    }
+    ra_edge_stats(e, &es);
+    st_check(st, !ra_edge_busy(e) && es.level == -1 && es.glyph == RA_EDGE_GLYPH_NONE, "%s: edge at rest after the press", prefix);
+    snprintf(name, sizeof(name), "%s_5_rest", prefix);
+    const char *b = ep_shot(st, app, name);
+    st_check(st, ep_near(ep_pixel(b, 1, ky - 20), p->paper, 8) || ra_edge_tab_visible(e),
+             "%s: nothing left on the edge at rest", prefix);
+    st_check(st, es.steps_last <= RA_EDGE_MAX_STEPS, "%s: %d redraw steps (max %d)", prefix, es.steps_last, RA_EDGE_MAX_STEPS);
+    st_check(st, s_inv.left_max_w <= RA_EDGE_TILE_W && s_inv.left_max_h <= RA_EDGE_REGION_H,
+             "%s: left-edge invalidations stay small (max %dx%d)", prefix, s_inv.left_max_w, s_inv.left_max_h);
+    st_check(st, s_inv.full == 0, "%s: no full-screen redraw (%d)", prefix, s_inv.full);
+    st_out(st, "    %s: steps %d, edge px %u, left-edge invalidations %d areas / %ld px (max %dx%d) in %d ticks",
+           prefix, es.steps_last, (unsigned)es.px_last, s_inv.left_areas, s_inv.left_px, s_inv.left_max_w,
+           s_inv.left_max_h, ticks);
+    s_inv.on = 0;
+    return ticks;
+}
+
+static app_t *ep_launch(st_t *st, const app_opts_t *base, const char *booksdir, const char *statedir)
+{
+    app_opts_t ao = *base;
+    ao.package_dir = NULL;
+    ao.library_dir = booksdir;
+    ao.state_dir = statedir;
+    ao.state_path = NULL;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.headless = st->o->use_window ? 0 : 1;
+    ao.theme = APP_THEME_FILE;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "edge app failed: %s", err)) return NULL;
+    lv_timer_handler();
+    sw_open_book(st, app);
+    if(!st_check(st, ui_of(app) != NULL, "reader must open from the Library")) {
+        app_destroy(app);
+        return NULL;
+    }
+    return app;
+}
+
+static void step_edge_press(st_t *st, const app_opts_t *base)
+{
+    const char *id = "22";
+    int fb = st_step_begin(st, id, "F7 edge press: dent, glyph tile, paused tab, Reduce motion, low lead, key calibration");
+
+    char libdir[1400], statedir[1400], booksdir[1500], b1[1500], cmd[3200], cfg[1500];
+    snprintf(libdir, sizeof(libdir), "%s/edge-lib", st->sandbox);
+    snprintf(statedir, sizeof(statedir), "%s/edge-lib/state", st->sandbox);
+    snprintf(booksdir, sizeof(booksdir), "%s/books", libdir);
+    snprintf(b1, sizeof(b1), "%s/the-lantern-keeper", booksdir);
+    snprintf(cfg, sizeof(cfg), "%s/settings.cfg", statedir);
+    st_rm_rf_sandbox(libdir);
+    mkdir(libdir, 0755);
+    mkdir(statedir, 0755);
+    mkdir(booksdir, 0755);
+    snprintf(cmd, sizeof(cmd), "cp -R '%s' '%s'", st->o->package_dir, b1);
+    st_check(st, system(cmd) == 0, "could not stage the edge library");
+    st_write_text(cfg, "theme=light\n");
+    ra_theme_set(RA_THEME_LIGHT);
+
+    /* 0. The curve (edge.js), precomputed once, and the presets. */
+    {
+        const ra_edge_preset_t *pp = ra_edge_preset(RA_EDGE_KEY_PLAY), *pv = ra_edge_preset(RA_EDGE_KEY_VOLUP);
+        st_check(st, pp->depth == 4 && pp->span == 72 && pp->flat == 26 && pp->attack_ms == 88 && pp->release_ms == 145,
+                 "Play/Pause preset is measured fit scaled 4/72/26, 88/145 ms");
+        st_check(st, pv->depth == 3 && pv->span == 54 && pv->flat == 24, "volume preset is watch/side 3/54/24");
+        st_check(st, RA_EDGE_Y_VOLUP == 40 && RA_EDGE_Y_PLAY == 115 && RA_EDGE_Y_VOLDOWN == 189, "default key centres 40/115/189");
+    }
+
+    app_t *app = ep_launch(st, base, booksdir, statedir);
+    if(app == NULL) { st_out(st, "  %s FAIL | (no app)", id); return; }
+    ra_ui_t *ui = ui_of(app);
+    ra_edge_t *e = ra_ui_edge(ui);
+    st_check(st, e != NULL, "the reader owns an edge-press layer");
+    if(e == NULL) { app_destroy(app); return; }
+    {
+        int ok = 1, mono = 1;
+        for(int dy = -40; dy < 40; dy++) {
+            int c = ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, dy);
+            int m = ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, -dy - 1);
+            if(c != m) ok = 0;
+            if(dy >= 0 && dy < 39 && ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, dy + 1) > c) mono = 0;
+        }
+        st_check(st, ok, "the dent is symmetric about the key centre");
+        st_check(st, mono, "the dent shoulders fall off monotonically");
+        st_check(st, ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 0) == 4 * 256 && ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 12) == 4 * 256,
+                 "the flat 26 px middle is at full 4 px depth");
+        int sh = ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 24);
+        st_check(st, sh > 0 && sh < 4 * 256, "the shoulder is a curve, not a step (%d/256 px at dy 24)", sh);
+        st_check(st, ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 36) == 0 && ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, -37) == 0,
+                 "the dent spans 72 px");
+        st_check(st, ra_edge_curve_q8(e, RA_EDGE_KEY_VOLUP, 0) == 3 * 256 && ra_edge_curve_q8(e, RA_EDGE_KEY_VOLUP, 27) == 0,
+                 "the volume dent is 3 px deep over 54 px");
+        static const uint32_t cps[5] = { 0xF04B, 0xF04C, 0x00BB, 0x00AB, 0x2013 };
+        for(int i = 0; i < 5; i++) {
+            lv_font_glyph_dsc_t g;
+            st_check(st, lv_font_get_glyph_dsc(&ra_font_ui14, &g, cps[i], 0), "ra_font_ui14 covers tile glyph U+%04X",
+                     (unsigned)cps[i]);
+        }
+    }
+
+    /* 1. Paused: a static tab beside Play/Pause; nothing runs while idle. */
+    lv_display_add_event_cb(lv_display_get_default(), ep_invalidate_cb, LV_EVENT_INVALIDATE_AREA, NULL);
+    advance_ms(st, app, 300);
+    st_check(st, app_state(app)->playing == 0 && ra_edge_tab_visible(e), "paused: the tab is shown beside Play/Pause");
+    {
+        lv_area_t a;
+        lv_obj_update_layout(ra_edge_tab(e));
+        lv_obj_get_coords(ra_edge_tab(e), &a);
+        st_check(st, a.x2 <= 2 && (a.y1 + a.y2 + 1) / 2 == RA_EDGE_Y_PLAY, "tab: 3 px at the left edge, centred on y %d (%d..%d)",
+                 RA_EDGE_Y_PLAY, (int)a.y1, (int)a.y2);
+    }
+    ra_ui_reset_counters(ui);
+    ra_edge_stats_t es0, es1;
+    ra_edge_stats(e, &es0);
+    memset(&s_inv, 0, sizeof(s_inv));
+    s_inv.on = 1;
+    advance_ms(st, app, 1500);
+    s_inv.on = 0;
+    ra_edge_stats(e, &es1);
+    st_check(st, ra_ui_lv_set_count(ui) == 0 && es1.steps_total == es0.steps_total && !ra_edge_busy(e) && s_inv.areas == 0,
+             "idle paused: 0 LVGL sets, 0 edge steps, 0 invalidations (%u, %u, %d)", (unsigned)ra_ui_lv_set_count(ui),
+             (unsigned)(es1.steps_total - es0.steps_total), s_inv.areas);
+    ep_shot(st, app, "48_edge_paused_tab_light");
+
+    /* 2. Light: Play click -> ▶ in the dent, five frames. */
+    int t_play = ep_press_frames(st, app, APP_KEY_TOGGLE, 0, "49_edge_play_light", LV_SYMBOL_PLAY, RA_UI_ECHO_PLAY);
+    st_check(st, app_state(app)->playing == 1 && !ra_edge_tab_visible(e), "the click plays and the paused tab goes");
+    st_check(st, t_play <= RA_EDGE_MAX_STEPS, "light press redraws the edge in %d frames (max %d)", t_play, RA_EDGE_MAX_STEPS);
+    ra_edge_stats(e, &es0);
+    advance_ms(st, app, 2000);
+    ra_edge_stats(e, &es1);
+    st_check(st, es1.steps_total == es0.steps_total && !ra_edge_busy(e), "playing: no edge work between presses");
+
+    /* 3. Dark: Pause click -> ❚❚; the ink follows the theme. */
+    ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
+    lv_timer_handler();
+    st_check(st, ra_theme_get() == RA_THEME_DARK, "dark theme for the dark goldens");
+    int t_pause = ep_press_frames(st, app, APP_KEY_TOGGLE, 0, "50_edge_pause_dark", LV_SYMBOL_PAUSE, RA_UI_ECHO_PAUSE);
+    st_check(st, app_state(app)->playing == 0 && ra_edge_tab_visible(e), "the click pauses and the tab returns");
+    st_check(st, t_pause <= RA_EDGE_MAX_STEPS, "dark press redraws the edge in %d frames", t_pause);
+    {
+        lv_obj_t *tab = ra_edge_tab(e);
+        st_check(st, lv_color_eq(lv_obj_get_style_bg_color(tab, LV_PART_MAIN), lv_color_hex(ra_theme_palette(RA_THEME_DARK)->bezel)),
+                 "the tab takes the dark bezel colour");
+        const char *b = ep_shot(st, app, "51_edge_paused_tab_dark");
+        st_check(st, ep_near(ep_pixel(b, 1, RA_EDGE_Y_PLAY), ra_theme_palette(RA_THEME_DARK)->bezel, 8), "dark tab drawn at the key");
+    }
+
+    /* 4. Double and triple click: » next sentence, « back (dark, then light). */
+    int32_t pos0 = mock_backend_position(app_backend(app));
+    ep_press_frames(st, app, APP_KEY_NEXT, 0, "52_edge_next_dark", "\xC2\xBB", RA_UI_ECHO_NEXT);
+    int32_t pos1 = mock_backend_position(app_backend(app));
+    st_check(st, pos1 > pos0, "two clicks move to the next sentence (%d -> %d ms)", (int)pos0, (int)pos1);
+    ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_LIGHT);
+    lv_timer_handler();
+    ep_press_frames(st, app, APP_KEY_BACK, 0, "53_edge_prev_light", "\xC2\xAB", RA_UI_ECHO_PREV);
+    st_check(st, mock_backend_position(app_backend(app)) < pos1, "three clicks go back a sentence");
+
+    /* 5. A press during a running sequence restarts it within the budget. */
+    app_key_press(app, APP_KEY_TOGGLE, 0);
+    advance_ms(st, app, 100);
+    app_key_press(app, APP_KEY_TOGGLE, 0);
+    advance_ms(st, app, 1200);
+    ra_edge_stats(e, &es1);
+    st_check(st, !ra_edge_busy(e) && es1.steps_last <= RA_EDGE_MAX_STEPS && es1.steps_max <= RA_EDGE_MAX_STEPS,
+             "a second press restarts the echo (last %d, max %d steps)", es1.steps_last, es1.steps_max);
+
+    /* 6. Low audio lead: static tick + tile, two steps, no motion. */
+    {
+        ra_edge_stats(e, &es0);
+        ep_press_frames(st, app, APP_KEY_TOGGLE, 1, "54_edge_lowlead_light", app_state(app)->playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY,
+                        app_state(app)->playing ? RA_UI_ECHO_PAUSE : RA_UI_ECHO_PLAY);
+        ra_edge_stats(e, &es1);
+        st_check(st, es1.statics == es0.statics + 1 && es1.steps_last == 2, "low lead: static echo in 2 steps (%d)", es1.steps_last);
+    }
+
+    /* 7. Settings: Reduce motion (new Key echo motion row), persisted. */
+    ra_ui_set_settings_open(ui, 1);
+    {
+        lv_obj_t *t[13];
+        const char *nm[13] = { "Light", "Dark", "1/2x", "1x", "2x", "Off", "15", "30", "60", "Fig on", "Fig off",
+                               "Motion full", "Motion reduced" };
+        for(int i = 0; i < 13; i++) t[i] = ra_ui_button(ui, RA_UI_BTN_SET_LIGHT + i);
+        sw_check_targets(st, t, nm, 13, 13);
+        lv_area_t a;
+        lv_obj_get_coords(t[12], &a);
+        st_check(st, a.y2 < RA_UI_H, "the fifth Settings row fits on screen (ends at y %d)", (int)a.y2);
+    }
+    do_click(st, ra_ui_button(ui, RA_UI_BTN_SET_MOTION_REDUCED), "Motion: Reduced");
+    st_check(st, ra_ui_settings(ui)->reduce_motion == 1 && sw_file_has(cfg, "motion=reduce\n"), "Reduce motion persists (motion=reduce)");
+    ep_shot(st, app, "55_settings_reduce_motion_light");
+    /* A press with Settings open still shows on top of the panel. */
+    app_key_press(app, APP_KEY_TOGGLE, 0);
+    lv_timer_handler();
+    {
+        lv_obj_t *panel = lv_obj_get_parent(ra_ui_button(ui, RA_UI_BTN_SETTINGS_DONE));
+        st_check(st, lv_obj_get_index(ra_edge_dent(e, RA_EDGE_KEY_PLAY)) > lv_obj_get_index(panel) &&
+                     lv_obj_get_index(ra_edge_tile(e)) > lv_obj_get_index(panel),
+                 "the echo draws above an open Settings panel");
+    }
+    advance_ms(st, app, 700);
+    ra_ui_set_settings_open(ui, 0);
+    ra_edge_stats(e, &es0);
+    ep_press_frames(st, app, APP_KEY_TOGGLE, 0, "56_edge_reduced_light", app_state(app)->playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY,
+                    app_state(app)->playing ? RA_UI_ECHO_PAUSE : RA_UI_ECHO_PLAY);
+    ra_edge_stats(e, &es1);
+    st_check(st, es1.statics == es0.statics + 1 && es1.steps_last == 2, "Reduce motion: static tick, 2 steps");
+    ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
+    lv_timer_handler();
+    ep_press_frames(st, app, APP_KEY_TOGGLE, 0, "57_edge_reduced_dark", app_state(app)->playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY,
+                    app_state(app)->playing ? RA_UI_ECHO_PAUSE : RA_UI_ECHO_PLAY);
+    ra_ui_choose_setting(ui, RA_UI_SET_MOTION, 0);
+    ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_LIGHT);
+    st_check(st, !sw_file_has(cfg, "motion="), "Full motion is the default (no line)");
+
+    /* 8. Under the Library the reader is hidden: no echo work at all. */
+    ra_edge_stats(e, &es0);
+    app_show_library(app);
+    ra_ui_key_echo(ui, RA_UI_ECHO_PLAY);
+    ra_edge_stats(e, &es1);
+    st_check(st, es1.presses == es0.presses, "no echo work while the Library is shown");
+    app_destroy(app);
+
+    /* 9. Calibration: key_y_* in settings.cfg move the keys; a later Settings
+     * write keeps them; out-of-range values fall back to the defaults. */
+    st_write_text(cfg, "theme=light\nkey_y_volup=999\nkey_y_play=150\nkey_y_voldown=230\n");
+    app = ep_launch(st, base, booksdir, statedir);
+    if(app != NULL) {
+        ui = ui_of(app);
+        e = ra_ui_edge(ui);
+        st_check(st, ra_edge_key_y(e, RA_EDGE_KEY_PLAY) == 150 && ra_edge_key_y(e, RA_EDGE_KEY_VOLDOWN) == 230 &&
+                     ra_edge_key_y(e, RA_EDGE_KEY_VOLUP) == RA_EDGE_Y_VOLUP,
+                 "settings.cfg calibrates the keys (play %d, vol- %d, bad vol+ -> %d)", ra_edge_key_y(e, RA_EDGE_KEY_PLAY),
+                 ra_edge_key_y(e, RA_EDGE_KEY_VOLDOWN), ra_edge_key_y(e, RA_EDGE_KEY_VOLUP));
+        advance_ms(st, app, 200);
+        lv_area_t a;
+        lv_obj_update_layout(ra_edge_tab(e));
+        lv_obj_get_coords(ra_edge_tab(e), &a);
+        st_check(st, (a.y1 + a.y2 + 1) / 2 == 150, "the paused tab follows the calibrated key (%d..%d)", (int)a.y1, (int)a.y2);
+        app_key_press(app, APP_KEY_TOGGLE, 0);
+        advance_ms(st, app, 50);
+        lv_obj_get_coords(ra_edge_dent(e, RA_EDGE_KEY_PLAY), &a);
+        st_check(st, a.y1 == 150 - RA_EDGE_REGION_H / 2 && a.x1 == 0 && lv_area_get_width(&a) == RA_EDGE_REGION_W,
+                 "the dent region sits at the calibrated key (y %d, %dx%d)", (int)a.y1, (int)lv_area_get_width(&a),
+                 (int)lv_area_get_height(&a));
+        ep_shot(st, app, "58_edge_calibrated_play150");
+        advance_ms(st, app, 1000);
+        ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
+        st_check(st, sw_file_has(cfg, "theme=dark\n") && sw_file_has(cfg, "key_y_play=150\n") &&
+                     sw_file_has(cfg, "key_y_voldown=230\n") && !sw_file_has(cfg, "key_y_volup"),
+                 "a Settings write keeps the calibration (and drops the invalid line)");
+        ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_LIGHT);
+        app_destroy(app);
+    }
+    {
+        ra_settings_t s;
+        const char *t = "key_y_play=12x\nkey_y_voldown=-4\nkey_y_volup=0\nmotion=reduce\n";
+        ra_settings_parse(t, (int)strlen(t), &s);
+        st_check(st, s.key_y[RA_EDGE_KEY_PLAY] == RA_EDGE_Y_PLAY && s.key_y[RA_EDGE_KEY_VOLDOWN] == RA_EDGE_Y_VOLDOWN &&
+                     s.key_y[RA_EDGE_KEY_VOLUP] == 0 && s.reduce_motion == 1,
+                 "settings parser: malformed key_y lines ignored, 0 accepted, motion=reduce");
+        char buf[192];
+        ra_settings_defaults(&s);
+        int n = ra_settings_write(&s, buf, (int)sizeof(buf));
+        st_check(st, n > 0 && strcmp(buf, "theme=light\n") == 0, "defaults still write exactly 'theme=light' (%s)", buf);
+    }
+    ra_theme_set(RA_THEME_LIGHT);
+    st_step_end(st, id, fb, NULL, "edge press: <= %d steps per press, region %dx%d, tile %d ms, static tick on Reduce motion / low lead",
+                RA_EDGE_MAX_STEPS, RA_EDGE_REGION_W, RA_EDGE_REGION_H, RA_EDGE_TILE_MS);
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -3154,6 +3577,9 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* ---------------- Phase K: swipes, strip, Settings ---------------- */
     step_swipes(&st, &base);
+
+    /* ---------------- Phase L: F7 edge press ---------------- */
+    step_edge_press(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);
