@@ -21,6 +21,8 @@
 #include "hb_prefs.h"
 #include "hb_shared.h"
 #include "ra_keys.h"
+#include "hb_heap.h"
+#include "ra_chapter.h"
 #include "lvgl/lvgl.h"
 #include <string.h>
 #include "readalong.h"
@@ -33,8 +35,6 @@
 #define BOOKS_DIR      PKG_ROOT "/books"
 #define STATE_DIR      PKG_ROOT "/state"
 #define MANIFEST_MAX   24576
-#define TEXT_MAX       98304
-#define CUES_MAX       36864
 #define MAX_FILES      4
 #define MAX_CHAPTERS   32
 #define MAX_BOOKS      12
@@ -46,17 +46,6 @@ typedef struct {
     uint32_t duration_ms;
     ra_stream_info_t stream;
 } audio_file_t;
-
-typedef struct {
-    char id[RA_CHAPTER_ID_CAP];
-    char title[RA_TITLE_CAP];
-    char text[72];
-    char cues[72];
-    char audio_id[RA_AUDIO_ID_CAP];
-    uint32_t start_ms;
-    uint32_t end_ms;
-    uint32_t audio_duration_ms;
-} chapter_meta_t;
 
 typedef struct {
     char book_id[RA_BOOK_ID_CAP];
@@ -78,11 +67,12 @@ typedef struct {
 } jcur_t;
 
 static char s_manifest[MANIFEST_MAX];
-static char s_text[TEXT_MAX];
-static char s_cues[CUES_MAX];
-static const char *s_lines[RA_MAX_SENTENCES];
-static uint8_t s_para[RA_MAX_SENTENCES];
-static ra_chapter_t s_chapter;
+static chapter_view_t s_primary;
+static chapter_view_t *s_view, *s_extra;
+static chapter_load_t s_loading;
+static int s_preparing = -1;
+static int s_failed_follow = -1;
+static uint32_t s_stage_max_us;
 static package_t s_pkg;
 static int s_chapter_index = -1;
 static char s_root[96] = PKG_ROOT;
@@ -121,20 +111,6 @@ static uint32_t s_audio_serial;
 static uint8_t s_hero_px[120 * 168 * 2];
 static lv_image_dsc_t s_hero_dsc;
 static int s_hero_loaded_idx = -1;
-
-static int parse_u32(const char *s, uint32_t *out)
-{
-    if (!s || !*s) return 0;
-    uint32_t v = 0;
-    for (; *s; s++) {
-        if (*s < '0' || *s > '9') return 0;
-        uint32_t d = (uint32_t)(*s - '0');
-        if (v > (0xffffffffu - d) / 10u) return 0;
-        v = v * 10u + d;
-    }
-    *out = v;
-    return 1;
-}
 
 /* ---- minimal JSON reader ------------------------------------------------- */
 
@@ -483,9 +459,10 @@ static int read_pkg_file(const char *rel, char *buf, int cap)
 {
     char path[192];
     if (!make_path(rel, path, sizeof path)) return -1;
-    int n = (int)hb_fs_read(path, buf, (uint32_t)(cap - 1));
-    buf[n < 0 ? 0 : n] = 0;
-    return n > 0 ? n : -1;
+    uint32_t n = hb_fs_read(path, buf, (uint32_t)cap);
+    if (!n || n >= (uint32_t)cap) return -1;
+    buf[n] = 0;
+    return (int)n;
 }
 
 static int load_manifest(void)
@@ -495,70 +472,57 @@ static int load_manifest(void)
     return 1;
 }
 
-/* Parse a cue line "text_id\tstart\tend\tkind". */
-static int parse_cue_line(char *line)
+/* Reserve only after audio has had first use of the OS heap. Keep a
+ * stable second view for the lifetime of the UI. The resident owns its
+ * release on Home or unload, including cached relaunch. */
+static void reserve_chapter(void)
 {
-    char *cols[4];
-    int nc = 0;
-    char *p = line;
-    cols[nc++] = p;
-    while (*p && nc < 4) {
-        if (*p == '\t') { *p = 0; cols[nc++] = p + 1; }
-        p++;
-    }
-    if (nc != 4) return 0;
-    uint32_t a = 0, b = 0;
-    if (!parse_u32(cols[1], &a) || !parse_u32(cols[2], &b) || b <= a || b > 0x7fffffffu) return 0;
-    ra_cue_kind_t kind;
-    if (!strcmp(cols[3], "text")) kind = RA_CUE_TEXT;
-    else if (!strcmp(cols[3], "unmatched")) kind = RA_CUE_UNMATCHED;
-    else if (!strcmp(cols[3], "gap")) kind = RA_CUE_GAP;
-    else return 0;
-    const char *id = kind == RA_CUE_TEXT ? cols[0] : 0;
-    return ra_chapter_add_cue(&s_chapter, id, a, b, kind) >= 0;
+    if (s_extra || s_pkg.chapter_count < 2 || !hb_shared || HB_APP_AUX_BLOCK) return;
+    if (hb_os_heap_largest() < sizeof *s_extra + 128u * 1024u) return;
+    s_extra = hb_os_alloc(sizeof *s_extra);
+    if (s_extra) HB_APP_AUX_BLOCK = s_extra;
 }
 
-static int load_chapter(int index)
+/* Cold open and explicit navigation can complete synchronously. Normal
+ * playback advances one step at a time, always in the non-visible view.
+ * A malformed chapter must not destroy the text the UI is borrowing. */
+static int prepare_chapter(int index, int synchronous)
 {
-    if (index < 0 || index >= s_pkg.chapter_count) return 0;
-    const chapter_meta_t *m = &s_pkg.chapters[index];
-    int tn = read_pkg_file(m->text, s_text, sizeof s_text);
-    int cn = read_pkg_file(m->cues, s_cues, sizeof s_cues);
-    if (tn < 0 || cn < 0) return 0;
-    if (ra_chapter_init(&s_chapter, m->id, m->title, m->audio_id,
-                        m->audio_duration_ms ? m->audio_duration_ms : m->end_ms,
-                        m->start_ms, m->end_ms) < 0) return 0;
-
-    int n_sent = 0;
-    int para_next = 1;
-    char *p = s_text;
-    while (*p && n_sent < RA_MAX_SENTENCES) {
-        char *line = p;
-        while (*p && *p != '\n') p++;
-        if (*p == '\n') { *p = 0; p++; }
-        int len = (int)strlen(line);
-        while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t')) line[--len] = 0;
-        if (len == 0) { if (n_sent > 0) para_next = 1; continue; }
-        if (ra_chapter_add_sentence(&s_chapter, line) < 0) return 0;
-        s_lines[n_sent] = line;
-        s_para[n_sent] = (uint8_t)para_next;
-        para_next = 0;
-        n_sent++;
+    if (index < 0 || index >= s_pkg.chapter_count) return -1;
+    if (index != s_preparing || (synchronous && s_loading.phase == CH_FAILED)) {
+        chapter_view_t *target = &s_primary;
+        if (s_view == &s_primary) {
+            reserve_chapter();
+            target = s_extra;
+        }
+        if (!target) {
+            s_preparing = index;
+            s_loading.phase = CH_FAILED;
+            hb_trace_log("RACHERR", index, 0);
+            return -1;
+        }
+        chapter_begin(&s_loading, target, &s_pkg.chapters[index]);
+        s_preparing = index;
+        s_stage_max_us = 0;
     }
+    if (s_loading.phase == CH_READY) return 1;
+    if (s_loading.phase == CH_FAILED) return -1;
+    int status;
+    do {
+        uint32_t start = hb_time_uptime_us();
+        status = chapter_step(&s_loading, read_pkg_file, ra_ui_paginate);
+        uint32_t cost = hb_time_uptime_us() - start;
+        if (cost > s_stage_max_us) s_stage_max_us = cost;
+    } while (synchronous && status == 0);
+    if (status) hb_trace_log(status < 0 ? "RACHERR" : "RACHRDY", index, s_stage_max_us);
+    return status;
+}
 
-    p = s_cues;
-    while (*p) {
-        char *line = p;
-        while (*p && *p != '\n') p++;
-        if (*p == '\n') { *p = 0; p++; }
-        int len = (int)strlen(line);
-        while (len > 0 && line[len - 1] == '\r') line[--len] = 0;
-        if (len == 0 || line[0] == '#') continue;
-        if (!parse_cue_line(line)) return 0;
-    }
-    if (ra_chapter_finish(&s_chapter) < 0) return 0;
-    s_chapter_index = index;
-    return 1;
+static void use_prepared_chapter(void)
+{
+    s_view = s_loading.view;
+    s_chapter_index = s_preparing;
+    s_preparing = s_failed_follow = -1;
 }
 
 /* ---- persistence --------------------------------------------------------- */
@@ -631,7 +595,7 @@ static void save_position_file(const char *reason)
     char buf[256];
     int n = 0;
     book_entry_t *be = &s_books[s_current_book];
-    int32_t dur = be->duration_ms > 0 ? be->duration_ms : (int32_t)s_chapter.audio_duration_ms;
+    int32_t dur = be->duration_ms > 0 ? be->duration_ms : (int32_t)s_view->chapter.audio_duration_ms;
     int32_t v = pos.media_ms < 0 ? 0 : pos.media_ms;
     int pct = 0;
     if (dur > 0) {
@@ -643,8 +607,9 @@ static void save_position_file(const char *reason)
     if (be->finished) pct = 1000;
 #define APPEND_LINE(str) do { const char *_s=(str); while (*_s && n < (int)sizeof(buf)-2) buf[n++]=*_s++; buf[n++]='\n'; } while(0)
     APPEND_LINE(be->id);
-    APPEND_LINE(s_chapter.id);
-    APPEND_LINE(pos.has_text ? pos.text_id : "");
+    int saved_chapter = chapter_at(s_pkg.chapters, s_pkg.chapter_count, s_chapter_index, pos.media_ms);
+    APPEND_LINE(saved_chapter < 0 ? s_view->chapter.id : s_pkg.chapters[saved_chapter].id);
+    APPEND_LINE(pos.has_text && saved_chapter == s_chapter_index ? pos.text_id : "");
     char num[16]; int k = 0;
     if (v == 0) num[k++] = '0';
     while (v > 0 && k < 15) { num[k++] = (char)('0' + v % 10); v /= 10; }
@@ -860,18 +825,6 @@ static const audio_file_t *book_audio_file(const chapter_meta_t *m)
     return s_pkg.file_count > 0 ? &s_pkg.files[0] : 0;
 }
 
-static int chapter_for_media(int32_t media_ms)
-{
-    if (s_pkg.chapter_count <= 0) return -1;
-    for (int i = 0; i < s_pkg.chapter_count; i++) {
-        if (media_ms >= (int32_t)s_pkg.chapters[i].start_ms &&
-            media_ms < (int32_t)s_pkg.chapters[i].end_ms)
-            return i;
-    }
-    if (media_ms < (int32_t)s_pkg.chapters[0].start_ms) return 0;
-    return s_pkg.chapter_count - 1;
-}
-
 static ra_player_result_t be_snapshot(void *ctx, ra_media_t *out)
 {
     backend_t *b = (backend_t *)ctx;
@@ -983,6 +936,7 @@ static void cb_set_playing(void *ctx, int playing)
                 ra_ui_set_notice(s_ui, "Audio unavailable");
                 return;
             }
+            reserve_chapter();
             apply_backend_snapshot();
         } else {
             ra_audio_pause();
@@ -1014,43 +968,70 @@ static void cb_switch_chapter(void *ctx, int index)
 {
     (void)ctx;
     if (index < 0 || index >= s_pkg.chapter_count || index == s_chapter_index) return;
-    save_position_file("chapter_change");
+    const chapter_meta_t *m = &s_pkg.chapters[index];
+    if (s_audio_active && strcmp(m->audio_id, s_view->chapter.audio_id)) {
+        ra_ui_set_notice(s_ui, "Wrong audio");
+        return;
+    }
+    if (prepare_chapter(index, 1) < 0) {
+        ra_ui_set_notice(s_ui, "Could not load chapter");
+        return;
+    }
+    int32_t start_ms = (int32_t)m->start_ms;
+    int playing = 0;
     if (s_be.mock) {
-        const chapter_meta_t *m = &s_pkg.chapters[index];
-        if (!load_chapter(index)) { ra_ui_set_notice(s_ui, "Could not load chapter"); return; }
-        int used = 0;
-        if (ra_ui_paginate(&s_chapter, s_lines, s_para, &used) < 0) {
-            ra_ui_set_notice(s_ui, "Chapter is too long for the reader");
-            return;
-        }
         s_be.duration_ms = (int32_t)m->audio_duration_ms;
-        s_be.pos_ms = (int32_t)m->start_ms;
-        s_be.playing = 1;
+        s_be.pos_ms = start_ms;
+        s_be.playing = playing = 1;
         s_be.last_tick_ms = hb_time_uptime_ms();
         int k = 0;
         for (; m->audio_id[k] && k < (int)sizeof(s_be.audio_id)-1; k++) s_be.audio_id[k] = m->audio_id[k];
         s_be.audio_id[k] = 0;
-        open_ui_for_chapter(index, s_be.pos_ms, 1, 1);
+    } else if (s_audio_active) {
+        /* A playing seek already starts the new run. Do it exactly once. */
+        if (!ra_audio_seek(start_ms)) {
+            ra_ui_set_notice(s_ui, "Seek unavailable");
+            return;
+        }
+        ra_audio_state_t after;
+        ra_audio_get_state(&after);
+        playing = after.playing;
+    }
+    use_prepared_chapter();
+    open_ui_for_chapter(index, start_ms, playing, 1);
+    save_position_file("chapter_change");
+}
+
+static void follow_chapter(const ra_audio_state_t *a)
+{
+    if (s_current_book < 0 || s_chapter_index < 0 || !a->audio_ok) return;
+    int ci = chapter_at(s_pkg.chapters, s_pkg.chapter_count, s_chapter_index, a->pos_ms);
+    if (ci < 0) return;
+    if (ci == s_chapter_index) {
+        s_failed_follow = -1;
+        int next = ci + 1;
+        if (!a->playing || next >= s_pkg.chapter_count) return;
+        const chapter_meta_t *m = &s_pkg.chapters[next];
+        if (strcmp(m->audio_id, s_view->chapter.audio_id)) return;
+        if ((int32_t)m->start_ms - a->pos_ms <= 20000 && s_preparing != next) {
+            hb_trace_log("RACHPRE", next, (uint32_t)a->pos_ms);
+            (void)prepare_chapter(next, 0);
+        }
         return;
     }
-    if (!load_chapter(index)) { ra_ui_set_notice(s_ui, "Could not load chapter"); return; }
-    int used = 0;
-    if (ra_ui_paginate(&s_chapter, s_lines, s_para, &used) < 0) {
-        ra_ui_set_notice(s_ui, "Chapter is too long for the reader");
+    if (!ra_ui_state(s_ui)->follow || ci == s_failed_follow) return;
+    int ready = s_preparing == ci && s_loading.phase == CH_READY;
+    if (!ready && prepare_chapter(ci, 1) < 0) {
+        s_failed_follow = ci; /* no blocking retry loop on a bad file */
+        ra_ui_set_notice(s_ui, "Could not load chapter");
         return;
     }
-    int32_t start_ms = (int32_t)s_pkg.chapters[index].start_ms;
-    if (s_audio_active) {
-        ra_audio_state_t before;
-        memset(&before, 0, sizeof before);
-        ra_audio_get_state(&before);
-        int was_playing = before.playing;
-        ra_audio_seek(start_ms);
-        if (was_playing) ra_audio_start_at(start_ms);
-        open_ui_for_chapter(index, start_ms, was_playing, 1);
-    } else {
-        open_ui_for_chapter(index, start_ms, 0, 1);
-    }
+    uint32_t start = hb_time_uptime_us();
+    use_prepared_chapter();
+    open_ui_for_chapter(ci, a->pos_ms, a->playing, 1);
+    hb_trace_log(ready ? "RACHHIT" : "RACHMISS", ci, hb_time_uptime_us() - start);
+    /* Save the new chapter on the next regular autosave. Never reopen or
+     * seek the continuous audio stream at a text-only transition. */
 }
 
 static void cb_status(void *ctx, const char *text)
@@ -1146,6 +1127,8 @@ static void on_frame(void)
     }
     if (!s_audio_active) return;
     ra_audio_tick();
+    if (s_preparing >= 0 && s_loading.phase != CH_FAILED && s_loading.phase != CH_READY)
+        (void)prepare_chapter(s_preparing, 0);
     if (now - s_last_poll_ms < 100) return;
     s_last_poll_ms = now;
     ra_audio_state_t a;
@@ -1154,19 +1137,7 @@ static void on_frame(void)
 
     uint32_t snapshot_ms = hb_time_uptime_ms();
 
-    /* Follow across chapter boundaries while playing or paused. */
-    if (s_current_book >= 0 && s_chapter_index >= 0 && a.audio_ok) {
-        int ci = chapter_for_media(a.pos_ms);
-        if (ci >= 0 && ci != s_chapter_index) {
-            save_position_file("chapter_change");
-            if (load_chapter(ci)) {
-                int used = 0;
-                if (ra_ui_paginate(&s_chapter, s_lines, s_para, &used) >= 0) {
-                    open_ui_for_chapter(ci, a.pos_ms, a.playing, 1);
-                }
-            }
-        }
-    }
+    follow_chapter(&a);
     apply_backend_snapshot();
     if (now - s_last_pos_trace_ms >= 1000u) {
         s_last_pos_trace_ms = now;
@@ -1313,7 +1284,7 @@ static void open_ui_for_chapter(int index, int32_t pos_ms, int playing, int foll
     o.media_ms = pos_ms;
     o.playing = playing ? 1 : 0;
     o.start_following = following ? 1 : 0;
-    ra_ui_open_chapter(s_ui, &s_chapter, s_lines, s_para, &o);
+    ra_ui_open_chapter(s_ui, &s_view->chapter, s_view->lines, s_view->para, &o);
 }
 
 static void show_reader(void)
@@ -1347,7 +1318,7 @@ static void cb_exit_to_library(void *ctx)
     ra_media_claim(0);
     if (s_be.mock) s_be.mock = 0;
     s_current_book = -1;
-    s_chapter_index = -1;
+    s_chapter_index = s_preparing = -1;
     scan_library();
     show_library_screen();
 }
@@ -1381,7 +1352,9 @@ static void open_book_index(int i)
         for (int c = 0; c < s_pkg.chapter_count; c++)
             if (!strcmp(s_pkg.chapters[c].id, saved_ch)) { start = c; break; }
     }
-    if (!load_chapter(start)) {
+    s_view = NULL;
+    s_preparing = -1;
+    if (prepare_chapter(start, 1) < 0) {
         if (s_lib) ra_library_set_notice(s_lib, "Chapter missing or invalid");
         return;
     }
@@ -1391,11 +1364,7 @@ static void open_book_index(int i)
         if (!s_ui) return;
         s_reader_ready = 1;
     }
-    int used = 0;
-    if (ra_ui_paginate(&s_chapter, s_lines, s_para, &used) < 0) {
-        ra_ui_set_notice(s_ui, "Chapter is too long for the reader");
-        return;
-    }
+    use_prepared_chapter();
     const chapter_meta_t *m = &s_pkg.chapters[start];
     int32_t start_pos;
     if (has_saved) {
@@ -1406,7 +1375,6 @@ static void open_book_index(int i)
         start_pos = (int32_t)m->start_ms;
     }
     s_current_book = i;
-    s_chapter_index = start;
     hb_trace_log("RAOPEN", (uint32_t)i, (uint32_t)start_pos);
     s_be.mock = hb_fs_exists(MOCK_FLAG);
     int audio_id_present = 0;
