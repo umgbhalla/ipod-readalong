@@ -104,10 +104,14 @@ int main(void)
     ra_out_pos_t pos;
     ra_out_get_pos(&pos);
     assert(pos.completed_frames == (22500u - 1) * BLOCK_FRAMES);
+    ra_out_stats_t st;
+    ra_out_get_stats(&st);
+    assert(st.links == 22501 && !st.unknown_links && st.min_link_frames >= BLOCK_FRAMES / 2);
     assert(plays == 1);
     fake_voice[0x78 / 4] = 0; /* voice was reassigned */
     ra_out_get_pos(&pos);
     assert(!pos.hw_pos_valid && !pos.in_block_frames);
+    assert(!ra_out_confirmed_lead());
     fprintf(stderr, "2h simulated, blocks=22500 queued=%d constructors=%u ", g_qn, ctors);
     /* Advance without giving the producer a tick. A pause now races NEXT. */
     assert(g_qn > 1);

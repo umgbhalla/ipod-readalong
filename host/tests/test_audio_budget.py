@@ -25,6 +25,22 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual((1868, 1868, 1061),
                          (r["frames"], r["vfp_frames"], r["max_decode_us"]))
 
+    def test_confirmed_links_and_whole_prefetch_step(self):
+        rows = fixture("feed-clean")
+        r = ab.budget(rows)
+        self.assertEqual([], r["errors"])
+        self.assertEqual((292018, 152, 4255, 158213),
+                         (r["min_next_us"], r["links"], r["max_prefetch_step_us"],
+                          r["margin_us"]))
+        for row in [("RAFEED", 1234, 65537), ("RAREAD", 1, 2)]:
+            self.assertTrue(ab.budget(rows + [row])["errors"])
+        before, late, after = [ab.budget(fixture("feed-" + name))
+                               for name in ("before", "late", "recovery")]
+        self.assertEqual((57006, 291020), (before["min_next_us"], after["min_next_us"]))
+        self.assertIn("output underrun or starvation", late["errors"])
+        self.assertEqual(["sampled lead does not cover four ticks and the extra reserve"],
+                         after["errors"])
+
     def test_repeated_storage_fault_would_exceed_reserve(self):
         r = ab.budget(fixture("refill-fault"))
         self.assertLess(r["margin_us"], 0)

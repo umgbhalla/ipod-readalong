@@ -176,7 +176,7 @@ start/seek. The tick now does bounded work only:
 - **Pause** keeps a finished prefetch and closes a reader that is still open.
   Stop, close and `prepare_unload` close the reader and free `nxt_buf`.
 - **Output catch-up** (`ra_out_tick`): one 80 ms slice per tick as before.
-  When the queued lead is under 1.5 blocks (480 ms) after a stall or a slow
+  When the queued lead is under two blocks (640 ms) after a stall or a slow
   frame, up to 3 extra slices run in the same tick while the tick has used
   less than 12 ms. A part-built slot is always finished before a FREE slot
   is started. The old first-match scan could chain later audio ahead of a
@@ -344,6 +344,8 @@ if two completed blocks never produced a valid counter read.
 | `RADECUS` | peak synthesis us | mean synthesis us |
 | `RAMP3` | synthesis calls including preroll | calls using VFP |
 | `RAPRIME` | us to first NEXT link | first block duration us |
+| `RAFEED` | minimum confirmed lead us just before NEXT | unconfirmed links in upper 16 bits, total in lower 16 bits |
+| `RAREAD` | minimum confirmed lead us before prefetch | peak whole prefetch step us including validation |
 | `RAHEAP` / `RAHFREE` | initial largest / free bytes | latest value |
 | `RAHEXT` | minimum largest block | maximum largest block |
 | `RAHSPAN` | active ms | last sample at active ms |

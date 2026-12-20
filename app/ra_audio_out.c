@@ -136,12 +136,10 @@ typedef void  (*sfx_player_play_t)(void *player, void *desc,
 #define RA_BUSY_WAIT_HOOK()      ((void)0)
 #endif
 
-/* Catch-up rendering: when the queued lead falls under 1.5 blocks (480 ms at
- * 22050) after a stall or a slow frame, render up to CATCHUP_SLICES extra
- * 80 ms slices in the same tick, but stop as soon as the tick has spent
- * CATCHUP_BUDGET_US. In steady state (>= ~13 fps) the lead stays between 640
- * and 960 ms, so this never runs and each tick renders exactly one slice. */
-#define LEAD_LOW_FRAMES   (BLOCK_FRAMES + BLOCK_FRAMES / 2u)
+/* Below two blocks, use the rest of this tick to restore the link before
+ * lending the worker to storage. Never start an extra slice after 12 ms.
+ * The one already in progress can finish later. See G2, recovery trial. */
+#define LEAD_LOW_FRAMES   (BLOCK_FRAMES * 2u)
 #define CATCHUP_SLICES    3
 #define CATCHUP_BUDGET_US 12000u
 
@@ -209,6 +207,7 @@ static uint32_t g_catchup_slices; /* extra slices rendered by catch-up */
 static uint32_t g_tick_slices;    /* slices rendered by the last tick */
 static uint32_t g_prime_start_us;
 static bool g_prime_pending;
+static uint32_t g_links, g_unknown_links, g_min_link;
 
 /* ---- small helpers ------------------------------------------------------- */
 
@@ -497,7 +496,12 @@ static bool chain_slot(int idx)
 
     if (g_fade_in) { fade_in_head(b); g_fade_in = false; }
     desc_build(b);
+    /* Measure the old tail just before adding PCM, never after. */
+    uint32_t lead = ra_out_confirmed_lead();
     desc_chain(&g_slot[g_q[g_qn - 1]], b);
+    ++g_links;
+    if (!lead) ++g_unknown_links;
+    else if (lead < g_min_link) g_min_link = lead;
     enqueue(idx);
     return true;
 }
@@ -871,6 +875,8 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
     /* First play to the first NEXT link. A short final block needs no link. */
     g_prime_start_us = hb_time_uptime_us();
     g_prime_pending = !s_source_done;
+    g_links = g_unknown_links = 0;
+    g_min_link = UINT32_MAX;
     if (g_quiet_armed) {
         /* Hand over from the looping quiet block instead of starting a second
          * voice on top of it. If the handoff is ever missed, the tick's orphan
@@ -1115,6 +1121,21 @@ void ra_out_get_pos(ra_out_pos_t *out)
     }
 }
 
+uint32_t ra_out_confirmed_lead(void)
+{
+    /* An entire head might have retired in the middle of a tick. Start
+     * from the newest slot so only unconsumed successors contribute. */
+    uint32_t later = 0;
+    for (int i = g_qn; i > 0; --i) {
+        slot_t *slot = &g_slot[g_q[i - 1]];
+        uint32_t progress;
+        if (head_hw_progress(slot, &progress)) return later + slot->frames - progress;
+        if (desc_taken(slot)) return 0;
+        later += slot->frames;
+    }
+    return 0;
+}
+
 uint32_t ra_out_lead_frames(void)
 {
     if (!s_initialized || !g_qn) return 0;
@@ -1142,4 +1163,7 @@ void ra_out_get_stats(ra_out_stats_t *out)
     out->queued = g_qn;
     out->last_tick_slices = g_tick_slices;
     out->source_done = (s_source_done || g_finished) ? 1u : 0u;
+    out->links = g_links;
+    out->unknown_links = g_unknown_links;
+    out->min_link_frames = g_min_link == UINT32_MAX ? 0 : g_min_link;
 }

@@ -70,8 +70,23 @@ def budget(entries, steady_only=False):
     lead = min(b & 65535 for _, b in data["RAPERF"]) * 1000
     full, partial = map(max, zip(*data["RADRAW"]))
     chunk = (max(chunks, default=0) + 1) * 100
+    step = chunk
+    if data["RAREAD"]:
+        read_lead = min(a for a, _ in data["RAREAD"])
+        step = max(step, max(b for _, b in data["RAREAD"]))
+        report.update(min_prefetch_lead_us=read_lead, max_prefetch_step_us=step,
+                      read_margin_us=read_lead-step)
+        if not read_lead or read_lead <= step:
+            errors.append("prefetch step exceeds confirmed read headroom")
+    if data["RAFEED"]:
+        minimum = min(a for a, _ in data["RAFEED"])
+        report.update(min_next_us=minimum, links=data["RAFEED"][-1][1] & 65535)
+        if not minimum or any(v >> 16 or not v for _, v in data["RAFEED"]):
+            errors.append("unconfirmed NEXT link")
+    if bool(data["RAREAD"]) != bool(data["RAFEED"]):
+        errors.append("incomplete read or link measurements")
     service = 4 * cycle + tick
-    reserve = service + max(full, partial) + chunk
+    reserve = service + max(full, partial) + step
     if lead <= reserve:
         errors.append("sampled lead does not cover four ticks and the extra reserve")
     busy, span = map(sum, zip(*data["RABUSY"]))

@@ -135,6 +135,7 @@ static struct {
     int      pf_k;                     /* segment being / already prefetched */
     uint32_t pf_len;
     uint32_t pf_max_us;                /* slowest single OS call for pf_k */
+    uint32_t pf_min_lead, pf_step_peak; /* lead before I/O and entire step, us */
     uint32_t pf_sum_us;                /* total OS time for pf_k */
     uint32_t pf_chunk;                 /* current adaptive read size */
     int      pf_finishing;             /* pf_take is finishing a read: full PF_CHUNK, no adapt */
@@ -323,6 +324,11 @@ static uint32_t seg_expected_frames(int k)
 
 static uint32_t us_now(void) { return hb_time_uptime_us(); }
 
+static uint32_t lead_us(uint32_t frames)
+{
+    return (uint32_t)((uint64_t)frames * 1000000u / (uint32_t)s.info.sample_rate);
+}
+
 static uint32_t clamp16(uint32_t v) { return v > 0xffffu ? 0xffffu : v; }
 
 /* RASEG: v1 = kind << 24 | segment, v2 = (slowest OS call in 0.1 ms) << 16 |
@@ -490,6 +496,25 @@ static int pf_step(void)
     return 1;
 }
 
+/* Charge open, validation and close to the step that performed the work.
+ * Measure only playback prefetch here. Forced completion is RASEG kind 3. */
+static void pf_schedule(void)
+{
+    if (!s.nxt_buf || !s.perf.prefetch_enabled) return;
+    if (s.pf_state == PF_IDLE) {
+        if (s.seg_k < 0 || s.seg_k + 1 >= s.info.segment_count) return;
+        s.pf_min_lead = UINT32_MAX;
+        s.pf_step_peak = 0;
+    } else if (s.pf_state != PF_READING) return;
+    uint32_t lead = lead_us(ra_out_confirmed_lead());
+    uint32_t t = us_now();
+    if (!pf_step()) return;
+    uint32_t dt = us_now() - t;
+    if (lead < s.pf_min_lead) s.pf_min_lead = lead;
+    if (dt > s.pf_step_peak) s.pf_step_peak = dt;
+    if (s.pf_state == PF_READY) RA_TRACE("RAREAD", s.pf_min_lead, s.pf_step_peak);
+}
+
 /* Use the prefetched buffer for segment k if possible (finishing a read that
  * is still in progress synchronously). Returns 1 when seg_buf now holds k. */
 static int pf_take(int k)
@@ -582,6 +607,10 @@ static void report_decode(void)
     if (!decode_count) return;
     RA_TRACE("RADECUS", decode_peak, decode_sum / decode_count);
     RA_TRACE("RAMP3", decode_count, decode_vfp);
+    ra_out_stats_t st;
+    ra_out_get_stats(&st);
+    RA_TRACE("RAFEED", lead_us(st.min_link_frames),
+             (clamp16(st.unknown_links) << 16) | clamp16(st.links));
     decode_peak = decode_sum = decode_count = decode_vfp = 0;
 }
 
@@ -1245,7 +1274,7 @@ void ra_audio_tick(void)
     {
         ra_out_stats_t os;
         ra_out_get_stats(&os);
-        if (os.last_tick_slices <= 1u && ra_out_lead_frames() >= PF_LOW_WATER_FRAMES) pf_step();
+        if (os.last_tick_slices <= 1u && ra_out_lead_frames() >= PF_LOW_WATER_FRAMES) pf_schedule();
     }
 
     und_check(t0);
