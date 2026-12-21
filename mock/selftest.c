@@ -10891,6 +10891,7 @@ typedef struct {
     int32_t (*pos)(const void *ctx);
     const void *ctx;
     int32_t lo, hi;      /* the positions seen */
+    int change_hour;     /* cross a theme boundary with the slide snapshots in use */
 } sp_run_t;
 
 static void sp_frame(st_t *st, app_t *app, sp_run_t *r)
@@ -10929,6 +10930,12 @@ static void sp_drag(st_t *st, app_t *app, sp_run_t *r, int x0, int y0, int x1, i
     sp_frame(st, app, r);
     for(int i = 1; i <= n; i++) {
         ptr_step(app, x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, 1, ms);
+        if(r->change_hour && ra_trans_dragging()) {
+            int before = ra_theme_get();
+            app_set_clock_hour(app, r->change_hour);
+            st_check(st, ra_theme_get() == before, "%s: Auto waits for slide teardown", r->tag);
+            r->change_hour = 0;
+        }
         sp_frame(st, app, r);
     }
     for(int t = 0; t < hold_ms; t += 16) {
@@ -11133,12 +11140,18 @@ static void sp_returns(st_t *st, app_t *app, const char *tag)
     sp_wait(st, app, &r, 440);
     ra_ui_t *ui = app_ui_mut(app);
     if(!ui) return;
+    app_set_clock_hour(app, original == RA_THEME_DARK ? 12 : 22);
+    app_choose_setting(app, RA_UI_SET_THEME, RA_THEME_AUTO);
+    r.change_hour = original == RA_THEME_DARK ? 22 : 12;
     if(!mock_backend_playing(app_backend(app))) ra_ui_on_play_pause(ui);
     sp_wait(st, app, &r, 320);
+    st_check(st, ra_theme_get() != original, "%s: Auto starts on the other side of the boundary", tag);
     sp_drag(st, app, &r, 2, 200, 225, 200, 30, 8, 0, 640);
     if(!st_check(st, app_library_in_library(app) && mock_backend_playing(app_backend(app)),
                  "%s: narration survived the edge swipe", tag)) return;
+    st_check(st, !r.change_hour && ra_theme_get() == original, "%s: Auto reached the live Library", tag);
     app_choose_setting(app, RA_UI_SET_THEME, original);
+    app_set_clock_hour(app, -1);
     app_choose_setting(app, RA_UI_SET_ACCENT, RA_ACCENT_BLUE);
     sp_wait(st, app, &r, 80);
     if(!st_check(st, app_open_library_book(app, 0) == 0 && app_ui_mut(app) == ui,
@@ -11146,6 +11159,17 @@ static void sp_returns(st_t *st, app_t *app, const char *tag)
     sp_wait(st, app, &r, 240);
     ra_ui_on_play_pause(ui);
     sp_wait(st, app, &r, 80);
+    app_set_tilt(app, 270);
+    sp_wait(st, app, &r, 700);
+    st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE, "%s: close from landscape", tag);
+    ra_ui_command(ui, RA_UI_BTN_LIBRARY);
+    sp_wait(st, app, &r, 640);
+    st_check(st, app_library_in_library(app) && app_layout(app) == RA_LAYOUT_PORTRAIT,
+             "%s: landscape reader returned to the portrait Library", tag);
+    app_set_tilt(app, 0);
+    sp_wait(st, app, &r, 700);
+    st_check(st, app_open_library_book(app, 0) == 0, "%s: reopened after rotation", tag);
+    sp_wait(st, app, &r, 440);
     st_check(st, app_show_library(app) == 0 && app_library_in_library(app), "%s: close returned to Library", tag);
     sp_wait(st, app, &r, 440);
     if(st_check(st, app_home_loaded(app), "%s: Home snapshot loaded", tag)) {

@@ -2158,8 +2158,37 @@ static void remember_glyph(lv_draw_task_t *task, lv_draw_glyph_dsc_t *glyph,
     }
 }
 
-/* Mix like LVGL's masked XRGB8888 glyph fill (weights sum to 255).
- * Direct writes must follow the tint's draw task and precede the word
+/* Match LVGL's masked XRGB8888 glyph fill (weights sum to 255). */
+static inline uint32_t ink_mix(uint32_t fg, uint32_t bg, unsigned alpha)
+{
+    if(alpha >= LV_OPA_MAX) return fg;
+    uint32_t inv = 255 - alpha;
+    uint32_t rb = ((fg & 0xff00ff) * alpha + (bg & 0xff00ff) * inv) >> 8;
+    uint32_t g = ((fg & 0x00ff00) * alpha + (bg & 0x00ff00) * inv) >> 8;
+    return (rb & 0xff00ff) | (g & 0x00ff00);
+}
+
+typedef struct {
+    uint32_t fg, bg, mix[256];
+} ink_ramp_t;
+
+/* Most ink lands on paper or the flat sentence tint. Only overlapping
+ * glyphs, pressed runs and the tint's rounded corners need a custom mix. */
+static const ink_ramp_t *ink_ramp(const ra_palette_t *pal, bool marked)
+{
+    static ink_ramp_t ramps[2];
+    ink_ramp_t *r = &ramps[marked];
+    uint32_t fg = marked ? pal->mark_ink : pal->ink_body;
+    uint32_t bg = marked ? pal->mark_tint : pal->paper;
+    if(r->fg != fg || r->bg != bg) {
+        r->fg = fg;
+        r->bg = bg;
+        for(unsigned a = 0; a < 256; a++) r->mix[a] = ink_mix(fg, bg, a);
+    }
+    return r;
+}
+
+/* Direct writes must follow the tint's draw task and precede the word
  * underline, which crosses the descenders. */
 #if defined(__GNUC__) && !defined(__clang__)
 __attribute__((optimize("O3")))
@@ -2199,27 +2228,24 @@ static bool line_pixels(ra_ui_t *ui, flow_line_t *line, lv_layer_t *layer, const
         line->ink_count = run.count < 0 ? -2 : run.count;
     }
     if(line->ink_count < 0) return false;
-    uint32_t colors[LINE_PIECES];
+    const ink_ramp_t *colors[LINE_PIECES];
     const ra_palette_t *pal = PAL;
     for(int i = 0; i < line->np; i++) {
         int s = line->pc[i].s;
-        colors[i] = s == ui->hi_now && s != ui->pressed_sentence ? pal->mark_ink : pal->ink_body;
+        colors[i] = ink_ramp(pal, s == ui->hi_now && s != ui->pressed_sentence);
     }
     ra_comp_flush_layer(layer);
+    bool whole = lv_area_is_equal(&clip, box);
     lv_area_move(&clip, -box->x1, -box->y1);
     int stride = buf->header.stride / 4;
     for(int i = 0; i < line->ink_count; i++) {
         const ink_pixel_t *px = &pixels[i];
         int x = px->xy & 511, y = px->xy >> 9;
-        if(y < clip.y1 || y > clip.y2 || x < clip.x1 || x > clip.x2) continue;
+        if(!whole && (y < clip.y1 || y > clip.y2 || x < clip.x1 || x > clip.x2)) continue;
         uint32_t *dst = (uint32_t *)buf->data + (box->y1 + y) * stride + box->x1 + x;
-        uint32_t fg = colors[px->piece], alpha = px->alpha;
-        if(alpha < LV_OPA_MAX) {
-            uint32_t bg = *dst, inv = 255 - alpha;
-            uint32_t rb = ((fg & 0xff00ff) * alpha + (bg & 0xff00ff) * inv) >> 8;
-            uint32_t g = ((fg & 0x00ff00) * alpha + (bg & 0x00ff00) * inv) >> 8;
-            fg = (rb & 0xff00ff) | (g & 0x00ff00);
-        }
+        const ink_ramp_t *r = colors[px->piece];
+        uint32_t bg = *dst & 0xffffffu;
+        uint32_t fg = bg == r->bg ? r->mix[px->alpha] : ink_mix(r->fg, bg, px->alpha);
         *dst = 0xff000000u | fg;
     }
     return true;
