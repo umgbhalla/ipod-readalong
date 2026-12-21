@@ -331,10 +331,11 @@ void ra_theme_set_accent(int accent)
 int ra_theme_resolve(int setting, int hour)
 {
     if(setting != RA_THEME_AUTO) return setting == RA_THEME_DARK || setting == RA_THEME_CLASSIC ? setting : RA_THEME_LIGHT;
-    /* Auto: as the system's "auto" (NanoApps hb_prefs.h), dark from 18:00 to
-     * 06:00 local; without a clock (hour < 0), Light. */
+    /* Auto follows the local clock RetailOS keeps (hb_rtc_read, the time the
+     * status bar shows): Dark from 20:00 to 07:00, Light otherwise; without a
+     * clock (hour < 0), Light. The nano has no ambient light sensor. */
     if(hour < 0 || hour > 23) return RA_THEME_LIGHT;
-    return (hour >= 18 || hour < 6) ? RA_THEME_DARK : RA_THEME_LIGHT;
+    return (hour >= RA_THEME_AUTO_DARK_FROM || hour < RA_THEME_AUTO_DARK_TO) ? RA_THEME_DARK : RA_THEME_LIGHT;
 }
 
 const char *ra_theme_name(int theme)
@@ -585,8 +586,14 @@ static int map_color(const ra_palette_t *from, const ra_palette_t *to, lv_color_
 }
 
 static int recolor_obj(lv_obj_t *obj, const ra_palette_t *from, const ra_palette_t *to,
-                       unsigned *visited)
+                       unsigned *visited, int top)
 {
+    /* A subtree with its own palette (ra_theme_own: the Settings panel in
+     * the reader) restyles itself. Walking it again from this palette maps
+     * its already-switched colours a second time (a dark value that equals
+     * some light field becomes that field's dark value): the wrong colours
+     * a theme switch left behind. */
+    if(!top && lv_obj_has_flag(obj, RA_THEME_OWN_FLAG)) return 0;
     static const lv_style_prop_t props[4] = {
         LV_STYLE_BG_COLOR, LV_STYLE_TEXT_COLOR, LV_STYLE_BORDER_COLOR, LV_STYLE_IMAGE_RECOLOR
     };
@@ -615,9 +622,14 @@ static int recolor_obj(lv_obj_t *obj, const ra_palette_t *from, const ra_palette
     if(++*visited % 8 == 0) ra_w_yield();
     uint32_t n = lv_obj_get_child_count(obj);
     for(uint32_t i = 0; i < n; i++) {
-        writes += recolor_obj(lv_obj_get_child(obj, (int32_t)i), from, to, visited);
+        writes += recolor_obj(lv_obj_get_child(obj, (int32_t)i), from, to, visited, 0);
     }
     return writes;
+}
+
+void ra_theme_own(lv_obj_t *obj)
+{
+    if(obj) lv_obj_add_flag(obj, RA_THEME_OWN_FLAG);
 }
 
 int ra_theme_recolor_tree(lv_obj_t *obj, const ra_palette_t *from, const ra_palette_t *to)
@@ -629,7 +641,7 @@ int ra_theme_recolor_tree(lv_obj_t *obj, const ra_palette_t *from, const ra_pale
     lv_display_t *display = lv_obj_get_display(obj);
     lv_display_enable_invalidation(display, false);
     lv_obj_enable_style_refresh(false);
-    int writes = recolor_obj(obj, from, to, &visited);
+    int writes = recolor_obj(obj, from, to, &visited, 1);
     lv_obj_enable_style_refresh(true);
     lv_display_enable_invalidation(display, true);
     ra_skin_tree(obj);          /* into Classic: hook the gloss bodies once */

@@ -35,10 +35,15 @@ extern "C" {
 #define RA_THEME_DARK  1
 #define RA_THEME_CLASSIC 2   /* F6: Classic (2012), a light palette + ra_skin.h textures */
 #define RA_THEME_COUNT 3
-/* Settings value only (never current): Light by day, Dark from 18:00 to
- * 06:00 by the host's clock, as the system's own "auto" theme. The host
- * resolves it with ra_theme_resolve() and calls ra_theme_set(). */
+/* Settings value only (never current): Light by day, Dark from 20:00 to
+ * 07:00 by the local clock (hb_rtc_read; the nano has no light sensor).
+ * The host resolves it with ra_theme_resolve() and calls ra_theme_set() at
+ * launch and on a choice, and looks at the clock again while it runs (every
+ * 30 s), restyling once at a crossing when nothing is in the way (no
+ * Search, figure viewer, slide or finger on the screen). */
 #define RA_THEME_AUTO  3
+#define RA_THEME_AUTO_DARK_FROM 20
+#define RA_THEME_AUTO_DARK_TO    7
 
 /* Accent (Settings > Accent, components.md 5 + the human decision): a token
  * swap on the Graphite base. One restyle pass, no relayout. */
@@ -178,6 +183,11 @@ int ra_speed_permille(int speed);   /* 500 / 1000 / 2000 */
  * equals a reader-set colour of from with the same field of to. Returns the
  * number of style writes. Only for trees built purely from the reader set. */
 int ra_theme_recolor_tree(lv_obj_t *obj, const ra_palette_t *from, const ra_palette_t *to);
+/* Mark obj as the root of a subtree that keeps its own palette pointer and
+ * restyles itself (ra_setpanel_apply_theme): a walk from an ancestor skips
+ * it, so no colour is mapped twice. */
+#define RA_THEME_OWN_FLAG LV_OBJ_FLAG_USER_2
+void ra_theme_own(lv_obj_t *obj);
 
 #ifdef __cplusplus
 }

@@ -23,6 +23,7 @@
 #include "ra_figure.h"
 #include "ra_inline.h"
 #include "ra_transition.h"
+#include "ra_present.h"
 
 /* F2 figure loading in the mock mirrors the device: at most one bounded read
  * per timer tick, gated by the device's ra_figure_pace() (frame budget, no
@@ -97,6 +98,8 @@ struct app {
     lv_timer_t *poll_timer;
     void *draw_buf;
     size_t draw_buf_size;
+    uint32_t clock_acc;        /* ms since Theme Auto last read the clock */
+    int auto_pending;          /* a Theme Auto crossing waits for a quiet screen */
     int sdl_watch_installed;
 
     ra_media_t last_media;
@@ -524,6 +527,38 @@ static void mock_orient_setting(app_t *a, int value)
 }
 
 void app_set_tilt(app_t *app, int angle) { if(app) app->tilt = angle; }
+
+static void mock_theme_clock(app_t *a);
+static void lib_set_chose(void *ctx, int what, int value);
+static int s_hour_override;
+
+void app_set_clock_hour(app_t *app, int hour)
+{
+    s_hour_override = hour;
+    if(app) mock_theme_clock(app);
+}
+
+void app_choose_setting(app_t *app, int what, int value)
+{
+    if(app == NULL) return;
+    if(app->ui != NULL && !app->in_library) ra_ui_choose_setting(app->ui, what, value);
+    else lib_set_chose(app, what, value);
+}
+
+uint32_t *app_surface(const app_t *app, int *w, int *h)
+{
+    if(app == NULL || !app->opts.direct || !app->opts.headless || app->disp == NULL) return NULL;
+    if(w) *w = (int)lv_display_get_horizontal_resolution(app->disp);
+    if(h) *h = (int)lv_display_get_vertical_resolution(app->disp);
+    return (uint32_t *)app->draw_buf;
+}
+
+void app_frame_done(app_t *app)
+{
+    (void)app;
+    ra_present_finish();
+    ra_trans_present();
+}
 int app_layout(const app_t *app) { return app ? app->layout : 0; }
 const ra_orient_t *app_orient(const app_t *app) { return app ? &app->orient : NULL; }
 uint32_t app_rotations(const app_t *app) { return app ? app->rot_count : 0; }
@@ -770,8 +805,10 @@ static void mock_reconcile_export(app_t *a)
 
 /* The local hour for Theme Auto: RA_MOCK_HOUR pins it (goldens), else
  * the host clock. */
+static int s_hour_override = -1;   /* app_set_clock_hour */
 static int mock_hour(void)
 {
+    if(s_hour_override >= 0 && s_hour_override <= 23) return s_hour_override;
     const char *e = getenv("RA_MOCK_HOUR");
     if(e && *e) return atoi(e);
     time_t t = time(NULL);
@@ -1014,6 +1051,35 @@ int app_key_press(app_t *app, int code, int low_lead)
     return action;
 }
 
+/* Restyle every live tree for the current palette (a Theme Auto crossing,
+ * app_choose_setting from a screen without its own path). */
+static void mock_apply_theme_all(app_t *a)
+{
+    if(a->lib_set) ra_setpanel_apply_theme(a->lib_set);
+    if(a->lib) ra_library_apply_theme(a->lib);
+    if(a->ui) ra_ui_apply_theme(a->ui);
+}
+
+/* Theme Auto: Dark from 20:00 to 07:00 by the clock (ra_theme_resolve).
+ * A crossing waits for a screen that restyles in place: not over Search
+ * or a figure (built in one palette), not during a slide or under a
+ * finger; app_tick tries again every frame until it lands. */
+static void mock_theme_clock(app_t *a)
+{
+    if(a == NULL) return;
+    a->auto_pending = 0;
+    if(a->cfg.theme != RA_THEME_AUTO) return;
+    int shown = ra_theme_resolve(RA_THEME_AUTO, mock_hour());
+    if(shown == ra_theme_get()) return;
+    if(a->fig != NULL || ra_trans_active() || (a->ui && (ra_ui_search(a->ui) || ra_ui_busy(a->ui)))) {
+        a->auto_pending = 1;
+        return;
+    }
+    ra_theme_set(shown);
+    mock_apply_theme_all(a);
+    app_log(a, "theme auto: %s at %02d:00", ra_theme_name(shown), mock_hour());
+}
+
 void app_tick(app_t *app, uint32_t elapsed_ms)
 {
     if(app != NULL && app->key_pending) {
@@ -1035,6 +1101,15 @@ void app_tick(app_t *app, uint32_t elapsed_ms)
                 ra_figure_zoom(app->fig));
     }
     if(app != NULL && app->disp != NULL) mock_orient_frame(app);
+    if(app != NULL) {
+        /* Theme Auto follows the clock while the app runs: a look every 30 s
+         * (as the device's frame hook), a restyle only when it crosses. */
+        app->clock_acc += elapsed_ms;
+        if(app->clock_acc >= 30000u || app->auto_pending) {
+            app->clock_acc = 0;
+            mock_theme_clock(app);
+        }
+    }
     if(app == NULL || app->backend == NULL) return;
     if(app->manifest.vocalizer) { voc_tick(app, elapsed_ms); return; }
     if(app->player.tick) app->player.tick(app->player.ctx, elapsed_ms);
@@ -2041,12 +2116,14 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
     else if(a->opts.headless) {
         a->disp = lv_display_create(RA_UI_W, RA_UI_H);
         if(a->disp == NULL) { set_err(err, err_cap, "lv_display_create failed"); app_destroy(a); return NULL; }
-        a->draw_buf_size = (size_t)RA_UI_W * 48 * 4;
-        a->draw_buf = malloc(a->draw_buf_size);
-        if(a->draw_buf == NULL) { set_err(err, err_cap, "out of memory"); app_destroy(a); return NULL; }
-        lv_display_set_buffers(a->disp, a->draw_buf, NULL, (uint32_t)a->draw_buf_size,
-                               LV_DISPLAY_RENDER_MODE_PARTIAL);
-        lv_display_set_flush_cb(a->disp, headless_flush_cb);
+        {
+            a->draw_buf_size = (size_t)RA_UI_W * 48 * 4;
+            a->draw_buf = malloc(a->draw_buf_size);
+            if(a->draw_buf == NULL) { set_err(err, err_cap, "out of memory"); app_destroy(a); return NULL; }
+            lv_display_set_buffers(a->disp, a->draw_buf, NULL, (uint32_t)a->draw_buf_size,
+                                   LV_DISPLAY_RENDER_MODE_PARTIAL);
+            lv_display_set_flush_cb(a->disp, headless_flush_cb);
+        }
     }
     else {
         a->disp = lv_sdl_window_create(RA_UI_W, RA_UI_H);
@@ -2233,7 +2310,16 @@ void app_destroy(app_t *app)
         if(SDL_WasInit(SDL_INIT_VIDEO)) SDL_DelEventWatch(sdl_quit_watch, app);
         app->sdl_watch_installed = 0;
     }
-    if(app->draw_buf) { free(app->draw_buf); app->draw_buf = NULL; }
+    if(app->draw_buf) {
+        const ra_trans_env_t *te = ra_trans_env();
+        if(te && te->surface == app->draw_buf) {
+            ra_trans_env_t env = *te;
+            env.surface = NULL;
+            ra_trans_set_env(&env);
+        }
+        free(app->draw_buf);
+        app->draw_buf = NULL;
+    }
     free(app->sx_buf);
     free(app->lt_text);
     if(app->home) {

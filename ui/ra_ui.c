@@ -239,6 +239,7 @@ struct ra_ui {
     lv_obj_t *sbar;             /* the scroll thumb (ra_comp): shown while scrolling, 1 s fade */
     lv_obj_t *pill;             /* the floating status pill (components.md 3.11) */
     lv_obj_t *edges;            /* top and bottom fades with progressive blur over the text */
+    lv_obj_t *sheet_grab;       /* the drawer's grabber: a different field per theme */
     lv_obj_t *veil;             /* paper over a cut last line at rest, or the text under the pill */
     /* F11b figure zoom waits for the figure: the viewer is built hidden,
      * the zoom plays once its pixels are in (ra_ui_figure_ready). */
@@ -815,6 +816,13 @@ static lv_obj_t *sheet_row(ra_ui_t *ui, int y, int icon, int icon_px, const char
 static void scrim_cb(lv_event_t *e);
 static void sheet_timer_cb(lv_timer_t *t);
 
+/* The drawer's grabber: ink_faint on Dark, line_strong on Light (two
+ * fields, so the recolour walk cannot map it; ra_ui_apply_theme sets it). */
+static uint32_t sheet_grab_color(void)
+{
+    return ra_theme_get() == RA_THEME_DARK ? PAL->ink_faint : PAL->line_strong;
+}
+
 static void build_sheet(ra_ui_t *ui)
 {
     /* The page dim at rest: 0..124 (the sheet's corners round over it). */
@@ -832,9 +840,9 @@ static void build_sheet(ra_ui_t *ui)
     lv_obj_refresh_ext_draw_size(ui->sheet);
     int lh = lv_font_get_line_height(FONT_UI);
 
-    lv_obj_t *grab = ra_w_box(ui->sheet, 102, 8, 36, 4, ra_theme_get() == RA_THEME_DARK ? COL_INK_FAINT : PAL->line_strong,
-                              LV_OPA_COVER);
+    lv_obj_t *grab = ra_w_box(ui->sheet, 102, 8, 36, 4, sheet_grab_color(), LV_OPA_COVER);
     lv_obj_set_style_radius(grab, 2, 0);
+    ui->sheet_grab = grab;
 
     ra_trans_set_sheet_top(RA_UI_SHEET_Y);
     /* Feedback 6: Library and Settings are rows like the others (24 px
@@ -3300,14 +3308,20 @@ int ra_ui_apply_theme(ra_ui_t *ui)
 {
     if(ui == NULL || ui->root == NULL) return 0;
     const ra_palette_t *to = ra_theme();
-    if(ui->pal == to) return 0;
+    /* The panel keeps its own palette pointer: bring it in step on every
+     * call. While it is open the reader's restyle waits (ui->pal stays), so
+     * a second switch back (Light, Dark, Light) found ui->pal already equal
+     * and returned before the panel: its ground stayed dark under a light
+     * header, the title in the header's own colour. */
     int writes = ra_setpanel_apply_theme(ui->setp);
+    if(ui->pal == to) return writes;
     /* While the Settings panel is open the reader under it is hidden
      * (rule 4): restyle only the panel now and walk the reader tree when the
      * panel closes (ra_ui_refresh), so a theme tap during narration costs one
      * panel redraw, not a full-tree restyle on top of it. */
     if(ui->settings_open) return writes;
     writes += ra_theme_recolor_tree(ui->root, ui->pal, to);
+    if(ui->sheet_grab) lv_obj_set_style_bg_color(ui->sheet_grab, HEX(sheet_grab_color()), 0);
     if(ui->col) lv_obj_invalidate(ui->col);      /* the lines draw with the palette's colours */
     ra_inline_set_ink(ui->inl, to->ink_body);
     lv_obj_t *parent = lv_obj_get_parent(ui->root);
@@ -6603,6 +6617,7 @@ void ra_ui_open_search(ra_ui_t *ui)
 {
     if(ui == NULL || ui->search != NULL || ui->root == NULL) return;
     if(ui->sheet_open) sheet_show(ui, 0);
+    need_portrait(ui);   /* F13: Search has a portrait layout only */
     ra_search_cbs_t c;
     lv_memzero(&c, sizeof(c));
     c.ctx = ui;
@@ -7116,7 +7131,10 @@ int ra_ui_layout(const ra_ui_t *ui)
 
 int ra_ui_landscape_ok(const ra_ui_t *ui)
 {
-    return ui != NULL && !ui->drawer_open && !ui->settings_open && !ui->sheet_open && ui->hints == NULL;
+    /* Search is portrait only too: without it here the host turned the
+     * screen back to landscape under an open Search (a 240 px panel on a
+     * 432 px screen, the rest whatever was there before). */
+    return ui != NULL && !ui->drawer_open && !ui->settings_open && !ui->sheet_open && ui->hints == NULL && ui->search == NULL;
 }
 
 int ra_ui_busy(const ra_ui_t *ui)
