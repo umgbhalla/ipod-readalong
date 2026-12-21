@@ -1195,6 +1195,22 @@ lv_obj_t *ra_comp_edges(lv_obj_t *parent, int x, int y, int w, int h, int top, i
     return o;
 }
 
+void ra_comp_edges_place(lv_obj_t *o, int x, int y, int w, int h, int top, int top_solid, int bottom,
+                         int bottom_solid)
+{
+    edges_t *g = edges_of(o);
+    if(o == NULL) return;
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    if(g) {
+        g->top = (int16_t)top;
+        g->top_solid = (int16_t)top_solid;
+        g->bottom = (int16_t)bottom;
+        g->bottom_solid = (int16_t)bottom_solid;
+    }
+    lv_obj_invalidate(o);
+}
+
 void ra_comp_edges_set_blur(lv_obj_t *o, int on)
 {
     edges_t *g = edges_of(o);
@@ -1275,6 +1291,16 @@ lv_obj_t *ra_comp_scroll_thumb(lv_obj_t *parent, int x, int y, int view_h)
     lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_user_data(o, (void *)(intptr_t)y);
     return o;
+}
+
+void ra_comp_scroll_thumb_place(lv_obj_t *o, int x, int y, int view_h)
+{
+    thumb_t *t = o ? thumb_of(o) : NULL;
+    if(o == NULL) return;
+    if(t) t->view_h = view_h;
+    lv_obj_set_user_data(o, (void *)(intptr_t)y);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
 }
 
 void ra_comp_scroll_thumb_set(lv_obj_t *o, int32_t pos, int32_t max, int32_t content_h)

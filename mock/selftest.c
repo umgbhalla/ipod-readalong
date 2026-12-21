@@ -84,6 +84,7 @@ static void st_out(st_t *st, const char *fmt, ...)
     va_end(ap);
 }
 
+static int obj_shown(lv_obj_t *o);
 static int st_check(st_t *st, int cond, const char *fmt, ...)
 {
     st->checks++;
@@ -1544,8 +1545,9 @@ static void step_library(st_t *st, const app_opts_t *base)
 
     /* Play a little, then return to Library through the chrome Library button. */
     ra_ui_t *ui = (ra_ui_t *)app_ui(app);
-    st_check(st, ui == NULL || (ra_ui_chrome_library(ui) == NULL && ra_ui_button(ui, RA_UI_BTN_LIBRARY) == NULL),
-             "no on-screen Library button: the left-edge swipe goes back");
+    st_check(st, ui == NULL || (ra_ui_chrome_library(ui) != NULL && ra_ui_button(ui, RA_UI_BTN_LIBRARY) == ra_ui_chrome_library(ui) &&
+                                !obj_shown(ra_ui_chrome_library(ui))),
+             "Library is a drawer row (feedback 6), not on the page: the left-edge swipe or the drawer goes back");
     if(ui != NULL) {
         do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "library reader play (key)");
         advance_ms(st, app, 3200);
@@ -1832,7 +1834,8 @@ static void step_theme(st_t *st, const app_opts_t *base)
     st_check(st, th_text_is(other, D->ink_body), "dark inactive body text colour");
     st_check(st, ra_ui_strip_state(ui) == RA_UI_STRIP_FOLLOWING && ra_ui_strip_a_icon(ui) == RA_ICON_PAUSE,
              "dark state bar: following, playing (its dot is drawn from the theme at draw time)");
-    st_check(st, ra_ui_chrome_library(ui) == NULL, "dark drawer: no '< Library' button");
+    st_check(st, ra_ui_chrome_library(ui) != NULL && !obj_shown(ra_ui_chrome_library(ui)),
+             "dark: the Library row lives in the closed drawer, nothing on the page");
     st_check(st, ra_ui_layout_overflow_px(ui) == 0, "dark page must not overflow");
     st_shot(st, app, "24_theme_reader_dark");
 
@@ -3556,19 +3559,24 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     st_check(st, app_state(app)->playing == 0, "the state bar never plays or pauses by itself");
     {
         lv_obj_t *rows[] = { ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE), ra_ui_button(ui, RA_UI_BTN_BOOKMARK_LIST),
-                             ra_ui_button(ui, RA_UI_BTN_SEARCH) };
-        const char *nm[] = { "Contents", "Bookmarks", "Search" };
-        for(int i = 0; i < 3; i++) {
+                             ra_ui_button(ui, RA_UI_BTN_SEARCH), ra_ui_button(ui, RA_UI_BTN_LIBRARY),
+                             ra_ui_button(ui, RA_UI_BTN_SETTINGS) };
+        const char *nm[] = { "Contents", "Bookmarks", "Search", "Library", "Settings" };
+        for(int i = 0; i < 5; i++) {
+            if(!st_check(st, rows[i] != NULL && obj_shown(rows[i]), "the drawer has a %s row (feedback 6)", nm[i])) continue;
             lv_obj_update_layout(rows[i]);
             st_check(st, lv_obj_get_width(rows[i]) >= 44 && lv_obj_get_height(rows[i]) >= 44, "%s is >= 44x44", nm[i]);
             for(int j = 0; j < i; j++) st_check(st, sw_gap(rows[i], rows[j]) >= 0, "%s and %s never overlap", nm[i], nm[j]);
         }
         lv_area_t pa;
         lv_obj_get_coords(rows[2], &pa);
-        st_check(st, pa.y1 == 376 && pa.y2 == 419, "Search row is 376..420 (got %d..%d)", (int)pa.y1, (int)pa.y2 + 1);
-        st_check(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) == NULL && ra_ui_button(ui, RA_UI_BTN_LIBRARY) == NULL &&
-                     ra_ui_button(ui, RA_UI_BTN_SETTINGS) == NULL,
-                 "no Play row, Library button or gear in the drawer (the key and the edge swipes do those)");
+        st_check(st, pa.y1 == RA_UI_SHEET_ROW_Y + 2 * RA_UI_SHEET_ROW_H && pa.y2 == pa.y1 + RA_UI_SHEET_ROW_H - 1,
+                 "Search row is the third 44 px row (got %d..%d)", (int)pa.y1, (int)pa.y2 + 1);
+        if(rows[4]) {
+            lv_obj_get_coords(rows[4], &pa);
+            st_check(st, pa.y2 < RA_UI_H, "the Settings row ends on screen (%d)", (int)pa.y2 + 1);
+        }
+        st_check(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) == NULL, "no Play row in the drawer (the key does that)");
     }
     st_shot(st, app, "40_drawer_open");
     do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "the play/pause key with the drawer open");
@@ -3590,6 +3598,21 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     st_check(st, ra_ui_sheet_open(ui), "the drawer opens again");
     advance_ms(st, app, RA_UI_SHEET_IDLE_MS + 500);
     st_check(st, !ra_ui_sheet_open(ui) && app_state(app)->playing == 1, "6 s without a touch closes the drawer");
+    /* Feedback 6: the drawer's Settings row opens Settings (played), and its
+     * Back returns to the page. */
+    ptr_tap(app, 120, 428);
+    advance_ms(st, app, 400);
+    if(st_check(st, ra_ui_sheet_open(ui), "the drawer opens for its Settings row")) {
+        lv_area_t ga;
+        lv_obj_get_coords(ra_ui_button(ui, RA_UI_BTN_SETTINGS), &ga);
+        ptr_tap(app, 120, (ga.y1 + ga.y2) / 2);
+        advance_ms(st, app, 600);
+        st_check(st, ra_ui_settings_open(ui) && !ra_ui_sheet_open(ui) && app_state(app)->playing == 1,
+                 "the drawer's Settings row opens Settings and closes the drawer, play state kept");
+        do_cmd(st, ui, RA_UI_BTN_SETTINGS_DONE, "Settings Back");
+        advance_ms(st, app, 600);
+        st_check(st, !ra_ui_settings_open(ui), "Settings Back returns to the page");
+    }
 
     /* 3. F12: sideways swipes on the text do nothing while narration plays
      * (no pages, both recognisers), never seek and never leave the reader;
@@ -3777,7 +3800,7 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     st_check(st, ra_ui_sheet_open(ui), "fast swipe up from the bottom edge opens the drawer");
     st_check(st, app_state(app)->playing == playing0, "nothing toggles at the start of a swipe");
     st_shot(st, app, "42_swipe_up_drawer");
-    ptr_tap(app, 120, 310);                        /* the Contents row */
+    ptr_tap(app, 120, RA_UI_SHEET_ROW_Y + 22);                        /* the Contents row */
     advance_ms(st, app, 400);
     st_check(st, ra_ui_drawer_open(ui) && !ra_ui_sheet_open(ui), "the drawer's Contents row opens Contents");
     do_click(st, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), "Contents Back");
@@ -4143,7 +4166,7 @@ static void step_contents_figures(st_t *st, const app_opts_t *base)
             ra_ui_t *ui = ui_of(app);
             SWIPE_FAST(app, 120, RA_UI_H - 6, 120, RA_UI_H - 120);
             advance_ms(st, app, 400);
-            ptr_tap(app, 120, 310);                /* the drawer's Contents row */
+            ptr_tap(app, 120, RA_UI_SHEET_ROW_Y + 22);                /* the drawer's Contents row */
             advance_ms(st, app, 400);
             st_check(st, ra_ui_drawer_open(ui), "swipe up, then Contents, opens Contents (plain book)");
             st_check(st, ra_ui_figure_row_count(ui) == 0 && cf_label_prefix(ra_ui_root(ui), "Figures") == NULL,
@@ -5038,7 +5061,7 @@ static void pol_reader_matrix(st_t *st, app_t *app, const char *tn, const char *
     snprintf(nm, sizeof(nm), "76_reader_drawer%s%s_%s", fn[0] ? "_" : "", fn, tn);
     st_shot(st, app, nm);
     snprintf(nm, sizeof(nm), "76_reader_pressed_contents%s%s_%s", fn[0] ? "_" : "", fn, tn);
-    pol_pressed_shot(st, app, 120, 310, nm);
+    pol_pressed_shot(st, app, 120, RA_UI_SHEET_ROW_Y + 22, nm);
     snprintf(nm, sizeof(nm), "76_reader_pressed_play%s%s_%s", fn[0] ? "_" : "", fn, tn);
     pol_pressed_shot(st, app, 120, 398, nm);
     ra_ui_set_sheet_open(ui, 0);
@@ -9972,7 +9995,7 @@ static void step_classic(st_t *st, const app_opts_t *base)
             st_check(st, kinds == 2, "Classic drawer ground is the two-tone pinstripe (%d tones in 14 px)", kinds);
             st_check(st, ra_skin_stats()->sheets > 0, "the sheet body took the Classic skin (%u)", ra_skin_stats()->sheets);
         }
-        ptr_tap(app, 120, 310);                        /* the Contents row */
+        ptr_tap(app, 120, RA_UI_SHEET_ROW_Y + 22);                        /* the Contents row */
         advance_ms(st, app, 400);
     }
     st_check(st, ra_ui_drawer_open(ui), "Classic: the drawer's Contents row opens Contents");

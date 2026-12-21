@@ -218,6 +218,9 @@ lv_obj_t *ra_comp_scrim(lv_obj_t *parent, int x, int y, int w, int h);
 lv_obj_t *ra_comp_edges(lv_obj_t *parent, int x, int y, int w, int h, int top, int top_solid, int bottom,
                         int bottom_solid);
 void ra_comp_edges_set_blur(lv_obj_t *edges, int on);
+/* Re-place an edges object (a rotation): rect and strip heights. */
+void ra_comp_edges_place(lv_obj_t *edges, int x, int y, int w, int h, int top, int top_solid, int bottom,
+                         int bottom_solid);
 /* Last blur cost (us, 0 if none ran) and the number of blur passes. */
 typedef struct { uint32_t last_us, max_us, passes, px; } ra_comp_blur_stats_t;
 const ra_comp_blur_stats_t *ra_comp_blur_stats(void);
@@ -230,6 +233,8 @@ int ra_comp_edges_strips(lv_obj_t *edges, lv_area_t *top, lv_area_t *bottom);
  * it for pos of max over a content of content_h in a view of view_h. */
 lv_obj_t *ra_comp_scroll_thumb(lv_obj_t *parent, int x, int y, int view_h);
 void ra_comp_scroll_thumb_set(lv_obj_t *thumb, int32_t pos, int32_t max, int32_t content_h);
+/* Re-place the thumb's lane (a rotation); hidden until the next set(). */
+void ra_comp_scroll_thumb_place(lv_obj_t *thumb, int x, int y, int view_h);
 int ra_comp_scroll_thumb_opa(const lv_obj_t *thumb);
 
 /* Restyle once after a theme / accent switch: recolour the labels and icons

@@ -67,9 +67,9 @@ extern "C" {
  * then Contents, Bookmarks and Search rows. No Library button (the left-edge
  * swipe), no gear (the pull down from the top edge), no Play/Pause row (the
  * physical play/pause key). */
-#define RA_UI_SHEET_Y           144
+#define RA_UI_SHEET_Y           72    /* feedback 6: five rows (Library, Settings added) */
 #define RA_UI_SHEET_H           (RA_UI_H - RA_UI_SHEET_Y)
-#define RA_UI_SHEET_ROW_Y       288   /* Contents, Bookmarks, Search rows, 44 tall, to 420 */
+#define RA_UI_SHEET_ROW_Y       212   /* Contents, Bookmarks, Search, Library, Settings rows, 44 tall, to 432 */
 #define RA_UI_SHEET_ROW_H       44
 #define RA_UI_SHEET_IDLE_MS     6000
 #define RA_UI_BAND_MS           4000

@@ -750,15 +750,16 @@ static void sheet_draw_cb(lv_event_t *e)
 
 static lv_obj_t *sheet_row(ra_ui_t *ui, int y, int icon, int icon_px, const char *text, lv_obj_t **out_label)
 {
+    /* components.md 3.3 / 3.7: a List row on the Sheet, no rules between
+     * rows; a 24 px icon at x 20, the label at x 56, the chevron at W-36. */
     lv_obj_t *row = ra_w_button(ui->sheet, 0, y, RA_UI_W, RA_UI_SHEET_ROW_H);
     ra_w_pressable(row, COL_ACCENT_FILL);
     bubble(row);
-    ra_w_rule(ui->sheet, 20, y, RA_UI_W - 40);
     int lh = lv_font_get_line_height(FONT_ROW);
-    lv_obj_t *im = ra_w_icon(row, 18 + (20 - icon_px) / 2, (RA_UI_SHEET_ROW_H - icon_px) / 2, icon, icon_px,
+    lv_obj_t *im = ra_w_icon(row, 20 + (24 - icon_px) / 2, (RA_UI_SHEET_ROW_H - icon_px) / 2, icon, icon_px,
                              COL_ACCENT);
     ra_w_icon_states(im, COL_ACCENT, COL_ACCENT);
-    lv_obj_t *l = ra_w_label(row, 48, (RA_UI_SHEET_ROW_H - lh) / 2, 120, lh, text, FONT_ROW, COL_INK,
+    lv_obj_t *l = ra_w_label(row, 56, (RA_UI_SHEET_ROW_H - lh) / 2, 120, lh, text, FONT_ROW, COL_INK,
                              LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
     ra_w_text_states(l, COL_INK, COL_INK);
     if(out_label) *out_label = l;
@@ -790,8 +791,9 @@ static void build_sheet(ra_ui_t *ui)
     lv_obj_set_style_radius(grab, 2, 0);
 
     ra_trans_set_sheet_top(RA_UI_SHEET_Y);
-    /* No Library button, gear or Play row: the left-edge swipe, the pull
-     * down from the top edge and the play/pause key already do those. */
+    /* Feedback 6: Library and Settings are rows like the others (24 px
+     * icons), below Contents, Bookmarks and Search; each opens its screen
+     * with the slide (ui_play), never a cut. */
     ui->chrome_library_btn = ui->chrome_library_label = ui->gear_btn = NULL;
     lv_obj_t *im;
 
@@ -812,14 +814,14 @@ static void build_sheet(ra_ui_t *ui)
                              LV_TEXT_ALIGN_RIGHT);
 
     int ry = RA_UI_SHEET_ROW_Y - RA_UI_SHEET_Y;
-    ui->menu_btn = sheet_row(ui, ry, RA_ICON_CONTENTS, 16, "Contents", &ui->menu_label);
+    ui->menu_btn = sheet_row(ui, ry, RA_ICON_CONTENTS, 24, "Contents", &ui->menu_label);
     ui->menu_icon = NULL;
     ui->b_chev = ra_w_icon(ui->menu_btn, 204, 14, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
     ra_w_icon_states(ui->b_chev, COL_INK_SOFT, COL_INK_SOFT);
     wire_button(ui, ui->menu_btn, RA_UI_BTN_DRAWER_TOGGLE);
     ui->menu_label = NULL;      /* the row says "Contents"; the position is host text only */
 
-    ui->sh_bm_btn = sheet_row(ui, ry + RA_UI_SHEET_ROW_H, RA_ICON_BOOKMARK, 20, "Bookmarks", NULL);
+    ui->sh_bm_btn = sheet_row(ui, ry + RA_UI_SHEET_ROW_H, RA_ICON_BOOKMARK, 24, "Bookmarks", NULL);
     ui->sh_bm_count = ra_w_label(ui->sh_bm_btn, 150, (RA_UI_SHEET_ROW_H - lh) / 2, 46, lh, "", FONT_UI, COL_INK_SOFT,
                                  LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_RIGHT);
     ra_w_text_states(ui->sh_bm_count, COL_INK_SOFT, COL_INK_SOFT);
@@ -828,10 +830,21 @@ static void build_sheet(ra_ui_t *ui)
     wire_button(ui, ui->sh_bm_btn, RA_UI_BTN_BOOKMARK_LIST);
 
     /* Search: no gesture reaches it, so the drawer lists it. */
-    lv_obj_t *srow = sheet_row(ui, ry + 2 * RA_UI_SHEET_ROW_H, RA_ICON_SEARCH, 20, "Search", NULL);
+    lv_obj_t *srow = sheet_row(ui, ry + 2 * RA_UI_SHEET_ROW_H, RA_ICON_SEARCH, 24, "Search", NULL);
     im = ra_w_icon(srow, 204, 14, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
     ra_w_icon_states(im, COL_INK_SOFT, COL_INK_SOFT);
     wire_button(ui, srow, RA_UI_BTN_SEARCH);
+
+    ui->chrome_library_btn = sheet_row(ui, ry + 3 * RA_UI_SHEET_ROW_H, RA_ICON_LIBRARY, 24, "Library",
+                                       &ui->chrome_library_label);
+    im = ra_w_icon(ui->chrome_library_btn, 204, 14, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
+    ra_w_icon_states(im, COL_INK_SOFT, COL_INK_SOFT);
+    wire_button(ui, ui->chrome_library_btn, RA_UI_BTN_LIBRARY);
+
+    ui->gear_btn = sheet_row(ui, ry + 4 * RA_UI_SHEET_ROW_H, RA_ICON_SETTINGS, 24, "Settings", NULL);
+    im = ra_w_icon(ui->gear_btn, 204, 14, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
+    ra_w_icon_states(im, COL_INK_SOFT, COL_INK_SOFT);
+    wire_button(ui, ui->gear_btn, RA_UI_BTN_SETTINGS);
     ui->a_btn = ui->a_icon = ui->sh_play_label = ui->sh_play_time = NULL;
     ui->a_icon_id = RA_ICON_PAUSE;
 
@@ -910,6 +923,19 @@ static void hints_seen(ra_ui_t *ui, int bits)
     if(ui->cbs.settings_changed) ui->cbs.settings_changed(ui->cbs.ctx, &ui->set, RA_UI_SET_HINTS);
 }
 
+/* The fades over the text and the scroll thumb's lane follow the layout
+ * (portrait and the F13 landscape page): built once, re-placed on a turn. */
+static void overlays_place(ra_ui_t *ui)
+{
+    int foot = geo.h - RA_UI_TEXT_COL_Y - RA_UI_TEXT_COL_H;
+    if(ui->edges)
+        ra_comp_edges_place(ui->edges, 0, 0, geo.text_w, geo.h, RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP, RA_UI_TEXT_COL_Y,
+                            RA_UI_FADE_BOTTOM + foot, foot);
+    if(ui->sbar)
+        ra_comp_scroll_thumb_place(ui->sbar, RA_UI_SCROLLBAR_X, RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP,
+                                   RA_UI_TEXT_COL_H - RA_UI_FADE_TOP - RA_UI_FADE_BOTTOM);
+}
+
 static void build_reader(ra_ui_t *ui)
 {
     /* The text area is ONE clickable viewport the full screen width
@@ -951,6 +977,7 @@ static void build_reader(ra_ui_t *ui)
                               RA_UI_H - RA_UI_TEXT_COL_Y - RA_UI_TEXT_COL_H);
     ui->sbar = ra_comp_scroll_thumb(ui->root, RA_UI_SCROLLBAR_X, RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP,
                                     RA_UI_TEXT_COL_H - RA_UI_FADE_TOP - RA_UI_FADE_BOTTOM);
+    overlays_place(ui);
     ui->marks_page = -1;
     ui->marks_serial = -1;
     ui->pressed_sentence = -1;
@@ -2035,7 +2062,7 @@ static int scroll_set(ra_ui_t *ui, int32_t y)
     mv.x2 = RA_UI_SCROLLBAR_X - 3;
     if(ui->ep.on && !ui_panel(ui) && !over && !lead_low() && env &&
        ra_present_move(ui->col, mv, 0, -y, env->surface)) {
-        lv_area_t lane = { RA_UI_SCROLLBAR_X - 2, mv.y1, RA_UI_W - 1, mv.y2 };
+        lv_area_t lane = { RA_UI_SCROLLBAR_X - 2, mv.y1, geo.text_w - 1, mv.y2 };
         lv_obj_invalidate_area(ui->text_area, &lane);
         lv_area_t st_top, st_bot;
         if(ra_comp_edges_strips(ui->edges, &st_top, &st_bot)) {
@@ -3181,7 +3208,9 @@ static void render_chrome(ra_ui_t *ui, int state, int icon, const char *t1, cons
         ui->stat_lv_sets += (uint32_t)ra_comp_pill_set(ui->pill, &ps);
         ui_set_hidden(ui, ui->pill, panel || ui->sheet_open);
     }
-    ui_set_hidden(ui, ui->bar_glyph, dot != BAR_DOT_BROWSE);
+    /* The pill says "Back" while browsing; nothing else at the bottom edge
+     * (feedback 4: the old bar's glyph is gone). */
+    ui_set_hidden(ui, ui->bar_glyph, 1);
     ui->b_icon_id = dot == BAR_DOT_BROWSE ? RA_ICON_NOW_READING : icon;
     {
         int a_ok = ui->st.audio_ok && !ui->err1[0] && !book_end(ui);
@@ -6141,6 +6170,7 @@ int ra_ui_set_layout(ra_ui_t *ui, int layout)
     }
     for(int i = 0; i < BM_MARKS; i++) lv_obj_set_x(ui->bm_mark[i], BM_MARK_X);
     lv_obj_set_x(ui->mark_bar, geo.bar_x);
+    overlays_place(ui);
     /* The error band sits on the page's last grid rows (spec 2.8). */
     if(ui->band) lv_obj_set_pos(ui->band, land ? 16 : 12, land ? RA_UI_LAND_H - 72 : RA_UI_BAND_Y);
     ui->rail_mode = -1;
