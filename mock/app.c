@@ -61,6 +61,8 @@ typedef struct {
 
 struct app {
     app_opts_t opts;
+    uint16_t *home;            /* F11c: the launch Home picture (RA_TR_HOME_BYTES) */
+    int home_requests;
 
     ra_manifest_t manifest;
     char state_path[1024];
@@ -450,6 +452,45 @@ static void mock_transitions_env(const app_t *a)
     env.trace = mock_tr_trace;
     ra_trans_set_env(&env);
 }
+
+/* F11c: what hb_launch_snapshot gives the device, read from a file once,
+ * held for the session and lent to the transition. */
+static void mock_load_home(app_t *a)
+{
+    const char *path = a->opts.home_snapshot;
+    if(path == NULL) path = getenv("RA_HOME_SNAPSHOT");
+    ra_trans_set_home(NULL);
+    if(path == NULL || path[0] == '\0') return;
+    FILE *f = fopen(path, "rb");
+    if(f == NULL) return;
+    uint16_t *px = calloc(1, RA_TR_HOME_BYTES);
+    size_t n = px ? fread(px, 1, RA_TR_SNAP_BYTES + 1, f) : 0;
+    fclose(f);
+    if(n != RA_TR_SNAP_BYTES) {
+        free(px);
+        app_log(a, "home: %s is not a 240x432 RGB565 picture: wallpaper colour", path);
+        return;
+    }
+    a->home = px;
+    ra_trans_set_home(px);
+    app_log(a, "home: picture from %s", path);
+}
+
+/* F11c: hb_app_request_home. The mock has no RetailOS to go to: the
+ * transition parks on Home and gives the Library back after
+ * RA_TR_HOME_PARK_MS, as when the stock path declines. */
+static int lib_cb_go_home(void *ctx)
+{
+    app_t *a = (app_t *)ctx;
+    a->home_requests++;
+    app_log(a, "home: requested (%s)", a->opts.home_refuse ? "refused" : "queued");
+    printf("[trace] %-8s 0x%08x 0x%08x\n", "RAHOME", (unsigned)a->home_requests, a->opts.home_refuse ? 0u : 1u);
+    return a->opts.home_refuse ? 0 : 1;
+}
+
+int app_home_requests(const app_t *app) { return app ? app->home_requests : 0; }
+int app_home_loaded(const app_t *app) { return app && app->home != NULL; }
+void app_set_home_refuse(app_t *app, int refuse) { if(app) app->opts.home_refuse = refuse ? 1 : 0; }
 
 /* F11: the Library under a left-edge slide (library mode only). */
 static lv_obj_t *cb_library_root(void *ctx)
@@ -1836,6 +1877,8 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
         lcbs.now_reading = lib_cb_now_reading;
         lcbs.resume_reader = lib_cb_resume;
         lcbs.open_settings = lib_cb_open_settings;
+        lcbs.go_home = lib_cb_go_home;
+        mock_load_home(a);
         a->lib = ra_library_create(lv_screen_active(), &lcbs);
         if(a->lib == NULL) { set_err(err, err_cap, "cannot create library UI"); app_destroy(a); return NULL; }
         a->in_library = 1;
@@ -1963,6 +2006,7 @@ void app_destroy(app_t *app)
             ra_library_destroy(app->lib);
             app->lib = NULL;
         }
+        ra_trans_abort();
         mock_free_book_covers(app);
         lv_display_t *d = app->disp;
         app->disp = NULL;
@@ -1980,6 +2024,11 @@ void app_destroy(app_t *app)
     if(app->draw_buf) { free(app->draw_buf); app->draw_buf = NULL; }
     free(app->sx_buf);
     free(app->lt_text);
+    if(app->home) {
+        if(ra_trans_home() == app->home) ra_trans_set_home(NULL);
+        free(app->home);
+        app->home = NULL;
+    }
     if(app->fig_f) { fclose(app->fig_f); app->fig_f = NULL; }
     free(app->fig_px);
     free(app->fig_load_px);

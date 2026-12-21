@@ -59,6 +59,7 @@ static void usage(FILE *f)
         "  --window            With --selftest: use a real SDL window + real time instead of headless virtual time\n"
         "  --evidence-dir DIR  With --selftest: write step screenshots (BMP) into DIR\n"
         "  --sandbox DIR       With --selftest: directory for the scripted state files\n"
+        "  --home-snapshot FILE   F11c: the Home picture behind the Library swipe (240x432 RGB565; else $RA_HOME_SNAPSHOT)\n"
         "  --figures-package DIR  With --selftest: illustrated fixture for the F2 step (default: <package>-figures)\n"
         "  --inline-package DIR   With --selftest: inline images fixture (default: <package>-inline)\n"
         "  --rich-package DIR     With --selftest: F5 rich text fixture (default: <package>-rich)\n"
@@ -85,6 +86,7 @@ typedef struct {
     const char *figures_package_dir;
     const char *inline_package_dir;
     const char *rich_package_dir;
+    const char *home_snapshot;
     int fresh;
     int paused;
     int wrong_audio;
@@ -145,6 +147,10 @@ static int parse_cli(int argc, char **argv, cli_opts_t *o)
             if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
             o->inline_package_dir = argv[i];
         }
+        else if(strcmp(a, "--home-snapshot") == 0) {
+            if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
+            o->home_snapshot = argv[i];
+        }
         else if(strcmp(a, "--sandbox") == 0) {
             if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
             o->sandbox_dir = argv[i];
@@ -188,6 +194,7 @@ static int run_interactive(const cli_opts_t *o)
     ao.create_ui = 1;
     ao.quiet = o->quiet;
     ao.theme = o->theme;
+    ao.home_snapshot = o->home_snapshot;
 
     char err[512];
     app_t *app = app_create(&ao, err, sizeof(err));
@@ -296,6 +303,7 @@ int main(int argc, char **argv)
             snprintf(rsib, sizeof(rsib), "%.*s-rich", (int)n, o.package_dir);
             so.rich_package_dir = rsib;
         }
+        so.home_snapshot = o.home_snapshot;
         so.use_window = o.window ? 1 : 0;
         so.verbose = o.quiet ? 0 : 1;
         int save_quiet = 0;

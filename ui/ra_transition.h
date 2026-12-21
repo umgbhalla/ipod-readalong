@@ -89,6 +89,22 @@ extern "C" {
  * it). Same snapshots, commit rule, settle and lead guard as the slides. */
 #define RA_TR_SHEET     5
 #define RA_TR_SHEET_DOWN 6
+#define RA_TR_HOME      7   /* F11c: right from the left edge: the Library slides right over Home */
+
+/* F11c Home: the destination is the Home screen the platform copied at
+ * launch (hb_launch_snapshot: 240 x 432 RGB565, top row first). The owner
+ * keeps that buffer, at least RA_TR_HOME_BYTES (one snapshot plus one row of
+ * slack for LVGL's sub-image description), for the whole session and hands
+ * it over with ra_trans_set_home; the transition only borrows it. Without
+ * one (older resident, failed copy, low heap) the Library slides over the
+ * plain Home wallpaper colour instead, in a buffer held only during the
+ * gesture. A committed release is parked: the overlay stays on the Home
+ * picture (no redraw, input swallowed) while RetailOS navigates, for at most
+ * RA_TR_HOME_PARK_MS; if the app is still in front then, the Library
+ * returns. */
+#define RA_TR_HOME_BYTES      (RA_TR_SNAP_BYTES + RA_TR_W * 2)
+#define RA_TR_HOME_FILL       0x39c7u   /* RetailOS 1.1.2 Home wallpaper (RGB565) */
+#define RA_TR_HOME_PARK_MS    1500
 
 /* F11b played transitions (no finger): ra_trans_play / ra_trans_zoom.
  *   RA_TR_PLAY_BACK  the current screen leaves along kind's direction and
@@ -110,6 +126,7 @@ extern "C" {
 #define RA_TR_OUT_NO_MEM     4   /* snapshot allocation failed: instant switch */
 #define RA_TR_OUT_LOW_LEAD   5   /* lead too low at the start: instant switch */
 #define RA_TR_OUT_ABORT      6   /* owner aborted (new press, destroy) */
+#define RA_TR_OUT_HOME_REFUSED 7 /* F11c: released past 1/3 but the Home request failed: sprang back */
 
 typedef struct {
     /* Snapshot memory (device: the OS heap; default lv_malloc / lv_free).
@@ -222,6 +239,28 @@ int ra_trans_sheet_top(void);
 /* Played drawer: open (1) rises the sheet that sw(ctx) shows, close (0)
  * drops it. Same return and guard as ra_trans_play. */
 int ra_trans_sheet(int open, lv_obj_t *screen, ra_trans_switch_fn sw, void *ctx);
+/* ---- F11c: out to Home ---------------------------------------------------
+ * The Home picture (RA_TR_HOME_BYTES or more, RGB565) or NULL for the plain
+ * wallpaper colour. Borrowed, never freed here. */
+void ra_trans_set_home(const void *rgb565);
+const void *ra_trans_home(void);
+
+/* Start the Home slide over screen (the Library): one snapshot of the screen
+ * as it is, the Home picture under it. Same guard, refusals and return as
+ * ra_trans_begin; follow with ra_trans_drag. */
+int ra_trans_begin_home(lv_obj_t *screen);
+
+/* The owner's Home request (hb_app_request_home): 1 when queued. */
+typedef int (*ra_trans_home_fn)(void *ctx);
+
+/* Release of a Home slide. Past 1/3 or a fling calls request(ctx) once:
+ * accepted, the Library settles off and the overlay parks on Home (returns
+ * 1); refused (0, RA_TR_OUT_HOME_REFUSED) or short, it springs back
+ * (returns 0). -1: no Home slide is being dragged. */
+int ra_trans_release_home(ra_trans_home_fn request, void *ctx);
+
+/* 1 while a committed Home slide holds the Home picture on screen. */
+int ra_trans_parked(void);
 
 /* Keep the overlay above whatever the switch showed. */
 void ra_trans_raise(void);

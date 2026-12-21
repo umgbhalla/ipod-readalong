@@ -30,6 +30,7 @@ PKG       ?= $(REPO_DIR)/fixture/dist/the-lantern-keeper
 FIGPKG    ?= $(REPO_DIR)/fixture/dist/the-lantern-keeper-figures
 INLPKG    ?= $(REPO_DIR)/fixture/dist/the-lantern-keeper-inline
 RICHPKG   ?= $(REPO_DIR)/fixture/dist/the-lantern-keeper-rich
+HOME565   ?= $(REPO_DIR)/fixture/home/launch.rgb565
 SANDBOX   ?= $(MOCK_DIR)/build/sandbox
 
 # ---- SDL2 (Homebrew): flags from sdl2-config --------------------------------
@@ -235,7 +236,7 @@ selftest: $(BIN) $(BUILD)/test-contents $(BUILD)/test-transition $(BUILD)/test-s
 	$(BUILD)/test-transition
 	$(BUILD)/test-slides
 	@mkdir -p "$(SANDBOX)" "$(MOCK_DIR)/evidence/raw"
-	$(BIN) --selftest --package "$(PKG)" --figures-package "$(FIGPKG)" --inline-package "$(INLPKG)" --rich-package "$(RICHPKG)" --evidence-dir "$(MOCK_DIR)/evidence/raw" --sandbox "$(SANDBOX)"
+	$(BIN) --selftest --package "$(PKG)" --figures-package "$(FIGPKG)" --inline-package "$(INLPKG)" --rich-package "$(RICHPKG)" --home-snapshot "$(HOME565)" --evidence-dir "$(MOCK_DIR)/evidence/raw" --sandbox "$(SANDBOX)"
 
 clean:
 	rm -rf $(BUILD)

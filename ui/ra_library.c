@@ -83,6 +83,7 @@
 #define RA_LIB_FINISHED_OPA   178
 #define RA_LIB_BROKEN_OPA     110
 #define RA_LIB_MARQUEE_PX_S   30     /* one-shot marquee speed */
+#define RA_LIB_HOME_MAX_MS    1000   /* RA_UI_SWIPE_MAX_MS: an edge drag must start moving by then */
 
 /* ---- Internal types ------------------------------------------------------- */
 
@@ -115,11 +116,23 @@ typedef struct {
     lv_obj_t *chev;
 } ra_library_row_t;
 
+/* F11c: one press tracked from the left edge. */
+typedef struct {
+    int down;                   /* a press is in progress */
+    int edge;                   /* it started at x < RA_LIB_EDGE_PX and Home is offered */
+    int home;                   /* it moved right first: a swipe to Home */
+    int tr;                     /* 0 undecided, 1 the slide is dragged, 2 instant rules */
+    lv_point_t p0;
+    uint32_t t0;
+} ra_library_edge_t;
+
 struct ra_library {
     ra_library_cbs_t cbs;
     lv_obj_t *count_label;      /* header: "2 books" */
     lv_point_t pull0;           /* a pull down from the header */
     uint32_t pull_t0;
+    ra_library_edge_t edge;
+    uint32_t home_requests;
     int tr_arg;                 /* F11b: the book a played open switches to */
     const ra_palette_t *pal;
     int fam;
@@ -551,6 +564,110 @@ static void library_open_book(ra_library_t *ui, int i)
     }
 }
 
+/* ---- F11c: the left-edge swipe out to Home --------------------------------
+ * Like the stock Settings swipe back, continued at the top level: a press
+ * at x < RA_LIB_EDGE_PX that first moves RA_LIB_TAP_SLOP to the right
+ * (more across than down) slides the Library off with the finger over the
+ * Home picture, with the F11 depth (shadow on Home, 1/3 parallax, dim that
+ * fades as Home is uncovered). The release decides (1/3 or a fling): the
+ * owner's go_home queues RetailOS's own Home action and narration carries
+ * on in the background service; otherwise the Library springs back. Rows,
+ * the list and the bar all feed this one tracker. */
+static int home_offered(const ra_library_t *ui)
+{
+    if(ui->cbs.go_home == NULL || !ui->visible || ui->covered) return 0;
+    if(lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) return 0;
+    lv_display_t *d = lv_obj_get_display(ui->root);
+    /* Portrait only: the launch picture and Home itself are 240 x 432. */
+    return d != NULL && lv_display_get_horizontal_resolution(d) == RA_LIB_W &&
+           lv_display_get_vertical_resolution(d) == RA_LIB_H;
+}
+
+static int lib_go_home(void *ctx)
+{
+    ra_library_t *ui = ctx;
+    ui->home_requests++;
+    int ok = ui->cbs.go_home(ui->cbs.ctx);
+    library_status(ui, ok ? "home: requested" : "home: request refused");
+    return ok;
+}
+
+uint32_t ra_library_home_requests(const ra_library_t *ui)
+{
+    return ui ? ui->home_requests : 0;
+}
+
+/* Returns 1 when the press belongs to the Home swipe (the caller then
+ * leaves it alone). */
+static int edge_event(ra_library_t *ui, lv_event_code_t code)
+{
+    ra_library_edge_t *g = &ui->edge;
+    lv_indev_t *indev = lv_indev_active();
+    if(indev == NULL) return 0;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    if(code == LV_EVENT_PRESSED) {
+        lv_memzero(g, sizeof(*g));
+        g->down = 1;
+        g->p0 = p;
+        g->t0 = lv_tick_get();
+        g->edge = p.x < RA_LIB_EDGE_PX && home_offered(ui);
+        return 0;
+    }
+    if(!g->down || !g->edge) return 0;
+    int dx = p.x - g->p0.x, dy = p.y - g->p0.y;
+    int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    if(code == LV_EVENT_PRESSING) {
+        if(g->tr == 1) {
+            if(ra_trans_dragging()) ra_trans_drag(dx);
+            if(!ra_trans_dragging()) g->tr = 2;     /* snapped (low lead): instant rules */
+            return 1;
+        }
+        if(g->tr) return g->home;
+        if(ax < RA_LIB_TAP_SLOP && ay < RA_LIB_TAP_SLOP) return 0;
+        g->tr = 2;                                   /* decided now, once */
+        if(dx <= 0 || ax <= ay || lv_tick_elaps(g->t0) > RA_LIB_HOME_MAX_MS) {
+            g->edge = 0;                             /* a scroll or a drift: not ours */
+            return 0;
+        }
+        g->home = 1;
+        lv_obj_t *act = lv_indev_get_active_obj();
+        if(act) lv_obj_remove_state(act, LV_STATE_PRESSED);   /* the snapshot shows no press tint */
+        marquee_stop(ui);
+        if(!ra_trans_enabled()) return 1;            /* Instant: the release decides */
+        if(!ra_trans_begin_home(lv_obj_get_screen(ui->root))) {
+            library_status(ui, "home slide refused: instant rules");
+            return 1;
+        }
+        g->tr = 1;
+        ra_trans_drag(dx);
+        return 1;
+    }
+    if(code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        g->down = 0;
+        if(!g->home) return 0;
+        if(g->tr == 1 && ra_trans_dragging()) {
+            if(code == LV_EVENT_PRESS_LOST) {
+                ra_trans_abort();
+                return 1;
+            }
+            ra_trans_drag(dx);
+            if(ra_trans_release_home(lib_go_home, ui) <= 0) library_status(ui, "home slide: back");
+            return 1;
+        }
+        /* No overlay (Instant, refused, snapped): the same 1/3 rule. */
+        if(code == LV_EVENT_RELEASED && dx * 3 >= RA_LIB_W && ax > ay) lib_go_home(ui);
+        return 1;
+    }
+    return 0;
+}
+
+static void edge_cb(lv_event_t *e)
+{
+    ra_library_t *ui = lv_event_get_user_data(e);
+    if(ui != NULL) edge_event(ui, lv_event_get_code(e));
+}
+
 static void row_event_cb(lv_event_t *e)
 {
     ra_library_row_t *r = lv_event_get_user_data(e);
@@ -558,6 +675,11 @@ static void row_event_cb(lv_event_t *e)
     ra_library_t *ui = r->ui;
     lv_event_code_t code = lv_event_get_code(e);
     lv_indev_t *indev = lv_indev_active();
+    if(code != LV_EVENT_CLICKED && edge_event(ui, code)) {
+        r->moved = 1;                            /* never a tap or a hold */
+        return;
+    }
+    if(code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) return;
 
     if(code == LV_EVENT_PRESSED) {
         r->long_fired = 0;
@@ -746,6 +868,8 @@ static void create_row(ra_library_t *ui, int i)
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_CLICKED, r);
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_PRESSING, r);
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_PRESSED, r);
+    lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_RELEASED, r);
+    lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_PRESS_LOST, r);
     r->row = row;
     /* The current card's ribbon: 3 px mark_bar, 5 px in from the card's
      * left edge (x 8), 12 px from its top and bottom. */
@@ -1034,6 +1158,14 @@ static void build_chrome(ra_library_t *ui)
     /* Without this a fast fling still drags past the last row and LVGL
      * animates it back (rule 1: no lv_anim while audio plays). */
     ra_w_no_overscroll(ui->list);
+    /* F11c: the edge swipe to Home starts anywhere along the left edge:
+     * on a row (row_event_cb), the list's paper or the top bar. */
+    lv_obj_add_flag(ui->bar, LV_OBJ_FLAG_CLICKABLE);
+    static const lv_event_code_t edge_codes[] = { LV_EVENT_PRESSED, LV_EVENT_PRESSING, LV_EVENT_RELEASED, LV_EVENT_PRESS_LOST };
+    for(unsigned k = 0; k < sizeof(edge_codes) / sizeof(edge_codes[0]); k++) {
+        lv_obj_add_event_cb(ui->list, edge_cb, edge_codes[k], ui);
+        lv_obj_add_event_cb(ui->bar, edge_cb, edge_codes[k], ui);
+    }
 
     ui->toast = ra_w_box(ui->root, RA_LIB_TOAST_X, RA_LIB_TOAST_Y, RA_LIB_TOAST_W, RA_LIB_TOAST_H, COL_TOAST_BG,
                          LV_OPA_COVER);

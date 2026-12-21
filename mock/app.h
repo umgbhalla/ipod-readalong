@@ -43,6 +43,11 @@ typedef struct {
     int quiet;                 /* 1 = suppress app_log output */
     int theme;                 /* --theme: APP_THEME_FILE (settings file / light), _LIGHT or _DARK */
     int hints;                 /* headless: 1 = keep the first-launch hints (Rev 4); 0 = seen */
+    /* F11c: the Home picture hb_launch_snapshot would copy (240 x 432 RGB565,
+     * 207,360 bytes; --home-snapshot, else $RA_HOME_SNAPSHOT). NULL / "" /
+     * unreadable: the plain wallpaper colour, like an older resident. */
+    const char *home_snapshot;
+    int home_refuse;           /* 1: the Home request is refused (an older resident) */
 } app_opts_t;
 
 #define APP_THEME_FILE  0
@@ -85,6 +90,11 @@ int app_quit_requested(const app_t *app);
 /* Dump the real LVGL framebuffer (240x432, XRGB8888 snapshot) to a 32-bit
  * top-down BMP file. Returns 0 on success. */
 int app_screenshot(app_t *app, const char *path);
+/* F11c: Home requests the Library swipe made, and whether a Home picture
+ * was loaded. */
+int app_home_requests(const app_t *app);
+int app_home_loaded(const app_t *app);
+void app_set_home_refuse(app_t *app, int refuse);
 
 /* ---- read-only accessors (selftest/logging) ------------------------------ */
 const ra_manifest_t *app_manifest(const app_t *app);

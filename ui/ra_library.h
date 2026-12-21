@@ -117,7 +117,18 @@ typedef struct {
     /* Optional gear in the top bar: open the Settings panel (ra_setpanel.h)
      * over the Library. NULL: no gear. */
     void (*open_settings)(void *ctx);
+
+    /* Optional F11c swipe out to Home: a right drag from the left edge
+     * (x < RA_LIB_EDGE_PX) slides the Library off with the finger over the
+     * Home picture (ra_trans_set_home); past 1/3 or a fling calls go_home
+     * once (hb_app_request_home: 1 when queued; 0 springs back). Portrait
+     * only: never offered on a display that is not 240 wide. With
+     * Transitions set to Instant a release past 1/3 just calls it. NULL: no
+     * gesture (the Home key still exits). */
+    int (*go_home)(void *ctx);
 } ra_library_cbs_t;
+
+#define RA_LIB_EDGE_PX 16
 
 typedef struct ra_library ra_library_t;
 
@@ -179,6 +190,9 @@ int ra_library_apply_fonts(ra_library_t *ui);
 lv_obj_t *ra_library_settings_button(const ra_library_t *ui);
 /* 1 while a row title runs its one-shot marquee. */
 int ra_library_marquee_running(const ra_library_t *ui);
+
+/* F11c: Home requests made from the left-edge swipe (accepted or not). */
+uint32_t ra_library_home_requests(const ra_library_t *ui);
 
 /* Transient toast 16..224 x 376..424 (toast_bg, toast_ink) that hides
  * itself after ~2 s of LVGL time. NULL or "" clears it. */

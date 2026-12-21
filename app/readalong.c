@@ -64,6 +64,15 @@ static inline int hb_speech_book(hb_speech_book_t *m) { (void)m; return 0; }
 #include "ra_transition.h"
 #include "ra_present.h"
 #include "hb_heap.h"
+#if defined(__has_include)
+#if __has_include("hb_home.h")
+#include "hb_home.h"
+#define RA_HAVE_HOME 1
+#endif
+#endif
+#ifndef RA_HAVE_HOME
+#define RA_HAVE_HOME 0
+#endif
 
 #define PKG_ROOT       "/Data/ReadAlong"
 #define BOOKS_DIR      PKG_ROOT "/books"
@@ -83,6 +92,77 @@ static int s_chapter_index = -1;
 static char s_root[96] = PKG_ROOT;
 static ra_ui_t *s_ui;
 static ra_library_t *s_lib;
+
+/* ---- F11c: the Home picture behind the Library swipe ----------------------
+ * hb_launch_snapshot copies the Home screen RetailOS still shows before our
+ * first frame (RC6 resident, hb_home.h). It is held in the OS heap for the
+ * session and lent to ra_transition; it is given up (plain wallpaper colour
+ * from then on) when a figure needs the room, and freed at unload. Without
+ * it, an older resident or a failed copy, the slide uses the wallpaper
+ * colour in a buffer held only during the gesture. */
+#define RA_HOME_HEAP_MARGIN (256u * 1024u)
+static uint16_t *s_home_px;
+
+static void home_snapshot_take(void)
+{
+#if RA_HAVE_HOME
+    uint32_t largest = hb_os_heap_largest();
+    if (largest < RA_TR_HOME_BYTES + RA_HOME_HEAP_MARGIN) {
+        hb_trace_log("RAHOMESN", 0x0E000000u, largest);
+        return;
+    }
+    s_home_px = (uint16_t *)hb_os_alloc(RA_TR_HOME_BYTES);
+    if (!s_home_px) return;
+    uint32_t t0 = hb_time_uptime_us();
+    int ok = hb_launch_snapshot(s_home_px, HB_LAUNCH_PIXELS);
+    hb_trace_log("RAHOMESN", ok ? 1u : 0u, hb_time_uptime_us() - t0);
+    if (!ok) {
+        hb_os_free(s_home_px);
+        s_home_px = NULL;
+    }
+    ra_trans_set_home(s_home_px);
+#endif
+}
+
+static void home_snapshot_free(void)
+{
+    ra_trans_set_home(NULL);
+    if (s_home_px) hb_os_free(s_home_px);
+    s_home_px = NULL;
+}
+
+/* A figure needs need bytes more than the heap has: the Home picture goes
+ * (only while no transition borrows it). */
+static void home_make_room(uint32_t need)
+{
+    if (!s_home_px || ra_trans_active() || hb_os_heap_largest() >= need) return;
+    home_snapshot_free();
+    hb_trace_log("RAHOMESN", 0x0F000000u, hb_os_heap_largest());
+}
+
+static int home_supported(void)
+{
+#if RA_HAVE_HOME
+    return hb_shared && hb_shared->platform == HB_PLATFORM && (hb_shared->services & HB_SERVICE_HOME);
+#else
+    return 0;
+#endif
+}
+
+/* Library swipe released past 1/3: RetailOS's own Home action, queued. The
+ * P8 service keeps narrating in the background; the normal exit callback
+ * saves the position. */
+static int lib_go_home(void *ctx)
+{
+    (void)ctx;
+#if RA_HAVE_HOME
+    int ok = hb_app_request_home();
+    hb_trace_log("RAHOME", ok ? 1u : 0u, s_home_px ? 1u : 0u);
+    return ok;
+#else
+    return 0;
+#endif
+}
 static uint32_t s_last_poll_ms;
 static uint32_t s_last_autosave_ms;
 static uint32_t s_last_pos_trace_ms;
@@ -306,6 +386,7 @@ static void fig_free_all(void)
 static int fig_start_load(const char *rel, uint32_t w, uint32_t h, int detail)
 {
     uint32_t need = w * h * 2u;
+    home_make_room(need + FIG_RESERVE);
     uint32_t largest = hb_os_heap_largest();
     if (largest < need + FIG_RESERVE) {
         hb_trace_log("RAFIG", 0x04000000u | fig_kb(need), largest);
@@ -480,6 +561,7 @@ static void fig_cb_want_detail(void *ctx)
 static void *fig_cb_view_alloc(void *ctx, uint32_t bytes)
 {
     (void)ctx;
+    home_make_room(bytes + FIG_RESERVE);
     uint32_t largest = hb_os_heap_largest();
     if (largest < bytes + FIG_RESERVE) {
         hb_trace_log("RAFIG", 0x04000000u | fig_kb(bytes), largest);
@@ -2312,6 +2394,7 @@ static void tr_trace(const char *tag, uint32_t a, uint32_t b) { hb_trace_log(tag
 static void free_app_buffers(void)
 {
     ra_trans_unload();
+    home_snapshot_free();
     fig_free_all();
     flush_slide_save();
     flush_export();                         /* Home or unload: the reader goes */
@@ -2397,6 +2480,7 @@ static ra_library_cbs_t make_library_cbs(void)
     cbs.now_reading = lib_now_reading;
     cbs.resume_reader = lib_resume_reader;
     cbs.open_settings = lib_open_settings;
+    if (home_supported()) cbs.go_home = lib_go_home;   /* F11c */
     return cbs;
 }
 
@@ -2659,6 +2743,8 @@ HB_APP_ENTRY(payload_entry)
      * or listening, which also stops the frame callback that drives audio. */
     hb_wake_lock(true);
     hb_trace_init();
+    /* F11c: before anything can draw, while the LCD still shows Home. */
+    home_snapshot_take();
     hb_fs_mkdir("/Data");
     hb_fs_mkdir(PKG_ROOT);
     hb_fs_mkdir(BOOKS_DIR);

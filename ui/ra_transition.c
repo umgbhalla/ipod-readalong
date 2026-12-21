@@ -34,11 +34,15 @@ static struct {
     uint32_t last_drag_us, settle_first_us;
     lv_display_t *surface_display;
     int presented;
+    int dst_borrowed;        /* F11c: dst is the owner's Home picture */
+    int parked;              /* F11c: committed Home slide holds Home */
+    lv_timer_t *park_timer;
     lv_image_dsc_t img_dst, img_cur;
     lv_anim_t anim;
 } s;
 
 static ra_trans_stats_t s_last, s_st;
+static const uint8_t *s_home;     /* F11c: the owner's Home picture, borrowed */
 static uint32_t s_counts[8];
 static int s_enabled = 1;
 
@@ -95,7 +99,7 @@ static int is_sheet(int kind) { return kind == RA_TR_SHEET || kind == RA_TR_SHEE
 int ra_trans_distance(int kind)
 {
     if(is_sheet(kind)) return RA_TR_H - s_sheet_top;
-    return kind == RA_TR_LIBRARY || kind == RA_TR_ZOOM ? RA_TR_W : RA_TR_H;
+    return kind == RA_TR_LIBRARY || kind == RA_TR_ZOOM || kind == RA_TR_HOME ? RA_TR_W : RA_TR_H;
 }
 
 static void trace(const char *tag, uint32_t a, uint32_t b)
@@ -127,8 +131,9 @@ static void publish(void)
 static void free_buffers(void)
 {
     if(s.cur) s_env.free(s.cur);
-    if(s.dst) s_env.free(s.dst);
+    if(s.dst && !s.dst_borrowed) s_env.free(s.dst);
     s.cur = s.dst = NULL;
+    s.dst_borrowed = 0;
 }
 
 void ra_trans_unload(void)
@@ -143,7 +148,11 @@ void ra_trans_unload(void)
 /* Overlay gone (deleted by us or with its screen): free everything once. */
 static void teardown(int outcome)
 {
-    int had = s.ov != NULL || s.cur != NULL;
+    /* A parked Home slide already published its result. */
+    int had = (s.ov != NULL || s.cur != NULL) && !s.parked;
+    s.parked = 0;
+    if(s.park_timer) lv_timer_delete(s.park_timer);
+    s.park_timer = NULL;
     if(s.settling) lv_anim_delete(&s, NULL);
     lv_obj_t *ov = s.ov;
     s.ov = NULL;
@@ -209,7 +218,7 @@ static int render_screen(lv_obj_t *scr, uint8_t *buf)
  * shadow line reads one byte of .rodata. */
 static void pick_profile(void)
 {
-    int facing = s.kind == RA_TR_LIBRARY ? RA_DEPTH_LEFT : s.kind == RA_TR_CONTENTS ? RA_DEPTH_DOWN : RA_DEPTH_UP;
+    int facing = s.kind == RA_TR_LIBRARY || s.kind == RA_TR_HOME ? RA_DEPTH_LEFT : s.kind == RA_TR_CONTENTS ? RA_DEPTH_DOWN : RA_DEPTH_UP;
     s.prof = ra_depth_profile(facing, ra_depth_set(), &s.plen);
     if(s.plen > RA_TR_SHADOW_PX) s.plen = RA_TR_SHADOW_PX;
 }
@@ -688,7 +697,7 @@ static void take_surface(lv_display_t *disp)
 void ra_trans_present(void)
 {
     if(!s.surface_display || !s.cur) return;
-    if(!lead_ok()) {
+    if(!s.parked && !lead_ok()) {
         teardown(RA_TR_OUT_SNAP_LEAD);
         return;
     }
@@ -733,7 +742,7 @@ static void refuse(int kind, int outcome)
 static void init_kind(int kind)
 {
     s.kind = kind;
-    s.axis = kind == RA_TR_LIBRARY ? 0 : 1;
+    s.axis = kind == RA_TR_LIBRARY || kind == RA_TR_HOME ? 0 : 1;
     s.sign = kind == RA_TR_CONTENTS ? -1 : 1;
     s.dist = ra_trans_distance(kind);
 }
@@ -743,14 +752,15 @@ static int alloc_snaps(int kind)
 {
     s_st.heap_before = heap_free();
     s.cur = s_env.alloc(TR_ALLOC);
-    s.dst = s.cur ? s_env.alloc(TR_ALLOC) : NULL;
+    s.dst_borrowed = kind == RA_TR_HOME && s_home != NULL;
+    s.dst = !s.cur ? NULL : s.dst_borrowed ? (uint8_t *)s_home : s_env.alloc(TR_ALLOC);
     if(s.dst == NULL) {
         free_buffers();
         s.kind = RA_TR_NONE;
         refuse(kind, RA_TR_OUT_NO_MEM);
         return 0;
     }
-    s_st.bytes = 2u * TR_ALLOC;
+    s_st.bytes = (s.dst_borrowed ? 1u : 2u) * TR_ALLOC;
     s_st.heap_during = heap_free();
     return 1;
 }
@@ -861,6 +871,8 @@ int ra_trans_commits(int kind, int travel, int speed_px_s)
     return speed_px_s >= RA_TR_FLING_PX_S && travel >= RA_TR_FLING_MIN_PX;
 }
 
+static void park(int outcome);
+
 static void anim_exec(void *var, int32_t v)
 {
     (void)var;
@@ -868,7 +880,12 @@ static void anim_exec(void *var, int32_t v)
     if(!lead_ok()) {
         /* Snap: the end state is already the owner's (switched or not). */
         s.offset = s.target;
-        teardown(RA_TR_OUT_SNAP_LEAD);
+        if(s.kind == RA_TR_HOME && s_st.committed) {
+            /* Home is on its way: one last frame of it, never the Library. */
+            lv_anim_delete(&s, NULL);
+            park(RA_TR_OUT_SNAP_LEAD);
+        }
+        else teardown(RA_TR_OUT_SNAP_LEAD);
         return;
     }
     set_offset((int)v);
@@ -879,7 +896,8 @@ static void anim_ready(lv_anim_t *a)
     (void)a;
     if(!s.settling) return;
     s.settling = 0;       /* the anim is ending: do not delete it again */
-    teardown(s_st.committed ? RA_TR_OUT_DONE : RA_TR_OUT_SPRING);
+    if(s.kind == RA_TR_HOME && s_st.committed) park(RA_TR_OUT_DONE);
+    else teardown(s_st.committed ? RA_TR_OUT_DONE : RA_TR_OUT_SPRING);
 }
 
 /* Ease out from the current offset to target over at most
@@ -923,6 +941,90 @@ int ra_trans_release(void)
     s.dragging = 0;
     s_st.committed = commit;
     if(!settle_to(commit ? s.dist : 0)) teardown(commit ? RA_TR_OUT_DONE : RA_TR_OUT_SPRING);
+    return commit;
+}
+
+/* ---- F11c out to Home ------------------------------------------------------ */
+
+void ra_trans_set_home(const void *rgb565) { s_home = rgb565; }
+const void *ra_trans_home(void) { return s_home; }
+int ra_trans_parked(void) { return s.ov != NULL && s.parked; }
+
+static void park_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    s.park_timer = NULL;          /* one shot: LVGL deletes it after this call */
+    teardown(RA_TR_OUT_DONE);     /* still in front: the Library returns */
+}
+
+/* Hold the Home picture: no animation, no redraw beyond the frame that
+ * shows offset dist, presses swallowed, until the app leaves or the park
+ * timer gives the Library back. The result is published now. */
+static void park(int outcome)
+{
+    s.settling = 0;
+    s.dragging = 0;
+    set_offset(s.dist);
+    if(s_st.outcome == RA_TR_OUT_NONE) s_st.outcome = outcome;
+    s_st.heap_after = heap_free();
+    publish();
+    s.parked = 1;
+    if(s.ov) lv_obj_add_flag(s.ov, LV_OBJ_FLAG_CLICKABLE);
+    s.park_timer = lv_timer_create(park_timer_cb, RA_TR_HOME_PARK_MS, NULL);
+    if(s.park_timer) lv_timer_set_repeat_count(s.park_timer, 1);
+}
+
+int ra_trans_begin_home(lv_obj_t *screen)
+{
+    if(s.busy) return 0;
+    if(s.ov || s.cur) ra_trans_abort();
+    lv_memzero(&s_st, sizeof(s_st));
+    s_st.kind = RA_TR_HOME;
+    s_st.min_lead_ms = -1;
+    if(screen == NULL) return 0;
+    if(!lead_ok()) {
+        refuse(RA_TR_HOME, RA_TR_OUT_LOW_LEAD);
+        return 0;
+    }
+    lv_memzero(&s, sizeof(s));
+    init_kind(RA_TR_HOME);
+    if(!alloc_snaps(RA_TR_HOME)) return 0;
+    uint32_t t0 = now_us();
+    int ok = render_screen(screen, s.cur);
+    if(ok && !s.dst_borrowed) {
+        /* No Home picture: the plain wallpaper colour. */
+        uint32_t pair = RA_TR_HOME_FILL | (RA_TR_HOME_FILL << 16);
+        uint32_t *p = (uint32_t *)s.dst;
+        for(uint32_t i = 0; i < TR_ALLOC / 4u; i++) p[i] = pair;
+    }
+    s_st.snap_us = now_us() - t0;
+    if(!ok) {
+        free_buffers();
+        s_st.heap_after = heap_free();
+        s.kind = RA_TR_NONE;
+        refuse(RA_TR_HOME, RA_TR_OUT_ABORT);
+        return 0;
+    }
+    s.dragging = 1;
+    s.offset = 0;
+    return make_overlay(RA_TR_HOME, screen);
+}
+
+int ra_trans_release_home(ra_trans_home_fn request, void *ctx)
+{
+    if(!s.dragging || s.ov == NULL || s.kind != RA_TR_HOME) return -1;
+    int speed = release_speed();
+    int commit = ra_trans_commits(s.kind, s.offset, speed);
+    s.dragging = 0;
+    if(commit && (request == NULL || !request(ctx))) {
+        commit = 0;
+        s_st.outcome = RA_TR_OUT_HOME_REFUSED;
+    }
+    s_st.committed = commit;
+    if(!settle_to(commit ? s.dist : 0)) {
+        if(commit) park(RA_TR_OUT_DONE);
+        else teardown(RA_TR_OUT_SPRING);
+    }
     return commit;
 }
 
@@ -1046,6 +1148,6 @@ uint32_t ra_trans_bytes_held(void)
 {
     uint32_t n = 0;
     if(s.cur) n += TR_ALLOC;
-    if(s.dst) n += TR_ALLOC;
+    if(s.dst && !s.dst_borrowed) n += TR_ALLOC;
     return n;
 }

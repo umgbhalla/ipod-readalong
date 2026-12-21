@@ -6819,6 +6819,340 @@ static void step_transitions(st_t *st, const app_opts_t *base)
 }
 
 /* ========================================================================
+ *  Phase T: F11c swipe out to Home (ra_library.c + ra_transition.c)
+ *
+ *  Real LVGL pointer drags from the Library's left edge over the launch
+ *  Home picture (fixture/home/launch.rgb565, the RC5.2 replay dump): a
+ *  partial drag springs back, a release past 1/3 and a fling request Home
+ *  once and park on the Home picture (taps swallowed) until the mock's
+ *  missing RetailOS hands the Library back, a refused request springs
+ *  back, Instant and a low lead request Home without an overlay, the plain
+ *  wallpaper colour without a picture, nothing offered off the edge, on a
+ *  vertical drag or in landscape; mid-drag goldens light + dark checked
+ *  pixel by pixel; nothing held, animated or timed afterwards.
+ * ======================================================================== */
+
+static uint16_t *hs_load(const char *path)
+{
+    if(path == NULL) return NULL;
+    FILE *f = fopen(path, "rb");
+    if(f == NULL) return NULL;
+    uint16_t *px = malloc(RA_TR_SNAP_BYTES);
+    size_t n = px ? fread(px, 1, RA_TR_SNAP_BYTES, f) : 0;
+    fclose(f);
+    if(n != RA_TR_SNAP_BYTES) { free(px); return NULL; }
+    return px;
+}
+
+static uint32_t hs_rgb(uint16_t c, int dim)
+{
+    uint32_t r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+    r = (r << 3) | (r >> 2);
+    g = (g << 2) | (g >> 4);
+    b = (b << 3) | (b >> 2);
+    uint32_t k = 255u - (uint32_t)dim;
+    return ((r * k / 255u) << 16) | ((g * k / 255u) << 8) | (b * k / 255u);
+}
+
+static int hs_library_shows(app_t *app)
+{
+    const ra_ui_t *ui = app_ui(app);
+    const ra_library_t *lib = app_library(app);
+    return app_library_in_library(app) && lib && !lv_obj_has_flag(ra_library_root(lib), LV_OBJ_FLAG_HIDDEN) &&
+           (ui == NULL || lv_obj_has_flag(ra_ui_root((ra_ui_t *)ui), LV_OBJ_FLAG_HIDDEN));
+}
+
+/* The frame at offset d: Library rest shot moved right by d, Home (or the
+ * fill) under it with 1/3 parallax and the dim. Returns failures. */
+static int hs_check_frame(st_t *st, const char *mid, const char *rest, const uint16_t *home, int d, const char *what)
+{
+    int D = RA_TR_W, lag = (D - d) / RA_TR_PARALLAX_DIV;
+    int dim = RA_TR_DIM_MAX_OPA * (D - d) / D;
+    int bad = 0, n_mov = 0, n_dst = 0;
+    for(int x = 3; x < RA_UI_W; x += 13) {
+        for(int y = 5; y < RA_UI_H; y += 31) {
+            uint32_t got = ep_pixel(mid, x, y), want;
+            int moving = x >= d;
+            if(!moving && x >= d - RA_TR_SHADOW_PX - 2) continue;    /* the shadow strip */
+            if(moving) { want = ep_pixel(rest, x - d, y); n_mov++; }
+            else { want = hs_rgb(home ? home[y * RA_TR_W + x + lag] : RA_TR_HOME_FILL, dim); n_dst++; }
+            if(!ep_near(got, want, 10)) {
+                if(bad < 3) st_out(st, "    %s: (%d,%d) %s got %06x want %06x", what, x, y, moving ? "library" : "home",
+                                   (unsigned)got, (unsigned)want);
+                bad++;
+            }
+        }
+    }
+    st_check(st, bad == 0 && n_mov > 0 && n_dst > 0,
+             "%s: Library moved by %d px, Home under it with 1/3 parallax and dim %d (%d off of %d/%d)", what, d, dim, bad,
+             n_mov, n_dst);
+    if(d > RA_TR_SHADOW_PX + 4) {
+        int y = 214;
+        uint32_t pn = ep_pixel(mid, d - 1, y), pf = ep_pixel(mid, d - RA_TR_SHADOW_PX - 1, y);
+        uint32_t en = hs_rgb(home ? home[y * RA_TR_W + d - 1 + lag] : RA_TR_HOME_FILL, dim);
+        uint32_t ef = hs_rgb(home ? home[y * RA_TR_W + d - RA_TR_SHADOW_PX - 1 + lag] : RA_TR_HOME_FILL, dim);
+        st_check(st, tr_lum(pn) < tr_lum(en) && ep_near(pf, ef, 10),
+                 "%s: shadow on Home at the Library's edge (lum %d under %d), gone %d px in", what, tr_lum(pn), tr_lum(en),
+                 RA_TR_SHADOW_PX + 1);
+    }
+    return bad;
+}
+
+static void step_home_swipe(st_t *st, const app_opts_t *base)
+{
+    const char *id = "42";
+    int fb = st_step_begin(st, id, "F11c swipe out to Home: left-edge drag over the launch Home picture, 1/3 + fling request Home once, park, spring back, refused, Instant, low lead, wallpaper fallback, off-edge/vertical/landscape not offered, goldens light + dark");
+    uint16_t *home = hs_load(st->o->home_snapshot);
+    st_check(st, home != NULL, "Home picture fixture %s is 240x432 RGB565", st->o->home_snapshot ? st->o->home_snapshot : "(none)");
+
+    char libdir[1400], statedir[1400], booksdir[1500], b1[1500], cmd[3200];
+    snprintf(libdir, sizeof(libdir), "%s/home-lib", st->sandbox);
+    snprintf(statedir, sizeof(statedir), "%s/home-lib/state", st->sandbox);
+    snprintf(booksdir, sizeof(booksdir), "%s/books", libdir);
+    snprintf(b1, sizeof(b1), "%s/the-lantern-keeper", booksdir);
+    st_rm_rf_sandbox(libdir);
+    mkdir(libdir, 0755);
+    mkdir(statedir, 0755);
+    mkdir(booksdir, 0755);
+    snprintf(cmd, sizeof(cmd), "cp -R '%s' '%s'", st->o->package_dir, b1);
+    st_check(st, system(cmd) == 0, "could not stage the Home library");
+
+    app_opts_t ao = *base;
+    ao.package_dir = NULL;
+    ao.library_dir = booksdir;
+    ao.state_dir = statedir;
+    ao.state_path = NULL;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.headless = st->o->use_window ? 0 : 1;
+    ao.theme = APP_THEME_LIGHT;
+    ao.home_snapshot = home ? st->o->home_snapshot : NULL;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "Home app failed: %s", err)) {
+        free(home);
+        st_out(st, "  %s FAIL | (no app)", id);
+        return;
+    }
+    const ra_trans_env_t env0 = *ra_trans_env();
+    ra_trans_set_enabled(1);
+    ptr_attach();
+    advance_ms(st, app, 100);
+    st_check(st, hs_library_shows(app), "the app starts on the Library");
+    st_check(st, app_home_loaded(app) == (home != NULL) && (ra_trans_home() != NULL) == (home != NULL),
+             "the launch picture is held for the session and lent to the transition");
+
+    static const tr_edge_t edge = { RA_TR_HOME, "home", 4, 214, 1, 0 };
+    const uint32_t held_home = RA_TR_SNAP_BYTES + RA_TR_W * 2;   /* the shadow is a const profile */
+    char rest[1600], mid[1600], what[96], g[96];
+    int timers0 = tr_timer_count();
+    uint32_t done0 = ra_trans_count(RA_TR_OUT_DONE);
+
+    for(int t = 0; t < 2; t++) {
+        const char *tn = t ? "dark" : "light";
+        if(t) {
+            ra_library_t *lib = (ra_library_t *)app_library(app);
+            ra_theme_set(RA_THEME_DARK);
+            ra_library_apply_theme(lib);
+            advance_ms(st, app, 60);
+        }
+        tr_shot_path(st, rest, sizeof(rest), "f11c_rest_library");
+        app_screenshot(app, rest);
+        int req0 = app_home_requests(app);
+
+        /* a. partial drag, still, release: springs back, no request. */
+        int part = 48;
+        tr_press_move(app, &edge, part, 6, 16);
+        snprintf(what, sizeof(what), "home %s partial", tn);
+        st_check(st, ra_trans_dragging() && ra_trans_kind() == RA_TR_HOME && ra_trans_offset() == part,
+                 "%s: the Library follows the finger (%d px, want %d)", what, ra_trans_offset(), part);
+        st_check(st, ra_trans_bytes_held() == held_home,
+                 "%s: one Library snapshot held, the Home picture borrowed (%u bytes)", what, (unsigned)ra_trans_bytes_held());
+        tr_hold_release(app, &edge, part, 120);
+        advance_ms(st, app, 220);
+        const ra_trans_stats_t *ls = ra_trans_last();
+        st_check(st, !ra_trans_active() && ls->kind == RA_TR_HOME && ls->outcome == RA_TR_OUT_SPRING &&
+                     app_home_requests(app) == req0 && hs_library_shows(app),
+                 "%s: sprang back, no Home request (outcome %d, %d requests)", what, ls->outcome, app_home_requests(app) - req0);
+        st_check(st, ra_trans_bytes_held() == 0 && lv_anim_count_running() == 0 && tr_timer_count() == timers0,
+                 "%s: idle again: no bytes, no animation, no extra timer", what);
+        st_check(st, app_ui(app) == NULL, "%s: no book opened by the drag", what);
+
+        /* b. past 1/3: mid-drag golden, then release: one request, park. */
+        int far = RA_TR_W * 45 / 100;
+        tr_press_move(app, &edge, far, 10, 16);
+        snprintf(what, sizeof(what), "home %s mid-drag", tn);
+        tr_shot_path(st, mid, sizeof(mid), "f11c_mid");
+        app_screenshot(app, mid);
+        snprintf(g, sizeof(g), "b%d_f11c_home_mid_%s", 1 + t, tn);
+        st_shot(st, app, g);
+        hs_check_frame(st, mid, rest, home, far, what);
+        tr_hold_release(app, &edge, far, 120);
+        st_check(st, app_home_requests(app) == req0 + 1, "%s: released past 1/3: Home requested once at the release", what);
+        advance_ms(st, app, 220);
+        ls = ra_trans_last();
+        st_check(st, ls->outcome == RA_TR_OUT_DONE && ls->committed && ra_trans_parked(),
+                 "%s: the Library left within 200 ms and Home stays on screen (outcome %d, parked %d)", what, ls->outcome,
+                 ra_trans_parked());
+        st_check(st, ls->frames >= 4 && ls->settle_frames >= 2, "%s: frames while dragging and settling (%u, %u settle)", what,
+                 (unsigned)ls->frames, (unsigned)ls->settle_frames);
+        tr_shot_path(st, mid, sizeof(mid), "f11c_parked");
+        app_screenshot(app, mid);
+        snprintf(g, sizeof(g), "b%d_f11c_home_parked_%s", 3 + t, tn);
+        st_shot(st, app, g);
+        {
+            int off = 0, n = 0;
+            for(int y = 3; y < RA_UI_H; y += 17)
+                for(int x = 1; x < RA_UI_W; x += 11, n++)
+                    if(!ep_near(ep_pixel(mid, x, y), hs_rgb(home ? home[y * RA_TR_W + x] : RA_TR_HOME_FILL, 0), 8)) off++;
+            st_check(st, off == 0, "%s: parked on the exact Home picture, no dim (%d of %d off)", what, off, n);
+        }
+        ptr_tap(app, 120, 120);       /* on a row under the parked picture */
+        advance_ms(st, app, 40);
+        st_check(st, app_ui(app) == NULL && ra_trans_parked() && app_home_requests(app) == req0 + 1,
+                 "%s: a tap on the parked Home picture reaches nothing", what);
+        advance_ms(st, app, RA_TR_HOME_PARK_MS + 50);
+        st_check(st, !ra_trans_active() && hs_library_shows(app) && ra_trans_bytes_held() == 0 &&
+                     lv_anim_count_running() == 0 && tr_timer_count() == timers0,
+                 "%s: still in front after %d ms: the Library returns, nothing held, no timer left", what, RA_TR_HOME_PARK_MS);
+
+        /* c. fling: 60 px in three quick reads. */
+        tr_press_move(app, &edge, 60, 3, 16);
+        snprintf(what, sizeof(what), "home %s fling", tn);
+        st_check(st, ra_trans_dragging() && ra_trans_kind() == RA_TR_HOME, "%s: the drag runs the Home slide", what);
+        ptr_step(app, edge.x0 + 60, edge.y0, 0, 16);
+        lv_timer_handler();
+        st_check(st, app_home_requests(app) == req0 + 2, "%s: a 60 px fling requests Home", what);
+        advance_ms(st, app, 220 + RA_TR_HOME_PARK_MS + 50);
+        st_check(st, !ra_trans_active() && ra_trans_bytes_held() == 0 && hs_library_shows(app), "%s: parked, then idle", what);
+    }
+    ra_theme_set(RA_THEME_LIGHT);
+    ra_library_apply_theme((ra_library_t *)app_library(app));
+    advance_ms(st, app, 60);
+    tr_shot_path(st, rest, sizeof(rest), "f11c_rest_library");
+    app_screenshot(app, rest);
+
+    /* d. not offered: off the edge, a vertical drag at the edge. */
+    {
+        int req0 = app_home_requests(app);
+        tr_edge_t off = edge;
+        off.x0 = RA_LIB_EDGE_PX + 4;
+        tr_press_move(app, &off, 150, 8, 16);
+        st_check(st, !ra_trans_active(), "a right drag from x %d (off the edge) shows no Home slide", off.x0);
+        tr_hold_release(app, &off, 150, 0);
+        advance_ms(st, app, 60);
+        st_check(st, app_home_requests(app) == req0 && app_ui(app) == NULL && hs_library_shows(app),
+                 "... requests nothing and opens nothing");
+        tr_edge_t down = { RA_TR_HOME, "down", 4, 300, 0, -1 };
+        tr_press_move(app, &down, 120, 8, 16);
+        st_check(st, !ra_trans_active(), "a vertical drag at the edge is no Home slide");
+        tr_hold_release(app, &down, 120, 0);
+        advance_ms(st, app, 60);
+        st_check(st, app_home_requests(app) == req0 && hs_library_shows(app), "... and requests nothing");
+    }
+
+    /* e. refused (an older resident): springs back, Library stays. */
+    {
+        app_set_home_refuse(app, 1);
+        int req0 = app_home_requests(app);
+        tr_press_move(app, &edge, 130, 8, 16);
+        tr_hold_release(app, &edge, 130, 120);
+        advance_ms(st, app, 220);
+        const ra_trans_stats_t *ls = ra_trans_last();
+        st_check(st, app_home_requests(app) == req0 + 1 && ls->outcome == RA_TR_OUT_HOME_REFUSED && !ls->committed &&
+                     !ra_trans_active() && !ra_trans_parked() && hs_library_shows(app) && ra_trans_bytes_held() == 0,
+                 "a refused Home request springs back to the Library (outcome %d)", ls->outcome);
+        app_set_home_refuse(app, 0);
+    }
+
+    /* f. Instant: no overlay, the release past 1/3 requests Home. */
+    {
+        int req0 = app_home_requests(app);
+        ra_trans_set_enabled(0);
+        tr_press_move(app, &edge, 120, 8, 16);
+        st_check(st, !ra_trans_active(), "Instant: the edge drag shows no overlay");
+        tr_hold_release(app, &edge, 120, 0);
+        st_check(st, app_home_requests(app) == req0 + 1, "Instant: the release past 1/3 requests Home");
+        tr_press_move(app, &edge, 60, 8, 16);
+        tr_hold_release(app, &edge, 60, 0);
+        st_check(st, app_home_requests(app) == req0 + 1, "Instant: a release short of 1/3 requests nothing");
+        ra_trans_set_enabled(1);
+        advance_ms(st, app, 60);
+    }
+
+    /* g. Low lead: refused at the start, instant rules at the release. */
+    {
+        int req0 = app_home_requests(app);
+        ra_trans_env_t env = env0;
+        env.lead_ms = tr_test_lead;
+        ra_trans_set_env(&env);
+        s_tr_lead = RA_TR_MIN_LEAD_MS - 1;
+        tr_press_move(app, &edge, 120, 8, 16);
+        st_check(st, !ra_trans_active() && ra_trans_last()->outcome == RA_TR_OUT_LOW_LEAD,
+                 "lead %d ms: no Home slide (outcome %d)", (int)s_tr_lead, ra_trans_last()->outcome);
+        tr_hold_release(app, &edge, 120, 0);
+        st_check(st, app_home_requests(app) == req0 + 1, "low lead: the release past 1/3 still requests Home");
+        /* The lead drops mid-drag: torn down at once, the release decides. */
+        s_tr_lead = 2000;
+        tr_press_move(app, &edge, 40, 4, 16);
+        st_check(st, ra_trans_dragging(), "lead 2000 ms: the Home slide runs");
+        s_tr_lead = 100;
+        ptr_step(app, edge.x0 + 120, edge.y0, 1, 16);
+        lv_timer_handler();
+        st_check(st, !ra_trans_active() && ra_trans_bytes_held() == 0, "lead 100 ms mid-drag: overlay gone at once");
+        ptr_step(app, edge.x0 + 120, edge.y0, 0, 16);
+        lv_timer_handler();
+        st_check(st, app_home_requests(app) == req0 + 2, "... and the release past 1/3 requests Home");
+        s_tr_lead = -1;
+        ra_trans_set_env(&env0);
+        advance_ms(st, app, 60);
+    }
+
+    /* h. No Home picture (older resident, failed copy): wallpaper colour. */
+    {
+        const void *pic = ra_trans_home();
+        ra_trans_set_home(NULL);
+        int d = 72;                   /* short of 1/3: springs back */
+        tr_press_move(app, &edge, d, 8, 16);
+        snprintf(what, sizeof(what), "home fallback mid-drag");
+        st_check(st, ra_trans_dragging() && ra_trans_bytes_held() == held_home + RA_TR_SNAP_BYTES + RA_TR_W * 2,
+                 "%s: a wallpaper buffer is held only during the gesture (%u bytes)", what, (unsigned)ra_trans_bytes_held());
+        tr_shot_path(st, mid, sizeof(mid), "f11c_fallback");
+        app_screenshot(app, mid);
+        st_shot(st, app, "b5_f11c_home_fallback_mid_light");
+        hs_check_frame(st, mid, rest, NULL, d, what);
+        tr_hold_release(app, &edge, d, 120);
+        advance_ms(st, app, 220);
+        st_check(st, !ra_trans_active() && ra_trans_bytes_held() == 0, "%s: sprang back and freed", what);
+        ra_trans_set_home(pic);
+    }
+
+    /* i. Landscape: the Library swipe to Home is not offered. */
+    {
+        int req0 = app_home_requests(app);
+        lv_display_t *disp = lv_display_get_default();
+        lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_90);
+        advance_ms(st, app, 40);
+        tr_press_move(app, &edge, 150, 8, 16);
+        st_check(st, !ra_trans_active(), "landscape (%d x %d): no Home slide", (int)lv_display_get_horizontal_resolution(disp),
+                 (int)lv_display_get_vertical_resolution(disp));
+        tr_hold_release(app, &edge, 150, 0);
+        st_check(st, app_home_requests(app) == req0, "landscape: nothing requested (the Home key exits)");
+        lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_0);
+        advance_ms(st, app, 60);
+    }
+
+    ptr_detach();
+    app_destroy(app);
+    free(home);
+    st_check(st, !ra_trans_active() && ra_trans_bytes_held() == 0 && ra_trans_home() == NULL,
+             "nothing held or lent after the app is gone");
+    st_step_end(st, id, fb, NULL, "home slides parked: %u; Home pictures in light and dark",
+                (unsigned)(ra_trans_count(RA_TR_OUT_DONE) - done0));
+}
+
+/* ========================================================================
  *  Phase S: F11b slides everywhere (played transitions)
  *
  *  Real taps (LVGL pointer reads) on: a Library row (the reader slides in
@@ -9165,6 +9499,8 @@ int selftest_run(const selftest_opts_t *opts)
     step_classic(&st, &base);
     /* ---------------- Phase T: Vocalizer books (iPod voice) ---------------- */
     step_vocalizer(&st, &base);
+    /* ---------------- Phase U: F11c swipe out to Home ---------------- */
+    step_home_swipe(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);
