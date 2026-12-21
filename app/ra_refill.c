@@ -2,6 +2,9 @@
 #include "hb_sdk.h"
 #include "hb_heap.h"
 #include "hb_shared.h"
+#ifdef HB_SERVICE_AUDIO_POWER
+#include "hb_audio_power.h"
+#endif
 #include "ra_refill.h"
 #include "ra_audio_out.h"
 #include <stddef.h>
@@ -203,6 +206,18 @@ static int media_claimed(void)
            __atomic_load_n(&hb_shared->ra_media.claim, __ATOMIC_ACQUIRE) != 0;
 }
 
+/* The resident consults this timestamp only for automatic sleep.
+ * Both the command and tick paths publish under the decoder gate.
+ * The independent audiod timestamp is never owned by this app. */
+static void publish_power(int playing)
+{
+#ifdef HB_SERVICE_AUDIO_POWER
+    hb_audio_power(playing);
+#else
+    (void)playing;
+#endif
+}
+
 static void *pump(void *arg)
 {
     (void)arg;
@@ -222,6 +237,7 @@ static void *pump(void *arg)
             ra_audio_tick();
             ra_audio_state_t a;
             ra_audio_get_state(&a);
+            publish_power(a.playing);
             sample_heap(a.playing);
             delay = ra_audio_refill_delay_us();
             ticks++;
@@ -264,6 +280,7 @@ static int control(void)
 static int finish(int result)
 {
     ra_audio_get_state(&last);
+    publish_power(last.playing);
     leave();
     return result;
 }
@@ -339,6 +356,7 @@ void ra_refill_frame(void)
         if (!thread) {
             ra_audio_tick();
             ra_audio_get_state(&last);
+            publish_power(last.playing);
             sample_heap(last.playing);
         }
     }
@@ -393,6 +411,7 @@ int ra_refill_shutdown(void)
     }
     if (!enter()) return 0;
     drain();
+    publish_power(0);
     leave();
     return 1;
 }
