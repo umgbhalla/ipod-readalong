@@ -1,0 +1,9 @@
+{
+  "scheduler_ms": 1,
+  "file_read_us": 1300,
+  "ns_per_instruction": 5.9,
+  "fat_us_per_KiB": 97.5,
+  "lvgl_flush_ns_per_pixel": 41.3,
+  "thumb_decode_us_per_frame": 11664.500600000001,
+  "vfp_decode_us_per_frame": 1049.63655
+}
