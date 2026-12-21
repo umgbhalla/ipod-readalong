@@ -1102,6 +1102,42 @@ static int item_padding(int para)
     return 2 * RA_UI_SENT_PAD_V + (para ? RA_UI_PARA_EXTRA : 0);
 }
 
+/* Balanced line breaks (ra_rag_breaks, docs/research/good-rag.md): on by
+ * default; a change takes effect at the next layout. */
+static int s_rag = 1;
+
+void ra_ui_set_rag(int on) { s_rag = on ? 1 : 0; }
+int ra_ui_rag(void) { return s_rag; }
+
+static int32_t rag_width(const char *s, uint32_t len, void *ctx)
+{
+    lv_text_attributes_t a;
+    lv_text_attributes_init(&a);
+    return lv_text_get_width(s, len, (const lv_font_t *)ctx, &a);
+}
+
+/* Once a plain sentence's lines are counted: where its rows break, kept as
+ * line lengths. Same line count, so the row height does not change. 1 when
+ * it measured the row. */
+static int rag_plan(ra_pagination_t *p, int s, const char *text, const lv_font_t *font, int32_t max_w, int rows)
+{
+    p->brk_count[s] = 0;
+    if(!s_rag || rows < 2 || rows > RA_RAG_MAX_LINES || !text) return 0;
+    uint16_t br[RA_RAG_MAX_LINES];
+    int n = ra_rag_breaks(text, max_w, rows, rag_width, (void *)font, br);
+    if(n <= 0 || p->brk_used + n > RA_MAX_LINE_BREAKS) return 1;
+    uint16_t at = 0;
+    for(int j = 0; j < n; j++) {
+        if(br[j] - at > 255) return 1;
+        p->brk_len[p->brk_used + j] = (uint8_t)(br[j] - at);
+        at = (uint16_t)(br[j] + 1);
+    }
+    p->brk_first[s] = p->brk_used;
+    p->brk_count[s] = (uint8_t)n;
+    p->brk_used = (uint16_t)(p->brk_used + n);
+    return 1;
+}
+
 /* Use LVGL's line breaks without measuring every glyph a second time
  * for a maximum width we never use. Stop even inside a long item. */
 #define LINES_PER_SLICE 64
@@ -1179,6 +1215,10 @@ int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
                 if(text[n - 1] == '\n' || text[n - 1] == '\r') p->rows++;
             }
             h = p->rows * pitch - RA_UI_TEXT_LINE_SPACE + item_padding(para);
+            /* Balancing measures the row's words once more: charge the
+             * slice that many lines again. */
+            if(shown == texts[i] && !ra_rich_has(p->rich, i)) line += rag_plan(p, i, shown, font, attrs.max_width, p->rows) * p->rows;
+            else p->brk_count[i] = 0;
         }
         p->heights[i] = (uint32_t)h;
         if(p->used_px && p->used_px + RA_UI_SENT_GAP + h > RA_UI_PAGE_BUDGET) {
@@ -1198,6 +1238,10 @@ int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
     if(count > RA_MAX_PAGES) return RA_ERR_FULL;
     lv_memcpy(ch->sentence_page, p->starts, ch->sentence_count * sizeof p->starts[0]);
     lv_memcpy(ch->sentence_h, p->heights, ch->sentence_count * sizeof p->heights[0]);
+    lv_memcpy(ch->brk_first, p->brk_first, ch->sentence_count * sizeof p->brk_first[0]);
+    lv_memcpy(ch->brk_count, p->brk_count, ch->sentence_count * sizeof p->brk_count[0]);
+    lv_memcpy(ch->brk_len, p->brk_len, p->brk_used);
+    ch->brk_used = p->brk_used;
     lv_memzero(ch->page_offset, sizeof ch->page_offset);
     lv_memzero(ch->page_frac, sizeof ch->page_frac);
     ch->page_count = count;
@@ -1582,6 +1626,24 @@ static void bind_row(ra_ui_t *ui, page_label_t *pl, int s)
             lv_label_set_text(l, comp);
         else lv_label_set_text_static(l, ui->texts[s] ? ui->texts[s] : "");
         pl->nmarks = nm;
+    }
+    else if(!img && ui->texts[s] && ui->chapter->brk_count[s]) {
+        /* Balanced breaks: the sentence with its break spaces as '\n' (same
+         * bytes, so word offsets, the underline and taps hold). */
+        static char rb[RA_RICH_COMPOSE_CAP];
+        const ra_chapter_t *ch = ui->chapter;
+        size_t len = lv_strlen(ui->texts[s]);
+        if(len < sizeof rb) {
+            lv_memcpy(rb, ui->texts[s], len + 1);
+            uint32_t at = 0;
+            for(int j = 0; j < ch->brk_count[s]; j++) {
+                at += ch->brk_len[ch->brk_first[s] + j];
+                if(at < len && rb[at] == ' ') rb[at] = '\n';
+                at++;
+            }
+            lv_label_set_text(l, rb);
+        }
+        else lv_label_set_text_static(l, ui->texts[s]);
     }
     else lv_label_set_text_static(l, img ? "" : (ui->texts[s] ? ui->texts[s] : ""));
     ui->stat_lv_sets++;

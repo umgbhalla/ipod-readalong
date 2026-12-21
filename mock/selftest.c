@@ -1903,6 +1903,16 @@ static int32_t st_turn_ms(const ra_chapter_t *ch, int page)
 
 /* F10: the text of sentence s as the reader shows it, both parts joined
  * when the sentence is split over pages. Browses there and back. */
+/* A reader label's text as the sentence: balanced line breaks
+ * (ra_rag_breaks) only turn spaces into '\n'. */
+static int st_row_text_is(const char *shown, const char *text)
+{
+    if(!shown || !text) return 0;
+    for(; *text; shown++, text++)
+        if(*shown != *text && !(*shown == '\n' && *text == ' ')) return 0;
+    return *shown == 0;
+}
+
 static int st_sentence_text(ra_ui_t *ui, const ra_chapter_t *ch, int s, char *out, size_t cap)
 {
     out[0] = '\0';
@@ -1915,6 +1925,8 @@ static int st_sentence_text(ra_ui_t *ui, const ra_chapter_t *ch, int s, char *ou
         if(w == NULL) break;
         size_t n = strlen(out);
         snprintf(out + n, cap - n, "%s", lv_label_get_text(w));
+        for(char *c = out + n; *c; c++)
+            if(*c == '\n') *c = ' ';   /* a balanced line break shows a space */
         parts++;
         if(ra_chapter_last_sentence_on_page(ch, p) != s || p + 1 >= ch->page_count || !ch->page_offset[p + 1]) break;
     }
@@ -2049,8 +2061,8 @@ static void step_fonts(st_t *st, const app_opts_t *base)
     st_check(st, ch != NULL && ch->sentence_count >= 4, "typography chapter must load (all cues resolved)");
     lv_obj_t *w0 = ui ? ra_ui_sentence_widget(ui, 0) : NULL;
     lv_obj_t *w1 = ui ? ra_ui_sentence_widget(ui, 1) : NULL;
-    st_check(st, w0 != NULL && strcmp(lv_label_get_text(w0), S1n) == 0, "em dashes must reach the reader label unfolded");
-    st_check(st, w1 != NULL && strcmp(lv_label_get_text(w1), S2n) == 0, "curly quotes, apostrophe and ellipsis must reach the label unfolded");
+    st_check(st, w0 != NULL && st_row_text_is(lv_label_get_text(w0), S1n), "em dashes must reach the reader label unfolded");
+    st_check(st, w1 != NULL && st_row_text_is(lv_label_get_text(w1), S2n), "curly quotes, apostrophe and ellipsis must reach the label unfolded");
     st_check(st, w0 != NULL && lv_obj_get_style_text_font(w0, LV_PART_MAIN) == ra_font_body &&
                  ra_font_body == &ra_font_vibes14, "reader sentences use ra_font_body (Vibes Mono 14 by default)");
     st_check(st, ui != NULL && ra_ui_layout_overflow_px(ui) == 0, "typography page must not overflow (%d px)", ui ? ra_ui_layout_overflow_px(ui) : -1);
@@ -3076,8 +3088,8 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
     st_check(st, w && lv_obj_get_style_text_font(w, LV_PART_MAIN) == wf, "italic line uses the wrapper face");
     st_check(st, w && rich_first_cp(lv_label_get_text(w)) >= 0xF0000, "'Every evening' drawn italic (private codepoints)");
     w = fg_show_sentence(st, app, plain);
-    st_check(st, w && lv_obj_get_style_text_font(w, LV_PART_MAIN) == ra_font_body && lv_label_get_text(w) == lc->texts[plain],
-             "plain line keeps the body face and the borrowed text");
+    st_check(st, w && lv_obj_get_style_text_font(w, LV_PART_MAIN) == ra_font_body && (lv_label_get_text(w) == lc->texts[plain] || st_row_text_is(lv_label_get_text(w), lc->texts[plain])),
+             "plain line keeps the body face and the borrowed text (or its copy with balanced breaks)");
     st_shot(st, app, "90_rich_reader_light");
     w = fg_show_sentence(st, app, s_li);
     st_check(st, w && strncmp(lv_label_get_text(w), "\xe2\x80\xa2 ", 4) == 0, "list item starts with its bullet");

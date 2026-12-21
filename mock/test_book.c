@@ -132,10 +132,25 @@ static void show_chapter(ra_ui_t *ui, chapter_view_t *view, int pos)
     ra_ui_open_chapter(ui, &view->chapter, view->lines, view->para, &opts);
 }
 
+static uint64_t pages_ns, pages_max_ns;
+
+static uint64_t mono_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
 static int step(void)
 {
     int phase = load.phase;
+    uint64_t t0 = mono_ns();
     int rc = chapter_step(&load, read_text, ra_ui_paginate_step);
+    if (phase == CH_PAGES) {
+        uint64_t d = mono_ns() - t0;   /* host time of one layout slice */
+        pages_ns += d;
+        if (d > pages_max_ns) pages_max_ns = d;
+    }
     if (rc < 0) fprintf(stderr, "Failed to prepare %s at phase %d\n", load.meta->id, phase);
     return rc;
 }
@@ -158,7 +173,16 @@ static void refill_sleep(uint32_t delay)
  * check every row comes into view bound to a label with its whole text
  * (figure rows "Figure N", image rows no words), the bound labels never
  * overflow, and the row pool stays within RA_UI_MAX_LIVE_ROWS. */
-static int max_live, rich_rows;
+static int max_live, rich_rows, balanced_rows;
+
+/* A row shows its sentence; balanced line breaks (ra_rag_breaks) only turn
+ * spaces into '\n'. */
+static int row_text_is(const char *shown, const char *text)
+{
+    for(; *text; shown++, text++)
+        if(*shown != *text && !(*shown == '\n' && *text == ' ')) return 0;
+    return *shown == 0;
+}
 
 static int check_column(ra_ui_t *ui, chapter_view_t *v)
 {
@@ -200,7 +224,18 @@ static int check_column(ra_ui_t *ui, chapter_view_t *v)
                     if (ra_rich_has(&v->rich, i) &&
                         ra_rich_compose(&v->rich, i, v->lines[i], comp, (int)sizeof comp, NULL, NULL, NULL, 0) >= 0)
                         want = comp;
-                    REQUIRE(!strcmp(lv_label_get_text(label), want));
+                    const char *shown = lv_label_get_text(label);
+                    REQUIRE(row_text_is(shown, want));
+                    if (strchr(shown, '\n')) {
+                        /* Balanced breaks keep the label's own line count (and so the row height). */
+                        const lv_font_t *f = lv_obj_get_style_text_font(label, LV_PART_MAIN);
+                        int32_t cw = lv_obj_get_content_width(label);
+                        lv_point_t a, b;
+                        lv_text_get_size(&a, shown, f, 0, RA_UI_TEXT_LINE_SPACE, cw, LV_TEXT_FLAG_NONE);
+                        lv_text_get_size(&b, want, f, 0, RA_UI_TEXT_LINE_SPACE, cw, LV_TEXT_FLAG_NONE);
+                        REQUIRE(a.y == b.y);
+                        ++balanced_rows;
+                    }
                     if (ra_rich_has(&v->rich, i)) ++rich_rows;
                 }
             }
@@ -221,7 +256,10 @@ static void visit_book(const ra_ui_callbacks_t *callbacks)
 {
     chapter_view_t *views[] = {&primary, hb_os_alloc(sizeof primary)};
     REQUIRE(views[1]);
-    puts("font,figures,chapters,rows,max_live_rows,rich_rows_seen");
+    /* RA_RAG=0: the label's own wrap (compare layout time and rows). */
+    const char *rag = getenv("RA_RAG");
+    if (rag && !strcmp(rag, "0")) ra_ui_set_rag(0);
+    puts("font,figures,chapters,rows,max_live_rows,rich_rows_seen,balanced_rows_seen,layout_us,max_slice_us");
     for (int font = RA_FONT_VIBES; font <= RA_FONT_INTER; ++font) {
         ra_font_family_set(font);
         for (int figures = 0; figures <= 1; ++figures) {
@@ -231,6 +269,8 @@ static void visit_book(const ra_ui_callbacks_t *callbacks)
             int rows = 0;
             max_live = 0;
             rich_rows = 0;
+            balanced_rows = 0;
+            pages_ns = pages_max_ns = 0;
             for (; current < book.chapter_count; ++current) {
                 chapter_view_t *v = views[current % 2];
                 chapter_begin(&load, v, &book.chapters[current]);
@@ -238,7 +278,8 @@ static void visit_book(const ra_ui_callbacks_t *callbacks)
                 while (load.phase != CH_READY) REQUIRE(step() >= 0);
                 rows += check_column(ui, v);
             }
-            printf("%d,%d,%d,%d,%d,%d\n", font, figures, book.chapter_count, rows, max_live, rich_rows);
+            printf("%d,%d,%d,%d,%d,%d,%d,%llu,%llu\n", font, figures, book.chapter_count, rows, max_live, rich_rows, balanced_rows,
+                   (unsigned long long)(pages_ns / 1000), (unsigned long long)(pages_max_ns / 1000));
             ra_ui_destroy(ui);
         }
     }

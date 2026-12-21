@@ -33,6 +33,9 @@ extern "C" {
  * timed words per chapter; cues past it share their time by word length. */
 #define RA_MAX_WORDS        12288
 #define RA_WORD_UNIT_MS        20
+/* Balanced line breaks (ra_rag_breaks) one chapter layout keeps, one byte
+ * each: the longest packaged chapter text (98 KB) at 22 columns. */
+#define RA_MAX_LINE_BREAKS   6144
 
 typedef enum {
     RA_CUE_TEXT = 1,        /* mapped to one chapter sentence */
@@ -73,6 +76,15 @@ typedef struct {
      * chapter column (px, padding included), written by the UI layout pass
      * with the page map; 0 until a layout ran. */
     uint32_t sentence_h[RA_MAX_SENTENCES];
+    /* Balanced line breaks (ra_rag_breaks), written by the UI layout pass
+     * with sentence_h: sentence s has brk_count[s] breaks, brk_len[brk_first[s]
+     * ...], each the byte length of a line up to its break space (the next
+     * line starts one byte later). 0: the label wraps by itself. The line
+     * count is the label's own, so sentence_h holds either way. */
+    uint16_t brk_first[RA_MAX_SENTENCES];
+    uint8_t brk_count[RA_MAX_SENTENCES];
+    uint16_t brk_used;
+    uint8_t brk_len[RA_MAX_LINE_BREAKS];
     ra_cue_t cues[RA_MAX_CUES];
     /* Word timings (optional): cue_word[c] is 1 + the index in word_dt of
      * text cue c's first word, 0 when the package gave none for that cue (the
@@ -98,6 +110,10 @@ typedef struct {
     uint32_t heights[RA_MAX_SENTENCES];   /* F12 column row heights */
     uint32_t offsets[RA_MAX_PAGES];
     uint16_t fracs[RA_MAX_PAGES];
+    uint16_t brk_first[RA_MAX_SENTENCES];   /* balanced breaks, as in ra_chapter_t */
+    uint8_t brk_count[RA_MAX_SENTENCES];
+    uint16_t brk_used;
+    uint8_t brk_len[RA_MAX_LINE_BREAKS];
 } ra_pagination_t;
 
 typedef struct {
@@ -237,6 +253,30 @@ int ra_word_at(const ra_chapter_t *ch, int cue, const char *text, int32_t media_
 /* Start of word k of text cue `cue` in media ms (as ra_word_at reads it),
  * or -1. For tests and tools. */
 int32_t ra_word_start_ms(const ra_chapter_t *ch, int cue, const char *text, int k);
+
+/* ---- Balanced line breaks (Good Rag, docs/research/good-rag.md) -------- */
+
+/* Rows longer than this keep the label's own wrap. */
+#define RA_RAG_MAX_WORDS      192
+#define RA_RAG_MAX_LINES       48
+
+/* Width in px of bytes [s, s + len) as the label draws them (one line). */
+typedef int32_t (*ra_text_width_fn)(const char *s, uint32_t len, void *ctx);
+
+/* Choose where `text` breaks into exactly `lines` lines no wider than
+ * max_w, looking at the whole row at once (Knuth-Plass minimum raggedness
+ * with Good Rag's costs): lines that stop short of the edge cost the square
+ * of the gap, more past 4 %; a break that splits "a | party", "of | the" or
+ * a name costs extra; a one-word last line is never chosen; the edge may
+ * sit up to 10 % inside max_w when that evens the rag. Spacing is never
+ * changed and breaks fall only on single spaces, so a caller can swap those
+ * spaces for '\n' and keep every byte offset. Keeping the caller's line
+ * count keeps row heights. Writes lines - 1 ascending byte offsets of the
+ * break spaces to out. Returns lines - 1 (0 for one line), or -1 when there
+ * is no such layout or the row is outside the limits above (keep the
+ * label's own wrap). Static scratch: one call at a time. */
+int ra_rag_breaks(const char *text, int32_t max_w, int lines,
+                  ra_text_width_fn width, void *ctx, uint16_t *out);
 
 /* ---- Session state ------------------------------------------------------ */
 

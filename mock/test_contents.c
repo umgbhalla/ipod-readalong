@@ -10,6 +10,16 @@
 #include <stdio.h>
 #include <string.h>
 
+/* A reader row shows its sentence; balanced line breaks (ra_rag_breaks)
+ * turn some of its spaces into '\n' and nothing else. */
+static int row_text_is(const char *shown, const char *text)
+{
+    if(!shown || !text) return 0;
+    for(; *text; shown++, text++)
+        if(*shown != *text && !(*shown == '\n' && *text == ' ')) return 0;
+    return *shown == 0;
+}
+
 static int count, current, selected;
 static ra_chapter_t chapter;
 static const char *lines[] = { "A light on the point." };
@@ -120,7 +130,7 @@ static void check_rows(void)
         w[s] = ra_ui_sentence_widget(ui, s);
         assert(w[s]);
         lv_obj_update_layout(w[s]);
-        assert(lv_obj_is_visible(w[s]) && !strcmp(lv_label_get_text(w[s]), text[s]));
+        assert(lv_obj_is_visible(w[s]) && row_text_is(lv_label_get_text(w[s]), text[s]));
         lv_area_t a;
         lv_obj_get_coords(w[s], &a);
         assert(a.y1 == RA_UI_TEXT_COL_Y + ra_ui_row_top(ui, s) && lv_obj_get_height(w[s]) == ra_ui_row_height(ui, s));
@@ -156,7 +166,7 @@ static void check_rows(void)
         if(i % 2) {
             assert(!lv_obj_get_child_count(second) && lv_obj_get_style_pad_left(second, 0) == RA_UI_SENT_PAD_H);
             assert(lv_color_eq(lv_obj_get_style_text_color(second, 0), lv_color_hex(ra_theme()->ink_body)));
-            assert(!strcmp(lv_label_get_text(second), text[1]));
+            assert(row_text_is(lv_label_get_text(second), text[1]));
         }
         else {
             assert(lv_obj_get_child_count(second) == 2 && ra_ui_row_height(ui, 1) == RA_UI_FIG_ROW_H);
@@ -231,7 +241,7 @@ static void check_caption(int family, int illustrated)
     int screens = 0;
     while(ra_ui_scroll_y(ui) + RA_UI_TEXT_COL_H < h) {
         lv_obj_t *label = ra_ui_sentence_widget(ui, 0);
-        assert(label && !strcmp(lv_label_get_text(label), tall) && !lv_obj_get_child_count(label));
+        assert(label && row_text_is(lv_label_get_text(label), tall) && !lv_obj_get_child_count(label));
         assert(ra_ui_live_rows(ui) == 1 && !ra_ui_layout_overflow_px(ui));
         assert(ra_ui_browse(ui, 1));
         screens++;
@@ -350,7 +360,7 @@ static void check_tall(int family)
             lv_obj_t *row = ra_ui_sentence_widget(ui, s);
             assert(row);
             lv_obj_update_layout(row);
-            assert(lv_obj_is_visible(row) && !strcmp(lv_label_get_text(row), text[s]));
+            assert(lv_obj_is_visible(row) && row_text_is(lv_label_get_text(row), text[s]));
             assert(!ra_ui_layout_overflow_px(ui) && ra_ui_highlighted_sentence(ui) == s);
             int y = RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H / 2;
             assert(ra_ui_column_hit(ui, y) == s);
@@ -365,7 +375,7 @@ static void check_tall(int family)
     }
     ra_ui_update(ui, "main", 3200, 1);
     assert(ra_ui_highlighted_sentence(ui) == 3 && ra_ui_scroll_y(ui) == ra_ui_scroll_max(ui));
-    assert(!strcmp(lv_label_get_text(ra_ui_sentence_widget(ui, 3)), text[3]));
+    assert(row_text_is(lv_label_get_text(ra_ui_sentence_widget(ui, 3)), text[3]));
     ra_ui_browse(ui, -1);
     assert(ra_ui_sentence_widget(ui, 2) && !ra_ui_layout_overflow_px(ui));
     int anchor = ra_ui_first_visible(ui);
@@ -456,7 +466,7 @@ static void check_column(int family, int theme)
             lv_area_t a;
             lv_obj_get_coords(w, &a);
             assert(a.y1 == RA_UI_TEXT_COL_Y + r0 && lv_obj_get_height(w) == ra_ui_row_height(ui, s));
-            if(!figs[s]) assert(!strcmp(lv_label_get_text(w), text[s]));
+            if(!figs[s]) assert(row_text_is(lv_label_get_text(w), text[s]));
         }
         assert(bound == ra_ui_live_rows(ui) && bound <= RA_UI_MAX_LIVE_ROWS && bound >= 3);
         assert(!ra_ui_layout_overflow_px(ui));

@@ -374,6 +374,10 @@ int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
 /* First / last sentence with text on a page. A sentence split over pages
  * (F10) is on both. Returns -1 for an invalid page. */
 int ra_ui_first_sentence_on_page(const ra_chapter_t *ch, int page);
+/* Balanced line breaks for book text (Good Rag, docs/research/good-rag.md):
+ * on by default; takes effect at the next chapter layout. */
+void ra_ui_set_rag(int on);
+int ra_ui_rag(void);
 int ra_ui_last_sentence_on_page(const ra_chapter_t *ch, int page);
 
 /* Bind a chapter to the UI, open the session state at media_ms/audio_id, and
