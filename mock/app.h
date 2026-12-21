@@ -190,6 +190,14 @@ ra_ui_t *app_ui_mut(app_t *app);
 /* Logging helper: prints "[readalong-mock] ..." to stdout unless quiet. */
 void app_log(app_t *app, const char *fmt, ...);
 
+/* F13 orientation: the simulated platform angle (hb_orientation(): 0, 90,
+ * 180, 270; -1 none), the applied layout (RA_LAYOUT_*), the controller and
+ * the number of display rotations. */
+void app_set_tilt(app_t *app, int angle);
+int app_layout(const app_t *app);
+uint32_t app_rotations(const app_t *app);
+const ra_orient_t *app_orient(const app_t *app);
+
 #ifdef __cplusplus
 }
 #endif

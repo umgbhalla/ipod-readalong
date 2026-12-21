@@ -25,6 +25,8 @@
 #include "lvgl.h"
 #include <stdint.h>
 
+#include "ra_orient.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -98,6 +100,7 @@ int ra_settings_format(int theme, int figures_on, char *buf, int cap);
  *   theme=light|dark|classic   figures=off   speed=0.5|2   sleep=15|30|60   font=inter
  *   transitions=instant (F11; slide is the default)   hints=0..3 (Rev 4)
  *   words=off (word underline)
+ *   orientation=portrait|landscape (F13; auto is the default, ui/ra_orient.h)
  * (lines a newer or older build wrote, such as the dropped F7 motion= and
  * key_y_*=, are ignored and not written back).
  * speed is the narration rate choice (RA_SPEED_*); sleep_min is the sleep
@@ -116,6 +119,7 @@ typedef struct {
     int hints;        /* Rev 4 first-launch hints still to show: RA_HINT_* bits,
                        * default both; hints=N is written when not the default */
     int words;        /* 1 (default) / 0: the word underline in the spoken sentence, words= */
+    int orientation;  /* RA_ORIENT_AUTO (default) / _PORTRAIT / _LANDSCAPE: orientation= (F13) */
 } ra_settings_t;
 #define RA_HINT_OVERLAY 1   /* the three edge cards, once */
 #define RA_HINT_TOAST   2   /* the toast on the first tap that hits no sentence */

@@ -117,6 +117,72 @@ typedef struct {
 #define BM_MARK_X      (RA_UI_SCROLLBAR_X - 16)
 #define LIST_Y         (RA_UI_HEADER_H + RA_UI_TARGET_GAP)   /* 8 px from Back (rule 2) */
 
+/* ---- F13: reader geometry per layout ---------------------------------------
+ * The reader's text viewport, its measure and everything placed relative to
+ * it come from one table, so a rotation is a set of pos/size writes on the
+ * existing objects plus one re-measure of the chapter (docs/ux/
+ * landscape-spec.md Rev 3/4 and 9.4). Portrait is polish-spec 7.1 exactly.
+ * Landscape (432 x 240): text page 0..408 (text 24..384, 24 px margins),
+ * the 24 px state rail 408..432, no top bar, no strip. The panels (Contents,
+ * Settings) keep their portrait geometry: the host shows them in portrait
+ * (ra_ui_landscape_ok). The header constants stay the portrait values. */
+typedef struct {
+    int land;
+    int w, h;            /* root */
+    int text_w;          /* text viewport width (the one tap target) */
+    int view_y, view_h;  /* text viewport */
+    int col_x, col_w;    /* sentence labels (text inset by RA_UI_SENT_PAD_H) */
+    int sbar_x;          /* F12 position bar */
+    int bar_x;           /* spoken-sentence bar */
+    int top_zone;        /* a drag down from y < this opens Settings */
+} ui_geo_t;
+#define GEO_PORTRAIT_INIT { 0, RA_UI_W, RA_UI_H, RA_UI_W, RA_UI_TEXT_COL_Y, RA_UI_TEXT_COL_H, RA_UI_TEXT_COL_X, \
+                            RA_UI_TEXT_COL_W, RA_UI_SCROLLBAR_X, RA_UI_MARK_BAR_X, RA_UI_TOP_EDGE_PX }
+static const ui_geo_t GEO_PORTRAIT = GEO_PORTRAIT_INIT;
+static const ui_geo_t GEO_LANDSCAPE = { 1, RA_UI_LAND_W, RA_UI_LAND_H, RA_UI_RAIL_X, 0, RA_UI_LAND_H, 18, 372, 404, 10,
+                                        RA_UI_LAND_TOP_ZONE };
+static ui_geo_t geo = GEO_PORTRAIT_INIT;
+#undef RA_UI_TEXT_COL_Y
+#undef RA_UI_TEXT_COL_H
+#undef RA_UI_TEXT_COL_X
+#undef RA_UI_TEXT_COL_W
+#undef RA_UI_SENT_TEXT_W
+#undef RA_UI_PAGE_BUDGET
+#undef RA_UI_FOLLOW_ZONE
+#undef RA_UI_SCROLLBAR_X
+#undef RA_UI_MARK_BAR_X
+#define RA_UI_TEXT_COL_Y   (geo.view_y)
+#define RA_UI_TEXT_COL_H   (geo.view_h)
+#define RA_UI_TEXT_COL_X   (geo.col_x)
+#define RA_UI_TEXT_COL_W   (geo.col_w)
+#define RA_UI_SENT_TEXT_W  (geo.col_w - 2 * RA_UI_SENT_PAD_H)
+#define RA_UI_PAGE_BUDGET  (geo.view_h - 2 * RA_UI_COL_PAD_V)
+#define RA_UI_FOLLOW_ZONE  (geo.view_h / 3)
+#define RA_UI_SCROLLBAR_X  (geo.sbar_x)
+#define RA_UI_MARK_BAR_X   (geo.bar_x)
+
+/* Which layout each recently measured chapter was measured for, so a
+ * chapter a host paginated before a rotation (a preloaded next chapter) is
+ * measured again when it opens. Width and family key the measure. */
+#define MEASURED_SLOTS 4
+static struct { const ra_chapter_t *ch; int key; } measured[MEASURED_SLOTS];
+static int measured_next;
+static int measure_key(void) { return geo.col_w * 4 + ra_font_family_get(); }
+static void measured_set(const ra_chapter_t *ch)
+{
+    for(int i = 0; i < MEASURED_SLOTS; i++)
+        if(measured[i].ch == ch) { measured[i].key = measure_key(); return; }
+    measured[measured_next].ch = ch;
+    measured[measured_next].key = measure_key();
+    measured_next = (measured_next + 1) % MEASURED_SLOTS;
+}
+static int measured_stale(const ra_chapter_t *ch)
+{
+    for(int i = 0; i < MEASURED_SLOTS; i++)
+        if(measured[i].ch == ch) return measured[i].key != measure_key();
+    return 0;   /* unknown: measured by an older path at the build's layout */
+}
+
 struct ra_ui {
     ra_ui_callbacks_t cbs;
     const ra_palette_t *pal;    /* palette the widgets were painted with */
@@ -332,6 +398,16 @@ struct ra_ui {
     int chrome_open;
     uint32_t chrome_tick;
 
+    /* F13 landscape: the state rail and the rotation memo */
+    lv_obj_t *rail, *rail_track, *rail_fill, *rail_dot, *rail_now;
+    int rail_fill_h, rail_mode;     /* drawn fill height; 0 none, 1 playing, 2 paused, 3 now reading */
+    int follow_hold;                /* spoken sentence a rotation placed: no glide until it changes, -1 */
+    struct {
+        int valid, to_land, serial;
+        int32_t before, after;      /* scroll before and after the switch */
+    } rot;
+    ra_ui_layout_stats_t layout_stats;
+
     uint32_t stat_lv_sets;
     uint32_t stat_refreshes;
     uint32_t stat_theme_applies;
@@ -468,7 +544,7 @@ static lv_obj_t *find_button(ra_ui_t *ui, int id)
         int slot = RA_UI_BTN_CHAPTER_BASE + (id - RA_UI_BTN_CHAPTER_BASE) % CHAPTER_ROWS;
         return ui->btn_ctx[slot].id == id ? ui->buttons[slot] : NULL;
     }
-    if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_CLASSIC)
+    if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_ORIENT_LANDSCAPE)
         return ra_setpanel_segment(ui->setp, id - RA_UI_BTN_SET_LIGHT);
     if(id == RA_UI_BTN_SETTINGS_DONE) return ra_setpanel_back(ui->setp);
     return ui->buttons[id];
@@ -500,6 +576,7 @@ static void strip_action(ra_ui_t *ui);
 static int search_apply(ra_ui_t *ui);
 /* A full-screen panel covers the reader: Contents, Settings or Search. */
 #define ui_panel(ui) ((ui)->drawer_open || (ui)->settings_open || (ui)->search != NULL)
+static void rail_refresh(ra_ui_t *ui);
 
 #define SLEEP_NOTICE "Sleep timer \xC2\xB7 Paused"
 #define HINT_TOAST   "Tap a sentence to listen from it"
@@ -854,13 +931,13 @@ static void build_reader(ra_ui_t *ui)
      * text belong to the sentence at that height. Inside it the chapter
      * column (F12) scrolls vertically under the finger; text is set in
      * 16..224. */
-    ui->text_area = ra_w_box(ui->root, 0, RA_UI_TEXT_COL_Y, RA_UI_W,
+    ui->text_area = ra_w_box(ui->root, 0, RA_UI_TEXT_COL_Y, geo.text_w,
                              RA_UI_TEXT_COL_H, COL_PAPER, LV_OPA_TRANSP);
     lv_obj_add_flag(ui->text_area, LV_OBJ_FLAG_CLICKABLE);
     bubble(ui->text_area);
     lv_obj_add_event_cb(ui->text_area, text_area_event_cb, LV_EVENT_ALL, ui);
 
-    ui->col = ra_w_box(ui->text_area, 0, 0, RA_UI_W, RA_UI_TEXT_COL_H, COL_PAPER, LV_OPA_TRANSP);
+    ui->col = ra_w_box(ui->text_area, 0, 0, geo.text_w, RA_UI_TEXT_COL_H, COL_PAPER, LV_OPA_TRANSP);
     lv_obj_add_flag(ui->col, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_flag(ui->col, LV_OBJ_FLAG_GESTURE_BUBBLE);
 
@@ -886,6 +963,37 @@ static void build_reader(ra_ui_t *ui)
     ui->marks_page = -1;
     ui->marks_serial = -1;
     ui->pressed_sentence = -1;
+}
+
+/* F13: the landscape state rail 408..432 (Rev 3/4): surface, a 1 px rule
+ * on its left edge, a 2 px chapter progress line and the 4 x 4 play-state
+ * dot at the optical centre; the now-reading glyph replaces the dot after
+ * browsing away. State only: a tap opens the drawer or glides back. Hidden
+ * in portrait. */
+#define RAIL_TRACK_Y   16
+#define RAIL_TRACK_H   (RA_UI_LAND_H - 2 * RAIL_TRACK_Y)
+#define RAIL_LINE_X    11
+#define RAIL_DOT_Y     110     /* optical centre: 8 px above the geometric one */
+static void rail_event_cb(lv_event_t *e);
+static void build_rail(ra_ui_t *ui)
+{
+    ui->rail = ra_w_box(ui->root, RA_UI_RAIL_X, 0, RA_UI_RAIL_W, RA_UI_LAND_H, COL_SURFACE, LV_OPA_COVER);
+    lv_obj_add_flag(ui->rail, LV_OBJ_FLAG_CLICKABLE);
+    bubble(ui->rail);
+    lv_obj_add_event_cb(ui->rail, rail_event_cb, LV_EVENT_CLICKED, ui);
+    lv_obj_t *rule = ra_w_box(ui->rail, 0, 0, 1, RA_UI_LAND_H, COL_LINE, LV_OPA_COVER);
+    lv_obj_remove_flag(rule, LV_OBJ_FLAG_CLICKABLE);
+    ui->rail_track = ra_w_box(ui->rail, RAIL_LINE_X, RAIL_TRACK_Y, 2, RAIL_TRACK_H, COL_LINE, LV_OPA_COVER);
+    ui->rail_fill = ra_w_box(ui->rail, RAIL_LINE_X, RAIL_TRACK_Y, 2, 0, COL_ACCENT, LV_OPA_COVER);
+    ui->rail_dot = ra_w_box(ui->rail, RAIL_LINE_X - 1, RAIL_DOT_Y, 4, 4, COL_INK_SOFT, LV_OPA_COVER);
+    lv_obj_set_style_radius(ui->rail_dot, 2, 0);
+    /* The dot sits on the line: a 2 px ring of surface keeps it legible. */
+    lv_obj_set_style_border_width(ui->rail_dot, 0, 0);
+    ui->rail_now = ra_w_icon(ui->rail, 2, RAIL_DOT_Y - 8, RA_ICON_NOW_READING, 20, COL_ACCENT);
+    lv_obj_add_flag(ui->rail_now, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(ui->rail, LV_OBJ_FLAG_HIDDEN);
+    ui->rail_mode = -1;
+    ui->rail_fill_h = 0;
 }
 
 /* One Contents chapter row slot (pitch 58). */
@@ -1003,6 +1111,7 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
 
     ra_ui_t *ui = lv_malloc_zeroed(sizeof(*ui));
     if(ui == NULL) return NULL;
+    geo = GEO_PORTRAIT;          /* F13: built in portrait; the host sets the layout */
     ui->cbs = *cbs;
     ui->built_serial = -1;
     ui->col_serial = -1;
@@ -1016,6 +1125,8 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     ui->loading_ch = -1;
     ui->fig_from = -1;
     ui->fig_wait_s = -1;
+    ui->follow_hold = -1;
+    ui->layout_stats.last_anchor = -1;
     ui->pal = ra_theme();
     ra_settings_defaults(&ui->set);
     ui->set.hints = 0;          /* the host's settings (ra_ui_set_settings) turn hints on */
@@ -1039,6 +1150,7 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     build_state_bar(ui);
     build_layers(ui);
     build_sheet(ui);
+    build_rail(ui);
     build_drawer(ui);
     ra_setpanel_cbs_t sc;
     lv_memzero(&sc, sizeof(sc));
@@ -1203,6 +1315,7 @@ int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
     if(count > RA_MAX_PAGES) return RA_ERR_FULL;
     lv_memcpy(ch->sentence_page, p->starts, ch->sentence_count * sizeof p->starts[0]);
     lv_memcpy(ch->sentence_h, p->heights, ch->sentence_count * sizeof p->heights[0]);
+    measured_set(ch);
     lv_memzero(ch->page_offset, sizeof ch->page_offset);
     lv_memzero(ch->page_frac, sizeof ch->page_frac);
     ch->page_count = count;
@@ -2179,6 +2292,12 @@ static void follow_check(ra_ui_t *ui, int force)
     if(ui->sw.scroll || (ui->sw.down && ui->sw.in_col)) return;
     if(ui->mo.mode == MO_FLING || (ui->mo.mode == MO_ANIM && ui->mo.an_kind == RA_UI_SCROLL_FINGER)) return;
     int s = spoken_sentence(ui);
+    /* F13: a rotation put this sentence in place; the next follow move
+     * happens at the next sentence (spec 9.3). */
+    if(ui->follow_hold >= 0) {
+        if(s == ui->follow_hold && !force) return;
+        ui->follow_hold = -1;
+    }
     int32_t to = follow_target(ui, s, force);
     if(to < 0) return;
     glide_to(ui, to, RA_UI_GLIDE_MS, RA_UI_SCROLL_GLIDE);
@@ -2202,6 +2321,7 @@ static void col_layout(ra_ui_t *ui)
     }
     int missing = 0;
     for(int s = 0; s < ch->sentence_count && !missing; s++) missing = ch->sentence_h[s] == 0;
+    if(measured_stale(ch)) missing = 1;     /* F13: measured for the other layout */
     if(missing) {
         int16_t page = ui->st.page;
         ra_ui_paginate_rich(ch, ui->texts, ui->para_start, ui->figure_slot, ui->inline_map, ui->rich, NULL);
@@ -3085,8 +3205,10 @@ static void render_chrome(ra_ui_t *ui, int state, int icon, const char *t1, cons
     int show = pill && pill[0] && !panel && !ui->sheet_open && !ui->band_on;
     if(show) {
         int w = ra_w_text_w(pill, FONT_UI) + 32;
-        if(w > RA_UI_W - 24) w = RA_UI_W - 24;
-        ui_set_rect(ui, ui->toast, (RA_UI_W - w) / 2, RA_UI_TOAST_Y, w, 32);
+        /* F13: in landscape centred on the text page, 8 px above its bottom. */
+        int pw = geo.land ? geo.text_w : RA_UI_W;
+        if(w > pw - 24) w = pw - 24;
+        ui_set_rect(ui, ui->toast, (pw - w) / 2, geo.land ? RA_UI_LAND_H - 40 : RA_UI_TOAST_Y, w, 32);
         if(lv_obj_get_style_width(ui->toast_label, LV_PART_MAIN) != w - 32) {
             lv_obj_set_width(ui->toast_label, w - 32);
             ui->stat_lv_sets++;
@@ -3237,7 +3359,10 @@ static void refresh_menu(ra_ui_t *ui)
  * redraws beneath it). */
 static void reader_hidden(ra_ui_t *ui, int hidden)
 {
-    lv_obj_t *nodes[3] = { ui->text_area, ui->chrome_bottom, NULL };
+    /* F13: landscape shows the rail instead of the state bar. */
+    ui_set_hidden(ui, ui->chrome_bottom, hidden || geo.land);
+    ui_set_hidden(ui, ui->rail, hidden || !geo.land);
+    lv_obj_t *nodes[2] = { ui->text_area, NULL };
     for(int i = 0; nodes[i]; i++) ui_set_hidden(ui, nodes[i], hidden);
     if(hidden) {
         ui_set_hidden(ui, ui->sbar, 1);
@@ -3313,6 +3438,7 @@ void ra_ui_refresh(ra_ui_t *ui)
 
     refresh_strip(ui);
     refresh_menu(ui);
+    rail_refresh(ui);
 
     if(ui->drawer_open) {
         int cur = current_chapter(ui);
@@ -3926,6 +4052,7 @@ static void jump_back(ra_ui_t *ui)
 
 static int ui_slides(const ra_ui_t *ui)
 {
+    if(geo.land) return 0;   /* F13: the slide snapshots are 240 x 432 */
     return ui->set.transitions == RA_TRANS_SLIDE && ra_trans_enabled();
 }
 
@@ -4138,10 +4265,12 @@ int ra_ui_close_figure(ra_ui_t *ui, ra_trans_switch_fn close, void *ctx)
 
 /* ---- The drawer (sheet) ------------------------------------------------------ */
 
+static void need_portrait(ra_ui_t *ui);
 static void sheet_show(ra_ui_t *ui, int open)
 {
     open = open ? 1 : 0;
     if(ui->sheet == NULL) return;
+    if(open) need_portrait(ui);   /* F13: the drawer has a portrait layout only */
     if(open && (ui_panel(ui))) return;
     ui->sheet_open = open;
     ui_set_hidden(ui, ui->sheet, !open);
@@ -4313,10 +4442,18 @@ static void hide_settings(ra_ui_t *ui)
     if(panel && lv_obj_get_parent(panel) != ui->root) lv_obj_set_parent(panel, ui->root);
 }
 
+static void need_portrait(ra_ui_t *ui)
+{
+    if(!geo.land) return;
+    if(ui->cbs.need_portrait) ui->cbs.need_portrait(ui->cbs.ctx);
+    if(geo.land) ra_ui_set_layout(ui, RA_LAYOUT_PORTRAIT);
+}
+
 void ra_ui_set_drawer_open(ra_ui_t *ui, int open)
 {
     if(ui == NULL || ui->drawer == NULL) return;
     open = open ? 1 : 0;
+    if(open) need_portrait(ui);
     if(open && ui->settings_open) hide_settings(ui);
     if(open && ui->sheet_open) {
         ui->sheet_open = 0;
@@ -4347,6 +4484,7 @@ void ra_ui_set_settings_open(ra_ui_t *ui, int open)
 {
     if(ui == NULL || ui->setp == NULL) return;
     open = open ? 1 : 0;
+    if(open) need_portrait(ui);
     if(open && ui->drawer_open) {
         ui->drawer_open = 0;
         lv_obj_add_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
@@ -4453,6 +4591,13 @@ void ra_ui_choose_setting(ra_ui_t *ui, int what, int value)
             ra_font_family_set(value);
             ra_ui_apply_fonts(ui);       /* one restyle + one pagination */
             break;
+        case RA_UI_SET_ORIENT:
+            /* F13: the host owns the sensor and the rotation; it rotates
+             * from settings_changed (spec 7.1). */
+            if(value != RA_ORIENT_PORTRAIT && value != RA_ORIENT_LANDSCAPE) value = RA_ORIENT_AUTO;
+            if(s->orientation == value) return;
+            s->orientation = value;
+            break;
         default:
             return;
     }
@@ -4470,9 +4615,11 @@ int ra_ui_swipe_classify(int x0, int y0, int dx, int dy)
     if(ax >= ay) {
         /* F12: no sideways pages. Only the left-edge Library swipe. */
         if(dx > 0 && x0 < RA_UI_EDGE_PX && ax >= RA_UI_EDGE_TRAVEL) return RA_UI_SWIPE_LIBRARY;
+        /* F13 landscape: a drag left from the rail opens the drawer. */
+        if(geo.land && dx < 0 && x0 >= RA_UI_RAIL_X - RA_UI_EDGE_PX) return RA_UI_SWIPE_SHEET;
         return RA_UI_SWIPE_NONE;
     }
-    if(dy < 0 && y0 >= RA_UI_STRIP_Y) return RA_UI_SWIPE_SHEET;          /* Rev 4: the drawer */
+    if(!geo.land && dy < 0 && y0 >= RA_UI_STRIP_Y) return RA_UI_SWIPE_SHEET;          /* Rev 4: the drawer */
     if(dy > 0 && y0 < RA_UI_TOP_EDGE_PX) return RA_UI_SWIPE_SETTINGS;
     return RA_UI_SWIPE_NONE;
 }
@@ -4643,6 +4790,7 @@ static void tr_track(ra_ui_t *ui, int dx, int dy)
     int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
     if(ax < RA_UI_TAP_SLOP && ay < RA_UI_TAP_SLOP) return;
     ui->sw.tr = 2;                                   /* decided now, once */
+    if(geo.land) return;                             /* F13: snapshots are portrait; instant rules */
     if(ui->set.transitions != RA_TRANS_SLIDE || ui->sw.held || ui->sw.still || ui->sw.done) return;
     if(ui_panel(ui) || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) return;
     if(lv_tick_elaps(ui->sw.t0) > RA_UI_SWIPE_MAX_MS) return;
@@ -5425,7 +5573,7 @@ static void ui_command(ra_ui_t *ui, int id)
             ra_ui_open_search(ui);
             break;
         default:
-            if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_CLASSIC) {
+            if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_ORIENT_LANDSCAPE) {
                 int what, value;
                 ra_setpanel_segment_choice(id - RA_UI_BTN_SET_LIGHT, &what, &value);
                 ra_ui_choose_setting(ui, what, value);
@@ -5802,3 +5950,189 @@ const char *ra_ui_position_text(const ra_ui_t *ui)
 int ra_ui_chapter_button_count(const ra_ui_t *ui) { return ui ? ui->chapter_btn_count : 0; }
 lv_obj_t *ra_ui_root(const ra_ui_t *ui) { return ui ? ui->root : NULL; }
 
+
+/* ---- F13: landscape layout and the state rail ---------------------------- */
+
+static void rail_refresh(ra_ui_t *ui)
+{
+    if(ui->rail == NULL || !geo.land) return;
+    int mode = 0;
+    if(ui->chapter != NULL && ui->st.chapter != NULL) {
+        if(ui->st.has_audio && ui->st.audio_ok && !ui->st.follow) mode = 3;   /* browsing away */
+        else mode = ui->st.playing ? 1 : 2;
+    }
+    if(mode != ui->rail_mode) {
+        ui->rail_mode = mode;
+        ui_set_hidden(ui, ui->rail_now, mode != 3);
+        ui_set_hidden(ui, ui->rail_dot, mode == 3 || mode == 0);
+        if(mode == 1 || mode == 2) ui_set_bg_color(ui, ui->rail_dot, mode == 1 ? COL_ACCENT : COL_INK_SOFT);
+    }
+    /* Chapter progress: the voice's place in the chapter's time, or the
+     * view's place in the text without audio. Written only when a pixel
+     * changes (about RAIL_TRACK_H writes per chapter). */
+    int32_t permille = 0;
+    int32_t dur = chapter_ms(ui, current_chapter(ui));
+    if(ui->st.has_audio && dur > 0) permille = (int32_t)((int64_t)ui->st.media_ms * 1000 / dur);
+    else if(ui->scroll_max > 0) permille = (int32_t)((int64_t)ui->scroll * 1000 / ui->scroll_max);
+    permille = clamp_i32(permille, 0, 1000);
+    int h = (int)((int64_t)RAIL_TRACK_H * permille / 1000);
+    if(h != ui->rail_fill_h) {
+        ui->rail_fill_h = h;
+        lv_obj_set_height(ui->rail_fill, h);
+        ui->stat_lv_sets++;
+    }
+}
+
+static void rail_event_cb(lv_event_t *e)
+{
+    ra_ui_t *ui = lv_event_get_user_data(e);
+    if(ui == NULL || !geo.land) return;
+    if(take_long_tap(ui) || ui->sw.moved >= RA_UI_TAP_SLOP || ui->sw.done) return;
+    ui->chrome_tick = lv_tick_get();
+    if(ui->rail_mode == 3) {                 /* back to the voice */
+        ui_status(ui, "rail: back to the voice");
+        ra_ui_follow(ui);
+        return;
+    }
+    ui_status(ui, "rail: drawer");
+    sheet_play(ui, 1);                       /* Rev 4: the drawer (portrait for now) */
+}
+
+int ra_ui_layout(const ra_ui_t *ui)
+{
+    (void)ui;
+    return geo.land ? RA_LAYOUT_LANDSCAPE : RA_LAYOUT_PORTRAIT;
+}
+
+int ra_ui_landscape_ok(const ra_ui_t *ui)
+{
+    return ui != NULL && !ui->drawer_open && !ui->settings_open && !ui->sheet_open && ui->hints == NULL;
+}
+
+int ra_ui_busy(const ra_ui_t *ui)
+{
+    if(ui == NULL) return 0;
+    return ui->sw.down || ui->mo.mode != MO_NONE || ra_trans_active();
+}
+
+lv_obj_t *ra_ui_rail(const ra_ui_t *ui) { return ui ? ui->rail : NULL; }
+lv_obj_t *ra_ui_text_area(const ra_ui_t *ui) { return ui ? ui->text_area : NULL; }
+lv_obj_t *ra_ui_rail_dot(const ra_ui_t *ui) { return ui ? ui->rail_dot : NULL; }
+lv_obj_t *ra_ui_rail_now(const ra_ui_t *ui) { return ui ? ui->rail_now : NULL; }
+lv_obj_t *ra_ui_rail_fill(const ra_ui_t *ui) { return ui ? ui->rail_fill : NULL; }
+const ra_ui_layout_stats_t *ra_ui_layout_stats(const ra_ui_t *ui) { return ui ? &ui->layout_stats : NULL; }
+
+int ra_ui_set_layout(ra_ui_t *ui, int layout)
+{
+    if(ui == NULL || ui->root == NULL) return 0;
+    int land = layout == RA_LAYOUT_LANDSCAPE;
+    if(geo.land == land) return 0;
+
+    /* 1. The anchor, in the old layout (spec 9.3): while following with the
+     *    spoken line on screen, that line (a long sentence's line follows
+     *    the narration, as follow_target does); else the first visible
+     *    line. Its point in the sentence (per mille of its height) and its
+     *    height in the viewport (per mille) carry over. */
+    int n = row_count(ui) > 0 && ui->built_serial == ui->chapter_serial ? row_count(ui) : 0;
+    int anchor = -1, following = 0;
+    int32_t in_row = 0, in_view = 0, old_scroll = ui->scroll, rel_before = 0;
+    if(n > 0) {
+        int sp = spoken_sentence(ui);
+        if(ui->st.follow && sp >= 0 && sp < n && row_in_view(ui, sp)) {
+            anchor = sp;
+            following = 1;
+            int32_t y = row_top(ui, sp), h = row_h(ui, sp), line = y;
+            const ra_chapter_t *ch = ui->chapter;
+            int c = ch->sentence_cue[sp];
+            if(h > RA_UI_TEXT_COL_H / 3 && c >= 0) {
+                const ra_cue_t *cue = &ch->cues[c];
+                int32_t len = (int32_t)cue->end_ms - (int32_t)cue->start_ms;
+                int32_t el = ui->st.media_ms - (int32_t)cue->start_ms;
+                if(len > 0 && el > 0) line = y + (int32_t)((int64_t)h * (el > len ? len : el) / len);
+            }
+            in_row = h > 0 ? (int32_t)((int64_t)(line - y) * 1000 / h) : 0;
+            in_view = (int32_t)((int64_t)(line - ui->scroll) * 1000 / RA_UI_TEXT_COL_H);
+        }
+        else {
+            anchor = row_at(ui, ui->scroll);
+            if(anchor < 0 || anchor >= n) anchor = 0;
+            int32_t y = row_top(ui, anchor), h = row_h(ui, anchor);
+            in_row = h > 0 ? (int32_t)((int64_t)(ui->scroll - y) * 1000 / h) : 0;
+            in_row = clamp_i32(in_row, 0, 1000);
+            in_view = 0;
+        }
+        rel_before = row_top(ui, anchor) - ui->scroll;
+    }
+    motion_stop(ui);
+    ep_end(ui);
+    set_pressed_sentence(ui, -1);
+    uint32_t t0 = lv_tick_get();
+
+    /* 2. Geometry: pos/size writes on the existing objects. */
+    geo = land ? GEO_LANDSCAPE : GEO_PORTRAIT;
+    lv_obj_set_size(ui->root, geo.w, geo.h);
+    lv_obj_set_pos(ui->text_area, 0, geo.view_y);
+    lv_obj_set_size(ui->text_area, geo.text_w, geo.view_h);
+    lv_obj_set_width(ui->col, geo.text_w);
+    for(int i = 0; i < ui->label_capacity; i++) {
+        page_label_t *pl = &ui->page_labels[i];
+        lv_obj_set_x(pl->obj, geo.col_x);
+        lv_obj_set_width(pl->obj, geo.col_w);
+        if(pl->chev) lv_obj_set_x(pl->chev, FIG_TEXT_W + 4);
+    }
+    for(int i = 0; i < BM_MARKS; i++) lv_obj_set_x(ui->bm_mark[i], BM_MARK_X);
+    lv_obj_set_x(ui->mark_bar, geo.bar_x);
+    /* The error band sits on the page's last grid rows (spec 2.8). */
+    if(ui->band) lv_obj_set_pos(ui->band, land ? 16 : 12, land ? RA_UI_LAND_H - 72 : RA_UI_BAND_Y);
+    ui->rail_mode = -1;
+    ui->rail_fill_h = -1;
+    ui->marks_page = -1;
+    ui->highlighted = -1;
+    int panel = ui->drawer_open || ui->settings_open;
+    reader_hidden(ui, panel);
+
+    /* 3. Re-measure the chapter at the new measure and put the anchor back
+     *    at the same relative height. A round trip with no scroll since the
+     *    last switch restores the exact offset. */
+    int32_t y = 0;
+    if(n > 0) {
+        ra_chapter_t *ch = ui->chapter;
+        int follow = ui->st.follow;
+        int16_t page = ui->st.page;
+        ra_ui_paginate_ex(ch, ui->texts, ui->para_start, ui->figure_slot, ui->inline_map, NULL);
+        ui->st.follow = (uint8_t)follow;
+        ui->st.page = page;
+        col_layout(ui);
+        int32_t top = row_top(ui, anchor), h = row_h(ui, anchor);
+        int32_t point = top + (int32_t)((int64_t)h * in_row / 1000);
+        if(following) {
+            int32_t want = (int32_t)((int64_t)in_view * RA_UI_TEXT_COL_H / 1000);
+            int lh = lv_font_get_line_height(ra_font_body);
+            want = clamp_i32(want, 8, RA_UI_TEXT_COL_H - lh - 8);
+            y = point - want;
+        }
+        else y = point;
+        y = clamp_scroll(ui, y);
+        if(ui->rot.valid && ui->rot.to_land == !land && ui->rot.serial == ui->chapter_serial &&
+           old_scroll == ui->rot.after)
+            y = clamp_scroll(ui, ui->rot.before);
+        ui->scroll = y + 1;           /* force the move and the bind */
+        scroll_set(ui, y);
+        ui->built_serial = ui->chapter_serial;
+        ui->rot.valid = 1;
+        ui->rot.to_land = land;
+        ui->rot.serial = ui->chapter_serial;
+        ui->rot.before = old_scroll;
+        ui->rot.after = y;
+        ui->follow_hold = following ? anchor : -1;
+        ui->layout_stats.last_rel_after = row_top(ui, anchor) - ui->scroll;
+    }
+    else ui->built_serial = -1;    /* laid out when a chapter binds */
+    ui->layout_stats.layouts++;
+    ui->layout_stats.last_measure_ms = lv_tick_elaps(t0);
+    ui->layout_stats.last_anchor = anchor;
+    ui->layout_stats.last_rel_before = rel_before;
+    ra_ui_refresh(ui);
+    lv_obj_invalidate(ui->root);
+    return 1;
+}

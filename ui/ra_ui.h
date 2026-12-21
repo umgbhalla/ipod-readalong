@@ -39,6 +39,17 @@ extern "C" {
  * Every tappable control is at least 44 x 44 with 8 px between neighbours;
  * list rows are the stated exception. */
 #define RA_UI_HEADER_H          44
+/* F13 landscape (docs/ux/landscape-spec.md Rev 3/4): 432 x 240, text page
+ * 0..408, the 24 px state rail 408..432 (play-state dot, chapter progress
+ * line, the now-reading glyph after browsing away). A tap on the rail opens
+ * the drawer (Contents) or, while browsing away, glides back to the voice;
+ * a drag left from it opens the drawer; a drag down from y < 20 opens
+ * Settings; the left-edge swipe is the Library, as in portrait. */
+#define RA_UI_LAND_W            432
+#define RA_UI_LAND_H            240
+#define RA_UI_RAIL_X            408
+#define RA_UI_RAIL_W            24
+#define RA_UI_LAND_TOP_ZONE     20
 #define RA_UI_TEXT_COL_X        16    /* text inset; the tap target spans 0..240 */
 #define RA_UI_TEXT_COL_Y        12    /* Rev 4: pure text, no top bar */
 #define RA_UI_TEXT_COL_W        208
@@ -201,6 +212,12 @@ typedef struct {
 
     /* Optional: top-bar "Library" button in on-demand chrome. */
     void (*exit_to_library)(void *ctx);
+    /* Optional (F13): the reader is in landscape and is about to show a
+     * screen that only has a portrait layout (Contents, Settings). The host
+     * rotates the display to portrait and calls ra_ui_set_layout(ui,
+     * RA_LAYOUT_PORTRAIT) before returning. NULL: the UI switches its own
+     * layout (a host whose display never rotates). */
+    void (*need_portrait)(void *ctx);
 
     /* Optional (F2): a figure marker line was tapped. slot is the chapter's
      * figure index (figure_slot[sentence] - 1, see ra_ui_open_opts_t). The
@@ -270,6 +287,7 @@ typedef struct ra_ui_figure_info {
 #define RA_UI_SET_TRANS   7   /* F11: RA_TRANS_SLIDE / RA_TRANS_INSTANT */
 #define RA_UI_SET_HINTS   8   /* Rev 4: a first-launch hint was seen (s->hints) */
 #define RA_UI_SET_WORDS   9   /* word underline in the spoken sentence: 1 on / 0 off */
+#define RA_UI_SET_ORIENT  10  /* F13: RA_ORIENT_AUTO / _PORTRAIT / _LANDSCAPE (the host rotates) */
 
 typedef enum {
     RA_UI_BTN_DRAWER_TOGGLE = 0,
@@ -300,6 +318,9 @@ typedef enum {
     RA_UI_BTN_SET_WORDS_ON,     /* word underline on (default) */
     RA_UI_BTN_SET_WORDS_OFF,
     RA_UI_BTN_SET_CLASSIC,      /* F6: Classic (2012) theme (third Theme segment) */
+    RA_UI_BTN_SET_ORIENT_AUTO,  /* F13: Orientation Auto (default) */
+    RA_UI_BTN_SET_ORIENT_PORTRAIT,
+    RA_UI_BTN_SET_ORIENT_LANDSCAPE,
     RA_UI_BTN_STRIP_A,          /* = RA_UI_BTN_PLAY_PAUSE (no widget: the play/pause key) */
     RA_UI_BTN_BOOKMARK_LIST,    /* the drawer's Bookmarks row (Contents at Bookmarks) */
     RA_UI_BTN_SEARCH,           /* the drawer's Search row: the Search panel */
@@ -721,6 +742,37 @@ int ra_ui_apply_theme(ra_ui_t *ui);
  * ra_ui_refresh() calls it when the family changed. */
 int ra_ui_apply_fonts(ra_ui_t *ui);
 uint32_t ra_ui_theme_apply_count(const ra_ui_t *ui);
+
+/* ---- F13 landscape ----------------------------------------------------------
+ * ra_ui_set_layout re-lays the reader out for RA_LAYOUT_PORTRAIT (240 x 432)
+ * or RA_LAYOUT_LANDSCAPE (432 x 240) on the existing objects: it keeps the
+ * reading place (the spoken line while following, else the first visible
+ * line, at the same relative height; a round trip with no scroll in between
+ * restores the exact offset), re-measures the chapter at the new measure and
+ * calls no audio API. The host rotates the display first (the logical
+ * screen is then the new size). Returns 1 when the layout changed. */
+int ra_ui_set_layout(ra_ui_t *ui, int layout);
+int ra_ui_layout(const ra_ui_t *ui);
+/* 1 while the reader can be shown in landscape: no Contents or Settings
+ * panel is open (those have portrait layouts only for now). */
+int ra_ui_landscape_ok(const ra_ui_t *ui);
+/* 1 while a finger is down on the reader or the column moves (spec 9.2:
+ * a rotation waits). */
+int ra_ui_busy(const ra_ui_t *ui);
+/* Rail objects (tests): the rail, its play-state dot, the now-reading glyph
+ * and the chapter progress fill. */
+lv_obj_t *ra_ui_rail(const ra_ui_t *ui);
+lv_obj_t *ra_ui_text_area(const ra_ui_t *ui);
+lv_obj_t *ra_ui_rail_dot(const ra_ui_t *ui);
+lv_obj_t *ra_ui_rail_now(const ra_ui_t *ui);
+lv_obj_t *ra_ui_rail_fill(const ra_ui_t *ui);
+typedef struct {
+    uint32_t layouts;        /* layout switches */
+    uint32_t last_measure_ms;/* re-measure time of the last switch (LVGL ticks) */
+    int32_t last_anchor;     /* sentence kept in place */
+    int32_t last_rel_before, last_rel_after;   /* its y in the viewport before / after */
+} ra_ui_layout_stats_t;
+const ra_ui_layout_stats_t *ra_ui_layout_stats(const ra_ui_t *ui);
 
 /* Root container (240x432) so the host can snapshot it. */
 lv_obj_t *ra_ui_root(const ra_ui_t *ui);

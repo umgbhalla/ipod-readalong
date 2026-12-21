@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "ra_library.h"
@@ -158,6 +159,13 @@ struct app {
     int voc_shown_state, voc_shown_index;
     int voc_following;             /* chapter change made by the voice itself */
     int voc_starts, voc_chapter_joins;
+    /* F13 orientation: the simulated platform angle (hb_orientation(): 0,
+     * 90, 180 or 270; -1 = no sample), the choice and the applied layout */
+    int tilt;
+    ra_orient_t orient;
+    int layout;                    /* RA_LAYOUT_* the display is rotated to */
+    uint32_t rot_count;
+    uint32_t rot_last_us;
 };
 
 static void set_err(char *err, size_t cap, const char *fmt, ...)
@@ -426,6 +434,64 @@ static void cb_exit_to_library(void *ctx)
     app_t *a = (app_t *)ctx;
     if(a != NULL) app_show_library(a);
 }
+
+/* ---- F13 orientation (landscape-spec 9) -------------------------------------
+ * The device build polls hb_orientation() each UI frame; the mock reads the
+ * simulated angle (app_set_tilt). The display rotates first, then the
+ * reader re-lays out on its existing objects. Screens with a portrait
+ * layout only (Library, Contents, Settings, figure viewer) are shown in
+ * portrait: the reader asks for portrait before it opens one. */
+static void mock_apply_layout(app_t *a, int layout)
+{
+    if(a == NULL || a->disp == NULL || a->layout == layout) return;
+    uint64_t t0 = 0;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    t0 = (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+    a->layout = layout;
+    lv_display_set_rotation(a->disp, layout == RA_LAYOUT_LANDSCAPE ? LV_DISPLAY_ROTATION_270 : LV_DISPLAY_ROTATION_0);
+    if(a->ui) ra_ui_set_layout(a->ui, layout);
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    a->rot_last_us = (uint32_t)((uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u - t0);
+    a->rot_count++;
+    app_log(a, "RAROT %d %u us", layout == RA_LAYOUT_LANDSCAPE ? RA_ORIENT_LAND_ANGLE : 0, a->rot_last_us);
+}
+
+static void cb_need_portrait(void *ctx)
+{
+    mock_apply_layout((app_t *)ctx, RA_LAYOUT_PORTRAIT);
+}
+
+/* The layout the screen can show now: landscape only for a visible reader
+ * with no panel over it. */
+static int mock_layout_target(const app_t *a)
+{
+    if(a->orient.layout != RA_LAYOUT_LANDSCAPE) return RA_LAYOUT_PORTRAIT;
+    if(a->ui == NULL || a->in_library || a->fig != NULL || a->lib_narrating) return RA_LAYOUT_PORTRAIT;
+    if(lv_obj_has_flag(ra_ui_root(a->ui), LV_OBJ_FLAG_HIDDEN) || !ra_ui_landscape_ok(a->ui)) return RA_LAYOUT_PORTRAIT;
+    return RA_LAYOUT_LANDSCAPE;
+}
+
+static void mock_orient_frame(app_t *a)
+{
+    uint32_t now = lv_tick_get();
+    int busy = (a->ui && ra_ui_busy(a->ui)) || ra_trans_active();
+    int c = ra_orient_poll(&a->orient, ra_orient_wants_sensor(&a->orient) ? a->tilt : -1, now, busy);
+    if(c >= 0) ra_orient_committed(&a->orient, c, now);
+    int want = mock_layout_target(a);
+    if(want != a->layout && !busy) mock_apply_layout(a, want);
+}
+
+static void mock_orient_setting(app_t *a, int value)
+{
+    int c = ra_orient_set_setting(&a->orient, value, a->tilt);
+    if(c >= 0) ra_orient_committed(&a->orient, c, lv_tick_get());
+}
+
+void app_set_tilt(app_t *app, int angle) { if(app) app->tilt = angle; }
+int app_layout(const app_t *app) { return app ? app->layout : 0; }
+const ra_orient_t *app_orient(const app_t *app) { return app ? &app->orient : NULL; }
+uint32_t app_rotations(const app_t *app) { return app ? app->rot_count : 0; }
 
 /* F11 transitions: LVGL heap snapshots (the device uses the OS heap),
  * heap readings for RATRHEAP, the trace on stdout. No audio lead: the
@@ -701,6 +767,7 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
     if(a->backend) mock_backend_set_speed(a->backend, ra_speed_permille(a->speed));
     if(what == RA_UI_SET_THEME && a->lib) ra_library_apply_theme(a->lib);
     if(what == RA_UI_SET_FONT && a->lib_narrating) ra_library_apply_fonts(a->lib);
+    if(what == RA_UI_SET_ORIENT) mock_orient_setting(a, s->orientation);
     int ok = mock_save_settings(a);
     app_log(a, "settings: theme=%s figures=%s speed=%d%% sleep=%d (what=%d) -> %s %s",
             ra_theme_name(ra_theme_get()), a->figures_on ? "on" : "off", ra_speed_permille(a->speed) / 10,
@@ -884,6 +951,7 @@ void app_tick(app_t *app, uint32_t elapsed_ms)
         app_log(app, "figure: simulated pinch %s at (%d,%d) -> zoom %d", dir > 0 ? "out" : "in", cx, cy,
                 ra_figure_zoom(app->fig));
     }
+    if(app != NULL && app->disp != NULL) mock_orient_frame(app);
     if(app == NULL || app->backend == NULL) return;
     if(app->manifest.vocalizer) { voc_tick(app, elapsed_ms); return; }
     if(app->player.tick) app->player.tick(app->player.ctx, elapsed_ms);
@@ -1402,6 +1470,7 @@ static void fig_cb_status(void *ctx, const char *text)
 /* Open the viewer on meta, titled "Figure number". */
 static void open_figure_meta(app_t *a, const ra_figure_meta_t *meta, int number, int slot, int sentence)
 {
+    mock_apply_layout(a, RA_LAYOUT_PORTRAIT);   /* F13: the viewer is portrait only */
     if(a->fig != NULL) fig_close_now(a);
     a->fig_slot = slot;
     a->fig_meta = *meta;
@@ -1497,6 +1566,7 @@ static ra_ui_callbacks_t make_callbacks(app_t *a)
     cbs.search_release = cb_search_release;
     cbs.line_text = cb_line_text;
     if(a->manifest.vocalizer) cbs.speak = cb_speak;
+    cbs.need_portrait = cb_need_portrait;
     return cbs;
 }
 
@@ -1604,6 +1674,7 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
     a->player = mock_backend_player(a->backend);
 
     ra_ui_callbacks_t cbs = make_callbacks(a);
+    mock_apply_layout(a, RA_LAYOUT_PORTRAIT);    /* F13: a new reader is built in portrait */
     a->ui = ra_ui_create(lv_screen_active(), &cbs);
     if(a->ui == NULL) { set_err(err, err_cap, "cannot create UI"); return -1; }
     if(a->inl_timer == NULL) a->inl_timer = lv_timer_create(inl_timer_cb, 10, a);
@@ -1690,6 +1761,7 @@ static void mock_load_theme(app_t *a)
         a->speed = s.speed;
         a->sleep_min = s.sleep_min;
         ra_trans_set_enabled(s.transitions == RA_TRANS_SLIDE);
+        ra_orient_init(&a->orient, s.orientation, a->tilt);   /* F13: launch sample */
     }
     /* Headless runs (selftest) start with the hints seen unless a test asks
      * for them, so every other check sees the plain reader. */
@@ -1719,6 +1791,7 @@ static void lib_set_chose(void *ctx, int what, int value)
         case RA_UI_SET_FONT: s.font = value; ra_font_family_set(value); break;
         case RA_UI_SET_TRANS: s.transitions = value; ra_trans_set_enabled(value == RA_TRANS_SLIDE); break;
         case RA_UI_SET_WORDS: s.words = value ? 1 : 0; break;
+        case RA_UI_SET_ORIENT: s.orientation = value; mock_orient_setting(a, value); break;
         default: return;
     }
     a->cfg = s;
@@ -1827,6 +1900,8 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
     a->sleep_min = 0;
     ra_settings_defaults(&a->cfg);
     if(a->opts.headless && !a->opts.hints) a->cfg.hints = 0;   /* see mock_load_theme */
+    a->tilt = -1;
+    ra_orient_init(&a->orient, RA_ORIENT_AUTO, -1);
     a->fig_heap_largest = MOCK_FIG_HEAP_DEFAULT;
     for(int i = 0; i < RA_PKG_MAX_CHAPTERS; i++) a->chapter_pos[i] = -1;
 
@@ -1954,6 +2029,7 @@ int app_show_library(app_t *app)
 {
     if(app == NULL || !app->library_mode || app->lib == NULL) return -1;
     mock_flush_export(app, "reader closes");
+    mock_apply_layout(app, RA_LAYOUT_PORTRAIT);   /* F13: the Library is portrait only */
     if(app->ui != NULL && app->backend != NULL && mock_backend_playing(app->backend) &&
        app->current_book >= 0) {
         /* Spec: narration keeps playing in the Library, which shows the book

@@ -4152,7 +4152,7 @@ static void step_contents_figures(st_t *st, const app_opts_t *base)
                 const char *t = th_button_text(ra_setpanel_segment(ra_ui_settings_panel(ui), k));
                 if(strcmp(t, "Animated") == 0 || strcmp(t, "Still") == 0) echo_rows++;
             }
-            st_check(st, echo_rows == 0 && cf_label_prefix(ra_ui_root(ui), "Play key") == NULL && RA_SETPANEL_SEGS == 18,
+            st_check(st, echo_rows == 0 && cf_label_prefix(ra_ui_root(ui), "Play key") == NULL && RA_SETPANEL_SEGS == 21,
                      "Settings has no key-press-at-screen-edge row (%d segments, %d echo)", RA_SETPANEL_SEGS, echo_rows);
             ra_ui_set_settings_open(ui, 0);
             advance_ms(st, app, 40);
@@ -8038,6 +8038,306 @@ static int sc_advance(st_t *st, app_t *app, int ms, int *live_max)
     return bad;
 }
 
+
+/* ======================================================================== *
+ *  F13 landscape (docs/ux/landscape-spec.md Rev 3/4, section 9)            *
+ * ======================================================================== */
+
+/* A point in logical landscape pixels through the real LVGL pointer: the
+ * panel is still 240 x 432, LVGL rotates the reading once (as hb_lv_surface
+ * on the device), so the test sends the physical point. */
+static void land_step(app_t *app, int lx, int ly, int down, int ms)
+{
+    if(app_layout(app) == RA_LAYOUT_LANDSCAPE) ptr_step(app, RA_UI_W - 1 - ly, lx, down, ms);
+    else ptr_step(app, lx, ly, down, ms);
+}
+static void land_tap(st_t *st, app_t *app, int lx, int ly)
+{
+    land_step(app, lx, ly, 1, 0);
+    lv_timer_handler();
+    land_step(app, lx, ly, 1, 30);
+    lv_timer_handler();
+    land_step(app, lx, ly, 0, 10);
+    lv_timer_handler();
+    advance_ms(st, app, 20);
+}
+static void land_drag(st_t *st, app_t *app, int x0, int y0, int x1, int y1, int n, int hold_ms)
+{
+    land_step(app, x0, y0, 1, 0);
+    lv_timer_handler();
+    for(int i = 1; i <= n; i++) {
+        land_step(app, x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, 1, 20);
+        lv_timer_handler();
+    }
+    for(int t = 0; t < hold_ms; t += 20) { land_step(app, x1, y1, 1, 20); lv_timer_handler(); }
+    land_step(app, x1, y1, 0, 10);
+    lv_timer_handler();
+    advance_ms(st, app, 20);
+}
+static int obj_shown(lv_obj_t *o) { return o && lv_obj_is_visible(o); }
+
+static void step_landscape(st_t *st, const app_opts_t *base)
+{
+    const char *id = "30";
+    int fb = st_step_begin(st, id, "F13 landscape (Orientation setting, debounce and lockout, never mid-gesture, reader 432x240 with the state rail, anchor kept, round trip exact, no audio calls; real pointer; goldens light + dark)");
+    char root[1400], statep[1500];
+    snprintf(root, sizeof(root), "%s/f13", st->sandbox);
+    st_rm_rf_sandbox(root);
+    mkdir(root, 0755);
+    snprintf(statep, sizeof(statep), "%s/f13.state", root);
+    app_opts_t ao = *base;
+    ao.state_path = statep;
+    ao.fresh = 1;
+    ao.start_playing = 1;
+    ao.headless = st->o->use_window ? 0 : 1;
+    ao.theme = APP_THEME_LIGHT;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "F13 app failed: %s", err)) return;
+    lv_timer_handler();
+    ptr_attach();
+    ra_ui_t *ui = ui_of(app);
+    const ra_chapter_t *ch = ch_of(app);
+    mock_backend_t *be = app_backend(app);
+    if(!st_check(st, ui && ch && be, "F13 reader open")) goto done;
+    advance_ms(st, app, 9000);                  /* narration a few sentences in */
+    st_check(st, app_layout(app) == RA_LAYOUT_PORTRAIT && app_rotations(app) == 0, "starts in portrait without a sample");
+
+    /* 1. Debounce: 270 must hold 300 ms on top of the platform's 200. A
+     *    wobble that turns back in time commits nothing. */
+    int32_t seeks0 = mock_backend_seek_count(be);
+    int32_t pos0 = mock_backend_position(be);
+    app_set_tilt(app, 90);                      /* the other landscape: no vote */
+    advance_ms(st, app, 600);
+    st_check(st, app_layout(app) == RA_LAYOUT_PORTRAIT, "90 (Home on the right) is no vote: stays portrait");
+    app_set_tilt(app, 270);
+    advance_ms(st, app, 150);
+    app_set_tilt(app, 0);
+    advance_ms(st, app, 200);
+    st_check(st, app_layout(app) == RA_LAYOUT_PORTRAIT && app_orient(app)->cancelled >= 1,
+             "a wobble that turns back within 300 ms commits nothing (cancelled %u)", (unsigned)app_orient(app)->cancelled);
+    int sp_before = ra_ui_state(ui)->active_sentence;
+    int32_t rel_before = ra_ui_row_top(ui, sp_before) - ra_ui_scroll_y(ui);
+    app_set_tilt(app, 270);
+    advance_ms(st, app, 250);
+    st_check(st, app_layout(app) == RA_LAYOUT_PORTRAIT, "not yet after 250 ms");
+    advance_ms(st, app, 100);
+    st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE && app_rotations(app) == 1, "landscape after the 300 ms settle (rotations %u)",
+             (unsigned)app_rotations(app));
+    lv_obj_update_layout(lv_screen_active());
+
+    /* 2. Geometry: 432 x 240, text page 0..408, the rail 408..432, no bars. */
+    {
+        lv_display_t *d = lv_display_get_default();
+        st_check(st, lv_display_get_horizontal_resolution(d) == 432 && lv_display_get_vertical_resolution(d) == 240,
+                 "logical screen 432 x 240 (%d x %d)", (int)lv_display_get_horizontal_resolution(d),
+                 (int)lv_display_get_vertical_resolution(d));
+        lv_area_t r, t;
+        lv_obj_get_coords(ra_ui_rail(ui), &r);
+        lv_obj_get_coords(ra_ui_text_area(ui), &t);
+        st_check(st, obj_shown(ra_ui_rail(ui)) && r.x1 == 408 && r.x2 == 431 && r.y1 == 0 && r.y2 == 239,
+                 "the rail is 408..432 x 0..240 (%d..%d x %d..%d)", (int)r.x1, (int)r.x2 + 1, (int)r.y1, (int)r.y2 + 1);
+        st_check(st, t.x1 == 0 && t.x2 == 407 && t.y1 == 0 && t.y2 == 239, "the text page is 0..408 x 0..240 (%d..%d x %d..%d)",
+                 (int)t.x1, (int)t.x2 + 1, (int)t.y1, (int)t.y2 + 1);
+        st_check(st, !obj_shown(ra_ui_chrome_strip(ui)) && !obj_shown(ra_ui_button(ui, RA_UI_BTN_SETTINGS)),
+                 "no strip and no top bar in landscape (Rev 4)");
+        st_check(st, obj_shown(ra_ui_rail_dot(ui)) && !obj_shown(ra_ui_rail_now(ui)), "the rail shows the play-state dot");
+        lv_area_t f;
+        lv_obj_get_coords(ra_ui_rail_fill(ui), &f);
+        st_check(st, lv_area_get_height(&f) > 0, "the rail's progress line shows the chapter so far (%d px)", (int)lv_area_get_height(&f));
+    }
+    /* 3. The spoken sentence keeps its place: same relative height within
+     *    one line pitch, no seek, the clock ran on. */
+    {
+        int sp = ra_ui_state(ui)->active_sentence;
+        int32_t rel = ra_ui_row_top(ui, sp) - ra_ui_scroll_y(ui);
+        int pitch = lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE;
+        int32_t want = rel_before * 240 / 324;
+        st_check(st, sp == sp_before || sp == sp_before + 1, "same spoken sentence (%d -> %d)", sp_before, sp);
+        st_check(st, sp != sp_before || (rel - want <= pitch && want - rel <= pitch),
+                 "the spoken line stays at the same relative height (%d px of 324 -> %d px of 240, want %d +- %d)",
+                 (int)rel_before, (int)rel, (int)want, pitch);
+        st_check(st, mock_backend_seek_count(be) == seeks0 && mock_backend_playing(be) && mock_backend_position(be) > pos0,
+                 "rotating made no audio call: no seek, still playing, the clock ran on (%d -> %d ms)", (int)pos0,
+                 (int)mock_backend_position(be));
+        st_out(st, "    rotate: re-measure %u ms, anchor %d", (unsigned)ra_ui_layout_stats(ui)->last_measure_ms,
+               (int)ra_ui_layout_stats(ui)->last_anchor);
+    }
+    st_shot(st, app, "9x_land_reader_playing_light");
+
+    /* 4. Real pointer: a tap on a sentence seeks to it. */
+    {
+        int32_t s0 = mock_backend_seek_count(be);
+        int target = ra_ui_state(ui)->active_sentence + 1;
+        int32_t y = ra_ui_row_top(ui, target) - ra_ui_scroll_y(ui) + 6;
+        if(y > 0 && y < 230) {
+            land_tap(st, app, 200, (int)y);
+            advance_ms(st, app, 150);
+            st_check(st, mock_backend_seek_count(be) == s0 + 1 && ra_ui_state(ui)->active_sentence == target,
+                     "a real tap on a landscape sentence seeks to it (sentence %d, active %d)", target,
+                     ra_ui_state(ui)->active_sentence);
+        }
+        else st_check(st, 0, "next sentence not on screen (y %d)", (int)y);
+    }
+    /* 5. Real pointer: a drag on the text browses away; the rail shows the
+     *    now-reading glyph; a tap on the rail glides back to the voice. */
+    {
+        int32_t smax = ra_ui_scroll_max(ui), sy = ra_ui_scroll_y(ui);
+        st_out(st, "    landscape column: scroll %d of %d", (int)sy, (int)smax);
+        if(sy > smax / 2) land_drag(st, app, 200, 40, 200, 220, 14, 120);    /* toward the start */
+        else land_drag(st, app, 200, 220, 200, 40, 14, 120);
+        advance_ms(st, app, 400);
+        st_check(st, !ra_ui_state(ui)->follow && obj_shown(ra_ui_rail_now(ui)) && !obj_shown(ra_ui_rail_dot(ui)),
+                 "a drag browses away; the rail shows the now-reading glyph (follow %d)", ra_ui_state(ui)->follow);
+        st_shot(st, app, "9x_land_reader_browsing_light");
+        land_tap(st, app, 420, 120);
+        advance_ms(st, app, 400);
+        st_check(st, ra_ui_state(ui)->follow && obj_shown(ra_ui_rail_dot(ui)) && app_layout(app) == RA_LAYOUT_LANDSCAPE,
+                 "a tap on the rail glides back to the voice (follow %d)", ra_ui_state(ui)->follow);
+    }
+    /* 6. Never mid-gesture: a turn while a finger is down waits for the
+     *    release; then it commits in that frame. */
+    {
+        uint32_t r0 = app_rotations(app);
+        advance_ms(st, app, 1100);              /* past the lockout */
+        land_step(app, 200, 120, 1, 0);
+        lv_timer_handler();
+        app_set_tilt(app, 0);
+        for(int t = 0; t < 700; t += 20) { land_step(app, 200, 120, 1, 20); lv_timer_handler(); }
+        st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE && app_rotations(app) == r0,
+                 "a turn under a held finger waits (deferred %u)", (unsigned)app_orient(app)->deferred);
+        land_step(app, 200, 120, 0, 10);
+        lv_timer_handler();
+        advance_ms(st, app, 30);
+        st_check(st, app_layout(app) == RA_LAYOUT_PORTRAIT && app_rotations(app) == r0 + 1,
+                 "it commits right after the release");
+        /* Lockout: turning back at once waits 1000 ms after the commit. */
+        app_set_tilt(app, 270);
+        advance_ms(st, app, 500);
+        st_check(st, app_layout(app) == RA_LAYOUT_PORTRAIT, "a second turn within the 1000 ms lockout waits");
+        advance_ms(st, app, 700);
+        st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE, "then commits");
+    }
+    /* 7. Round trip while paused and browsing: the exact offset comes back. */
+    {
+        ra_ui_on_play_pause(ui);
+        advance_ms(st, app, 200);
+        ra_ui_scroll_to(ui, ra_ui_scroll_y(ui) + 37);
+        advance_ms(st, app, 400);
+        int32_t y_land = ra_ui_scroll_y(ui);
+        int top = ra_ui_column_hit(ui, 10);
+        ra_ui_set_settings(ui, ra_ui_settings(ui));
+        app_set_tilt(app, 0);
+        advance_ms(st, app, 1400);
+        st_check(st, app_layout(app) == RA_LAYOUT_PORTRAIT, "back to portrait");
+        app_set_tilt(app, 270);
+        advance_ms(st, app, 1400);
+        st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE && ra_ui_scroll_y(ui) == y_land,
+                 "a round trip restores the exact scroll offset (%d -> %d)", (int)y_land, (int)ra_ui_scroll_y(ui));
+        (void)top;
+        /* S1: idle in landscape does no LVGL writes. */
+        advance_ms(st, app, 200);
+        ra_ui_reset_counters(ui);
+        advance_ms(st, app, 1000);
+        st_check(st, ra_ui_refresh_count(ui) >= 9 && ra_ui_lv_set_count(ui) == 0,
+                 "S1: paused idle polls in landscape do 0 LVGL sets (sets=%u over %u refreshes)",
+                 (unsigned)ra_ui_lv_set_count(ui), (unsigned)ra_ui_refresh_count(ui));
+        st_shot(st, app, "9x_land_reader_paused_light");
+        ra_ui_follow(ui);
+        ra_ui_on_play_pause(ui);
+        advance_ms(st, app, 300);
+    }
+    /* 8. The drawer (Contents) and Settings have portrait layouts only:
+     *    the rail tap and the top-edge drag show them in portrait; closing
+     *    returns to landscape. Settings Orientation locks the layout. */
+    {
+        land_tap(st, app, 420, 120);
+        advance_ms(st, app, 40);
+        st_check(st, ra_ui_sheet_open(ui) && app_layout(app) == RA_LAYOUT_PORTRAIT, "a tap on the rail opens the drawer, shown in portrait");
+        st_shot(st, app, "9x_land_drawer_portrait_light");
+        ra_ui_set_sheet_open(ui, 0);
+        advance_ms(st, app, 40);
+        st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE, "closing it returns to landscape");
+        land_drag(st, app, 420, 230, 300, 230, 8, 0);     /* drag left from the rail */
+        st_check(st, ra_ui_sheet_open(ui), "a drag left from the rail opens the drawer");
+        ra_ui_set_sheet_open(ui, 0);
+        advance_ms(st, app, 40);
+        land_drag(st, app, 200, 6, 200, 120, 8, 0);        /* down from the top edge */
+        st_check(st, ra_ui_settings_open(ui) && app_layout(app) == RA_LAYOUT_PORTRAIT,
+                 "a drag down from the top edge opens Settings (in portrait)");
+        /* Orientation is the last row: scroll the rows to their end. */
+        ra_setpanel_scroll_to(ra_ui_settings_panel(ui), 10000);
+        lv_obj_update_layout(lv_screen_active());
+        lv_obj_t *seg = ra_ui_button(ui, RA_UI_BTN_SET_ORIENT_PORTRAIT);
+        lv_area_t a;
+        lv_obj_get_coords(seg, &a);
+        st_check(st, a.x1 == 72 && lv_area_get_width(&a) == 72 && a.y1 >= RA_W_BAR_H && a.y2 < RA_UI_H,
+                 "Orientation Portrait segment 72..144, on screen at the end of the rows (%d,%d..%d)", (int)a.x1,
+                 (int)a.y1, (int)a.y2);
+        st_shot(st, app, "9x_settings_orientation_light");
+        land_tap(st, app, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
+        st_check(st, ra_ui_settings(ui)->orientation == RA_ORIENT_PORTRAIT && lv_obj_has_state(seg, LV_STATE_CHECKED),
+                 "a real tap picks Portrait (orientation %d)", ra_ui_settings(ui)->orientation);
+        char cfg[192];
+        int n = ra_settings_write(ra_ui_settings(ui), cfg, (int)sizeof(cfg));
+        st_check(st, n > 0 && strstr(cfg, "orientation=portrait\n") != NULL, "settings.cfg gets orientation=portrait");
+        ra_settings_t back;
+        ra_settings_parse(cfg, n, &back);
+        st_check(st, back.orientation == RA_ORIENT_PORTRAIT, "and parses back");
+        ra_ui_set_settings_open(ui, 0);
+        advance_ms(st, app, 1500);
+        st_check(st, app_layout(app) == RA_LAYOUT_PORTRAIT, "the Portrait lock holds while the device is sideways");
+        ra_ui_set_settings_open(ui, 1);
+        advance_ms(st, app, 40);
+        app_set_tilt(app, 0);
+        ra_setpanel_scroll_to(ra_ui_settings_panel(ui), 10000);
+        lv_obj_update_layout(lv_screen_active());
+        lv_obj_t *land = ra_ui_button(ui, RA_UI_BTN_SET_ORIENT_LANDSCAPE);
+        lv_obj_get_coords(land, &a);
+        land_tap(st, app, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
+        ra_ui_set_settings_open(ui, 0);
+        advance_ms(st, app, 40);
+        st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE, "the Landscape lock holds while the device is upright");
+        ra_ui_choose_setting(ui, RA_UI_SET_ORIENT, RA_ORIENT_AUTO);
+        advance_ms(st, app, 1400);    /* settle + the lockout after the lock's commit */
+        st_check(st, app_layout(app) == RA_LAYOUT_PORTRAIT, "Auto follows the device again");
+        app_set_tilt(app, 270);
+        advance_ms(st, app, 1400);
+        st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE, "and turns with it");
+    }
+    /* 9. Dark, and 50 turns while playing make no audio call. */
+    {
+        ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
+        advance_ms(st, app, 100);
+        st_shot(st, app, "9x_land_reader_playing_dark");
+        int32_t s0 = mock_backend_seek_count(be);
+        int32_t p0 = mock_backend_position(be);
+        uint32_t r0 = app_rotations(app);
+        int32_t dur = mock_backend_duration(be);
+        int paused = 0;
+        for(int i = 0; i < 50; i++) {
+            app_set_tilt(app, (i & 1) ? 270 : 0);
+            advance_ms(st, app, 1400);
+            if(!mock_backend_playing(be) && mock_backend_position(be) < dur - 2000) paused++;
+        }
+        st_check(st, app_rotations(app) == r0 + 50, "50 turns, 50 rotations (%u)", (unsigned)(app_rotations(app) - r0));
+        st_check(st, mock_backend_seek_count(be) == s0 && paused == 0 && mock_backend_position(be) > p0,
+                 "50 turns while playing: no seek, never paused before the chapter end, the clock ran on (%d ms, %d paused)",
+                 (int)(mock_backend_position(be) - p0), paused);
+        ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_LIGHT);
+        advance_ms(st, app, 40);
+    }
+    app_set_tilt(app, 0);
+    advance_ms(st, app, 1400);
+
+done:
+    ptr_detach();
+    if(app) app_destroy(app);
+    ra_theme_set(RA_THEME_LIGHT);
+    st_step_end(st, id, fb, NULL, "debounce, lockout, deferral, rail, anchor, round trip, locks, 50 turns without audio calls");
+}
+
 static void step_scroll(st_t *st, const app_opts_t *base)
 {
     const char *id = "28";
@@ -9219,7 +9519,8 @@ static void step_words(st_t *st, const app_opts_t *base)
         advance_ms(st, app, 40);
         lv_obj_update_layout(lv_screen_active());
         lv_obj_get_coords(off, &oa);
-        st_check(st, ra_ui_settings_open(ui) && ra_setpanel_scroll_y(sp) == ra_setpanel_scroll_max(sp) &&
+        /* F13 appended Orientation below this row, so 100 px need not be the end. */
+        st_check(st, ra_ui_settings_open(ui) && ra_setpanel_scroll_y(sp) == 100 &&
                      oa.y2 < RA_UI_H && oa.y1 >= RA_UI_HEADER_H,
                  "a drag up on the rows scrolls the row into view and keeps the panel open (scroll %d, Off y %d..%d)",
                  (int)ra_setpanel_scroll_y(sp), (int)oa.y1, (int)oa.y2);
@@ -9239,7 +9540,13 @@ static void step_words(st_t *st, const app_opts_t *base)
         if(cf) fclose(cf);
         buf[nn] = 0;
         st_check(st, strstr(buf, "words=off") != NULL, "words=off persisted in %s (%s)", cfg, buf);
-        /* A swipe up from the rows now at their end closes the panel. */
+        /* A swipe up from the rows now at their end closes the panel (a
+         * second slow drag takes them to the end first). */
+        ptr_drag_hold(app, 200, 330, 200, 130, 20, 16, 0);
+        advance_ms(st, app, 40);
+        st_check(st, ra_ui_settings_open(ui) && ra_setpanel_scroll_y(sp) == ra_setpanel_scroll_max(sp),
+                 "a second drag takes the rows to their end (scroll %d of %d)", (int)ra_setpanel_scroll_y(sp),
+                 (int)ra_setpanel_scroll_max(sp));
         SWIPE_FAST(app, 130, 300, 130, 150);
         advance_ms(st, app, 260);
         st_check(st, !ra_ui_settings_open(ui), "a swipe up with the rows at their end closes Settings");
@@ -10115,6 +10422,9 @@ int selftest_run(const selftest_opts_t *opts)
     step_vocalizer(&st, &base);
     /* ---------------- Phase U: F11c swipe out to Home ---------------- */
     step_home_swipe(&st, &base);
+    /* ---------------- Phase T: F13 landscape ---------------- */
+    step_landscape(&st, &base);
+
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);

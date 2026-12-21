@@ -13,6 +13,8 @@
  *              30 min 84..154 | 60 min 162..232               y 320..364
  *   Motion     Slide 84..154 | Instant 162..232               y 374..418
  *   Words      On 84..154 | Off 162..232                      y 428..472
+ *   Orientation (label 482..500, F13)
+ *              Auto 16..64 | Portrait 72..144 | Landscape 152..232  y 504..548
  *
  * Rows are 10 px apart, segments 8 px apart, 14 px of paper under the last.
  * The rows overflow the panel, so they scroll under the fixed top bar
@@ -35,8 +37,9 @@
 extern "C" {
 #endif
 
-#define RA_SETPANEL_SEGS 18   /* RA_UI_BTN_SET_LIGHT .. RA_UI_BTN_SET_CLASSIC */
+#define RA_SETPANEL_SEGS 21   /* RA_UI_BTN_SET_LIGHT .. RA_UI_BTN_SET_ORIENT_LANDSCAPE */
 #define RA_SETPANEL_SEG_CLASSIC 17   /* appended so the older indices hold */
+#define RA_SETPANEL_SEG_ORIENT  18   /* F13: Auto, Portrait, Landscape (18..20) */
 #define RA_SETPANEL_ROW0_Y 52
 #define RA_SETPANEL_SEG_X  84
 #define RA_SETPANEL_THEME_X 66   /* the Theme row's three segments (F6) */

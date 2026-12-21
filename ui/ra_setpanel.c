@@ -50,6 +50,8 @@ static const struct { int what, value; } k_choice[RA_SETPANEL_SEGS] = {
     { RA_UI_SET_TRANS, RA_TRANS_SLIDE }, { RA_UI_SET_TRANS, RA_TRANS_INSTANT },
     { RA_UI_SET_WORDS, 1 }, { RA_UI_SET_WORDS, 0 },
     { RA_UI_SET_THEME, RA_THEME_CLASSIC },
+    { RA_UI_SET_ORIENT, RA_ORIENT_AUTO }, { RA_UI_SET_ORIENT, RA_ORIENT_PORTRAIT },   /* F13 */
+    { RA_UI_SET_ORIENT, RA_ORIENT_LANDSCAPE },
 };
 
 void ra_setpanel_segment_choice(int k, int *what, int *value)
@@ -227,10 +229,11 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
         { "Sleep",              RA_SETPANEL_ROW0_Y + 216, 5, 4, 70 },
         { "Motion",             RA_SETPANEL_ROW0_Y + 322, 13, 2, 70 },
         { "Words",              RA_SETPANEL_ROW0_Y + 376, 15, 2, 70 },
+        { "Orientation",        RA_SETPANEL_ROW0_Y + 430, RA_SETPANEL_SEG_ORIENT, 3, 0 },
     };
     static const char *const names[RA_SETPANEL_SEGS] = {
         "Light", "Dark", "0.5\xC3\x97", "1\xC3\x97", "2\xC3\x97", "Off", "15 min", "30 min", "60 min",
-        "On", "Off", "Mono", "Sans", "Slide", "Instant", "On", "Off", "Classic",
+        "On", "Off", "Mono", "Sans", "Slide", "Instant", "On", "Off", "Classic", "Auto", "Portrait", "Landscape",
     };
     const int top = RA_W_BAR_H;   /* row y in panel coordinates -> content */
     int bottom = 0;
@@ -240,9 +243,14 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
         int block = lines * 44 + (lines - 1) * 8;
         int ll = 1;
         for(const char *s = rows[r].label; *s; s++) ll += *s == '\n';
+        /* F13 Orientation: "Landscape" needs 80 px, so the label has a line
+         * of its own (18 px + 4) and three segments span 16..232. */
+        int orient = k_choice[rows[r].first].what == RA_UI_SET_ORIENT;
+        if(orient) block += 22;
         if(rows[r].y + block > bottom) bottom = rows[r].y + block;
-        lv_obj_t *label = ra_w_label(p->content, 16, rows[r].y - top + (block - ll * lh) / 2,
-                                     RA_SETPANEL_SEG_X - 16 - 4, ll * lh, rows[r].label, ui,
+        lv_obj_t *label = ra_w_label(p->content, 16,
+                                     rows[r].y - top + (orient ? 0 : (block - ll * lh) / 2),
+                                     orient ? 216 : RA_SETPANEL_SEG_X - 16 - 4, ll * lh, rows[r].label, ui,
                                      c->ink_soft, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
         if(k_choice[rows[r].first].what == RA_UI_SET_SPEED) p->speed_label = label;
         int theme_row = k_choice[rows[r].first].what == RA_UI_SET_THEME;
@@ -257,6 +265,12 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
                               : RA_SETPANEL_SEG_X + (i % per) * (rows[r].w + 8);
             int y = rows[r].y - top + (theme_row ? 0 : (i / per) * 52);
             int w = theme_row ? tw[i] : rows[r].w;
+            static const int ox[3] = { 16, 72, 152 }, ow[3] = { 48, 72, 80 };
+            if(orient) {
+                x = ox[i];
+                w = ow[i];
+                y = rows[r].y - top + 22;
+            }
             const lv_font_t *f = ui;
             if(k == RA_SETPANEL_SEG_FONT_VIBES) f = &ra_font_vibes14;   /* a sample of each face */
             p->seg[k] = ra_w_segment(p->content, x, y, w, names[k], f, -1, NULL, NULL);
@@ -329,6 +343,7 @@ int ra_setpanel_sync(ra_setpanel_t *p, const ra_settings_t *s)
             case RA_UI_SET_FONT:    on = (s->font == RA_FONT_INTER) == (v == RA_FONT_INTER); break;
             case RA_UI_SET_TRANS:   on = (s->transitions == RA_TRANS_INSTANT) == (v == RA_TRANS_INSTANT); break;
             case RA_UI_SET_WORDS:   on = (s->words != 0) == (v != 0); break;
+            case RA_UI_SET_ORIENT:  on = s->orientation == v; break;
             default: break;
         }
         w += ra_w_set_checked(p->seg[k], on);

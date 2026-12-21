@@ -243,7 +243,8 @@ static int check_column(ra_ui_t *ui, chapter_view_t *v)
     memset(seen, 0, sizeof seen);
     show_chapter(ui, v, ch->start_ms);
     REQUIRE(ch->page_count > 0 && ra_ui_column_h(ui) > 0);
-    int32_t step_px = RA_UI_TEXT_COL_H / 2, max = ra_ui_scroll_max(ui);
+    int32_t view_h = ra_ui_layout(ui) == RA_LAYOUT_LANDSCAPE ? RA_UI_LAND_H : RA_UI_TEXT_COL_H;   /* F13 */
+    int32_t step_px = view_h / 2, max = ra_ui_scroll_max(ui);
     for (int32_t y = 0;; y += step_px) {
         if (y > max) y = max;
         ra_ui_scroll_to(ui, y);
@@ -255,7 +256,7 @@ static int check_column(ra_ui_t *ui, chapter_view_t *v)
         REQUIRE(ra_ui_row_objects(ui) <= RA_UI_MAX_LIVE_ROWS);
         if (ra_ui_live_rows(ui) > max_live) max_live = ra_ui_live_rows(ui);
         for (int i = ra_ui_first_visible(ui); i >= 0 && i < ch->sentence_count &&
-                                               ra_ui_row_top(ui, i) - ra_ui_scroll_y(ui) < RA_UI_TEXT_COL_H; ++i) {
+                                               ra_ui_row_top(ui, i) - ra_ui_scroll_y(ui) < view_h; ++i) {
             if (ra_ui_row_top(ui, i) + ra_ui_row_height(ui, i) <= ra_ui_scroll_y(ui)) continue;   /* above the view */
             lv_obj_t *label = ra_ui_sentence_widget(ui, i);
             REQUIRE(label && !lv_obj_has_flag(label, LV_OBJ_FLAG_HIDDEN));
@@ -298,13 +299,20 @@ static void visit_book(const ra_ui_callbacks_t *callbacks)
 {
     chapter_view_t *views[] = {&primary, hb_os_alloc(sizeof primary)};
     REQUIRE(views[1]);
-    puts("font,figures,chapters,rows,max_live_rows,rich_rows_seen,side_by_side_cells");
+    puts("font,figures,chapters,rows,max_live_rows,rich_rows_seen,side_by_side_cells,layout");
+    /* F13: every chapter in both layouts (portrait 240 x 432, landscape
+     * 432 x 240 at the 360 px measure). */
+    for (int layout = RA_LAYOUT_PORTRAIT; layout <= RA_LAYOUT_LANDSCAPE; ++layout)
     for (int font = RA_FONT_VIBES; font <= RA_FONT_INTER; ++font) {
         ra_font_family_set(font);
         for (int figures = 0; figures <= 1; ++figures) {
             current = 0;
+            lv_display_set_rotation(lv_display_get_default(),
+                                    layout == RA_LAYOUT_LANDSCAPE ? LV_DISPLAY_ROTATION_270 : LV_DISPLAY_ROTATION_0);
             ra_ui_t *ui = ra_ui_create(lv_screen_active(), callbacks);
             REQUIRE(ui);
+            ra_ui_set_layout(ui, layout);
+            REQUIRE(ra_ui_layout(ui) == layout);
             int rows = 0;
             max_live = 0;
             rich_rows = 0;
@@ -317,7 +325,7 @@ static void visit_book(const ra_ui_callbacks_t *callbacks)
                 while (load.phase != CH_READY) REQUIRE(step() >= 0);
                 rows += check_column(ui, v);
             }
-            printf("%d,%d,%d,%d,%d,%d,%d\n", font, figures, book.chapter_count, rows, max_live, rich_rows, cells_side);
+            printf("%d,%d,%d,%d,%d,%d,%d,%d\n", font, figures, book.chapter_count, rows, max_live, rich_rows, cells_side, layout);
             ra_ui_destroy(ui);
         }
     }
@@ -381,6 +389,12 @@ int main(int argc, char **argv)
     unsigned timed_words = primary.chapter.word_used;
     uint32_t last_poll = 0, last_tick = 0;
     uint64_t max_host_us = 0;
+    /* F13: turn the reader every 60 s of narration (portrait <-> landscape,
+     * through the same re-layout the device runs): the audio checks below
+     * must not notice, and the OS heap must not move. */
+    unsigned rotations = 0;
+    uint32_t next_turn = 60000;
+    int layout = RA_LAYOUT_PORTRAIT;
     puts("played_ms,position_ms,max_drift_ms,largest_free,chapter,underruns,starves,segments,"
          "lv_free,lv_largest,lv_frag,turns,polls,overflow,min_lead_ms,lead_samples,"
          "max_loop_us,max_tick_us,max_host_us");
@@ -419,6 +433,13 @@ int main(int argc, char **argv)
             book.chapters[current + 1].start_ms <= (uint32_t)st.pos_ms + 20000u) {
             preparing++;
             chapter_begin(&load, views[preparing % 2], &book.chapters[preparing]);
+        }
+        if (elapsed >= next_turn && !st.ended && !ra_ui_busy(ui)) {
+            next_turn += 60000;
+            layout ^= 1;
+            lv_display_set_rotation(display, layout ? LV_DISPLAY_ROTATION_270 : LV_DISPLAY_ROTATION_0);
+            REQUIRE(ra_ui_set_layout(ui, layout) == 1);
+            rotations++;
         }
         if (!polls || elapsed - last_poll >= 100 || st.ended) {
             last_poll = elapsed;
@@ -477,8 +498,8 @@ int main(int argc, char **argv)
     lv_display_delete(display);
     lv_deinit();
     fprintf(stderr, "PASS ticks=%u slow=%u frames=%llu markers=%d turns=%u overflow=%u restored=%u "
-            "timed_words=%u word_moves=%u\n",
+            "timed_words=%u word_moves=%u rotations=%u\n",
             ticks, slow, (unsigned long long)frames, markers, turns, overflow, hb_os_heap_largest(),
-            timed_words, (unsigned)ws.moves);
+            timed_words, (unsigned)ws.moves, rotations);
     return 0;
 }

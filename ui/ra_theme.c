@@ -244,6 +244,7 @@ void ra_settings_defaults(ra_settings_t *s)
     s->transitions = RA_TRANS_SLIDE;
     s->hints = RA_HINTS_ALL;
     s->words = 1;
+    s->orientation = RA_ORIENT_AUTO;
 }
 
 int ra_settings_valid_sleep(int minutes)
@@ -307,6 +308,9 @@ void ra_settings_parse(const char *buf, int len, ra_settings_t *s)
             if(word_eq(v, vn, "off")) s->words = 0;
             else if(word_eq(v, vn, "on")) s->words = 1;
         }
+        else if(word_eq(buf + ls, ke - ls, "orientation")) {
+            s->orientation = ra_orient_parse(v, vn);
+        }
     }
 }
 
@@ -340,6 +344,8 @@ int ra_settings_write(const ra_settings_t *s, char *buf, int cap)
         o = put_str(buf, cap, o, hl);
     }
     if(!s->words) o = put_str(buf, cap, o, "words=off\n");
+    if(s->orientation == RA_ORIENT_PORTRAIT) o = put_str(buf, cap, o, "orientation=portrait\n");
+    else if(s->orientation == RA_ORIENT_LANDSCAPE) o = put_str(buf, cap, o, "orientation=landscape\n");
     if(o < 0) { buf[0] = 0; return 0; }
     return o;
 }

@@ -63,6 +63,7 @@ static inline int hb_speech_book(hb_speech_book_t *m) { (void)m; return 0; }
 #include "ra_inline.h"
 #include "ra_transition.h"
 #include "ra_present.h"
+#include "ra_orient.h"
 #include "hb_heap.h"
 #if defined(__has_include)
 #if __has_include("hb_home.h")
@@ -296,6 +297,19 @@ static int s_sleep_min = 0;         /* settings.cfg sleep= (minutes, 0 = off) */
 static ra_settings_t s_cfg = {       /* the rest of settings.cfg (font=) */
     .figures_on = 1, .speed = RA_SPEED_1X, .hints = RA_HINTS_ALL,
 };
+
+/* ---- F13 orientation (docs/ux/landscape-spec.md 9) -------------------------
+ * Built with -DHB_LV_ROTATE (an SDK with hb_orientation and
+ * hb_display_set_rotation, app/Makefile turns it on when the SDK has them).
+ * Each UI frame reads the platform's voted orientation (only in Auto), the
+ * pure controller (ui/ra_orient.c) adds the 300 ms settle, the 1000 ms
+ * lockout and the never-mid-gesture rule, and the reader re-lays out on its
+ * existing objects. Screens with a portrait layout only (Library, Contents,
+ * Settings, figure viewer) are shown in portrait. No audio API is called. */
+static ra_orient_t s_orient;
+static int s_layout;                /* RA_LAYOUT_* the display shows */
+static int s_rot_draw;              /* 1: trace the next frame's draw time */
+static void apply_layout(int layout);
 
 static ra_figure_t *s_fig;
 static fig_meta_t s_fig_cur;
@@ -832,6 +846,7 @@ static void fig_load_first(void)
 
 static void open_fig_meta(const fig_meta_t *meta, int number, int slot, int sentence)
 {
+    apply_layout(RA_LAYOUT_PORTRAIT);     /* F13: the viewer is portrait only */
     if (s_fig) fig_close_now();
     inl_abort();                          /* the viewer takes the paced reader */
     s_fig_cur = *meta;
@@ -1916,6 +1931,10 @@ static void after_frame(void)
     ra_present_finish();
     ra_trans_present();
     draw.last_us = hb_time_uptime_us() - draw.frame_start;
+    if (s_rot_draw) {                    /* F13: the one full redraw after a rotation */
+        s_rot_draw = 0;
+        hb_trace_log("RAROTD", (uint32_t)s_layout, draw.last_us);
+    }
     if (!s_audio_active) {
         draw.frames = 0;
         return;
@@ -1941,6 +1960,78 @@ static void after_frame(void)
 
 static void on_frame_work(void);
 
+#ifdef HB_LV_ROTATE
+static int32_t orient_lead(void)
+{
+    const ra_trans_env_t *env = ra_trans_env();
+    return (env && env->lead_ms && s_audio_active) ? env->lead_ms() : -1;
+}
+
+/* The layout the screen can show now: landscape only for a visible reader
+ * with no panel over it. */
+static int layout_target(void)
+{
+    if (s_orient.layout != RA_LAYOUT_LANDSCAPE || !s_ui || s_fig || s_lib_narrating) return RA_LAYOUT_PORTRAIT;
+    if (lv_obj_has_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN) || !ra_ui_landscape_ok(s_ui)) return RA_LAYOUT_PORTRAIT;
+    return RA_LAYOUT_LANDSCAPE;
+}
+#endif
+
+static void apply_layout(int layout)
+{
+#ifdef HB_LV_ROTATE
+    if (layout == s_layout) return;
+    int32_t lead = orient_lead();
+    uint32_t t0 = hb_time_uptime_us();
+    int angle = layout == RA_LAYOUT_LANDSCAPE ? RA_ORIENT_LAND_ANGLE : 0;
+    if (!hb_display_set_rotation(angle) && hb_lv_fb_width() != (layout == RA_LAYOUT_LANDSCAPE ? 432 : 240)) {
+        hb_trace_log("RAROTERR", (uint32_t)angle, (uint32_t)hb_lv_fb_width());
+        return;
+    }
+    s_layout = layout;
+    uint32_t t1 = hb_time_uptime_us();
+    if (s_ui) ra_ui_set_layout(s_ui, layout);
+    uint32_t t2 = hb_time_uptime_us();
+    /* RAROT a = angle | lead ms << 12 (0xfffff none), b = rotate us | relayout us << 16 */
+    hb_trace_log("RAROT", (uint32_t)angle | ((uint32_t)(lead < 0 ? 0xfffff : lead) << 12),
+                 ((t1 - t0) & 0xffffu) | ((t2 - t1) << 16));
+    s_rot_draw = 1;
+#else
+    (void)layout;
+#endif
+}
+
+static void cb_need_portrait(void *ctx)
+{
+    (void)ctx;
+    apply_layout(RA_LAYOUT_PORTRAIT);
+}
+
+static void orient_frame(void)
+{
+#ifdef HB_LV_ROTATE
+    int sensor = ra_orient_wants_sensor(&s_orient);
+    if (!sensor && s_orient.layout == s_layout && s_layout == RA_LAYOUT_PORTRAIT) return;   /* locked, nothing to do */
+    uint32_t now = hb_time_uptime_ms();
+    int32_t lead = orient_lead();
+    int busy = (s_ui && ra_ui_busy(s_ui)) || ra_trans_active() || (lead >= 0 && lead < RA_TR_MIN_LEAD_MS);
+    int c = ra_orient_poll(&s_orient, sensor ? hb_orientation() : -1, now, busy);
+    if (c >= 0) ra_orient_committed(&s_orient, c, now);
+    int want = layout_target();
+    if (want != s_layout && !busy) apply_layout(want);
+#endif
+}
+
+static void orient_setting(int value)
+{
+#ifdef HB_LV_ROTATE
+    int c = ra_orient_set_setting(&s_orient, value, -1);
+    if (c >= 0) ra_orient_committed(&s_orient, c, hb_time_uptime_ms());
+#else
+    (void)value;
+#endif
+}
+
 static void on_frame(void)
 {
     draw.frame_start = hb_time_uptime_us();
@@ -1954,6 +2045,7 @@ static void on_frame(void)
         }
     }
     on_frame_work();
+    orient_frame();
     /* F11/F11b: no file streams while a slide's frames are being drawn. */
     if (ra_trans_active()) return;
     if (s_fig_wait && s_fig && !ra_trans_bytes_held()) {
@@ -2188,6 +2280,11 @@ static void load_theme_setting(void)
     s_speed = s.speed;
     s_sleep_min = s.sleep_min;
     ra_trans_set_enabled(s.transitions == RA_TRANS_SLIDE);
+#ifdef HB_LV_ROTATE
+    ra_orient_init(&s_orient, s.orientation, s.orientation == RA_ORIENT_AUTO ? hb_orientation() : -1);
+#else
+    ra_orient_init(&s_orient, s.orientation, -1);
+#endif
     hb_trace_log("RATHEME", (uint32_t)theme | ((uint32_t)!s_figures_on << 4), n);
 }
 
@@ -2280,6 +2377,7 @@ static void lib_set_chose(void *ctx, int what, int value)
     case RA_UI_SET_FONT: s.font = value; ra_font_family_set(value); break;
     case RA_UI_SET_TRANS: s.transitions = value; ra_trans_set_enabled(value == RA_TRANS_SLIDE); break;
     case RA_UI_SET_WORDS: s.words = value ? 1 : 0; break;
+    case RA_UI_SET_ORIENT: s.orientation = value; orient_setting(value); break;
     default: return;
     }
     s_cfg = s;
@@ -2362,6 +2460,7 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
         chapter_settings_changed(&s_loading, s_figures_on, what == RA_UI_SET_FONT);
     s_speed = s->speed;
     s_sleep_min = s->sleep_min;              /* the reader runs the timer */
+    if (what == RA_UI_SET_ORIENT) orient_setting(s->orientation);
     playback_checkpoint();
     int n = save_settings();
     playback_checkpoint();
@@ -2465,6 +2564,7 @@ static ra_ui_callbacks_t make_reader_cbs(void)
     cbs.search_index = cb_search_index;
     cbs.search_release = cb_search_release;
     cbs.line_text = cb_line_text;
+    cbs.need_portrait = cb_need_portrait;
     return cbs;
 }
 
@@ -2519,6 +2619,7 @@ static void show_reader(void)
 
 static void show_library_screen(void)
 {
+    apply_layout(RA_LAYOUT_PORTRAIT);    /* F13: the Library is portrait only */
     if (s_ui) lv_obj_add_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN);
     if (s_lib) {
         if (s_lib_narrating) ra_library_show_playback(s_lib);
@@ -2653,6 +2754,7 @@ static void open_book_index(int i, int auto_start)
     ra_ui_callbacks_t cbs = make_reader_cbs();
     s_bfig_count = 0;                        /* Contents Figures: found in steps */
     s_bfig_next = 0;
+    apply_layout(RA_LAYOUT_PORTRAIT);    /* F13: a new reader is built in portrait */
     s_ui = ra_ui_create(lv_screen_active(), &cbs);
     int rows = ra_ui_chapter_button_count(s_ui);
     hb_trace_log("RACHMAP", (uint32_t)s_pkg.chapter_count, (uint32_t)rows);
