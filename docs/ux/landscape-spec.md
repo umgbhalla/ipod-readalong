@@ -915,3 +915,33 @@ Supersedes the always-open reader column and the side-column layouts for Library
  │  ┌──┐ Thinking in Systems                                       │
  └─────────────────────────────────────────────────────────────────┘
 ```
+
+
+## Rev 4 (human, 2026-12-21): no on-screen control that a gesture or a physical key already gives
+
+Rule: the reader shows text and state only. Anything reachable by a swipe or a hardware key gets no permanent button.
+
+| Action | Path | On-screen button |
+|---|---|---|
+| Play / pause | hardware Play/Pause (1 click) | none |
+| Next / previous sentence | Play/Pause 2 / 3 clicks | none |
+| Volume | hardware Vol +/- | none |
+| Library / back | swipe from the left edge | none |
+| Settings | drag down from the top edge (20 px zone) | none |
+| Drawer (chapter, % , time left, Contents, Bookmarks) | drag up from the bottom edge (portrait) / left from the right edge (landscape), or tap the state bar | none |
+| Back to the voice after browsing | tap the state bar (shows the now-reading glyph) | none |
+| Seek | tap a sentence | none |
+| Bookmark | long-press a sentence | none |
+
+### State bar (both orientations)
+- Portrait: 8 px bar at y 424..432, full width. Landscape: the 24 px rail of rev 3.
+- It shows only a thin chapter progress line and the play-state dot (accent playing / ink_soft paused). After browsing away it shows the accent now-reading glyph. A touch on it never activates anything except opening the drawer, or gliding back to the voice when it shows the now-reading glyph.
+- Text gets the full height: portrait text page 0..240 x 0..420.
+
+### Drawer = the only control surface
+- It holds Library, Settings, chapter N of M + title (wraps to 2 lines), progress with % of book and time left, Contents, Bookmarks, and a play/pause row (for the rare case without key access). It closes with a drag back, a tap on the dimmed page, or after 6 s idle.
+- Rev 3's expanded column with gear, play and ≡ buttons is replaced by this drawer.
+
+### Discoverability
+- First launch only: a 3-step hint overlay ("swipe from the left: Library", "pull down: Settings", "pull up or tap the bar: chapter + contents") that is dismissed by any touch and saved as `hints=0`.
+- Also a short hint toast the first time the user taps the text area without a sentence under the finger.
