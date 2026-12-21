@@ -11,7 +11,8 @@
 static void *def_alloc(uint32_t bytes) { return lv_malloc(bytes); }
 static void def_free(void *p) { lv_free(p); }
 
-static ra_trans_env_t s_env = { def_alloc, def_free, NULL, NULL, NULL, NULL };
+static ra_trans_env_t s_env = { .alloc = def_alloc, .free = def_free };
+static const lv_area_t full = { 0, 0, RA_TR_W - 1, RA_TR_H - 1 };
 
 static struct {
     int kind, axis, sign, dist;
@@ -25,6 +26,9 @@ static struct {
     int p[8];
     int n;
     uint32_t first_us, last_us, settle_t0, settle_last_us;
+    uint32_t settle_first_us;
+    lv_display_t *surface_display;
+    int presented;
     lv_image_dsc_t img_dst, img_cur, img_shadow;
     lv_anim_t anim;
 } s;
@@ -35,7 +39,7 @@ static uint32_t s_counts[8];
 void ra_trans_set_env(const ra_trans_env_t *env)
 {
     if(env == NULL) {
-        ra_trans_env_t d = { def_alloc, def_free, NULL, NULL, NULL, NULL };
+        ra_trans_env_t d = { .alloc = def_alloc, .free = def_free };
         s_env = d;
         return;
     }
@@ -91,6 +95,8 @@ static void publish(void)
         trace("RAFPS", s_st.frames, s_st.ms);
         trace("RAFPSA", (s_st.settle_frames & 0xffffu) | (gap << 16), s_st.settle_ms);
         trace("RAFPSB", s_st.blit_parts ? s_st.blit_us_sum / s_st.blit_parts : 0, s_st.blit_us_max);
+        trace("RAFPSC", s_st.surface_frames, s_st.elapsed_us);
+        trace("RAFPSD", s_st.worst_us, s_st.settle_span_us);
     }
     if(s_st.bytes) trace("RATRHEAP", s_st.heap_before, s_st.heap_after);
 }
@@ -103,6 +109,15 @@ static void free_buffers(void)
     s.cur = s.dst = s.shadow = NULL;
 }
 
+void ra_trans_unload(void)
+{
+    uint32_t bytes = ra_trans_bytes_held();
+    if(bytes) {
+        free_buffers();
+        trace("RATRFREE", bytes, heap_free());
+    }
+}
+
 /* Overlay gone (deleted by us or with its screen): free everything once. */
 static void teardown(int outcome)
 {
@@ -111,6 +126,11 @@ static void teardown(int outcome)
     lv_obj_t *ov = s.ov;
     s.ov = NULL;
     s.dragging = s.settling = 0;
+    if(s.surface_display) {
+        lv_display_enable_invalidation(s.surface_display, true);
+        lv_inv_area(s.surface_display, &full);
+        s.surface_display = NULL;
+    }
     if(ov) lv_obj_delete(ov);
     free_buffers();
     if(!had) return;
@@ -243,13 +263,47 @@ static void make_lut(uint32_t k)   /* k: 0..256, 256 = as is */
     for(uint32_t v = 0; v < 32; v++) {
         uint32_t c = (v << 3) | (v >> 2);
         c = (c * k) >> 8;
-        s_lut[0][v] = c << 16;
+        s_lut[0][v] = 0xff000000u | (c << 16);
         s_lut[2][v] = c;
     }
     for(uint32_t v = 0; v < 64; v++) {
         uint32_t c = (v << 2) | (v >> 4);
         s_lut[1][v] = ((c * k) >> 8) << 8;
     }
+}
+
+static inline __attribute__((always_inline)) uint32_t expand565(uint16_t c)
+{
+    return s_lut[0][c >> 11] | s_lut[1][(c >> 5) & 63] | s_lut[2][c & 31];
+}
+
+/* Most of a page is solid paper. Test aligned pairs before sharing one
+ * lookup across eight pixels. Mixed groups retain the exact same colors. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("O3")))
+#endif
+static void blit_line(uint32_t *restrict out, const uint16_t *restrict in, int n)
+{
+    if(n && ((uintptr_t)in & 2u)) {
+        *out++ = expand565(*in++);
+        n--;
+    }
+    while(n >= 8) {
+        uint32_t pair[4];
+        __builtin_memcpy(pair, __builtin_assume_aligned(in, 4), sizeof(pair));
+        if(pair[0] == pair[1] && pair[0] == pair[2] && pair[0] == pair[3] &&
+           (uint16_t)pair[0] == pair[0] >> 16) {
+            uint32_t c = expand565(in[0]);
+            for(int i = 0; i < 8; i++) out[i] = c;
+        }
+        else {
+            for(int i = 0; i < 8; i++) out[i] = expand565(in[i]);
+        }
+        in += 8;
+        out += 8;
+        n -= 8;
+    }
+    while(n-- > 0) *out++ = expand565(*in++);
 }
 
 /* Screen rect r (clipped to clip) from snapshot buf, where screen (x, y)
@@ -261,16 +315,15 @@ static void blit_rect(lv_layer_t *layer, const lv_area_t *clip, const lv_area_t 
     if(!lv_area_intersect(&a, r, clip)) return;
     make_lut(k);
     lv_draw_buf_t *db = layer->draw_buf;
-    const uint32_t *lr = s_lut[0], *lg = s_lut[1], *lb = s_lut[2];
     int w = lv_area_get_width(&a);
-    for(int y = a.y1; y <= a.y2; y++) {
-        uint32_t *d = (uint32_t *)(db->data + (y - layer->buf_area.y1) * db->header.stride) + (a.x1 - layer->buf_area.x1);
-        const uint16_t *s = (const uint16_t *)(buf + (y - oy) * TR_STRIDE) + (a.x1 - ox);
-        for(int i = 0; i < w; i++) {
-            uint32_t c = s[i];
-            d[i] = 0xff000000u | lr[c >> 11] | lg[(c >> 5) & 63] | lb[c & 31];
-        }
+    int h = lv_area_get_height(&a);
+    int stride = db->header.stride / 4;
+    uint32_t *dst = (uint32_t *)db->data + (a.y1 - layer->buf_area.y1) * stride + (a.x1 - layer->buf_area.x1);
+    const uint16_t *src = (const uint16_t *)buf + (a.y1 - oy) * RA_TR_W + (a.x1 - ox);
+    if(w == 1) { /* Library shadow columns */
+        for(int y = 0; y < h; y++) dst[y * stride] = expand565(src[y * RA_TR_W]);
     }
+    else for(int y = 0; y < h; y++) blit_line(dst + y * stride, src + y * RA_TR_W, w);
 }
 
 static int direct_ok(const lv_layer_t *layer)
@@ -283,10 +336,9 @@ static int direct_ok(const lv_layer_t *layer)
     return layer->color_format == LV_COLOR_FORMAT_XRGB8888 || layer->color_format == LV_COLOR_FORMAT_ARGB8888;
 }
 
-static void draw_direct(lv_layer_t *layer)
+static void draw_direct(lv_layer_t *layer, lv_area_t base)
 {
-    lv_area_t base, r;
-    lv_obj_get_coords(s.ov, &base);
+    lv_area_t r;
     const lv_area_t *clip = &layer->_clip_area;
     int D = s.dist, d = s.offset;
     int lag = (D - d) / RA_TR_PARALLAX_DIV;
@@ -375,14 +427,18 @@ static void count_frame(void)
 {
     uint32_t t = now_us();
     if(s_st.frames == 0) s.first_us = t;
+    else if(t - s.last_us > s_st.worst_us) s_st.worst_us = t - s.last_us;
     s_st.frames++;
     s.last_us = t;
-    s_st.ms = (t - s.first_us) / 1000u;
+    s_st.elapsed_us = t - s.first_us;
+    s_st.ms = s_st.elapsed_us / 1000u;
     if(s.settling) {
         if(s_st.settle_frames) {
             uint32_t gap = (t - s.settle_last_us + 500u) / 1000u;
             if(gap > s_st.worst_gap_ms) s_st.worst_gap_ms = gap;
         }
+        else s.settle_first_us = t;
+        s_st.settle_span_us = t - s.settle_first_us;
         s_st.settle_frames++;
         s.settle_last_us = t;
         s_st.settle_ms = (t - s.settle_t0) / 1000u;
@@ -409,10 +465,9 @@ static void ov_event_cb(lv_event_t *e)
     /* One frame per refresh: count the part that starts at the top. */
     lv_area_t ov;
     lv_obj_get_coords(s.ov, &ov);
-    if(layer->_clip_area.y1 <= ov.y1) count_frame();
     uint32_t t0 = now_us();
     if(direct_ok(layer)) {
-        draw_direct(layer);
+        draw_direct(layer, ov);
         s_st.direct_parts++;
     }
     else draw_frame(layer);
@@ -420,6 +475,48 @@ static void ov_event_cb(lv_event_t *e)
     s_st.blit_us_sum += dt;
     s_st.blit_parts++;
     if(dt > s_st.blit_us_max) s_st.blit_us_max = dt;
+    if(layer->_clip_area.y1 <= ov.y1) count_frame();
+}
+
+/* The single-buffer NanoApps pump calls its post hook before the resident
+ * copies the surface. A complete opaque slide needs neither LVGL redraw
+ * nor the SDK's in-place pass to set each pixel's high byte a second time.
+ * Keep input, animation and audio running. Teardown restores the full screen. */
+static void take_surface(lv_display_t *disp)
+{
+    if(!s_env.surface || !lv_display_is_invalidation_enabled(disp) ||
+       lv_display_get_render_mode(disp) != LV_DISPLAY_RENDER_MODE_DIRECT ||
+       lv_display_is_double_buffered(disp) ||
+       lv_display_get_color_format(disp) != LV_COLOR_FORMAT_XRGB8888) return;
+    lv_draw_buf_t *buf = lv_display_get_buf_active(disp);
+    if(!buf || buf->data != s_env.surface || buf->header.w != RA_TR_W ||
+       buf->header.h != RA_TR_H || buf->header.stride != RA_TR_W * 4) return;
+    if(lv_inv_area(disp, NULL) != LV_RESULT_OK) return;
+    lv_display_enable_invalidation(disp, false);
+    s.surface_display = disp;
+    s.presented = -1;
+}
+
+void ra_trans_present(void)
+{
+    if(!s.surface_display) return;
+    if(!lead_ok()) {
+        teardown(RA_TR_OUT_SNAP_LEAD);
+        return;
+    }
+    if(s.presented == s.offset) return;
+    lv_layer_t layer = { .draw_buf = lv_display_get_buf_active(s.surface_display),
+                         .buf_area = full, ._clip_area = full };
+    uint32_t t = now_us();
+    draw_direct(&layer, full);
+    uint32_t dt = now_us() - t;
+    s_st.blit_us_sum += dt;
+    if(dt > s_st.blit_us_max) s_st.blit_us_max = dt;
+    s_st.blit_parts++;
+    s_st.direct_parts++;
+    s_st.surface_frames++;
+    s.presented = s.offset;
+    count_frame();
 }
 
 static void set_offset(int v)
@@ -429,7 +526,7 @@ static void set_offset(int v)
     if(v > s_st.max_offset) s_st.max_offset = v;
     if(v == s.offset) return;
     s.offset = v;
-    if(s.ov) lv_obj_invalidate(s.ov);
+    if(s.ov && !s.surface_display) lv_obj_invalidate(s.ov);
 }
 
 static void refuse(int kind, int outcome)
@@ -505,7 +602,8 @@ int ra_trans_begin(int kind, lv_obj_t *screen, ra_trans_dest_fn dest, void *ctx)
     lv_obj_add_event_cb(s.ov, ov_event_cb, LV_EVENT_ALL, NULL);
     s.dragging = 1;
     s.offset = 0;
-    lv_obj_invalidate(s.ov);
+    take_surface(lv_obj_get_display(screen));
+    if(!s.surface_display) lv_obj_invalidate(s.ov);
     return 1;
 }
 
@@ -601,6 +699,12 @@ int ra_trans_release(void)
     lv_anim_set_duration(&s.anim, ms);
     lv_anim_set_path_cb(&s.anim, lv_anim_path_ease_out);
     lv_anim_set_completed_cb(&s.anim, anim_ready);
+    /* A release at the last drawn position would otherwise repeat that
+     * frame. Credit time since it was shown, at most one panel interval. */
+    if(s.surface_display && s.presented == s.offset && s_st.frames) {
+        uint32_t elapsed = (s.settle_t0 - s.last_us) / 1000u;
+        s.anim.act_time = (int32_t)(elapsed > 16u ? 16u : elapsed);
+    }
     if(lv_anim_start(&s.anim) == NULL) {
         s.settling = 0;
         teardown(commit ? RA_TR_OUT_DONE : RA_TR_OUT_SPRING);

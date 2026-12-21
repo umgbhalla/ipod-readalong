@@ -14,6 +14,7 @@
  *     player contract. It plays no sound and is labelled as a demo clock.
  */
 #include "hb_sdk.h"
+#include "hb_lv_surface.h"
 #include "hb_prefs.h"
 #include "hb_shared.h"
 #include "ra_key_nav.h"
@@ -710,8 +711,6 @@ static void open_fig_meta(const fig_meta_t *meta, int number, int slot, int sent
     if (s_fig) fig_close_now();
     inl_abort();                          /* the viewer takes the paced reader */
     s_fig_cur = *meta;
-    ra_out_init();                        /* installs prepare_unload for fig_free_all */
-    ra_out_set_app_unload(fig_free_all);
     ra_figure_cbs_t fc;
     memset(&fc, 0, sizeof fc);
     fc.close = fig_cb_close;
@@ -1523,6 +1522,7 @@ static void measure_display(lv_event_t *e)
 
 static void after_frame(void)
 {
+    ra_trans_present();
     draw.last_us = hb_time_uptime_us() - draw.frame_start;
     if (!s_audio_active) {
         draw.frames = 0;
@@ -1552,6 +1552,15 @@ static void on_frame_work(void);
 static void on_frame(void)
 {
     draw.frame_start = hb_time_uptime_us();
+    /* The resident can deliver two callbacks close together after the
+     * snapshots. Don't defer a fresh pointer sample for a whole refresh. */
+    if (ra_trans_dragging()) {
+        lv_indev_t *in = lv_indev_get_next(NULL);
+        if (in && lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER) {
+            lv_timer_t *read = lv_indev_get_read_timer(in);
+            if (read) lv_timer_ready(read);
+        }
+    }
     on_frame_work();
     if (s_fig_load) fig_pump();          /* last: measured against this frame */
     else if (!s_fig) inl_pump();         /* inline images of the page, same pacing */
@@ -1963,6 +1972,12 @@ static uint32_t tr_heap_free(void) { return hb_os_heap_free(); }
 static uint32_t tr_now_us(void) { return hb_time_uptime_us(); }
 static void tr_trace(const char *tag, uint32_t a, uint32_t b) { hb_trace_log(tag, a, b); }
 
+static void free_app_buffers(void)
+{
+    ra_trans_unload();
+    fig_free_all();
+}
+
 /* Queued lead in ms while our own voice plays, else -1 (nothing to guard). */
 static int32_t tr_lead_ms(void)
 {
@@ -1972,6 +1987,9 @@ static int32_t tr_lead_ms(void)
 
 static void transitions_env(void)
 {
+    /* Either path can allocate before a local audio stream is opened. */
+    ra_out_init();
+    ra_out_set_app_unload(free_app_buffers);
     ra_trans_env_t env;
     memset(&env, 0, sizeof env);
     env.alloc = tr_alloc;
@@ -1980,6 +1998,9 @@ static void transitions_env(void)
     env.lead_ms = tr_lead_ms;
     env.now_us = tr_now_us;
     env.trace = tr_trace;
+    /* Only a synchronous direct surface may skip the SDK's alpha pass. */
+    if (hb_lv_framebuffer() == lv_display_get_user_data(lv_display_get_default()))
+        env.surface = hb_lv_framebuffer();
     ra_trans_set_env(&env);
 }
 

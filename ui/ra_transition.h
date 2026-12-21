@@ -12,10 +12,10 @@
  *   - a soft shadow strip (pre-rendered A8, RA_TR_SHADOW_PX) lies on the
  *     destination along the moving screen's leading edge.
  *
- * A full-screen overlay object (last child of the screen, not clickable,
- * reports COVER so LVGL draws nothing beneath it) does the drawing: one
- * pass per pixel straight into the 32-bit layer (lookup tables carry the
- * dim and the shadow), or LVGL image/rect draws for any other layer.
+ * On a synchronous NanoApps surface the post-render callback writes a
+ * complete opaque XRGB8888 frame before the compositor takes its copy.
+ * Other displays render a full-screen overlay through LVGL. Both paths
+ * use the same snapshots, dim and shadow.
  * Release past 1/3 of the distance, or a forward fling, completes with an
  * ease-out of at most RA_TR_SETTLE_MAX_MS; otherwise it springs back. The
  * owner performs the real screen switch at the release that completes, so
@@ -36,6 +36,8 @@
  *   RAFPS    a = frames drawn, b = ms from the first to the last frame
  *   RAFPSA   a = settle frames | worst settle frame gap ms << 16, b = settle ms
  *   RAFPSB   a = average overlay draw us, b = slowest overlay draw us
+ *   RAFPSC   a = direct surface frames, b = first to last completion us
+ *   RAFPSD   a = longest interval us, b = first to last settle completion us
  *   RATRHEAP a = heap free before the snapshots, b = heap free after they
  *                were freed (env heap_free; 0 when unknown)
  *
@@ -93,6 +95,9 @@ typedef struct {
     uint32_t (*now_us)(void);
     /* Optional: trace sink for RATRANS / RAFPS / RAFPSA / RATRHEAP. */
     void (*trace)(const char *tag, uint32_t a, uint32_t b);
+    /* Optional synchronous XRGB8888 surface. The owner calls ra_trans_present
+     * after every LVGL pump, before handing this buffer to the compositor. */
+    void *surface;
 } ra_trans_env_t;
 
 typedef struct {
@@ -115,6 +120,8 @@ typedef struct {
     uint32_t blit_us_sum;    /* time spent drawing them */
     uint32_t blit_us_max;    /* the slowest one */
     uint32_t direct_parts;   /* ... of which took the direct 32-bit blit */
+    uint32_t surface_frames; /* full, distinct frames completed in the post hook */
+    uint32_t elapsed_us, worst_us, settle_span_us;
 } ra_trans_stats_t;
 
 /* Install the environment (copied). NULL restores the defaults. */
@@ -130,6 +137,10 @@ typedef int (*ra_trans_dest_fn)(void *ctx, int kind, int on);
  * overlay at offset 0. Returns 1 when the overlay is up, 0 when the owner
  * must keep its instant behaviour (see ra_trans_last()->outcome). */
 int ra_trans_begin(int kind, lv_obj_t *screen, ra_trans_dest_fn dest, void *ctx);
+void ra_trans_present(void);
+/* Final unload only, when no more draws are possible. Releases the OS
+ * blocks without calling into LVGL on the resident's teardown task. */
+void ra_trans_unload(void);
 
 /* The finger's travel toward the destination (px, clamped to the distance). */
 void ra_trans_drag(int travel);
