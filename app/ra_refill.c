@@ -134,7 +134,7 @@ void ra_refill_log(const char *tag, uint32_t a, uint32_t b)
 
 /* The SDK reads three cached PMU words on 39A10023. No conversion, file
  * access or extra timer. Zero means the cache did not yield a reading. */
-static uint32_t battery_sample(void)
+uint32_t ra_refill_battery_sample(void)
 {
     uint32_t mv = hb_battery_voltage_mv();
     uint32_t level = hb_battery_level_0_to_15();
@@ -165,7 +165,7 @@ static void sample_heap(int playing)
     heap.next_sample = heap.playing_ms + 5000u;
     uint32_t largest = hb_os_heap_largest();
     heap.free = hb_os_heap_free();
-    heap.battery = battery_sample();
+    heap.battery = ra_refill_battery_sample();
     if (!heap.next_report) {
         heap.first = heap.low = heap.high = largest;
         heap.first_free = heap.free;

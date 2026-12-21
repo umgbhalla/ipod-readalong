@@ -19,9 +19,22 @@ static int local, held, unavailable, cached, local_fail;
 static unsigned opens, seeks, starts, pauses, closes, jack, saves, published;
 static int32_t saved;
 static char edition[65];
+static uint32_t wall_ms, pmu, first_pmu, latest_pmu, start_ms, elapsed_ms;
+static unsigned pmu_reads, times, readings;
+
+uint32_t hb_time_uptime_ms(void) { return wall_ms; }
+uint32_t ra_refill_battery_sample(void) { ++pmu_reads; return pmu; }
 
 void hb_trace_log(const char *tag, uint32_t a, uint32_t b)
-{ (void)tag; (void)a; (void)b; }
+{
+    if (!strcmp(tag, "P8BTIME")) {
+        assert(times == readings);
+        start_ms = a; elapsed_ms = b; ++times;
+    } else if (!strcmp(tag, "P8BATT")) {
+        assert(times == readings + 1);
+        first_pmu = a; latest_pmu = b; ++readings;
+    }
+}
 
 int ra_refill_open(const char *path, const ra_stream_info_t *stream)
 {
@@ -182,5 +195,36 @@ int main(void)
     assert(!ra_playback_seek(22) && !ra_playback_play(0));
     ra_playback_close();
     assert(owner && !local && opens == 3 && closes == 3);
+    /* Use only foreground checkpoints, including across the uptime wrap.
+     * A reattachment and a restart after pause each need a new baseline. */
+    owner = 0;
+    assert(open_book(RA_OPEN_LOCAL, 100, 0) && ra_playback_play(0));
+    assert(ra_playback_state(&a) && a.playing);
+    unsigned before = readings;
+    wall_ms = UINT32_MAX - 10000;
+    pmu = (4100u << 16) | (14u << 8);
+    ra_playback_save(&book, &a);
+    assert(readings == before + 1 && start_ms == wall_ms && !elapsed_ms);
+    assert(first_pmu == pmu && latest_pmu == pmu);
+    wall_ms += 29999;
+    pmu = (4080u << 16) | (13u << 8);
+    ra_playback_save(&book, &a);
+    assert(pmu_reads == readings && readings == before + 1);
+    ++wall_ms;
+    ra_playback_save(&book, &a);
+    assert(elapsed_ms == 30000 && first_pmu != pmu && latest_pmu == pmu);
+    assert(open_book(RA_OPEN_LIVE, 100, 0));
+    ra_playback_save(&book, &a);
+    assert(!elapsed_ms && start_ms == wall_ms && first_pmu == pmu);
+    wall_ms += 100;
+    assert(ra_playback_pause() && ra_playback_state(&a));
+    ra_playback_save(&book, &a);
+    ra_playback_save(&book, &a);
+    assert(readings == before + 4 && elapsed_ms == 100);
+    wall_ms += 5000;
+    assert(ra_playback_play(0) && ra_playback_state(&a));
+    ra_playback_save(&book, &a);
+    assert(readings == before + 5 && !elapsed_ms && start_ms == wall_ms);
+    ra_playback_close();
     puts("P8 owner, service fallback, live attach, pause, checkpoint and cold restore passed");
 }

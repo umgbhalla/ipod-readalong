@@ -96,7 +96,7 @@ int main(int argc, char **argv)
     assert(latest_battery == ((3970u << 16) | (11u << 8) | 5u));
     assert(!heap.first_battery && !heap.busy_us && !heap.passes);
     level = 16;
-    assert(!battery_sample());
+    assert(!ra_refill_battery_sample());
     level = 11;
     assert(ra_refill_set_speed(200));
     assert(!ra_refill_set_speed(0));

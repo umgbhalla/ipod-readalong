@@ -14,6 +14,32 @@
 
 static uint32_t active_track;
 
+/* The service reports its own heap, but only the foreground can read the
+ * PMU here. Sample on existing position saves. Repeat the first reading
+ * for a short trace ring and start over on each attachment or resume. */
+static struct {
+    uint32_t start_ms, last_ms, first;
+    int playing;
+} battery;
+
+static void sample_service_battery(int playing)
+{
+    if (!playing && !battery.playing) return;
+    uint32_t now = hb_time_uptime_ms();
+    if (battery.playing && playing && now - battery.last_ms < 30000u) return;
+    uint32_t sample = ra_refill_battery_sample();
+    if (!battery.playing) {
+        battery.start_ms = now;
+        battery.first = sample;
+    }
+    if (!battery.playing || now != battery.last_ms) {
+        hb_trace_log("P8BTIME", battery.start_ms, now - battery.start_ms);
+        hb_trace_log("P8BATT", battery.first, sample);
+    }
+    battery.last_ms = now;
+    battery.playing = playing;
+}
+
 static int platform(void)
 {
     return hb_shared && hb_shared->platform == HB_PLATFORM &&
@@ -174,6 +200,7 @@ void ra_playback_save(const package_t *pkg, const ra_audio_state_t *fresh)
     if (!platform() || !fresh->audio_ok) return;
     uint32_t track = ra_recording_id(pkg);
     if (!track || (active_track && track != active_track)) return;
+    if (active_track) sample_service_battery(fresh->playing);
     hb_position_t pos = {.op = HB_POSITION_SAVE, .ms = fresh->pos_ms, .track = track};
     hb_position(&pos);
     hb_resume_t save = {.op = HB_RESUME_SAVE, .book = pkg->book_id,
@@ -235,6 +262,7 @@ int ra_playback_open(const package_t *pkg, const char *root, const audio_file_t 
 #ifdef HB_SERVICE_DIRECTORY
     int result = try_service(pkg, root, file, source, speed);
     if (result < 0) return 0;
+    battery.playing = 0;
     if (source == RA_OPEN_LIVE) return 1;
     if (!result && !ra_refill_open(root, &file->stream)) return 0;
 #else

@@ -21,6 +21,8 @@ void ra_refill_frame(void);
 void ra_refill_checkpoint(void);
 /* A live P8 stream has a worker even before the surface is rebuilt. */
 void ra_refill_service_checkpoint(void);
+/* Cached PMU values shared by the local and P8 trace paths. Zero on failure. */
+uint32_t ra_refill_battery_sample(void);
 /* F2: hold the engine for one short UI-side storage read (a figure chunk) so
  * it never overlaps a refill. Never waits: 0 while the pump or a control owns
  * it, or while shutting down. Release at once after the read. */
