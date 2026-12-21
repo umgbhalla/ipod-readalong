@@ -616,8 +616,17 @@ static void build_book_art(lv_obj_t *parent, int x, int y)
     lv_obj_set_style_border_opa(pages, LV_OPA_COVER, 0);
     lv_obj_t *cv = ra_w_box(parent, x, y, RA_LIB_COVER_W, RA_LIB_COVER_H, COL_ACCENT_FILL, LV_OPA_COVER);
     lv_obj_set_style_radius(cv, 2, 0);
-    lv_obj_set_style_clip_corner(cv, 1, 0);
-    ra_w_box(cv, 0, 0, 5, RA_LIB_COVER_H, PAL->accent_down, LV_OPA_COVER);
+    /* accent_fill is 2.14:1 on dark paper, so never a graphic on paper by
+     * itself (section 3): a 1 px line_strong edge (3.57 / 3.65), drawn over
+     * the spine, carries the cover's shape in both themes. */
+    lv_obj_set_style_border_width(cv, 1, 0);
+    lv_obj_set_style_border_color(cv, COL_HEX(PAL->line_strong), 0);
+    lv_obj_set_style_border_opa(cv, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_post(cv, 1, 0);
+    /* The spine keeps the cover's rounded corners without clip_corner (a
+     * clipped layer dropped the edge's top and bottom rows). */
+    lv_obj_t *sp = ra_w_box(cv, 0, 0, 5, RA_LIB_COVER_H, PAL->accent_down, LV_OPA_COVER);
+    lv_obj_set_style_radius(sp, 2, 0);
     ra_w_box(cv, 13, 16, 22, 3, COL_ON_ACCENT, LV_OPA_COVER);
     ra_w_box(cv, 13, 23, 14, 3, COL_ON_ACCENT, LV_OPA_COVER);
 }

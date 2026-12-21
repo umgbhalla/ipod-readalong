@@ -246,7 +246,11 @@ Taps on the column resolve by the finger's y, not by object boxes:
    The band of a box is the box plus 8 px above and below, or more for a box
    shorter than 44 px: `max(8, ceil((44 - h) / 2))` px each side, so its band is
    44 px (the '"Yes."' box, 25 px, gets 206-10..231+9). The preview's band is
-   built the same way.
+   built the same way. Bands never overlap: where two short items meet (the
+   figure row "View figure 1", 30 px, right above a 25 px preview) their
+   boundary sits in the gap between the boxes and each band then grows away
+   from it, into a neighbour that keeps 44 px or into free rows down to the
+   next-page zone, so both keep 44 px (239..283 and 283..327, zone 49 px).
 3. y below the last item's band: next page. Pages are laid out in
    `RA_UI_PAGE_BUDGET` = 324 - 4 - 44 - 10 = 266 px, so this zone is at least
    `RA_UI_NEXT_MIN_PX` = 44 px tall on every page in both fonts (it was 6..18 px

@@ -2181,6 +2181,8 @@ static void pol_hit_scan(st_t *st, lv_obj_t *panel, const char *what);
 static int pol_shown(lv_obj_t *o);
 static void pol_targets(st_t *st, lv_obj_t *root, const char *what);
 
+static void pol_column_scan(st_t *st, ra_ui_t *ui, const char *what);
+
 static void step_figures(st_t *st, const app_opts_t *base)
 {
     const char *id = "20";
@@ -2262,6 +2264,25 @@ static void step_figures(st_t *st, const app_opts_t *base)
     fg_show_sentence(st, app, ms);
     advance_ms(st, app, 200);
     st_shot(st, app, "33_figures_reader_marker");
+    /* 7.3 on the illustrated book: the figure row and the preview under it
+     * are both short; each keeps a 44 px band (they were 38 and 37 px), on
+     * this page and on every page of the chapter. */
+    pol_column_scan(st, ui, "column figures marker page");
+    {
+        const ra_chapter_t *fc = ch_of(app);
+        int np = fc ? fc->page_count : 0;
+        for(int k = 0; k < np + 2; k++) ra_ui_browse(ui, -1);
+        for(int pg = 0; pg < np; pg++) {
+            advance_ms(st, app, 20);
+            char cw[64];
+            snprintf(cw, sizeof(cw), "column figures ch1 p%d", pg + 1);
+            pol_column_scan(st, ui, cw);
+            ra_ui_browse(ui, +1);
+        }
+        ra_ui_follow(ui);
+        fg_show_sentence(st, app, ms);
+        advance_ms(st, app, 200);
+    }
 
     /* 3. Tap the marker: viewer opens, loads in bounded chunks, then shows. */
     int32_t pos0 = mock_backend_position(app_backend(app));
@@ -3258,6 +3279,7 @@ static void step_swipes(st_t *st, const app_opts_t *base)
 static struct {
     int on;
     int areas, left_areas, left_max_w, left_max_h, full;
+    int bar;   /* areas inside the current-mark bar strip (x 20..23) */
     long left_px;
 } s_inv;
 
@@ -3272,6 +3294,7 @@ static void ep_invalidate_cb(lv_event_t *e)
     s_inv.areas++;
     int w = lv_area_get_width(a), h = lv_area_get_height(a);
     if(w >= RA_UI_W && h >= RA_UI_H) s_inv.full++;
+    if(a->x1 >= RA_UI_MARK_BAR_X && a->x2 < RA_UI_MARK_BAR_X + RA_UI_MARK_BAR_W) s_inv.bar++;
     /* The edge layer lives left of the page margin; the strip text and
      * the like (full width) are the play state, not the echo. */
     if(a->x2 >= RA_UI_MARGIN_W) return;
@@ -4062,6 +4085,7 @@ static void pol_targets(st_t *st, lv_obj_t *root, const char *what)
 
 /* 7.3: every row of the text column does something (a sentence, the
  * preview, or next page); the next-page zone is reachable when there is room. */
+#define HIT_SEEN_MAX 64
 static void pol_column_scan(st_t *st, ra_ui_t *ui, const char *what)
 {
     int dead = 0, first_dead = -1, next = 0, first_next = -1;
@@ -4083,7 +4107,24 @@ static void pol_column_scan(st_t *st, ra_ui_t *ui, const char *what)
         for(int y = first_next - 1; y >= RA_UI_TEXT_COL_Y && ra_ui_column_hit(ui, y) == last; y--) run++;
         st_check(st, last >= 0 && run >= 44, "%s: the last item above the zone (sentence %d) owns %d px (>= 44)", what, last, run);
     }
-    st_out(st, "    %s: next-page zone %d px", what, next);
+    /* 7.3 for every item, not only the last: each sentence and the preview
+     * owns one contiguous band of at least 44 px. */
+    {
+        int seen[HIT_SEEN_MAX], ns = 0, items = 0;
+        int end = first_next >= 0 ? first_next : RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H;
+        for(int y = RA_UI_TEXT_COL_Y; y < end;) {
+            int r = ra_ui_column_hit(ui, y), y0 = y;
+            while(y < end && ra_ui_column_hit(ui, y) == r) y++;
+            if(r < 0) continue;
+            int dup = 0;
+            for(int k = 0; k < ns; k++) dup |= seen[k] == r;
+            if(!dup && ns < HIT_SEEN_MAX) seen[ns++] = r;
+            items++;
+            st_check(st, !dup, "%s: 7.3 sentence %d owns two separate bands (the second from y %d)", what, r, y0);
+            st_check(st, y - y0 >= 44, "%s: 7.3 sentence %d owns %d px from y %d (>= 44)", what, r, y - y0, y0);
+        }
+        st_out(st, "    %s: next-page zone %d px, %d item bands >= 44 px", what, next, items);
+    }
 }
 
 /* 16.4: no placeholder glyph through the fallback chain in any label. */
@@ -4150,6 +4191,20 @@ static int pol_fits(st_t *st, lv_obj_t *o, const char *what)
     }
     for(uint32_t i = 0; i < lv_obj_get_child_count(o); i++) bad += pol_fits(st, lv_obj_get_child(o, (int32_t)i), what);
     return bad;
+}
+
+/* The empty Library's book cover: the 44 x 62 accent_fill box. */
+static lv_obj_t *pol_find_cover(lv_obj_t *o, uint32_t fill)
+{
+    if(o == NULL) return NULL;
+    if(lv_obj_get_width(o) == 44 && lv_obj_get_height(o) == 62 && th_bg_is(o, fill) &&
+       lv_obj_get_style_bg_opa(o, LV_PART_MAIN) == LV_OPA_COVER)
+        return o;
+    for(uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
+        lv_obj_t *hit = pol_find_cover(lv_obj_get_child(o, (int32_t)i), fill);
+        if(hit) return hit;
+    }
+    return NULL;
 }
 
 /* 16.7: invalidated areas over one idle second. */
@@ -4284,6 +4339,26 @@ static void pol_reader_matrix(st_t *st, app_t *app, const char *tn, const char *
     ra_ui_set_drawer_open(ui, 1);
     advance_ms(st, app, 40);
     POL_SHOT("77_contents", "current");
+    {
+        /* Section 8: every chapter row has its time on the second line:
+         * the duration on other rows, "m:ss left · N%" on the current one
+         * (never the "Paused"/"Playing" fallback). */
+        const ra_manifest_t *mf = app_manifest(app);
+        int cur = app_chapter_index(app);
+        for(int c = 0; mf && c < mf->chapter_count && c < 2; c++) {
+            lv_obj_t *row = ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE + c);
+            int32_t d = (int32_t)(mf->chapters[c].end_ms - mf->chapters[c].start_ms);
+            char want[24];
+            snprintf(want, sizeof(want), "%d:%02d", (int)(d / 60000), (int)(d / 1000 % 60));
+            if(c == cur)
+                st_check(st, ft_find_label(row, " left \xC2\xB7 ") != NULL && ft_find_label(row, "%") != NULL &&
+                             ft_find_label(row, "Paused") == NULL && ft_find_label(row, "Playing") == NULL,
+                         "Contents %s %s: the current row %d reads 'm:ss left \xC2\xB7 N%%'", tn, fn, c + 1);
+            else
+                st_check(st, ft_find_label(row, want) != NULL, "Contents %s %s: row %d shows its duration '%s'", tn, fn,
+                         c + 1, want);
+        }
+    }
     {
         /* Loading row (an asynchronous chapter switch) and the remove-
          * bookmark prompt: shot, strings fit, targets unchanged. */
@@ -4544,6 +4619,26 @@ static void pol_library_matrix(st_t *st, const app_opts_t *base)
         char nm[64];
         snprintf(nm, sizeof(nm), "79_library_empty_%s", theme ? "dark" : "light");
         st_shot(st, app, nm);
+        /* Section 3: accent_fill is never a graphic on paper by itself; the
+         * cover's edge is line_strong (>= 3:1 on paper) in both themes. */
+        {
+            const ra_palette_t *p = ra_theme_palette(theme ? RA_THEME_DARK : RA_THEME_LIGHT);
+            lv_obj_t *cv = pol_find_cover(ra_library_root((ra_library_t *)app_library(app)), p->accent_fill);
+            st_check(st, cv != NULL, "empty Library %s: the book cover is drawn", nm);
+            if(cv != NULL && st->o->evidence_dir != NULL) {
+                char b[1400];
+                snprintf(b, sizeof(b), "%s/%s.bmp", st->o->evidence_dir, nm);
+                lv_area_t a;
+                lv_obj_get_coords(cv, &a);
+                const int px[3][2] = { { (a.x1 + a.x2) / 2, a.y1 }, { a.x2, (a.y1 + a.y2) / 2 }, { a.x1, (a.y1 + a.y2) / 2 } };
+                for(int k = 0; k < 3; k++) {
+                    uint32_t c = ep_pixel(b, px[k][0], px[k][1]);
+                    st_check(st, ep_near(c, p->line_strong, 8) && th_ratio(c, p->paper) >= 3.0,
+                             "%s: cover edge at %d,%d is %06x (want line_strong %06x, %.2f:1 on paper)", nm, px[k][0],
+                             px[k][1], (unsigned)c, (unsigned)p->line_strong, th_ratio(c, p->paper));
+                }
+            }
+        }
         app_destroy(app);
     }
 }
@@ -5232,6 +5327,47 @@ static void step_polish(st_t *st, const app_opts_t *base)
              (unsigned)play_sets, (unsigned)play_refr);
     ra_ui_on_play_pause(ui);
     lv_timer_handler();
+
+    /* Rules 1 and 4: narration turning the page under Contents or Settings
+     * redraws nothing beneath the panel; the current-mark bar stays hidden
+     * (it was shown, moved and hidden again under the open panel). */
+    for(int pn = 0; pn < 2; pn++) {
+        const char *pname = pn ? "Settings" : "Contents";
+        /* 1 s before the first narrated sentence of page 2. */
+        const ra_chapter_t *pc = ch_of(app);
+        int32_t turn_ms = 9000;
+        for(int s = 0; pc && s < pc->sentence_count; s++)
+            if(pc->sentence_page[s] == 1 && pc->sentence_cue[s] >= 0) {
+                turn_ms = (int32_t)pc->cues[pc->sentence_cue[s]].start_ms - 1000;
+                break;
+            }
+        mock_backend_reanchor(app_backend(app), turn_ms);
+        app_poll_now(app);
+        ra_ui_follow(ui);
+        advance_ms(st, app, 40);
+        int page0 = ra_ui_built_page(ui);
+        if(pn) ra_ui_set_settings_open(ui, 1);
+        else ra_ui_set_drawer_open(ui, 1);
+        advance_ms(st, app, 100);
+        ra_ui_on_play_pause(ui);
+        lv_refr_now(NULL);
+        memset(&s_inv, 0, sizeof(s_inv));
+        s_inv.on = 1;
+        advance_ms(st, app, 2500);
+        s_inv.on = 0;
+        ra_ui_on_play_pause(ui);
+        int page1 = ra_ui_built_page(ui);
+        st_check(st, page1 != page0, "rule 4: narration turns the page under %s (page %d -> %d)", pname, page0 + 1, page1 + 1);
+        st_check(st, s_inv.bar == 0, "rule 4: a page turn under %s invalidates the mark bar %d times (want 0)", pname, s_inv.bar);
+        if(pn) ra_ui_set_settings_open(ui, 0);
+        else ra_ui_set_drawer_open(ui, 0);
+        advance_ms(st, app, 100);
+        st_check(st, ra_ui_highlighted_sentence(ui) >= 0, "closing %s shows the highlight again", pname);
+    }
+    mock_backend_reanchor(app_backend(app), 0);
+    app_poll_now(app);
+    ra_ui_follow(ui);
+    advance_ms(st, app, 40);
 
     lv_display_remove_event_cb_with_user_data(lv_display_get_default(), ep_invalidate_cb, NULL);
     ptr_detach();

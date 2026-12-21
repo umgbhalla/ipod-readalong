@@ -257,6 +257,15 @@ static const char *cb_chapter_title(void *ctx, int index)
     return a->manifest.chapters[index].title;
 }
 
+/* Contents second line: the chapter's span in its audio file. */
+static int32_t cb_chapter_duration_ms(void *ctx, int index)
+{
+    app_t *a = (app_t *)ctx;
+    if(a == NULL || index < 0 || index >= a->manifest.chapter_count) return -1;
+    const ra_chapter_meta_t *cm = &a->manifest.chapters[index];
+    return cm->end_ms > cm->start_ms ? (int32_t)(cm->end_ms - cm->start_ms) : -1;
+}
+
 static int cb_current_chapter(void *ctx)
 {
     app_t *a = (app_t *)ctx;
@@ -1038,6 +1047,7 @@ static ra_ui_callbacks_t make_callbacks(app_t *a)
     cbs.save_position = cb_save_position;
     cbs.chapter_count = cb_chapter_count;
     cbs.chapter_title = cb_chapter_title;
+    cbs.chapter_duration_ms = cb_chapter_duration_ms;
     cbs.current_chapter = cb_current_chapter;
     cbs.switch_chapter = cb_switch_chapter;
     cbs.status = cb_status;

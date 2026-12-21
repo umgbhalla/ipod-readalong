@@ -934,6 +934,13 @@ static void apply_highlight(ra_ui_t *ui)
         ui_set_text_color(ui, pl->obj, active && !pressed ? COL_MARK_INK : COL_INK_BODY);
     }
     ui->highlighted = shown;
+    /* Rule 4: under Contents or Settings the reader is hidden; a page turn
+     * there (rebuild_page) must not show or move the bar beneath the panel.
+     * ra_ui_refresh re-applies it when the panel closes. */
+    if(ui->drawer_open || ui->settings_open) {
+        ui_set_hidden(ui, ui->mark_bar, 1);
+        return;
+    }
     if(bar_obj != NULL) {
         lv_area_t a;
         lv_obj_get_coords(bar_obj, &a);
@@ -1255,32 +1262,87 @@ int ra_ui_column_hit(const ra_ui_t *ui, int y)
         lv_obj_get_coords(ui->text_area, &c);
         col_end = c.y2 + 1;
     }
+    int col_top = RA_UI_TEXT_COL_Y;
+    if(ui->text_area) {
+        lv_area_t c;
+        lv_obj_get_coords(ui->text_area, &c);
+        col_top = c.y1;
+    }
+    /* Bands [top, bot) partition the column without overlapping. Each
+     * starts as the box plus hit_ext(h) above and below (44 px for a short
+     * box). Where two bands overlap the boundary goes where rule 1 puts it:
+     * a short box keeps its whole band over a taller neighbour; otherwise
+     * the midpoint between the two centres, kept inside the gap between
+     * the boxes. Then a band still under 44 px (two short neighbours split
+     * their overlap) grows, up first, into a neighbouring band that keeps
+     * 44 px or into free rows, the last one down to the 44 px next-page
+     * zone. So every item keeps 44 px and no two bands overlap. */
+    int top[HIT_MAX_BOXES + 1], bot[HIT_MAX_BOXES + 1], hgt[HIT_MAX_BOXES + 1];
+    for(int i = 0; i < n; i++) {
+        hgt[i] = box[i].y2 - box[i].y1 + 1;
+        int e = hit_ext(hgt[i]);
+        top[i] = box[i].y1 - e;
+        bot[i] = box[i].y2 + 1 + e;
+        if(top[i] < col_top) top[i] = col_top;   /* rows above the column are not the column */
+    }
+    for(int i = 0; i + 1 < n; i++) {
+        if(top[i + 1] < bot[i]) {
+            int si = hgt[i] < RA_UI_MIN_TAP_PX, sj = hgt[i + 1] < RA_UI_MIN_TAP_PX;
+            int ci = (box[i].y1 + box[i].y2) / 2, cj = (box[i + 1].y1 + box[i + 1].y2) / 2;
+            int b = (ci + cj + 1) / 2;
+            if(si && !sj) b = bot[i];
+            else if(sj && !si) b = top[i + 1];
+            else {
+                int lo = box[i].y2 + 1, hi = box[i + 1].y1;
+                if(hi < lo) hi = lo;
+                b = b < lo ? lo : b > hi ? hi : b;
+            }
+            if(b < top[i]) b = top[i];
+            if(b > bot[i + 1]) b = bot[i + 1];
+            bot[i] = top[i + 1] = b;
+        }
+        if(top[i + 1] < bot[i]) top[i + 1] = bot[i];
+    }
+    int zone_from = col_end - RA_UI_NEXT_MIN_PX;
+    for(int i = 0; i < n; i++) {
+        int need = RA_UI_MIN_TAP_PX - (bot[i] - top[i]);
+        if(need <= 0) continue;
+        /* Up: into the band above, or free rows. */
+        int lim;
+        if(i > 0 && bot[i - 1] == top[i]) lim = top[i - 1] + RA_UI_MIN_TAP_PX;
+        else lim = i > 0 ? bot[i - 1] : col_top;
+        int t = top[i] - need;
+        if(t < lim) t = lim;
+        if(t < top[i]) {
+            if(i > 0 && bot[i - 1] == top[i]) bot[i - 1] = t;
+            top[i] = t;
+        }
+        need = RA_UI_MIN_TAP_PX - (bot[i] - top[i]);
+        if(need <= 0) continue;
+        /* Down: into the band below, or free rows above the next-page zone. */
+        if(i + 1 < n && top[i + 1] == bot[i]) lim = bot[i + 1] - RA_UI_MIN_TAP_PX;
+        else lim = i + 1 < n ? top[i + 1] : zone_from;
+        int b = bot[i] + need;
+        if(b > lim) b = lim;
+        if(b > bot[i]) {
+            if(i + 1 < n && top[i + 1] == bot[i]) top[i + 1] = b;
+            bot[i] = b;
+        }
+    }
     /* Rule 3: the next-page zone starts where the last item's band ends.
      * The page budget keeps RA_UI_NEXT_MIN_PX below that on every page; if
      * a layout ever ran over, the zone still never starts inside a box. */
     int last_bottom = RA_UI_TEXT_COL_Y, next_from = RA_UI_TEXT_COL_Y;
     for(int i = 0; i < n; i++) {
-        int h = box[i].y2 - box[i].y1 + 1;
         if(box[i].y2 + 1 > last_bottom) last_bottom = box[i].y2 + 1;
-        if(box[i].y2 + 1 + hit_ext(h) > next_from) next_from = box[i].y2 + 1 + hit_ext(h);
+        if(bot[i] > next_from) next_from = bot[i];
     }
     if(col_end - next_from < RA_UI_NEXT_MIN_PX) next_from = col_end - RA_UI_NEXT_MIN_PX;
     if(next_from < last_bottom) next_from = last_bottom;
     if(y >= next_from) return -2;
-    int best = -1, best_d = 1 << 30;
-    for(int i = 0; i < n; i++) {
-        const lv_area_t *a = &box[i];
-        int h = a->y2 - a->y1 + 1, e = hit_ext(h);
-        if(y < a->y1 - e || y > a->y2 + e) continue;
-        int c = (a->y1 + a->y2) / 2;
-        int d = y > c ? y - c : c - y;
-        /* A box shorter than 44 px owns its whole band, even over a
-         * neighbour's box; otherwise the box the finger is in wins. */
-        if(h < RA_UI_MIN_TAP_PX) d = -2000 + d;
-        else if(y >= a->y1 && y <= a->y2) d = -1000 + d;
-        if(d < best_d) { best_d = d; best = who[i]; }
-    }
-    return best;
+    for(int i = 0; i < n; i++)
+        if(y >= top[i] && y < bot[i]) return who[i];
+    return -1;
 }
 
 int ra_ui_preview_sentence(const ra_ui_t *ui)
