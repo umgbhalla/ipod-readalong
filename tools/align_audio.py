@@ -278,18 +278,30 @@ def moved_prose(sentences, printed, spoken, windows, pairs, english):
             yield i, a, b, score
 
 
-def phrase_index(rows, length=5):
-    """Index unambiguous phrases across punctuation, stopping at excluded rows."""
+def word_stream(rows):
     text, boundaries = [], set()
     for words in rows:
         boundaries.add(len(text))
         text.extend(words or [None])
     boundaries.add(len(text))
+    return text, boundaries
+
+
+def phrase_index(rows, length, *, agree_on_breaks=False):
+    """A repeated quote may establish punctuation but never a unique location."""
+    text, boundaries = word_stream(rows)
     unique = {}
     for i in range(len(text) - length + 1):
         phrase = tuple(text[i:i + length])
-        if None not in phrase:
-            unique[phrase] = None if phrase in unique else i
+        if None in phrase:
+            continue
+        if phrase not in unique:
+            unique[phrase] = i
+        elif unique[phrase] is not None:
+            prev = unique[phrase]
+            if not agree_on_breaks or any((prev+k in boundaries) != (i+k in boundaries)
+                                          for k in range(length+1)):
+                unique[phrase] = None
     return unique, boundaries
 
 
@@ -330,18 +342,19 @@ def split_at(window, tokens, cuts, english):
 
 
 def sentence_windows(printed, windows, spoken, english):
-    """Transfer sentence breaks only where both sources agree on a unique phrase."""
-    book, boundaries = phrase_index(printed)
-    speech, edges = phrase_index(spoken)
+    """Transfer breaks only when all printed occurrences agree on their position."""
+    width = 5
+    book, boundaries = phrase_index(printed, width, agree_on_breaks=True)
+    speech, edges = word_stream(spoken)
     cuts, joins = set(), set()
-    for phrase, i in book.items():
-        j = speech.get(phrase)
-        if i is None or j is None:
+    for j in range(len(speech) - width + 1):
+        i = book.get(tuple(speech[j:j+width]))
+        if i is None:
             continue
-        for k in range(len(phrase) + 1):
+        for k in range(width + 1):
             if i + k in boundaries:
                 cuts.add(j + k)
-            elif 2 <= k <= len(phrase) - 2 and j + k in edges:
+            elif 2 <= k <= width - 2 and j + k in edges:
                 joins.add(j + k)
     result = []
     pos = 0
