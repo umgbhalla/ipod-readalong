@@ -787,6 +787,27 @@ static int lines_per_page(int para)
     return (RA_UI_PAGE_BUDGET - item_padding(para) + RA_UI_TEXT_LINE_SPACE) / pitch;
 }
 
+/* Kerning can change at a page cut. LVGL measures the last character
+ * against the next one, but the label ends at the cut. Recheck that
+ * last line with the same terminator when counting and showing pages. */
+static uint32_t page_line(const char *text, lv_text_attributes_t *attrs, int last)
+{
+    uint32_t n = lv_text_get_next_line(text, LV_TEXT_LEN_MAX, ra_font_body, NULL, attrs);
+    if(!last || !n || !text[n]) return n;
+    char line[4 * RA_UI_SENT_TEXT_W + 1];
+    if(n >= sizeof(line)) {
+        n = sizeof(line) - 1;
+        while(n && ((unsigned char)text[n] & 0xc0) == 0x80) n--;
+    }
+    lv_memcpy(line, text, n);
+    for(;;) {
+        line[n] = 0;
+        uint32_t fit = lv_text_get_next_line(line, LV_TEXT_LEN_MAX, ra_font_body, NULL, attrs);
+        if(fit >= n || !fit) return n;
+        n = fit;
+    }
+}
+
 /* Use LVGL's line breaks without measuring every glyph a second time
  * for a maximum width we never use. Stop even inside a long item. */
 #define LINES_PER_SLICE 64
@@ -834,26 +855,14 @@ int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
          * the figure icon (7.1). */
         int fig = p->figure_slot && p->figure_slot[i];
         attrs.max_width = RA_UI_SENT_TEXT_W - (fig ? RA_UI_FIG_ICON_W : 0);
-        if(fig) {
-            /* A marker row is laid out whole from its shown words. */
-            char mb[32];
-            const char *q = marker_text(texts, ch->sentence_count, i, mb, (int)sizeof(mb));
-            int rows = 0;
-            while(*q) {
-                uint32_t n = lv_text_get_next_line(q, LV_TEXT_LEN_MAX, ra_font_body, NULL, &attrs);
-                if(!n) break;
-                q += n;
-                rows++;
-            }
-            p->rows = rows > 0 ? rows : 1;
-            int rc = place_sentence(p, para_start && para_start[i]);
-            if(rc < 0) return rc;
-            continue;
-        }
-        const char *text = texts[i] ? texts[i] + p->byte_offset : "";
+        char mb[32];
+        const char *shown = fig ? marker_text(texts, ch->sentence_count, i, mb, (int)sizeof(mb)) : texts[i];
+        const char *text = shown ? shown + p->byte_offset : "";
         p->rows++;
         if(*text) {
-            uint32_t n = lv_text_get_next_line(text, LV_TEXT_LEN_MAX, ra_font_body, NULL, &attrs);
+            int fit = lines_per_page(para_start && para_start[i]);
+            if(fit < 1) return RA_ERR_FULL;
+            uint32_t n = page_line(text, &attrs, p->rows % fit == 0);
             if(!n) return RA_ERR_ARG;
             p->byte_offset += n;
             if(text[n]) continue;
@@ -1036,12 +1045,12 @@ static void set_page_text(ra_ui_t *ui, lv_obj_t *label, int sentence, int page)
     int skip = (page - start) * fit;
     const char *first = text;
     for(int i = 0; i < skip && *first; i++) {
-        first += lv_text_get_next_line(first, LV_TEXT_LEN_MAX, ra_font_body, NULL, &attrs);
+        first += page_line(first, &attrs, (i + 1) % fit == 0);
         if((i + 1) % LINES_PER_SLICE == 0) ra_w_yield();
     }
     const char *end = first;
     for(int i = 0; i < fit && *end; i++)
-        end += lv_text_get_next_line(end, LV_TEXT_LEN_MAX, ra_font_body, NULL, &attrs);
+        end += page_line(end, &attrs, i + 1 == fit);
     lv_label_set_text_fmt(label, "%.*s", (int)(end - first), first);
     ui->stat_lv_sets++;
 }
@@ -1131,7 +1140,6 @@ static void rebuild_page(ra_ui_t *ui)
     int next = last;
     int lines = 0;
     int preview_bytes = 0;
-    int last_start = 0;
     if(!tall && next < ch->sentence_count && !(ui->figure_slot && ui->figure_slot[next])) {
         int left = RA_UI_PAGE_BUDGET - used - RA_UI_SENT_GAP - 2 * RA_UI_SENT_PAD_V;
         int fh = preview_line_h();
@@ -1145,7 +1153,6 @@ static void rebuild_page(ra_ui_t *ui)
         while(text && text[preview_bytes] && left >= fh + (lines ? RA_UI_TEXT_LINE_SPACE : 0)) {
             uint32_t n = lv_text_get_next_line(text + preview_bytes, LV_TEXT_LEN_MAX, body, NULL, &attrs);
             if(!n) break;
-            last_start = preview_bytes;
             preview_bytes += n;
             left -= fh + (lines ? RA_UI_TEXT_LINE_SPACE : 0);
             lines++;
@@ -1156,6 +1163,9 @@ static void rebuild_page(ra_ui_t *ui)
         lv_obj_remove_style_all(ui->preview);
         lv_obj_remove_flag(ui->preview, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_width(ui->preview, RA_UI_TEXT_COL_W);
+        /* A cut word can change the last wrap. Only the visible lines
+         * belong to this seek target, even if a whole line disappeared. */
+        lv_obj_set_height(ui->preview, LV_SIZE_CONTENT);
         lv_label_set_long_mode(ui->preview, LV_LABEL_LONG_MODE_WRAP);
         lv_obj_set_style_text_font(ui->preview, body, 0);
         lv_obj_set_style_text_color(ui->preview, HEX(COL_INK_BODY), 0);
@@ -1172,22 +1182,11 @@ static void rebuild_page(ra_ui_t *ui)
     const char *pt = lines ? ui->texts[next] : NULL;
     int cut = pt && pt[preview_bytes];
     int keep = cut ? preview_keep_lines(pt, preview_bytes) : preview_bytes;
-    (void)last_start;
     if(keep > 0) {
-        int h = lines * preview_line_h() + (lines - 1) * RA_UI_TEXT_LINE_SPACE + 2 * RA_UI_SENT_PAD_V;
         /* The next sentence's first whole lines in body ink, like a printed
          * page that runs on: no fade, no "..."; the page turn carries on. */
         lv_label_set_text_fmt(ui->preview, "%.*s", keep, pt);
         ui->stat_lv_sets++;
-        /* A word spanning several lines may have disappeared entirely.
-         * Blank space below the remaining text must still turn the page. */
-        if(cut && keep <= last_start) {
-            lv_point_t size;
-            lv_text_get_size(&size, lv_label_get_text(ui->preview), body, 0, RA_UI_TEXT_LINE_SPACE,
-                             RA_UI_SENT_TEXT_W, LV_TEXT_FLAG_NONE);
-            h = size.y + 2 * RA_UI_SENT_PAD_V;
-        }
-        if(lv_obj_get_style_height(ui->preview, LV_PART_MAIN) != h) lv_obj_set_height(ui->preview, h);
         ui_set_hidden(ui, ui->preview, 0);
         ui->preview_sentence = next;
     }

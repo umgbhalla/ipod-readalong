@@ -105,16 +105,28 @@ static int check_pages(ra_ui_t *ui, chapter_view_t *v)
 {
     ra_chapter_t *ch = &v->chapter;
     const char *cursor[RA_MAX_SENTENCES];
+    char marker[RA_MAX_SENTENCES][32];
     for (int i = 0; i < ch->sentence_count; i++) {
         cursor[i] = v->lines[i];
         /* A registered marker replaces its numeric prefix with an icon.
          * A lookalike in plain text must retain the original prefix. */
         if (v->fig_slot[i]) {
-            int prefix = 0;
-            sscanf(cursor[i], "[Figure %*[0-9]]%n", &prefix);
+            int num, prefix = 0;
+            sscanf(cursor[i], "[Figure %d]%n", &num, &prefix);
             REQUIRE(prefix > 0);
             cursor[i] += prefix;
             while (*cursor[i] == ' ') cursor[i]++;
+            /* The separate numbered caption must still appear in full
+             * on its own row. Only its marker may use the short action. */
+            if (i + 1 < ch->sentence_count) {
+                int next;
+                char sep = 0;
+                if (sscanf(v->lines[i + 1], " Figure %d%c", &next, &sep) >= 1 &&
+                    next == num && (!sep || sep == ' ' || sep == '.' || sep == ':')) {
+                    snprintf(marker[i], sizeof marker[i], "View figure %d", num);
+                    cursor[i] = marker[i];
+                }
+            }
         }
     }
     show_chapter(ui, v, ch->start_ms);
@@ -145,8 +157,8 @@ static int check_pages(ra_ui_t *ui, chapter_view_t *v)
             lv_point_t size;
             lv_text_get_size(&size, prefix, ra_font_body, 0, RA_UI_TEXT_LINE_SPACE,
                              RA_UI_SENT_TEXT_W, LV_TEXT_FLAG_NONE);
-            if (size.y + 2 * RA_UI_SENT_PAD_V > lv_obj_get_height(preview)) {
-                fprintf(stderr, "preview overflow: ch=%d page=%d item=%d bytes=%zu need=%d have=%d\n",
+            if (size.y + 2 * RA_UI_SENT_PAD_V != lv_obj_get_height(preview)) {
+                fprintf(stderr, "preview height: ch=%d page=%d item=%d bytes=%zu need=%d have=%d\n",
                         current + 1, page + 1, end, bytes, (int)size.y + 2 * RA_UI_SENT_PAD_V,
                         (int)lv_obj_get_height(preview));
             }

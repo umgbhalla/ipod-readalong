@@ -228,6 +228,39 @@ static void check_caption(int family, int illustrated)
     ra_ui_destroy(ui);
 }
 
+/* At the Inter line width the last comma fits next to the following
+ * digit, but would wrap if the label stopped just after the comma. */
+static void check_cut_kerning(void)
+{
+    ra_font_family_set(RA_FONT_INTER);
+    int pitch = lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE;
+    int fit = (RA_UI_PAGE_BUDGET - 2 * RA_UI_SENT_PAD_V + RA_UI_TEXT_LINE_SPACE) / pitch;
+    char item[512] = "";
+    for(int i = 1; i < fit; ++i) strcat(item, "A\n");
+    strcat(item, "Ai ");
+    for(int i = 0; i < 30; ++i) strcat(item, "1,");
+    const char *text[] = { item };
+    assert(!ra_chapter_init(&chapter, "ch1", "Title", "main", 1000, 0, 1000));
+    assert(ra_chapter_add_sentence(&chapter, item) == 0);
+    assert(!ra_chapter_finish(&chapter));
+    assert(!ra_ui_paginate(&chapter, text, NULL, NULL));
+    assert(chapter.page_count == 2);
+    ra_ui_open_opts_t opts = {.book_title = "Book", .chapter_id = "ch1", .audio_id = "main"};
+    ra_ui_callbacks_t callbacks = {0};
+    ra_ui_t *ui = ra_ui_create(lv_screen_active(), &callbacks);
+    ra_ui_open_chapter(ui, &chapter, text, NULL, &opts);
+    const char *cursor = item;
+    for(int page = 0; page < 2; ++page) {
+        if(page) ra_ui_browse(ui, 1);
+        assert(!ra_ui_layout_overflow_px(ui));
+        const char *part = lv_label_get_text(ra_ui_sentence_widget(ui, 0));
+        assert(*part && !strncmp(part, cursor, strlen(part)));
+        cursor += strlen(part);
+    }
+    assert(!*cursor);
+    ra_ui_destroy(ui);
+}
+
 static unsigned yields;
 static void count_yield(void) { yields++; }
 
@@ -556,6 +589,7 @@ int main(void)
     check_line_count(RA_FONT_INTER);
     check_continuations(RA_FONT_VIBES);
     check_continuations(RA_FONT_INTER);
+    check_cut_kerning();
     check_preview_word(RA_FONT_VIBES);
     check_preview_word(RA_FONT_INTER);
     for(int illustrated = 0; illustrated <= 1; illustrated++) {
