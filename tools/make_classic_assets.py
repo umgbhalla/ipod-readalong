@@ -145,7 +145,7 @@ SETS = [
     ("ACC", acc, [26, 32, 36, 40, 44]),
     ("ACC_DOWN", acc_down, [26, 32, 36, 40, 44]),
     ("PRESS", press, [192]),
-    ("SEG_DOWN", seg_down, [26, 34, 36, 40, 44]),
+    ("SEG_DOWN", seg_down, [26, 32, 34, 36, 40, 44]),   # 32: a held segment (ra_comp)
     ("WELL", well, [192]),
 ]
 
