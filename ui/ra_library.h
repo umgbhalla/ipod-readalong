@@ -123,6 +123,10 @@ void ra_library_destroy(ra_library_t *ui);
  * the body mode (empty / rows) or the book count changes. */
 void ra_library_refresh(ra_library_t *ui);
 
+/* Poll the loaded book while its reader is hidden. Return 1 only when
+ * the visible row or its saved progress changed. */
+int ra_library_update_playback(ra_library_t *ui);
+
 /* Show (visible != 0) or hide the root. Entering from hidden resets the list
  * scroll to the top and hiding clears any transient notice. */
 void ra_library_show(ra_library_t *ui, int visible);

@@ -106,6 +106,7 @@ struct ra_library {
     lv_obj_t *now_title;
     lv_obj_t *now_sub;
     int now_index;
+    int now_chapter, now_playing, now_progress, now_state;
     int rows_y;
 
     lv_obj_t *toast;
@@ -520,6 +521,7 @@ static void clear_body(ra_library_t *ui)
     lv_memset(ui->rows, 0, sizeof(ui->rows));
     ui->built_rows = 0;
     ui->now_row = ui->now_title = ui->now_sub = NULL;
+    ui->now_index = -1;
     ui->empty = 0;
 }
 
@@ -859,6 +861,22 @@ int ra_library_apply_fonts(ra_library_t *ui)
     return 1;
 }
 
+static void set_now_status(ra_library_t *ui, int chapter, int playing)
+{
+    char s[48];
+    lv_snprintf(s, sizeof(s), "Ch %d \xC2\xB7 %s", chapter + 1, playing ? "Playing" : "Paused");
+    lv_label_set_text(ui->now_sub, s);
+    ui->now_chapter = chapter;
+    ui->now_playing = playing;
+    if(playing && ui->marquee) marquee_stop(ui);
+}
+
+static int now_book(ra_library_t *ui, int n, int *chapter, int *playing)
+{
+    int idx = ui->cbs.now_reading ? ui->cbs.now_reading(ui->cbs.ctx, chapter, playing) : -1;
+    return idx >= 0 && idx < n ? idx : -1;
+}
+
 static void refresh_body(ra_library_t *ui)
 {
     int n = read_count(ui);
@@ -873,8 +891,7 @@ static void refresh_body(ra_library_t *ui)
 
     /* Now reading row: only while a book is loaded mid-book. */
     int chapter = -1, playing = 0;
-    int idx = ui->cbs.now_reading ? ui->cbs.now_reading(ui->cbs.ctx, &chapter, &playing) : -1;
-    if(idx >= n) idx = -1;
+    int idx = now_book(ui, n, &chapter, &playing);
     if(idx >= 0 && ui->now_row == NULL) build_now_row(ui);
     if(idx < 0 && ui->now_row != NULL) {
         lv_obj_delete(ui->now_row);
@@ -883,11 +900,12 @@ static void refresh_body(ra_library_t *ui)
     ui->now_index = idx;
     ui->rows_y = idx >= 0 ? RA_LIB_NOW_H : 0;
     if(idx >= 0) {
-        char t[128], s[48];
+        char t[128];
         copy_font_safe(t, sizeof(t), read_title(ui, idx));
         lv_label_set_text(ui->now_title, t);
-        lv_snprintf(s, sizeof(s), "Ch %d \xC2\xB7 %s", chapter + 1, playing ? "Playing" : "Paused");
-        lv_label_set_text(ui->now_sub, s);
+        set_now_status(ui, chapter, playing);
+        ui->now_progress = read_progress(ui, idx);
+        ui->now_state = read_state(ui, idx);
     }
 
     ensure_rows(ui, n);
@@ -911,6 +929,53 @@ void ra_library_refresh(ra_library_t *ui)
     refresh_body(ui);
     lv_display_enable_invalidation(display, true);
     lv_obj_invalidate(ui->root);
+}
+
+int ra_library_update_playback(ra_library_t *ui)
+{
+    if(!ui || !ui->visible) return 0;
+    int chapter = -1, playing = 0;
+    int idx = now_book(ui, ui->built_rows, &chapter, &playing);
+    if(idx != ui->now_index) {
+        /* At EOF the list moves up by one row. Don't move a different
+         * book under the finger during a press on Now reading. */
+        if(ui->now_row && lv_obj_has_state(ui->now_row, LV_STATE_PRESSED)) return 0;
+        ra_library_refresh(ui);
+        return 1;
+    }
+    if(idx < 0) return 0;
+    int changed = 0;
+    if(chapter != ui->now_chapter || playing != ui->now_playing) {
+        set_now_status(ui, chapter, playing);
+        changed = 1;
+    }
+    int progress = read_progress(ui, idx), state = read_state(ui, idx);
+    if(state != ui->now_state) {
+        ui->now_state = state;
+        ui->now_progress = progress;
+        update_row(ui, idx);
+        changed = 1;
+    }
+    else if(progress != ui->now_progress && state == RA_LIB_STATE_READING) {
+        /* On autosave the cover, title, badge and styles are unchanged.
+         * Reapplying them can stall the 2x decoder for a whole row layout. */
+        ra_library_row_t *r = &ui->rows[idx];
+        char meta[64];
+        uint32_t color;
+        int icon;
+        compute_meta(state, progress, read_raw_meta(ui, idx), meta, sizeof(meta), &color, &icon);
+        if(lv_strcmp(lv_label_get_text(r->meta), meta) != 0) {
+            lv_label_set_text(r->meta, meta);
+            changed = 1;
+        }
+        int width = RA_LIB_BAR_W * progress / 1000;
+        if(width != RA_LIB_BAR_W * ui->now_progress / 1000) {
+            lv_obj_set_width(r->fill, width);
+            changed = 1;
+        }
+        ui->now_progress = progress;
+    }
+    return changed;
 }
 
 void ra_library_show(ra_library_t *ui, int visible)

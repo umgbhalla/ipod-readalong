@@ -86,6 +86,7 @@ static book_entry_t s_books[MAX_BOOKS];
 static int s_book_count;
 static int s_current_book = -1;
 static int s_lib_narrating;        /* Library shown while the current book narrates */
+static int s_lib_ended;            /* EOF of this pass, independent of saved completion */
 static int s_audio_active;      /* real PCM engine owns the book audio */
 static int s_pending_resume;    /* start audio after opening a new book? */
 static uint32_t s_audio_serial;
@@ -626,6 +627,8 @@ static void save_position_file(const char *reason)
         pct = (int)p1000;
     }
     if (be->finished) pct = 1000;
+    be->saved_ms = v;
+    be->progress = pct;
 #define APPEND_LINE(str) do { const char *_s=(str); while (*_s && n < (int)sizeof(buf)-2) buf[n++]=*_s++; buf[n++]='\n'; } while(0)
     APPEND_LINE(be->id);
     int saved_chapter = chapter_at(s_pkg.chapters, s_pkg.chapter_count, s_chapter_index, pos.media_ms);
@@ -1348,6 +1351,10 @@ static void on_frame_work(void)
             save_position_file("end");
         }
     }
+    if (s_lib_narrating) {
+        s_lib_ended = a.ended;
+        ra_library_update_playback(s_lib);
+    }
 }
 
 /* ---- library callbacks --------------------------------------------------- */
@@ -1379,7 +1386,7 @@ static int lib_book_state(void *ctx, int i)
     if (i < 0 || i >= s_book_count) return RA_LIB_STATE_BROKEN;
     if (s_books[i].broken) return RA_LIB_STATE_BROKEN;
     if (s_books[i].finished) return RA_LIB_STATE_FINISHED;
-    if (s_books[i].progress > 0) return RA_LIB_STATE_READING;
+    if (s_books[i].saved_ms > 0 || s_books[i].progress > 0) return RA_LIB_STATE_READING;
     return RA_LIB_STATE_NEW;
 }
 static const char *lib_book_meta(void *ctx, int i)
@@ -1394,7 +1401,7 @@ static const char *lib_book_meta(void *ctx, int i)
 static int lib_now_reading(void *ctx, int *chapter, int *playing)
 {
     (void)ctx;
-    if (!s_lib_narrating || !s_audio_active || !s_ui || s_current_book < 0) return -1;
+    if (!s_lib_narrating || s_lib_ended || !s_audio_active || !s_ui || s_current_book < 0) return -1;
     if (chapter) *chapter = s_chapter_index;
     if (playing) *playing = ra_ui_state(s_ui)->playing ? 1 : 0;
     return s_current_book;
@@ -1719,6 +1726,7 @@ static void cb_exit_to_library(void *ctx)
              * book as "Now reading"; its row returns to the reader as it is.
              * The reader stays built (hidden) and the poll keeps following. */
             s_lib_narrating = 1;
+            s_lib_ended = 0;
             hb_trace_log("RALIBX", (uint32_t)s_current_book, 1u);
             show_library_screen();
             return;

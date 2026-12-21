@@ -344,6 +344,22 @@ static const char *change_str(uint32_t ch, char *buf, size_t cap)
     return buf[0] ? buf : "-";
 }
 
+static void book_set_position(mock_book_t *b, int chapter, int32_t ms)
+{
+    if(ms < 0) ms = 0;
+    int pct = b->duration_ms > 0 ? (int)((int64_t)ms * 1000 / b->duration_ms) : 0;
+    if(pct > 1000) pct = 1000;
+    b->progress = pct;
+    b->finished = pct >= 1000;
+    b->chapter = chapter;
+    b->pos_ms = ms;
+    int s = (int)(ms / 1000);
+    char tm[16];
+    if(s >= 3600) snprintf(tm, sizeof(tm), "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60);
+    else snprintf(tm, sizeof(tm), "%d:%02d", s / 60, s % 60);
+    snprintf(b->meta, sizeof(b->meta), "Ch %d \xC2\xB7 %s \xC2\xB7 %d%%", chapter + 1, tm, (pct + 5) / 10);
+}
+
 int app_poll_now(app_t *app)
 {
     if(app == NULL || app->ui == NULL || app->backend == NULL) return -1;
@@ -356,6 +372,16 @@ int app_poll_now(app_t *app)
     uint32_t ch = ra_ui_update(app->ui, m.audio_id, m.position_ms, m.playing);
     app->last_change = ch;
     app->poll_count++;
+    if(app->lib_narrating && app->current_book >= 0 && app->current_book < app->book_count) {
+        mock_book_t *b = &app->books[app->current_book];
+        int end = b->duration_ms > 0 && m.position_ms >= b->duration_ms;
+        if((end && !b->finished) || m.position_ms < b->pos_ms ||
+           m.position_ms - b->pos_ms >= 5000 || b->chapter != app->chapter_index) {
+            book_set_position(b, app->chapter_index, m.position_ms);
+            app_save_position(app, end ? "end" : "auto");
+        }
+        ra_library_update_playback(app->lib);
+    }
 
     /* Log state transitions (not every tick): useful in the interactive log. */
     if(ch & RA_CHANGE_AUDIO) {
@@ -642,22 +668,10 @@ static void mock_scan_library(app_t *a)
             }
             ra_saved_pos_t sp;
             if(ra_state_load(b->state_path, &sp) == 0 && strcmp(sp.book_id, b->book_id) == 0) {
-                int pct = b->duration_ms > 0 ? (int)((int64_t)sp.media_ms * 1000 / b->duration_ms) : 0;
-                if(pct < 0) pct = 0;
-                if(pct > 1000) pct = 1000;
-                b->progress = pct;
-                b->finished = pct >= 1000;
-                b->chapter = ra_manifest_find_chapter(&m, sp.chapter_id);
-                b->pos_ms = sp.media_ms;
+                book_set_position(b, ra_manifest_find_chapter(&m, sp.chapter_id), sp.media_ms);
                 copy_str(b->snippet, sizeof(b->snippet), sp.snippet);
                 struct stat stt;
                 if(stat(b->state_path, &stt) == 0) b->saved_mtime = (long)stt.st_mtime;
-                int s = (int)(sp.media_ms / 1000);
-                char tm[16];
-                if(s >= 3600) snprintf(tm, sizeof(tm), "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60);
-                else snprintf(tm, sizeof(tm), "%d:%02d", s / 60, s % 60);
-                snprintf(b->meta, sizeof(b->meta), "Ch %d \xC2\xB7 %s \xC2\xB7 %d%%", b->chapter + 1, tm,
-                         (pct + 5) / 10);
             }
         }
         else {
@@ -708,7 +722,7 @@ static int lib_cb_state(void *ctx, int i)
     if(!a || i < 0 || i >= a->book_count) return RA_LIB_STATE_BROKEN;
     if(a->books[i].broken) return RA_LIB_STATE_BROKEN;
     if(a->books[i].finished) return RA_LIB_STATE_FINISHED;
-    if(a->books[i].progress > 0) return RA_LIB_STATE_READING;
+    if(a->books[i].pos_ms > 0 || a->books[i].progress > 0) return RA_LIB_STATE_READING;
     return RA_LIB_STATE_NEW;
 }
 static const char *lib_cb_meta(void *ctx, int i)
@@ -716,7 +730,7 @@ static const char *lib_cb_meta(void *ctx, int i)
     app_t *a = (app_t *)ctx;
     if(!a || i < 0 || i >= a->book_count) return NULL;
     mock_book_t *b = &a->books[i];
-    return (!b->broken && !b->finished && b->progress > 0 && b->meta[0]) ? b->meta : NULL;
+    return (!b->broken && !b->finished && b->pos_ms > 0 && b->meta[0]) ? b->meta : NULL;
 }
 static const char *lib_cb_snippet(void *ctx, int i)
 {
@@ -737,7 +751,8 @@ static int lib_cb_last_read(void *ctx)
 static int lib_cb_now_reading(void *ctx, int *chapter, int *playing)
 {
     app_t *a = (app_t *)ctx;
-    if(!a || !a->lib_narrating || a->ui == NULL || a->current_book < 0) return -1;
+    if(!a || !a->lib_narrating || a->ui == NULL || a->current_book < 0 ||
+       a->current_book >= a->book_count || a->books[a->current_book].finished) return -1;
     if(chapter) *chapter = a->chapter_index;
     if(playing) *playing = a->backend ? mock_backend_playing(a->backend) : 0;
     return a->current_book;

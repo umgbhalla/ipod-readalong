@@ -1,5 +1,6 @@
 /* Exercise real LVGL layout, scrolling and clicks without an SDL window. */
 #include "ra_ui.h"
+#include "ra_library.h"
 #include "ra_theme.h"
 #include "ra_fonts.h"
 #include "ra_widgets.h"
@@ -334,6 +335,80 @@ static void check_continuations(int family)
     ra_ui_destroy(ui);
 }
 
+static int lib_chapter, lib_playing, lib_progress, lib_reads, lib_invalidations;
+static int lib_count(void *ctx) { return RA_LIB_MAX_BOOKS; }
+static int lib_now(void *ctx, int *chapter, int *playing)
+{
+    *chapter = lib_chapter;
+    *playing = lib_playing;
+    return lib_progress < 1000 ? 0 : -1;
+}
+static int book_progress(void *ctx, int i) { return i ? -1 : lib_progress; }
+static int book_status(void *ctx, int i)
+{
+    if(i) return RA_LIB_STATE_NEW;
+    return lib_progress < 1000 ? RA_LIB_STATE_READING : RA_LIB_STATE_FINISHED;
+}
+static const char *book_title(void *ctx, int i) { lib_reads++; return "Book"; }
+static void invalidated(lv_event_t *e) { lib_invalidations++; }
+
+static int child_text(lv_obj_t *parent, const char *s)
+{
+    for(uint32_t i = 0; i < lv_obj_get_child_count(parent); ++i) {
+        lv_obj_t *obj = lv_obj_get_child(parent, i);
+        if(lv_obj_check_type(obj, &lv_label_class) && !strcmp(lv_label_get_text(obj), s)) return 1;
+    }
+    return 0;
+}
+
+static void check_library_playback(lv_display_t *display)
+{
+    ra_library_cbs_t cb = {.book_count = lib_count, .book_title = book_title, .book_state = book_status,
+                           .book_progress = book_progress, .now_reading = lib_now};
+    lib_playing = 1;
+    lib_progress = 125;
+    ra_library_t *lib = ra_library_create(lv_screen_active(), &cb);
+    lv_obj_t *now = ra_library_now_row(lib);
+    lv_obj_t *row = ra_library_row(lib, 0);
+    assert(now && row && child_text(now, "Ch 1 · Playing") && child_text(row, "13%"));
+    lv_obj_update_layout(ra_library_root(lib));
+    int objects = ra_library_object_count(lib);
+    lv_display_add_event_cb(display, invalidated, LV_EVENT_INVALIDATE_AREA, NULL);
+    lib_reads = lib_invalidations = 0;
+    for(int i = 0; i < 1000; ++i) assert(!ra_library_update_playback(lib));
+    assert(!lib_reads && !lib_invalidations);
+    lib_chapter++;
+    assert(ra_library_update_playback(lib) && child_text(now, "Ch 2 · Playing"));
+    assert(!lib_reads && lib_invalidations > 0);
+    lib_playing = 0;
+    assert(ra_library_update_playback(lib) && child_text(now, "Ch 2 · Paused"));
+    assert(!lib_reads);
+    lib_progress = 510;
+    assert(ra_library_update_playback(lib) && child_text(row, "51%"));
+    assert(!lib_reads);
+    lib_invalidations = 0;
+    lib_progress = 511;
+    assert(!ra_library_update_playback(lib) && !lib_invalidations);
+    assert(ra_library_row(lib, 0) == row && ra_library_now_row(lib) == now);
+    assert(ra_library_object_count(lib) == objects && !ra_library_overflow_px(lib));
+    ra_library_show(lib, 0);
+    lib_playing = 1;
+    assert(!ra_library_update_playback(lib) && child_text(now, "Ch 2 · Paused"));
+    ra_library_show(lib, 1);
+    assert(child_text(now, "Ch 2 · Playing"));
+    lv_obj_add_state(now, LV_STATE_PRESSED);
+    lib_progress = 1000;
+    assert(!ra_library_update_playback(lib) && ra_library_now_row(lib) == now);
+    lv_obj_remove_state(now, LV_STATE_PRESSED);
+    assert(ra_library_update_playback(lib) && !ra_library_now_row(lib));
+    assert(ra_library_row(lib, 0) == row && child_text(row, "Finished"));
+    assert(!ra_library_update_playback(lib));
+    assert(!ra_library_overflow_px(lib) && ra_library_row_count(lib) == RA_LIB_MAX_BOOKS);
+    lv_display_remove_event_cb_with_user_data(display, invalidated, NULL);
+    ra_library_destroy(lib);
+    puts("Library playback passed chapter, pause, progress, idle invalidations and EOF");
+}
+
 int main(void)
 {
     lv_init();
@@ -349,6 +424,7 @@ int main(void)
     check_book(128);
     check_book(2);
     check_pages();
+    check_library_playback(display);
     check_line_count(RA_FONT_VIBES);
     check_line_count(RA_FONT_INTER);
     check_continuations(RA_FONT_VIBES);
