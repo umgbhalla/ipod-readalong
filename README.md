@@ -72,6 +72,20 @@ make -C core test
 python3 -m unittest discover -s host/tests -v
 ```
 
+To build a reader package directly from a DRM-free EPUB and one recording,
+install ffmpeg with ffprobe and whisper.cpp with a local model. Choose a new
+output directory. The tool runs offline.
+
+```sh
+python3 tools/align_audio.py --epub book.epub --audio book.m4b \
+  --model ~/.whisper-models/ggml-base.bin --out private/my-book
+```
+
+Use `--transcript timed.json` or `--transcript captions.srt` in place of
+`--model` to reuse existing timings. Read `alignment-report.json` in the
+output directory. Only `basis=reference` measures timing accuracy.
+See the [scoring rules and failure classes](docs/research/G6-pipeline.md).
+
 ### 2. Build the redistributable fixture package
 
 ```sh
