@@ -18,6 +18,7 @@ struct ra_setpanel {
     lv_point_t sw0;
     uint32_t sw_t0;
     int long_tap;           /* the ending press was held still RA_UI_LONG_PRESS_MS */
+    int still;              /* held still RA_UI_LONG_PRESS_MS: a hold, no swipe after it */
     uint32_t t_up;
 };
 
@@ -90,6 +91,7 @@ static void root_cb(lv_event_t *e)
         p->sw_done = 0;
         p->sw_moved = 0;
         p->long_tap = 0;
+        p->still = 0;
         p->sw0 = pt;
         p->sw_t0 = lv_tick_get();
     }
@@ -98,6 +100,8 @@ static void root_cb(lv_event_t *e)
         if(ax < 0) ax = -ax;
         if(ay < 0) ay = -ay;
         if(ax >= RA_UI_TAP_SLOP || ay >= RA_UI_TAP_SLOP) p->sw_moved = 1;
+        /* Section 13: a drag that follows a hold is not a swipe. */
+        if(!p->sw_moved && lv_tick_elaps(p->sw_t0) >= RA_UI_LONG_PRESS_MS) p->still = 1;
     }
     else if(code == LV_EVENT_RELEASED && p->sw_down) {
         p->sw_down = 0;
@@ -111,6 +115,7 @@ static void root_cb(lv_event_t *e)
             return;
         }
         lv_indev_reset(indev, NULL);           /* no tap at the end of a drag */
+        if(p->still) return;                   /* a hold, then a drag: no swipe */
         if(lv_tick_elaps(p->sw_t0) > RA_UI_SWIPE_MAX_MS) return;
         if(ra_setpanel_closes((int)p->sw0.x, (int)p->sw0.y, dx, dy) && p->cbs.close)
             p->cbs.close(p->cbs.ctx);

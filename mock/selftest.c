@@ -2025,6 +2025,21 @@ static void step_fonts(st_t *st, const app_opts_t *base)
     lv_timer_handler();
     lv_obj_t *tl = ft_find_label_font(lv_screen_active(), "The Keeper\xE2\x80\x99s", RA_W_FONT_ROW);
     st_check(st, tl != NULL, "Library row title must keep the curly apostrophe, set in the row font (Inter 16)");
+    /* The cover monogram keeps the apostrophe inside its word: "KL", not "KS". */
+    st_check(st, ft_find_label(lv_screen_active(), "KL") != NULL && ft_find_label(lv_screen_active(), "KS") == NULL,
+             "Library cover monogram of 'The Keeper\xE2\x80\x99s Lantern' must read KL");
+    {
+        static const struct { const char *t, *want; } mg[] = {
+            { "The Keeper\xE2\x80\x99s Lantern", "KL" }, { "The Keeper's Lantern", "KL" },
+            { "Thinking in Systems", "TS" }, { "The Art of Doing Science and Engineering", "AD" },
+            { "War\xE2\x80\x94Peace", "WP" }, { "\xE2\x80\x98Tis the Season", "TS" }, { "The Lantern Keeper", "LK" },
+        };
+        for(unsigned k = 0; k < sizeof(mg) / sizeof(mg[0]); k++) {
+            char m[8];
+            ra_library_monogram(mg[k].t, "x", m, sizeof(m));
+            st_check(st, strcmp(m, mg[k].want) == 0, "monogram of '%s' is %s (got %s)", mg[k].t, mg[k].want, m);
+        }
+    }
     ra_library_t *lib = (ra_library_t *)app_library(app);
     st_check(st, lib != NULL && ra_library_overflow_px(lib) == 0, "Library must not overflow with Vibes Mono metrics");
     st_shot(st, app, "30_fonts_library_typography");
@@ -4247,6 +4262,21 @@ static void pol_reader_matrix(st_t *st, app_t *app, const char *tn, const char *
     snprintf(nm, sizeof(nm), "76_reader_pressed_a%s%s_%s", fn[0] ? "_" : "", fn, tn);
     pol_pressed_shot(st, app, 24, RA_UI_STRIP_Y + 24, nm);
     snprintf(nm, sizeof(nm), "76_reader_pressed_b_following%s%s_%s", fn[0] ? "_" : "", fn, tn);
+    {
+        /* 7.5 and 14: in a surface state B is a label, not a target: the hit
+         * test resolves to the reader root and a press fills nothing. */
+        lv_point_t bp = { 150, RA_UI_STRIP_Y + 24 };
+        lv_obj_t *hb = lv_indev_search_obj(lv_screen_active(), &bp);
+        lv_obj_t *sb = ra_ui_button(ui, RA_UI_BTN_FOLLOW);
+        st_check(st, !ra_ui_strip_follow(ui) && hb != sb && hb == ra_ui_root(ui),
+                 "pressed B (following, %s %s): B is no target, the hit is the reader root", tn, fn);
+        ptr_step(app, bp.x, bp.y, 1, 0);
+        ptr_step(app, bp.x, bp.y, 1, 30);
+        st_check(st, sb && !lv_obj_has_state(sb, LV_STATE_PRESSED), "pressed B (following, %s %s): no pressed fill", tn, fn);
+        lv_indev_reset(s_ptr, NULL);
+        ptr_step(app, bp.x, bp.y, 0, 30);
+        lv_timer_handler();
+    }
     pol_pressed_shot(st, app, 150, RA_UI_STRIP_Y + 24, nm);
     snprintf(nm, sizeof(nm), "76_reader_pressed_contents%s%s_%s", fn[0] ? "_" : "", fn, tn);
     pol_pressed_shot(st, app, 140, 22, nm);
@@ -4718,6 +4748,141 @@ static void step_polish(st_t *st, const app_opts_t *base)
             ra_ui_follow(ui);
             advance_ms(st, app, 40);
         }
+        /* Section 13: a hold has one meaning on every target. Still 700 ms,
+         * then a fast drag (LVGL's gesture fires): never a swipe. */
+        {
+            static const struct { int x, y, dx, dy; const char *nm; } hd[4] = {
+                { RA_UI_W - 10, 200, -150, 0, "the right margin, then left" },
+                { 150, RA_UI_STRIP_Y + 36, 0, -150, "the strip, then up" },
+                { 138, 20, 0, 150, "the top bar, then down" },
+                { 4, 220, 100, 0, "the left edge, then right" },
+            };
+            for(int k = 0; k < 4; k++) {
+                ra_ui_follow(ui);
+                advance_ms(st, app, 40);
+                ra_ui_swipe_stats(ui, &s0);
+                int pg = ra_ui_built_page(ui);
+                ptr_step(app, hd[k].x, hd[k].y, 1, 0);
+                for(int t = 0; t < 700; t += 20) ptr_step(app, hd[k].x, hd[k].y, 1, 20);
+                for(int i = 1; i <= 6; i++) ptr_step(app, hd[k].x + hd[k].dx * i / 6, hd[k].y + hd[k].dy * i / 6, 1, 16);
+                ptr_step(app, hd[k].x + hd[k].dx, hd[k].y + hd[k].dy, 0, 16);
+                lv_timer_handler();
+                int lib = app_library_in_library(app);
+                if(lib) { app_open_library_book(app, 0); advance_ms(st, app, 300); ui = ui_of(app); }
+                ra_ui_swipe_stats(ui, &s1);
+                st_check(st, !lib && s1.by_gesture == s0.by_gesture && s1.by_delta == s0.by_delta &&
+                                 ra_ui_built_page(ui) == pg && !ra_ui_drawer_open(ui) && !ra_ui_settings_open(ui),
+                         "probe: hold 700 ms on %s drag 150 px is not a swipe (gesture %u -> %u, delta %u -> %u, page %d -> %d, "
+                         "library %d, contents %d, settings %d)",
+                         hd[k].nm, (unsigned)s0.by_gesture, (unsigned)s1.by_gesture, (unsigned)s0.by_delta,
+                         (unsigned)s1.by_delta, pg + 1, ra_ui_built_page(ui) + 1, lib, ra_ui_drawer_open(ui),
+                         ra_ui_settings_open(ui));
+                if(ra_ui_drawer_open(ui)) ra_ui_set_drawer_open(ui, 0);
+                if(ra_ui_settings_open(ui)) ra_ui_set_settings_open(ui, 0);
+                advance_ms(st, app, 40);
+            }
+            /* A 12 px drift (no hold), then a fast flick 1100 ms after the
+             * press: past RA_UI_SWIPE_MAX_MS, so the gesture path drops it. */
+            ra_ui_follow(ui);
+            advance_ms(st, app, 40);
+            ra_ui_swipe_stats(ui, &s0);
+            int pg = ra_ui_built_page(ui);
+            ptr_step(app, 200, 200, 1, 0);
+            for(int i = 1; i <= 12; i++) ptr_step(app, 200, 200 + i, 1, 40);
+            for(int t = 480; t < 1100; t += 40) ptr_step(app, 200, 212, 1, 40);
+            for(int i = 1; i <= 6; i++) ptr_step(app, 200 - 25 * i, 212, 1, 16);
+            ptr_step(app, 50, 212, 0, 16);
+            lv_timer_handler();
+            ra_ui_swipe_stats(ui, &s1);
+            st_check(st, s1.by_gesture == s0.by_gesture && s1.by_delta == s0.by_delta && ra_ui_built_page(ui) == pg,
+                     "probe: a flick 1100 ms after the press is not a swipe (gesture %u -> %u, page %d -> %d)",
+                     (unsigned)s0.by_gesture, (unsigned)s1.by_gesture, pg + 1, ra_ui_built_page(ui) + 1);
+            ra_ui_follow(ui);
+            advance_ms(st, app, 40);
+            /* Settings: hold Light 700 ms, then drag up: the panel stays. */
+            ra_ui_set_settings_open(ui, 1);
+            advance_ms(st, app, 40);
+            int theme = ra_ui_settings(ui)->theme;
+            ptr_step(app, 120, 74, 1, 0);
+            for(int t = 0; t < 700; t += 20) ptr_step(app, 120, 74, 1, 20);
+            for(int i = 1; i <= 6; i++) ptr_step(app, 120, 74 - 10 * i, 1, 16);
+            ptr_step(app, 120, 14, 0, 16);
+            lv_timer_handler();
+            st_check(st, ra_ui_settings_open(ui) && ra_ui_settings(ui)->theme == theme,
+                     "probe: hold a Settings segment, then drag up: the panel stays, no choice (open %d)",
+                     ra_ui_settings_open(ui));
+            if(ra_ui_settings_open(ui)) ra_ui_set_settings_open(ui, 0);
+            advance_ms(st, app, 40);
+            /* Contents: hold a chapter row 700 ms, then drag down: stays open. */
+            ra_ui_set_drawer_open(ui, 1);
+            advance_ms(st, app, 40);
+            lv_obj_t *cr = ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE + 0);
+            lv_area_t ca;
+            if(cr) lv_obj_get_coords(cr, &ca);
+            int cx = 120, cy2 = cr ? (ca.y1 + ca.y2) / 2 : 160;
+            int chap = app_chapter_index(app);
+            ptr_step(app, cx, cy2, 1, 0);
+            for(int t = 0; t < 700; t += 20) ptr_step(app, cx, cy2, 1, 20);
+            for(int i = 1; i <= 6; i++) ptr_step(app, cx, cy2 + 25 * i, 1, 16);
+            ptr_step(app, cx, cy2 + 150, 0, 16);
+            lv_timer_handler();
+            st_check(st, ra_ui_drawer_open(ui) && app_chapter_index(app) == chap,
+                     "probe: hold a Contents chapter row, then drag down: Contents stays (open %d, chapter %d -> %d)",
+                     ra_ui_drawer_open(ui), chap + 1, app_chapter_index(app) + 1);
+            if(ra_ui_drawer_open(ui)) ra_ui_set_drawer_open(ui, 0);
+            ra_ui_follow(ui);
+            advance_ms(st, app, 40);
+        }
+        /* Section 13: a still press released on the first read at or past
+         * 600 ms is a hold (a bookmark), never nothing, at 20 and 33 ms reads. */
+        {
+            ra_ui_bookmark_t keep[RA_UI_MAX_BOOKMARKS];
+            int n0 = ra_ui_bookmark_count(ui);
+            memcpy(keep, ra_ui_bookmarks(ui), sizeof(ra_ui_bookmark_t) * (size_t)n0);
+            static const int per[2] = { 20, 33 };
+            for(int k = 0; k < 2; k++) {
+                ra_ui_set_bookmarks(ui, NULL, 0);
+                ra_ui_clear_notice(ui);
+                ra_ui_follow(ui);
+                advance_ms(st, app, 40);
+                lv_obj_t *sw = ra_ui_sentence_widget(ui, ra_ui_highlighted_sentence(ui) >= 0 ? ra_ui_highlighted_sentence(ui) : 0);
+                lv_area_t sa;
+                if(sw) lv_obj_get_coords(sw, &sa);
+                int sy = sw ? (sa.y1 + sa.y2) / 2 : 120;
+                int32_t seeks = mock_backend_seek_count(app_backend(app));
+                int t = 0;
+                ptr_step(app, 120, sy, 1, 0);
+                while(t + per[k] < RA_UI_LONG_PRESS_MS) { ptr_step(app, 120, sy, 1, per[k]); t += per[k]; }
+                ptr_step(app, 120, sy, 0, per[k]);
+                lv_timer_handler();
+                st_check(st, ra_ui_bookmark_count(ui) == 1 && mock_backend_seek_count(app_backend(app)) == seeks,
+                         "probe: a still press released at %d ms (%d ms reads) bookmarks (bookmarks %d, seeks %d -> %d)",
+                         t + per[k], per[k], ra_ui_bookmark_count(ui), (int)seeks,
+                         (int)mock_backend_seek_count(app_backend(app)));
+            }
+            /* The same on a Contents bookmark row: the remove prompt. */
+            ra_ui_set_drawer_open(ui, 1);
+            advance_ms(st, app, 40);
+            lv_obj_t *br = ra_ui_button(ui, RA_UI_BTN_BOOKMARK_ROW0);
+            if(st_check(st, br != NULL && ra_ui_bookmark_count(ui) == 1, "probe fixture: one bookmark row in Contents")) {
+                lv_area_t ba;
+                lv_obj_update_layout(br);
+                lv_obj_get_coords(br, &ba);
+                int by = (ba.y1 + ba.y2) / 2, t = 0;
+                ptr_step(app, 120, by, 1, 0);
+                while(t + 33 < RA_UI_LONG_PRESS_MS) { ptr_step(app, 120, by, 1, 33); t += 33; }
+                ptr_step(app, 120, by, 0, 33);
+                lv_timer_handler();
+                st_check(st, ra_ui_bookmark_prompt(ui) == 0 && ra_ui_drawer_open(ui) && ra_ui_bookmark_count(ui) == 1,
+                         "probe: a bookmark row released at %d ms asks to remove (prompt %d, open %d)", t + 33,
+                         ra_ui_bookmark_prompt(ui), ra_ui_drawer_open(ui));
+            }
+            ra_ui_set_drawer_open(ui, 0);
+            ra_ui_set_bookmarks(ui, keep, n0);
+            ra_ui_clear_notice(ui);
+            ra_ui_follow(ui);
+            advance_ms(st, app, 40);
+        }
         /* A sentence pressed on page p while narration turns to p + 1 under
          * the finger: the release seeks nothing. */
         {
@@ -4917,8 +5082,21 @@ static void step_polish(st_t *st, const app_opts_t *base)
                 const ra_chapter_t *cc = ch_of(app);
                 int np = cc ? cc->page_count : 0;
                 for(int k = 0; k < np + 2; k++) ra_ui_browse(ui, -1);
+                int form0 = -1;
                 for(int pg = 0; pg < np; pg++) {
                     advance_ms(st, app, 20);
+                    /* The top bar label keeps one form for the whole chapter
+                     * and fits MENU_TEXT_W (80); one-digit chapters and page
+                     * counts always read "Ch N · p n/m". */
+                    {
+                        const char *pt = ra_ui_position_text(ui);
+                        int form = strncmp(pt, "Ch ", 3) == 0 ? 0 : strstr(pt, " \xC2\xB7 p ") ? 1 : strncmp(pt, "p ", 2) == 0 ? 2 : 3;
+                        if(form0 < 0) form0 = form;
+                        st_check(st, form == form0 && ra_w_text_w(pt, RA_W_FONT_UI) <= 80 &&
+                                     (c >= 9 || np >= 10 || form == 0),
+                                 "%s %s ch%d p%d: top bar label '%s' keeps the chapter's form %d (is %d, %d px)", tn,
+                                 fam ? "inter" : "vibes", c + 1, pg + 1, pt, form0, form, ra_w_text_w(pt, RA_W_FONT_UI));
+                    }
                     char cw[64];
                     snprintf(cw, sizeof(cw), "column %s %s ch%d p%d", tn, fam ? "inter" : "vibes", c + 1, pg + 1);
                     pol_column_scan(st, ui, cw);

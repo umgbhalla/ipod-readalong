@@ -230,6 +230,24 @@ static int ascii_alnum(char c)
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
 }
 
+/* Inside a word: a letter or digit, an apostrophe (ASCII ' or U+2018/U+2019,
+ * so "Keeper's" stays one word), or any other non-ASCII byte (accented
+ * letters) except the rest of the General Punctuation block (dashes,
+ * ellipsis), which separates words. */
+static int word_byte_len(const char *p)
+{
+    unsigned char c = (unsigned char)p[0];
+    if(ascii_alnum((char)c) || c == '\'') return 1;
+    if(c < 0x80) return 0;
+    if(c == 0xE2 && (unsigned char)p[1] == 0x80) {
+        unsigned char c2 = (unsigned char)p[2];
+        return (c2 == 0x98 || c2 == 0x99) ? 3 : 0;
+    }
+    int n = 1;
+    while(n < 4 && ((unsigned char)p[n] & 0xC0u) == 0x80u) n++;
+    return n;
+}
+
 static char ascii_upper(char c)
 {
     return (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
@@ -261,7 +279,7 @@ static int word_is_stop(const char *w, int len)
  * the/a/an/of/in/and. "Thinking in Systems" -> "TS",
  * "The Art of Doing Science and Engineering" -> "AD". Falls back to the first
  * letters of any word (when every word is a stop word) or to the book id. */
-static void monogram_for(const char *title, const char *id, char *out, size_t cap)
+void ra_library_monogram(const char *title, const char *id, char *out, size_t cap)
 {
     if(out == NULL || cap == 0) return;
     out[0] = '\0';
@@ -274,7 +292,8 @@ static void monogram_for(const char *title, const char *id, char *out, size_t ca
             while(*p != '\0' && !ascii_alnum(*p)) p++;
             if(*p == '\0') break;
             const char *start = p;
-            while(*p != '\0' && ascii_alnum(*p)) p++;
+            int wl;
+            while(*p != '\0' && (wl = word_byte_len(p)) > 0) p += wl;
             int len = (int)(p - start);
             if(word_is_stop(start, len)) continue;
             out[n++] = ascii_upper(start[0]);
@@ -285,7 +304,8 @@ static void monogram_for(const char *title, const char *id, char *out, size_t ca
                 while(*p != '\0' && !ascii_alnum(*p)) p++;
                 if(*p == '\0') break;
                 out[n++] = ascii_upper(*p);
-                while(*p != '\0' && ascii_alnum(*p)) p++;
+                int wl;
+                while(*p != '\0' && (wl = word_byte_len(p)) > 0) p += wl;
             }
         }
     }
@@ -781,7 +801,7 @@ static void update_row(ra_library_t *ui, int i)
     }
     else {
         char mono[4];
-        monogram_for(read_title(ui, i), id, mono, sizeof(mono));
+        ra_library_monogram(read_title(ui, i), id, mono, sizeof(mono));
         lv_obj_set_style_bg_color(r->cover, COL_HEX(c), 0);
         lv_obj_set_style_bg_opa(r->cover, LV_OPA_COVER, 0);
         lv_obj_set_style_bg_color(r->spine, COL_HEX(darken20(c)), 0);

@@ -358,8 +358,11 @@ int ra_ui_strip_icon(const ra_ui_t *ui);
 int ra_ui_strip_a_icon(const ra_ui_t *ui);
 /* 1 while B's tap navigates back to the spoken page (state BROWSING). */
 int ra_ui_strip_follow(const ra_ui_t *ui);
-/* Top bar Contents label ("Ch 1 · 2/3", or a shorter form that fits 72 px). */
+/* Top bar Contents label ("Ch 1 · p 2/3", or a shorter form that fits 80 px
+ * on every page of the chapter, so a page turn never changes the form). */
 const char *ra_ui_position_text(const ra_ui_t *ui);
+/* Contents bookmark row whose remove prompt is shown, or -1. */
+int ra_ui_bookmark_prompt(const ra_ui_t *ui);
 
 /* Transient status notice (e.g. "Not narrated", "Position saved"), strip
  * state 2 for RA_UI_NOTICE_MS. The icon is picked from the message. */

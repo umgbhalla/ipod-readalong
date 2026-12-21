@@ -187,6 +187,10 @@ const char *ra_library_notice_text(const ra_library_t *ui);
 /* Total LVGL objects in the widget tree under the root (incl. hidden ones). */
 int ra_library_object_count(const ra_library_t *ui);
 
+/* Cover monogram: first letters of the first two significant words of the
+ * title ("The Keeper’s Lantern" -> "KL"; an apostrophe stays in its word). */
+void ra_library_monogram(const char *title, const char *id, char *out, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif

@@ -210,7 +210,7 @@ selected = accent_fill, no border, on_accent content.
 |---|---|---|---|
 | Top bar | | `0..240 x 0..44` surface | rule y 43 |
 | Back "Library" | `0..80 x 0..44` | icon `8..28 x 12..32`, label x 30..76 | saves, goes to Library, narration continues |
-| Contents button | `88..188 x 0..44` | flex centred: contents 16 + 4 px + label (ui, ink), max label 76 px | label forms, first that fits 76: `Ch 1 · p 1/3`, `12 · p 14/22`, `p 128/384`, `128/384` ("p" says the count is pages) |
+| Contents button | `88..188 x 0..44` | flex centred: contents 16 + 4 px + label (ui, ink), max label 80 px (16 + 4 + 80 fills the 100 px button) | label forms, the first that fits 80 on every page of the chapter (measured with the widest page number, so a page turn never changes the form): `Ch 2 · p 3/3` (79), `12 · p 14/22`, `p 128/384`, `128/384` ("p" says the count is pages) |
 | Settings button | `196..240 x 0..44` | gear 20 at `208..228 x 12..32` | |
 | Left page margin | `0..24 x 52..376` | nothing | tap = previous page |
 | Right page margin | `216..240 x 52..376` | nothing (bookmark marks may sit here, not clickable) | tap = next page |
@@ -303,7 +303,8 @@ States of B, highest priority first. Text is ui unless stated.
 following playing; following paused (paused tab visible); browsing earlier page;
 browsing later page; resumed; each notice; each error; book end; Back to where I
 was; figure row; bookmark mark; preview lines at page end; pressed sentence;
-pressed A; pressed B (following and browsing).
+pressed A; pressed B (browsing: accent_down; following: unchanged, B is a label
+in its surface states, 7.5).
 
 ---
 
@@ -449,7 +450,14 @@ press, not the distance at the release: a drift out and back is still a drift
 - a press whose page turned under the finger (auto-turn) is dropped on release.
 - 10 <= travel < 40: **nothing** (`lv_indev_reset` on release; no tap, no swipe).
 - travel >= 40 within 1000 ms: **swipe** along the dominant axis (|dx| >= |dy|
-  is horizontal), started where the press began.
+  is horizontal), started where the press began. Both paths (LVGL gesture and
+  release delta) check the 1000 ms, so a press held and then flicked is never a
+  swipe, whatever the finger speed.
+- the hold is tracked for every press (reader, Contents, Settings), not only on a
+  sentence or a bookmark row: a still press past 600 ms on a margin, the strip, the
+  top bar, a segment or a chapter row followed by a drag does nothing.
+- a still press released on the first read at or past 600 ms is a hold (on a
+  sentence it bookmarks; on a bookmark row it asks to remove), never nothing.
 
 | Screen | Input | Zone (press start) | Action |
 |---|---|---|---|
@@ -494,8 +502,8 @@ on release, no animation. Allowed while audio plays (user-initiated, bounded).
 |---|---|
 | Back, Contents, Settings, Fit, Zoom buttons | rect = hitbox, accent_fill, icon and label on_accent |
 | Strip A | accent_fill, icon on_accent |
-| Strip B (surface states) | accent_fill, content on_accent |
-| Strip B (accent states) | accent_down |
+| Strip B (accent states 3 and 4) | accent_down |
+| Strip B (surface states) | none: B is a status label there, not a target (7.5), so a press shows nothing and the hit test resolves to the reader root |
 | Sentence | line fill (ink_body text, no bar) while the finger is down, the current sentence too (its bar stays), so a press never looks like the highlight moved |
 | Figure row | mark_tint |
 | Page margins | none (fallback targets; the page turn is the feedback) |

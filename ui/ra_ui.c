@@ -64,7 +64,7 @@ typedef struct {
 /* Top bar: Back 0..80 | 8 | Contents 88..188 | 8 | gear 196..240. */
 #define MENU_BTN_X     88
 #define MENU_BTN_W     100
-#define MENU_TEXT_W    76
+#define MENU_TEXT_W    80
 #define GEAR_X         196
 /* Contents rows: pitch 58 (57 + a 1 px rule), recycled window of slots. */
 #define CHAPTER_ROW_H  RA_UI_CONTENTS_ROW_H
@@ -180,6 +180,7 @@ struct ra_ui {
         int down;
         int done;
         int held;           /* a hold fired: swallow the click */
+        int still;          /* held still RA_UI_LONG_PRESS_MS: a hold, so a drag after it is no swipe */
         int long_tap;       /* released still after RA_UI_LONG_PRESS_MS: not a tap */
         int32_t x0, y0, x, y;
         int32_t moved;
@@ -1759,21 +1760,50 @@ static void refresh_strip(ra_ui_t *ui, int page)
                                                   !ui->st.playing && !ui->drawer_open && !ui->settings_open);
 }
 
-/* Top bar Contents label: the first form that fits 72 px. */
+/* One form of the top bar Contents label (0 "Ch 2 · p 1/3", 1 "2 · p 1/3",
+ * 2 "p 1/3", 3 "1/3"), with the page number given as text. */
+static void menu_form_text(char *buf, size_t cap, int form, int cur, const char *page, int pages)
+{
+    if(form == 0) lv_snprintf(buf, cap, "Ch %d \xC2\xB7 p %s/%d", cur + 1, page, pages);
+    else if(form == 1) lv_snprintf(buf, cap, "%d \xC2\xB7 p %s/%d", cur + 1, page, pages);
+    else if(form == 2) lv_snprintf(buf, cap, "p %s/%d", page, pages);
+    else lv_snprintf(buf, cap, "%s/%d", page, pages);
+}
+
+/* Top bar Contents label: the first form that fits MENU_TEXT_W for every
+ * page of the chapter (measured with the widest page number), so turning a
+ * page never changes the form ("Ch 2 · p 1/3" then "2 · p 2/3"). */
 static void refresh_menu(ra_ui_t *ui, int page, int pages)
 {
     char buf[32];
     int cur = current_chapter(ui);
     int total = ui->cbs.chapter_count ? ui->cbs.chapter_count(ui->cbs.ctx) : ui->chapter_btn_count;
+    if(cur >= 0 && total <= 0) cur = -1;
+    char pnum[12];
+    lv_snprintf(pnum, sizeof(pnum), "%d", page + 1);
     /* "p" labels the page count so "1/2" never reads as chapter 1 of 2. */
-    if(cur >= 0 && total > 0) lv_snprintf(buf, sizeof(buf), "Ch %d \xC2\xB7 p %d/%d", cur + 1, page + 1, pages);
-    else lv_snprintf(buf, sizeof(buf), "p %d/%d", page + 1, pages);
+    menu_form_text(buf, sizeof(buf), cur >= 0 ? 0 : 2, cur, pnum, pages);
     if(lv_strcmp(buf, ui->menu_full) != 0) {
         lv_strlcpy(ui->menu_full, buf, sizeof(ui->menu_full));
-        if(ra_w_text_w(buf, FONT_UI) > MENU_TEXT_W && cur >= 0)
-            lv_snprintf(buf, sizeof(buf), "%d \xC2\xB7 p %d/%d", cur + 1, page + 1, pages);
-        if(ra_w_text_w(buf, FONT_UI) > MENU_TEXT_W) lv_snprintf(buf, sizeof(buf), "p %d/%d", page + 1, pages);
-        if(ra_w_text_w(buf, FONT_UI) > MENU_TEXT_W) lv_snprintf(buf, sizeof(buf), "%d/%d", page + 1, pages);
+        /* The widest page number of this chapter: its digit count, each digit
+         * the widest one in the UI font. */
+        char wd = '0';
+        int ww = -1;
+        for(char d = '0'; d <= '9'; d++) {
+            char s[2] = { d, '\0' };
+            int w = ra_w_text_w(s, FONT_UI);
+            if(w > ww) { ww = w; wd = d; }
+        }
+        char widest[12];
+        int nd = 0;
+        for(int n = pages > 0 ? pages : 1; n > 0 && nd < (int)sizeof(widest) - 1; n /= 10) widest[nd++] = wd;
+        widest[nd] = '\0';
+        int form = cur >= 0 ? 0 : 2;
+        for(; form < 3; form++) {
+            menu_form_text(buf, sizeof(buf), form, cur, widest, pages);
+            if(ra_w_text_w(buf, FONT_UI) <= MENU_TEXT_W) break;
+        }
+        menu_form_text(buf, sizeof(buf), form, cur, pnum, pages);
         lv_strlcpy(ui->menu_text, buf, sizeof(ui->menu_text));
     }
     ui_set_text(ui, ui->menu_label, ui->menu_text);
@@ -2606,6 +2636,20 @@ void ra_ui_swipe_stats(const ra_ui_t *ui, ra_ui_swipe_stats_t *out)
  *    not recognise, from the release delta. Both use the real dx, dy. */
 static void set_pressed_sentence(ra_ui_t *ui, int s);
 
+/* A Contents bookmark row held still RA_UI_LONG_PRESS_MS asks to remove it
+ * (once per press). */
+static void bm_row_hold(ra_ui_t *ui)
+{
+    if(!ui->drawer_open || ui->sw.held) return;
+    lv_obj_t *t = lv_indev_get_active_obj();
+    for(int k = 0; k < ui->bm_built_count; k++) {
+        if(t != ui->buttons[RA_UI_BTN_BOOKMARK_ROW0 + k]) continue;
+        ui->sw.held = 1;
+        set_bm_prompt(ui, k);
+        break;
+    }
+}
+
 static void root_event_cb(lv_event_t *e)
 {
     ra_ui_t *ui = lv_event_get_user_data(e);
@@ -2626,6 +2670,7 @@ static void root_event_cb(lv_event_t *e)
             ui->sw.down = 1;
             ui->sw.done = 0;
             ui->sw.held = 0;
+            ui->sw.still = 0;
             ui->sw.long_tap = 0;
             ui->sw.page0 = ui->built_page;
             ui->sw.serial0 = ui->chapter_serial;
@@ -2643,16 +2688,11 @@ static void root_event_cb(lv_event_t *e)
                 if(my < 0) my = -my;
                 if(mx > ui->sw.moved) ui->sw.moved = mx;
                 if(my > ui->sw.moved) ui->sw.moved = my;
-                /* A Contents bookmark row held 600 ms asks to remove it. */
-                if(ui->drawer_open && !ui->sw.held && ui->sw.moved < RA_UI_TAP_SLOP &&
-                   lv_tick_elaps(ui->sw.t0) >= RA_UI_LONG_PRESS_MS) {
-                    lv_obj_t *t = lv_indev_get_active_obj();
-                    for(int k = 0; k < ui->bm_built_count; k++) {
-                        if(t != ui->buttons[RA_UI_BTN_BOOKMARK_ROW0 + k]) continue;
-                        ui->sw.held = 1;
-                        set_bm_prompt(ui, k);
-                        break;
-                    }
+                /* Still for RA_UI_LONG_PRESS_MS anywhere (margins, strip,
+                 * top bar, Contents rows): a hold, so no swipe after it. */
+                if(ui->sw.moved < RA_UI_TAP_SLOP && lv_tick_elaps(ui->sw.t0) >= RA_UI_LONG_PRESS_MS) {
+                    ui->sw.still = 1;
+                    bm_row_hold(ui);
                 }
             }
             break;
@@ -2661,7 +2701,11 @@ static void root_event_cb(lv_event_t *e)
             break;
         case LV_EVENT_GESTURE: {
             if(!ui->sw.down || ui->sw.done) break;
-            if(ui->sw.held) {               /* a hold already acted: no swipe after it */
+            /* A hold (still RA_UI_LONG_PRESS_MS, acted or not) is never
+             * followed by a swipe, and a swipe ends within
+             * RA_UI_SWIPE_MAX_MS of the press: a flick after a long press
+             * is not one, whatever the finger speed. */
+            if(ui->sw.held || ui->sw.still || lv_tick_elaps(ui->sw.t0) > RA_UI_SWIPE_MAX_MS) {
                 ui->sw.done = 1;
                 lv_indev_wait_release(indev);
                 break;
@@ -2700,12 +2744,16 @@ static void root_event_cb(lv_event_t *e)
                 if(lv_tick_elaps(ui->sw.t0) >= RA_UI_LONG_PRESS_MS) {
                     ui->sw.long_tap = 1;
                     ui->sw.t_up = lv_tick_get();
+                    /* Released on the first read past the hold time: no
+                     * PRESSING read acted, so the hold acts now (a still
+                     * press is a tap or a hold, never nothing). */
+                    bm_row_hold(ui);
                 }
                 break;                                      /* a tap: let it click */
             }
             ui->sw.done = 1;
             lv_indev_reset(indev, NULL);                    /* never a click after a drag */
-            if(ui->sw.held) break;                          /* a hold acted: no swipe after it */
+            if(ui->sw.held || ui->sw.still) break;          /* a hold: no swipe after it */
             if(lv_tick_elaps(ui->sw.t0) > RA_UI_SWIPE_MAX_MS) break;
             if(ax < RA_UI_SWIPE_MIN_PX && ay < RA_UI_SWIPE_MIN_PX) break;   /* dead band */
             ra_ui_on_swipe(ui, ui->sw.x0, ui->sw.y0, dx, dy, RA_UI_SWIPE_PATH_DELTA);
@@ -2781,7 +2829,30 @@ static void text_area_event_cb(lv_event_t *e)
             }
         }
     }
-    else if(code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+    else if(code == LV_EVENT_RELEASED) {
+        set_pressed_sentence(ui, -1);
+        /* Still and released on the first read at or past the hold time:
+         * no PRESSING read fired the hold, and the release makes the press
+         * a long tap (CLICKED dropped), so the hold acts here. */
+        if(indev != NULL && !ui->sw.held && ui->sw.down && lv_tick_elaps(ui->sw.t0) >= RA_UI_LONG_PRESS_MS) {
+            lv_point_t p;
+            lv_indev_get_point(indev, &p);
+            int32_t moved = ui->sw.moved;
+            int32_t mx = p.x - ui->sw.x0, my = p.y - ui->sw.y0;
+            if(mx < 0) mx = -mx;
+            if(my < 0) my = -my;
+            if(mx > moved) moved = mx;
+            if(my > moved) moved = my;
+            if(moved < RA_UI_TAP_SLOP) {
+                ui->sw.held = 1;
+                if(!press_page_changed(ui)) {
+                    int s = ra_ui_column_hit(ui, (int)ui->sw.y0);
+                    if(s >= 0) ra_ui_on_hold_sentence(ui, s);
+                }
+            }
+        }
+    }
+    else if(code == LV_EVENT_PRESS_LOST) {
         set_pressed_sentence(ui, -1);
     }
     else if(code == LV_EVENT_CLICKED) {
@@ -2968,6 +3039,11 @@ int ra_ui_strip_follow(const ra_ui_t *ui)
 {
     if(ui == NULL || ui->st.chapter == NULL || wrong_audio(ui)) return 0;
     return ui->strip_follow;
+}
+
+int ra_ui_bookmark_prompt(const ra_ui_t *ui)
+{
+    return ui ? ui->bm_prompt : -1;
 }
 
 const char *ra_ui_position_text(const ra_ui_t *ui)
