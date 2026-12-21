@@ -179,6 +179,7 @@ def scan(paragraphs, para_info, cues, chapters, reviewed):
         lo = round(1000 * cues[left]["t"])
         hi = round(1000 * cues[right]["end"])
         bounds = []
+        gap_endpoints = None
         if not heard:
             offset = i + margin - s.start
             for t in part:
@@ -187,18 +188,33 @@ def scan(paragraphs, para_info, cues, chapters, reviewed):
                 bounds.append(dict(tid=t.tid, start_ms=round(1000 * first_cue["t"]),
                                    end_ms=round(1000 * last_cue["end"])))
             candidates.extend(bounds)
+            # A caption can start with a complete missed sentence after
+            # a real pause. Only split the start of that one matched cue.
+            # Both neighbours must be accounted for and the pause stays
+            # empty, even if the listener marked some leading silence.
+            if (review and len(part) == 1 and left == right and left > 0 and
+                    origins[i + margin - 1] == left - 1 and
+                    origins[i + len(phrase) - margin] == left and
+                    lo <= review.start < review.end <= hi):
+                before = cues[left - 1]
+                stop = round(1000 * before["end"])
+                if (stop < lo and before.get("kind") == "match" and
+                        before.get("p") == prev.paragraph and cues[left]["p"] == nxt.paragraph):
+                    gap_endpoints = stop, lo
         if prev.tid not in covered or nxt.tid not in covered:
             continue
         rows = chapters[s.chapter]["rows"]
         joined = [(j, a, b) for j, (a, b) in enumerate(zip(rows, rows[1:]))
                   if a["kind"] == b["kind"] == "text"
                   and (a["text_id"], b["text_id"]) == (prev.tid, nxt.tid)
-                  and a["end"] == b["start"] and lo <= a["end"] <= hi]
+                  and (lo <= a["end"] == b["start"] <= hi or
+                       ((a["end"], b["start"]) == gap_endpoints and hi <= b["end"]))]
         if len(joined) != 1:
             continue
         j, a, b = joined[0]
-        for candidate in bounds:
-            candidate["join_ms"] = a["end"]
+        if a["end"] == b["start"]:
+            for candidate in bounds:
+                candidate["join_ms"] = a["end"]
         if review is None:
             continue
         start, end = review.start, reviewed[last.tid].end

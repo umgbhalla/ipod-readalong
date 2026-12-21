@@ -167,6 +167,48 @@ class DuetTimingTests(unittest.TestCase):
         _, rows = self.pack()
         self.assertEqual((rows[0][2], rows[1][1]), ("500", "1000"))
 
+    def test_review_can_split_the_first_caption_after_silence(self):
+        left, right = self.duet["cues"]
+        left.update(text=self.first, end=3)
+        right.update(text=f"{self.mid} {self.last}")
+        audit, original = self.pack()
+        self.assertFalse(audit["recovered"])
+        self.assertNotIn("join_ms", audit["candidates"][0])
+        review = self.reviewed()
+        review["intervals"][0].update(start_ms=4100, end_ms=4900)
+        audit, rows = self.pack(review)
+        self.assertEqual(audit["recovered"], review["intervals"])
+        self.assertEqual(rows, [original[0], [self.target, "4100", "4900", "text"],
+                                [original[1][0], "4900", "8000", "text"]])
+        self.assertEqual(rows[0][2], "3000")
+
+    def test_review_after_silence_must_stay_in_one_matched_caption(self):
+        original = self.duet
+        for bad in ("pause", "before", "near", "trailing", "split", "overrun", "unanchored"):
+            with self.subTest(bad=bad):
+                self.duet = json.loads(json.dumps(original))
+                left, right = self.duet["cues"]
+                left.update(text=self.first, end=3)
+                right.update(text=f"{self.mid} {self.last}")
+                if bad == "before":
+                    left["kind"] = "near"
+                if bad == "near":
+                    right["kind"] = "near"
+                if bad == "trailing":
+                    left.update(text=f"{self.first} {self.mid}")
+                    right.update(text=self.last)
+                if bad in ("split", "overrun", "unanchored"):
+                    a, b = {"split": ("Sail", "home. " + self.last),
+                            "overrun": (self.mid + " Mountain", "winds bend the trees again."),
+                            "unanchored": (self.mid, self.last)}[bad]
+                    right.update(text=a, end=5)
+                    self.duet["cues"].append({**right, "t": 5, "end": 8, "text": b})
+                review = self.reviewed()
+                review["intervals"][0].update(start_ms=3999 if bad == "pause" else 4100,
+                                              end_ms=5100 if bad == "overrun" else 4900)
+                with self.assertRaises(SystemExit):
+                    self.pack(review)
+
     def test_heard_but_uncaptioned_at_unique_join(self):
         self.duet["cues"][0]["text"] = self.first
         review = self.reviewed()
