@@ -216,6 +216,9 @@ void ra_comp_edges_place(lv_obj_t *edges, int x, int y, int w, int h, int top, i
 int ra_comp_edges_strips(lv_obj_t *edges, lv_area_t *top, lv_area_t *bottom);
 /* The fading rows of each strip (the strip less its solid band); 0 when hidden. */
 int ra_comp_edges_fades(lv_obj_t *edges, lv_area_t *top, lv_area_t *bottom);
+/* Translate the column or the content of a scrolled container by dy.
+ * Gradients stay at the edges. False requests normal LVGL painting. */
+bool ra_comp_scroll(lv_obj_t *edges, lv_obj_t *obj, lv_area_t view, int32_t dy, void *surface, bool list);
 
 /* Scroll thumb: a thin rounded overlay at the right edge of a viewport that
  * appears while its content scrolls and fades out after 1 s. set() places

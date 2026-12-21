@@ -30,10 +30,6 @@
 #include "ra_fonts.h"
 #include "src/misc/lv_text_private.h"   /* same line breaks as lv_text_get_size */
 #include "src/misc/lv_area_private.h"   /* lv_area_intersect (F11b zoom rect) */
-#include "src/core/lv_refr_private.h"   /* lv_inv_area: the word underline's strips */
-#ifdef RA_TR_PROFILE
-#include "src/display/lv_display_private.h"
-#endif
 #include "ra_icons.h"
 #include "ra_widgets.h"
 #include "ra_setpanel.h"
@@ -237,11 +233,12 @@ struct ra_ui {
     lv_obj_t *gear_btn;
 
     /* reader */
-    lv_obj_t *text_area;        /* the fixed 240 x 324 viewport (tap target) */
+    lv_obj_t *text_area;        /* fixed tap target, including the margins */
+    lv_obj_t *text_clip;        /* the paintable part above stationary chrome */
     lv_obj_t *col;              /* F12: the chapter column, moved by the scroll */
     lv_obj_t *sbar;             /* the scroll thumb (ra_comp): shown while scrolling, 1 s fade */
     lv_obj_t *pill;             /* the floating status pill (components.md 3.11) */
-    lv_obj_t *edges;            /* top and bottom fades with progressive blur over the text */
+    lv_obj_t *edges;            /* fixed paper gradients over the moving text */
     lv_obj_t *sheet_grab;       /* the drawer's grabber: a different field per theme */
     lv_obj_t *veil;             /* paper over a cut last line at rest, or the text under the pill */
     /* F11b figure zoom waits for the figure: the viewer is built hidden,
@@ -985,17 +982,25 @@ static void hints_seen(ra_ui_t *ui, int bits)
     if(ui->cbs.settings_changed) ui->cbs.settings_changed(ui->cbs.ctx, &ui->set, RA_UI_SET_HINTS);
 }
 
+/* The pill and its shadow sit over a solid paper inset (components 3.1).
+ * Keep the full touch target, but never move a pixel of the chrome. In
+ * landscape the status rail is beside the text. */
+static int32_t text_bottom(void)
+{
+    return geo.land ? geo.h : RA_UI_PILL_Y - ra_depth_shadows[RA_DS_E4_R20_H40].et;
+}
+
 /* The fades over the text and the scroll thumb's lane follow the layout
  * (portrait and the F13 landscape page): built once, re-placed on a turn. */
 static void overlays_place(ra_ui_t *ui)
 {
-    int foot = geo.h - RA_UI_TEXT_COL_Y - RA_UI_TEXT_COL_H;
+    int foot = geo.h - text_bottom();
     if(ui->edges)
         ra_comp_edges_place(ui->edges, 0, 0, geo.text_w, geo.h, RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP, RA_UI_TEXT_COL_Y,
                             RA_UI_FADE_BOTTOM + foot, foot);
     if(ui->sbar)
         ra_comp_scroll_thumb_place(ui->sbar, RA_UI_SCROLLBAR_X, RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP,
-                                   RA_UI_TEXT_COL_H - RA_UI_FADE_TOP - RA_UI_FADE_BOTTOM);
+                                   text_bottom() - RA_UI_TEXT_COL_Y - RA_UI_FADE_TOP - RA_UI_FADE_BOTTOM);
 }
 
 static void build_reader(ra_ui_t *ui)
@@ -1012,7 +1017,12 @@ static void build_reader(ra_ui_t *ui)
     bubble(ui->text_area);
     lv_obj_add_event_cb(ui->text_area, text_area_event_cb, LV_EVENT_ALL, ui);
 
-    ui->col = ra_w_box(ui->text_area, 0, 0, geo.text_w, RA_UI_TEXT_COL_H, COL_PAPER, LV_OPA_TRANSP);
+    /* Bind the full window ahead of the moving edge. Clipping at the
+     * solid inset also clips every invalidation from a recycled line. */
+    ui->text_clip = ra_w_box(ui->text_area, 0, 0, geo.text_w, text_bottom() - RA_UI_TEXT_COL_Y,
+                             COL_PAPER, LV_OPA_TRANSP);
+    lv_obj_remove_flag(ui->text_clip, LV_OBJ_FLAG_CLICKABLE);
+    ui->col = ra_w_box(ui->text_clip, 0, 0, geo.text_w, RA_UI_TEXT_COL_H, COL_PAPER, LV_OPA_TRANSP);
     lv_obj_add_flag(ui->col, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_flag(ui->col, LV_OBJ_FLAG_GESTURE_BUBBLE);
 
@@ -1038,7 +1048,7 @@ static void build_reader(ra_ui_t *ui)
                               RA_UI_FADE_BOTTOM + (RA_UI_H - RA_UI_TEXT_COL_Y - RA_UI_TEXT_COL_H),
                               RA_UI_H - RA_UI_TEXT_COL_Y - RA_UI_TEXT_COL_H);
     ui->sbar = ra_comp_scroll_thumb(ui->root, RA_UI_SCROLLBAR_X, RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP,
-                                    RA_UI_TEXT_COL_H - RA_UI_FADE_TOP - RA_UI_FADE_BOTTOM);
+                                    text_bottom() - RA_UI_TEXT_COL_Y - RA_UI_FADE_TOP - RA_UI_FADE_BOTTOM);
     overlays_place(ui);
     ui->marks_page = -1;
     ui->marks_serial = -1;
@@ -1177,9 +1187,6 @@ static void setp_close(void *ctx)
     if(ui->settings_open) ui_play(ui, RA_TR_SETTINGS, RA_TR_PLAY_PUSH, sw_settings, 0);
 }
 
-#ifdef RA_TR_PROFILE
-static void rp_cb(lv_event_t *e);
-#endif
 ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
 {
     if(parent == NULL) parent = lv_screen_active();
@@ -1219,9 +1226,6 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     lv_obj_set_style_text_font(parent, FONT_UI, 0);
 
     ui->root = ra_w_box(parent, 0, 0, RA_UI_W, RA_UI_H, COL_PAPER, LV_OPA_COVER);
-#ifdef RA_TR_PROFILE
-    lv_display_add_event_cb(lv_obj_get_display(ui->root), rp_cb, LV_EVENT_ALL, ui);
-#endif
     lv_obj_set_style_text_font(ui->root, FONT_UI, 0);
     lv_obj_add_flag(ui->root, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(ui->root, LV_OBJ_FLAG_GESTURE_BUBBLE);
@@ -1257,9 +1261,6 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
 void ra_ui_destroy(ra_ui_t *ui)
 {
     if(ui == NULL) return;
-#ifdef RA_TR_PROFILE
-    if(ui->root) lv_display_remove_event_cb_with_user_data(lv_obj_get_display(ui->root), rp_cb, ui);
-#endif
     /* A drag still bound to this reader ends; a completed slide settles on. */
     if(ui->sw.tr == 1 && ra_trans_dragging()) ra_trans_abort();
     motion_stop(ui);
@@ -2018,31 +2019,21 @@ static int32_t text_w(const char *s, uint32_t len, const lv_font_t *f)
  * nothing is underlined. */
 static int word_screen_area(const ra_ui_t *ui, lv_area_t *out)
 {
-    if(ui->word.s < 0 || ui->word.label == NULL) return 0;
+    if(ui->word.s < 0 || ui->word.label == NULL || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) return 0;
     const flow_line_t *L = line_of_obj(ui, ui->word.label);
     if(L == NULL) return 0;
     lv_area_t c, v;
     line_screen_box(ui, L, &c);
     *out = ui->word.rel;
     lv_area_move(out, c.x1, c.y1);
-    lv_obj_get_coords(ui->text_area, &v);
+    lv_obj_get_coords(ui->text_clip, &v);
     return lv_area_intersect(out, out, &v);
-}
-
-/* Redraw only the underline strip (a direct display invalidation: no
- * object moves, no style writes, no parent walk). */
-static void word_invalidate(ra_ui_t *ui)
-{
-    lv_area_t a;
-    /* A hidden reader (behind the Library) draws nothing: the direct
-     * display invalidation would skip LVGL's hidden check. */
-    if(lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) return;
-    if(word_screen_area(ui, &a)) lv_inv_area(lv_obj_get_display(ui->root), &a);
 }
 
 static void word_hide(ra_ui_t *ui)
 {
-    word_invalidate(ui);
+    lv_area_t a;
+    if(word_screen_area(ui, &a)) ra_present_overlay(ui->col, &a, NULL);
     ui->word.s = ui->word.w = -1;
     ui->word.label = NULL;
 }
@@ -2100,13 +2091,14 @@ static void word_sync(ra_ui_t *ui)
     if(ww < 1) ww = 1;
     /* Just under the baseline: descenders cross it, like a pen underline. */
     int32_t uy = lv_font_get_line_height(f) - f->base_line + RA_UI_WORD_BAR_GAP;
-    word_invalidate(ui);                       /* the old strip */
+    lv_area_t old, next;
+    bool had = word_screen_area(ui, &old);
     ui->word.s = s;
     ui->word.w = w;
     ui->word.label = L->obj;
     ui->word.rel = (lv_area_t){ L->tx + x, L->ty + uy, L->tx + x + ww - 1, L->ty + uy + RA_UI_WORD_BAR_H - 1 };
     ui->word.layout = ui->layout_serial;
-    word_invalidate(ui);                       /* the new strip */
+    ra_present_overlay(ui->col, had ? &old : NULL, word_screen_area(ui, &next) ? &next : NULL);
     ui->word.moves++;
     if(env && env->now_us) {
         uint32_t us = env->now_us() - t0;
@@ -2429,17 +2421,18 @@ static int32_t line_cut(const ra_ui_t *ui, int32_t lim)
 static void veil_sync(ra_ui_t *ui)
 {
     if(ui->veil == NULL) return;
-    int32_t top = VIEW_H;
+    int32_t bottom = text_bottom() - RA_UI_TEXT_COL_Y;
+    int32_t top = bottom;
     if(row_count(ui) > 0 && !ui_panel(ui)) {
         int moving = ui->ep.on || ui->sw.scroll || ui->mo.mode != MO_NONE;
         if(ra_ui_toast(ui)) top = line_cut(ui, PILL_FIELD);
-        else if(!moving) top = line_cut(ui, VIEW_H);
+        else if(!moving) top = line_cut(ui, bottom);
     }
-    if(top >= VIEW_H) {
+    if(top >= bottom) {
         ui_set_hidden(ui, ui->veil, 1);
         return;
     }
-    ui_set_rect(ui, ui->veil, 0, RA_UI_TEXT_COL_Y + top, RA_UI_SCROLLBAR_X, VIEW_H - top);
+    ui_set_rect(ui, ui->veil, 0, RA_UI_TEXT_COL_Y + top, RA_UI_SCROLLBAR_X, bottom - top);
     ui_set_hidden(ui, ui->veil, 0);
 }
 
@@ -2644,7 +2637,7 @@ static void col_sync(ra_ui_t *ui)
 {
     if(row_count(ui) <= 0) return;
     int n = item_count(ui);
-    int32_t top = ui->scroll, bot = ui->scroll + VIEW_H;
+    int32_t top = ui->scroll, bot = top + VIEW_H;
     int first = item_at(ui, top);
     int last = first;
     while(last < n && item_top(ui, last) < bot) last++;          /* [first, last) */
@@ -2735,41 +2728,6 @@ static void sbar_sync(ra_ui_t *ui)
 
 static void refresh_menu(ra_ui_t *ui);
 
-
-#ifdef RA_TR_PROFILE
-/* Scroll lab (profile builds): what each refresh of a scroll episode
- * redraws and where its time goes (layout + join vs render). */
-static struct { uint32_t t0, t1, n, px, pxmax, areas, lay_us, ren_us; int render; } s_rp;
-static void rp_cb(lv_event_t *e)
-{
-    ra_ui_t *ui = lv_event_get_user_data(e);
-    const ra_trans_env_t *env = ra_trans_env();
-    if(!ui->ep.on || env == NULL || env->now_us == NULL) return;
-    lv_event_code_t code = lv_event_get_code(e);
-    lv_display_t *d = lv_event_get_target(e);
-    uint32_t now = env->now_us();
-    if(code == LV_EVENT_REFR_START) { s_rp.t0 = now; s_rp.render = 0; }
-    else if(code == LV_EVENT_RENDER_START) {
-        s_rp.t1 = now;
-        s_rp.render = 1;
-        s_rp.lay_us += now - s_rp.t0;
-        uint32_t px = 0;
-        for(uint32_t i = 0; i < d->inv_p; i++) {
-            if(d->inv_area_joined[i]) continue;
-            px += lv_area_get_size(&d->inv_areas[i]);
-            s_rp.areas++;
-            if(ui->ep.frames == 8 && env->trace)
-                env->trace("RASCAR", (uint32_t)d->inv_areas[i].x1 | ((uint32_t)d->inv_areas[i].y1 << 16),
-                           (uint32_t)d->inv_areas[i].x2 | ((uint32_t)d->inv_areas[i].y2 << 16));
-        }
-        s_rp.px += px;
-        if(px > s_rp.pxmax) s_rp.pxmax = px;
-        s_rp.n++;
-    }
-    else if(code == LV_EVENT_REFR_READY && s_rp.render) s_rp.ren_us += now - s_rp.t1;
-}
-#endif
-
 /* ---- Scroll episodes: frames, worst frame, lead (RASCROLL) ---------------- */
 
 static void ep_begin(ra_ui_t *ui, int kind)
@@ -2834,11 +2792,6 @@ static void ep_end(ra_ui_t *ui)
         e->trace("RASCRLD", ui->ep.min_lead < 0 ? 0xffffffffu : (uint32_t)ui->ep.min_lead, (uint32_t)ui->ep.dist);
 #ifdef RA_TR_PROFILE
         e->trace("RASCRP", ui->ep.moved, ui->ep.full);
-        if(s_rp.n) {
-            e->trace("RASCRT", (s_rp.lay_us / s_rp.n) | ((s_rp.ren_us / s_rp.n) << 16), s_rp.n | (s_rp.areas << 16));
-            e->trace("RASCRX", s_rp.px / s_rp.n, s_rp.pxmax);
-        }
-        lv_memzero(&s_rp, sizeof s_rp);
 #endif
     }
     char b[64];
@@ -2850,30 +2803,6 @@ static void ep_end(ra_ui_t *ui)
 
 /* One scroll frame: move the column, bind rows that came into view, move
  * the position bar, update the percent. Returns 1 when it moved. */
-/* The bottom fading rows of a scroll frame, less the status pill's opaque
- * middle (the stadium's straight part: the round ends, the shadow and the
- * rows above it redraw over the moved text). */
-static void fade_inv_bottom(ra_ui_t *ui, const lv_area_t *fb)
-{
-    lv_area_t pa;
-    if(ui->pill && lv_obj_is_visible(ui->pill)) {
-        lv_obj_get_coords(ui->pill, &pa);
-        int32_t r = lv_area_get_height(&pa) / 2;
-        if(pa.y1 > fb->y1 && pa.y1 <= fb->y2 && pa.y2 >= fb->y2 && lv_area_get_width(&pa) > 2 * r + 8) {
-            lv_area_t up = *fb, lf = *fb, rt = *fb;
-            up.y2 = pa.y1 - 1;
-            lf.y1 = rt.y1 = pa.y1;
-            lf.x2 = pa.x1 + r - 1;
-            rt.x1 = pa.x2 - r + 1;
-            lv_obj_invalidate_area(ui->edges, &up);
-            lv_obj_invalidate_area(ui->edges, &lf);
-            lv_obj_invalidate_area(ui->edges, &rt);
-            return;
-        }
-    }
-    lv_obj_invalidate_area(ui->edges, fb);
-}
-
 static int scroll_set(ra_ui_t *ui, int32_t y)
 {
     if(ui->col == NULL || y == ui->scroll) return 0;
@@ -2881,27 +2810,18 @@ static int scroll_set(ra_ui_t *ui, int32_t y)
     veil_sync(ui);
     const ra_trans_env_t *env = ra_trans_env();
     lv_area_t view;
-    lv_obj_get_coords(ui->text_area, &view);
+    lv_obj_get_coords(ui->text_clip, &view);
     /* The gradients and the thumb stay fixed over the moving column. */
     int over = ui->sheet_open || ui->hints;
-    lv_area_t mv = view;
-    mv.y1 = RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP;
-    mv.y2 = RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H - RA_UI_FADE_BOTTOM - 1;
     int ok = ui->ep.on && !ui_panel(ui) && !over && !lead_low() && env;
     if(ok) {
-        ra_present_fixed(ui->sbar, &mv);
-        ra_present_fixed(ui->toast, &mv);
-        ra_present_fixed(ui->band, &mv);
-        ra_present_fixed(ui->veil, &mv);
+        ra_present_fixed(ui->sbar, &view);
+        ra_present_fixed(ui->toast, &view);
+        ra_present_fixed(ui->band, &view);
+        ra_present_fixed(ui->veil, &view);
     }
-    if(ok && ra_present_move(ui->col, mv, 0, -y, env->surface)) {
-        ui->ep.moved++;
-        lv_area_t ft, fb;
-        if(ra_comp_edges_fades(ui->edges, &ft, &fb)) {
-            if(lv_area_intersect(&ft, &ft, &view)) lv_obj_invalidate_area(ui->edges, &ft);
-            if(lv_area_intersect(&fb, &fb, &view)) fade_inv_bottom(ui, &fb);
-        }
-    }
+    int32_t dy = -y - lv_obj_get_y(ui->col);
+    if(ok && ra_comp_scroll(ui->edges, ui->col, view, dy, env->surface, false)) ui->ep.moved++;
     else {
         if(ui->ep.on) ui->ep.full++;
         lv_obj_set_y(ui->col, -y);
@@ -3111,7 +3031,7 @@ static int row_in_view(const ra_ui_t *ui, int s)
     int32_t y = row_top(ui, s) - ui->scroll;
     int h = row_h(ui, s);
     if(h > VIEW_H) return y < VIEW_H && y + h > 0;
-    return y >= 0 && y + h <= VIEW_H - RA_UI_FADE_BOTTOM;     /* clear of the bottom fade */
+    return y >= 0 && y + h <= PILL_FIELD;     /* above the notice field, including the last line */
 }
 
 /* Where a follow puts the column for spoken sentence s (force: always
@@ -3127,7 +3047,7 @@ static int32_t follow_target(const ra_ui_t *ui, int s, int force)
     int h = row_h(ui, s);
     int32_t want;
     if(h <= VIEW_H - RA_UI_FOLLOW_ZONE) {
-        if(!force && rel >= 0 && rel <= RA_UI_FOLLOW_ZONE && rel + h <= VIEW_H - RA_UI_FADE_BOTTOM) return -1;
+        if(!force && rel >= 0 && rel <= RA_UI_FOLLOW_ZONE && rel + h <= PILL_FIELD) return -1;
         want = y - RA_UI_FOLLOW_TOP;
     }
     else {
@@ -3241,7 +3161,7 @@ static void col_layout(ra_ui_t *ui)
     /* A column that scrolls ends with the pill's field of paper, so its last
      * sentence can rest above the pill. One that fits the view stays as it
      * is: it never scrolls, and the veil keeps text out of the pill. */
-    if(ui->col_h > VIEW_H) ui->col_h += COL_TAIL;
+    if(ui->col_h > PILL_FIELD) ui->col_h += COL_TAIL;
     ui->scroll_max = ui->col_h > VIEW_H ? ui->col_h - VIEW_H : 0;
     ui->col_serial = ui->chapter_serial;
     /* The end of the chapter shows its top line whole too: an end that
@@ -4604,7 +4524,7 @@ uint32_t ra_ui_scroll_to(ra_ui_t *ui, int32_t y)
 uint32_t ra_ui_browse(ra_ui_t *ui, int delta)
 {
     if(ui == NULL || row_count(ui) <= 0) return RA_CHANGE_NONE;
-    int32_t step = VIEW_H - lv_font_get_line_height(ra_font_body) - RA_UI_TEXT_LINE_SPACE;
+    int32_t step = PILL_FIELD - lv_font_get_line_height(ra_font_body) - RA_UI_TEXT_LINE_SPACE;
     uint32_t change = ra_ui_scroll_to(ui, line_snap(ui, ui->scroll + delta * step));
     if(change) ui_status(ui, delta > 0 ? "browse next" : "browse prev");
     return change;
@@ -5070,7 +4990,7 @@ static int fig_row_area(const ra_ui_t *ui, int s, lv_area_t *out)
     if(i < 0 || ui->page_labels[i].obj == NULL || ui->text_area == NULL) return 0;
     lv_area_t row, view;
     lv_obj_get_coords(ui->page_labels[i].obj, &row);
-    lv_obj_get_coords(ui->text_area, &view);
+    lv_obj_get_coords(ui->text_clip, &view);
     return lv_area_intersect(out, &row, &view);
 }
 
@@ -5334,7 +5254,7 @@ int ra_ui_view_cut_px(const ra_ui_t *ui, int bottom)
     if(ui == NULL || row_count(ui) <= 0) return 0;
     int32_t t, b;
     if(!bottom) return line_box_at(ui, ui->scroll, &t, &b) && t < ui->scroll ? (int)(ui->scroll - t) : 0;
-    int32_t lim = VIEW_H;
+    int32_t lim = text_bottom() - RA_UI_TEXT_COL_Y;
     if(ra_ui_veil(ui)) lim = lv_obj_get_style_y(ui->veil, LV_PART_MAIN) - RA_UI_TEXT_COL_Y;
     int32_t y = ui->scroll + lim - 1;          /* the last visible px row */
     return line_box_at(ui, y, &t, &b) && b > y + 1 ? (int)(y + 1 - t) : 0;
@@ -6062,16 +5982,21 @@ static void drag_begin(ra_ui_t *ui, int32_t y)
 static void drag_release(ra_ui_t *ui)
 {
     ui->sw.scroll = 0;
-    if(ui->scroll < 0 || ui->scroll > ui->scroll_max) {
-        bounce_back(ui);
-        return;
-    }
-    if(!lead_low() && ra_scroll_release(&ui->sw.track, ui->scroll, ui->scroll_max)) {
+    uint32_t age = ra_scroll_lift_age(&ui->sw.track);
+    if(ui->scroll < 0 || ui->scroll > ui->scroll_max) bounce_back(ui);
+    else if(!lead_low() && ra_scroll_release(&ui->sw.track, ui->scroll, ui->scroll_max)) {
         ui->scroll_stats.flings++;
         motion_start(ui, MO_FLING);
+    }
+    else {
+        settle_rest(ui);
         return;
     }
-    settle_rest(ui);
+    if(ui->mo.timer && age) {
+        ui->mo.t_last -= age;
+        if(ui->mo.mode == MO_ANIM) ui->mo.an_t0 -= age;
+        mo_timer_cb(ui->mo.timer);
+    }
 }
 
 /* The text column: tap by y (7.3), the pressed tint, the 600 ms hold, and
@@ -7224,6 +7149,7 @@ int ra_ui_set_layout(ra_ui_t *ui, int layout)
     lv_obj_set_size(ui->root, geo.w, geo.h);
     lv_obj_set_pos(ui->text_area, 0, geo.view_y);
     lv_obj_set_size(ui->text_area, geo.text_w, geo.view_h);
+    lv_obj_set_size(ui->text_clip, geo.text_w, text_bottom() - geo.view_y);
     lv_obj_set_width(ui->col, geo.text_w);
     for(int i = 0; i < ui->label_capacity; i++) {
         page_label_t *pl = &ui->page_labels[i];

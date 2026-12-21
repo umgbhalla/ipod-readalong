@@ -47,6 +47,7 @@ static const uint8_t *s_home;     /* F11c: the owner's Home picture, borrowed */
 /* The reserved pair (ra_trans_reserve): one snapshot each, held until
  * ra_trans_unload, so a slide allocates nothing per gesture. */
 static uint8_t *s_pool[2];
+static uint32_t pool_generation;
 static uint32_t s_counts[8];
 static int s_enabled = 1;
 
@@ -144,6 +145,7 @@ static void free_buffers(void)
 
 static void free_pool(void)
 {
+    pool_generation++;
     for(int i = 0; i < 2; i++) {
         if(s_pool[i]) s_env.free(s_pool[i]);
         s_pool[i] = NULL;
@@ -159,6 +161,13 @@ int ra_trans_reserve(void)
     if(!ok) free_pool();            /* all or nothing: no stranded half */
     trace("RATRPOOL", ok ? 2u * TR_ALLOC : 0u, heap_free());
     return ok;
+}
+
+void *ra_trans_scratch(uint32_t bytes, uint32_t *generation)
+{
+    if(s.cur || s.busy || s.ov || bytes > TR_ALLOC || !ra_trans_reserved()) return NULL;
+    *generation = pool_generation;
+    return s_pool[0];
 }
 
 int ra_trans_reserved(void) { return s_pool[0] && s_pool[1]; }
@@ -844,6 +853,7 @@ static int alloc_snaps(int kind)
 {
     s_st.heap_before = heap_free();
     if(ra_trans_reserved()) {
+        pool_generation++;
         s.dst_borrowed = kind == RA_TR_HOME && s_home != NULL;
         s.cur = s_pool[0];
         s.dst = s.dst_borrowed ? (uint8_t *)s_home : s_pool[1];

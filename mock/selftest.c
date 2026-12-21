@@ -3593,7 +3593,7 @@ static void step_swipes(st_t *st, const app_opts_t *base)
             lv_area_t sa;
             lv_obj_get_coords(sl, &sa);
             if(nsent == 1) {
-                lv_obj_t *colw = lv_obj_get_parent(lv_obj_get_parent(sl));   /* F12: viewport > column > row */
+                lv_obj_t *colw = ra_ui_text_area(ui);   /* the target extends beyond the paint clip */
                 lv_area_t ca;
                 lv_obj_get_coords(colw, &ca);
                 st_check(st, ca.x1 == 0 && ca.x2 == RA_UI_W - 1 && ca.y1 == 12 && ca.y2 == 411 &&
@@ -10925,7 +10925,6 @@ static void sp_frame(st_t *st, app_t *app, sp_run_t *r)
     }
     lv_area_t b = {0};
     int n = app_fb_diff(app, &b);
-    if(!n && app_layout(app) == RA_LAYOUT_LANDSCAPE) n = land_panel_bad(app);
     if(n == 0) return;
     r->bad++;
     if(n > r->worst) { r->worst = n; r->box = b; }

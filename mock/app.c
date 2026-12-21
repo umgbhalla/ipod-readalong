@@ -663,8 +663,13 @@ void app_set_home_refuse(app_t *app, int refuse) { if(app) app->opts.home_refuse
 /* F11: the Library under a left-edge slide (library mode only). */
 static lv_obj_t *cb_library_root(void *ctx)
 {
-    app_t *a = (app_t *)ctx;
-    return (a != NULL && a->library_mode && a->lib != NULL) ? ra_library_root(a->lib) : NULL;
+    app_t *a = ctx;
+    ra_library_t *lib = a && a->library_mode ? a->lib : NULL;
+    /* A back swipe snapshots the hidden destination before show(). */
+    if (!lib) return NULL;
+    ra_library_apply_theme(lib);
+    ra_library_apply_fonts(lib);
+    return ra_library_root(lib);
 }
 
 /* Bookmarks (goals F9): state/<book>.bm next to the .pos file, written
@@ -2146,6 +2151,7 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
         ra_trans_env_t env = *ra_trans_env();
         env.surface = a->draw_buf;           /* the pixel shift moves these pixels */
         ra_trans_set_env(&env);
+        ra_trans_reserve();
     }
     else if(a->opts.headless) {
         a->disp = lv_display_create(RA_UI_W, RA_UI_H);
@@ -2334,6 +2340,7 @@ void app_destroy(app_t *app)
             app->lib = NULL;
         }
         ra_trans_abort();
+        ra_trans_unload();
         mock_free_book_covers(app);
         lv_display_t *d = app->disp;
         app->disp = NULL;
@@ -2644,8 +2651,13 @@ int app_fb_diff(app_t *app, lv_area_t *box)
         const uint32_t *p = (const uint32_t *)(b->data + (size_t)y * b->header.stride);
         const uint32_t *q = (const uint32_t *)(snap->data + (size_t)y * snap->header.stride);
         for(int x = 0; x < w; x++) {
-            uint32_t u = p[x] & 0xffffffu, v = q[x] & 0xffffffu;
-            if(u != v) {
+            /* The logical X byte is padding. The physical panel needs
+             * opaque alpha, including pixels moved without an SDK flush. */
+            const uint32_t *panel = (const uint32_t *)app->draw_buf;
+            uint32_t shown = app->layout == RA_LAYOUT_LANDSCAPE ?
+                             panel[(RA_UI_H - 1 - x) * RA_UI_W + y] : panel[y * RA_UI_W + x];
+            uint32_t expected = q[x] | 0xff000000u;
+            if((p[x] | 0xff000000u) != expected || shown != expected) {
                 n++;
                 if(x < bb.x1) bb.x1 = x;
                 if(y < bb.y1) bb.y1 = y;

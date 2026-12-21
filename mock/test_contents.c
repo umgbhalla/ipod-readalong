@@ -1,5 +1,6 @@
 /* Exercise real LVGL layout, scrolling and clicks without an SDL window. */
 #include "ra_ui.h"
+#include "ra_scroll.h"
 #include "ra_transition.h"
 #include "ra_library.h"
 #include "ra_setpanel.h"
@@ -519,7 +520,7 @@ static void check_column(int family, int theme)
     }
     {
         int32_t body = ra_ui_row_top(ui, N - 1) + ra_ui_row_height(ui, N - 1) + RA_UI_COL_PAD_V;
-        assert(ra_ui_column_h(ui) == body + (body > RA_UI_TEXT_COL_H ? RA_UI_COL_TAIL : 0));
+        assert(ra_ui_column_h(ui) == body + (body > RA_UI_PILL_FIELD ? RA_UI_COL_TAIL : 0));
     }
     static int seen[N];
     memset(seen, 0, sizeof seen);
@@ -710,9 +711,65 @@ static void check_library_playback(lv_display_t *display)
     puts("Library playback passed chapter, pause, progress, idle invalidations and EOF");
 }
 
+static void check_motion(void)
+{
+    ra_scroll_t s;
+    ra_scroll_press(&s, 100, 350);
+    lv_tick_inc(100);
+    assert(ra_scroll_drag(&s, 300, 1000, true) == 150);
+    for(int i = 1; i <= 5; i++) {
+        lv_tick_inc(10);
+        assert(ra_scroll_drag(&s, 300 - i * 8, 1000, true) == 150 + i * 8);
+    }
+    /* Only the last 50 ms contribute. A stationary hold before lift
+     * yields neither a fling nor one more move on a stale UP coordinate. */
+    assert(ra_scroll_release(&s, 190, 1000) && s.speed == 800 && s.pos_m == 190000);
+    lv_tick_inc(16);
+    assert(ra_scroll_lift_age(&s) == 16 && ra_scroll_release(&s, 190, 1000));
+    int32_t first;
+    assert(ra_scroll_coast(&s, ra_scroll_lift_age(&s), 1000, true, &first) && first > 190 && first < 204);
+    for(int i = 0; i < 6; i++) {
+        lv_tick_inc(10);
+        assert(ra_scroll_drag(&s, 260, 1000, true) == 190);
+    }
+    assert(!ra_scroll_release(&s, 190, 1000));
+    ra_scroll_press(&s, 0, 20);
+    int32_t y = ra_scroll_drag(&s, 220, 1000, true);
+    assert(y < 0 && y > -RA_UI_OVERSCROLL_MAX);
+    assert(!ra_scroll_release(&s, y, 1000));
+    ra_scroll_press(&s, y, 220);
+    assert(ra_scroll_drag(&s, 220, 1000, true) == y);
+    assert(ra_scroll_drag(&s, 230, 1000, false) == 0);
+    ra_scroll_press(&s, 1000, 210);
+    assert(ra_scroll_drag(&s, 10, 1000, true) == 1000 - y);
+    int32_t end = 0;
+    for(int step = 8; step <= 32; step *= 2) {
+        ra_scroll_t coast = { .speed = 900, .pos_m = 100000 };
+        int32_t pos = 100;
+        for(int t = 0; t < 320; t += step) {
+            int32_t v0 = coast.speed, y0 = pos;
+            assert(ra_scroll_coast(&coast, step, 1000, true, &pos));
+            assert(coast.speed > 0 && coast.speed < v0 && pos > y0);
+        }
+        if(end) assert(LV_ABS(pos - end) <= 3);
+        end = pos;
+    }
+    for(int d = 1; d <= 300; d++) {
+        int last = 0;
+        for(int t = 16; t <= 288; t += 16) {
+            int a = ra_scroll_ease(0, d, t, 260);
+            assert(a == -ra_scroll_ease(0, -d, t, 260));
+            assert((last == d || a > last) && a <= d);
+            last = a;
+        }
+        assert(last == d);
+    }
+}
+
 int main(void)
 {
     lv_init();
+    check_motion();
     lv_display_t *display = lv_display_create(RA_UI_W, RA_UI_H);
     assert(display);
     assert(ra_chapter_init(&chapter, "ch1", "Title", "main", 1000, 0, 1000) == 0);

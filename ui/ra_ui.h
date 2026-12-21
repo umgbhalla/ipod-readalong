@@ -77,7 +77,7 @@ extern "C" {
 #define RA_UI_TOAST_Y           332   /* notices: an L4 pill 332..364, above the status pill */
 #define RA_UI_PILL_Y            376   /* the floating status pill 376..416 */
 #define RA_UI_FADE_TOP          24    /* text fades under the top inset 12..36 */
-#define RA_UI_FADE_BOTTOM       56    /* and into the paper above the pill 356..412 */
+#define RA_UI_FADE_BOTTOM       56    /* into solid paper above the status pill shadow */
 #define RA_UI_SIDE_MARGIN       16    /* paper beside the text; part of the column target */
 #define RA_UI_TARGET_GAP        8
 #define RA_UI_MARK_BAR_X        8     /* 4 px current-sentence bar 8..12 */
@@ -169,7 +169,7 @@ extern "C" {
 #define RA_UI_OVERSCROLL_MAX    64
 #define RA_UI_FLING_MIN_PX_S    150
 #define RA_UI_FLING_MAX_PX_S    6000
-#define RA_UI_SCROLL_STOP_PX_S  20
+#define RA_UI_SCROLL_STOP_PX_S  60   /* below a pixel per display tick */
 #define RA_UI_BOUNCE_V          120
 #define RA_UI_SCROLL_FRICTION   2
 #define RA_UI_SCROLLBAR_X       236

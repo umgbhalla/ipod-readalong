@@ -1,6 +1,8 @@
 /* ra_comp.c — the component system, see ra_comp.h and docs/ux/components.md. */
 #include "ra_comp.h"
 #include "ra_depth.h"
+#include "ra_present.h"
+#include "ra_transition.h"
 #include "ra_widgets.h"
 #include "lvgl_private.h"   /* layer buffer and clip, event dsc user data, draw tasks */
 
@@ -1076,9 +1078,53 @@ int ra_comp_edges_strips(lv_obj_t *o, lv_area_t *top, lv_area_t *bottom)
     return 1;
 }
 
+/* Keep the raw rows behind the two gradients. Only one viewport scrolls
+ * at a time. An idle slide buffer is ample even in landscape. A slide,
+ * new owner, palette or geometry discards the pair, and only a complete
+ * strip drawn on the real display can mark that strip valid again. */
+static struct {
+    edges_t *owner;
+    uint32_t *pixels;
+    uint32_t generation, paper;
+    uint8_t *surface;
+    lv_area_t area[2];
+    unsigned valid;
+} saved;
+
+static bool edge_rows(edges_t *g, lv_draw_buf_t *buf, lv_area_t strips[2])
+{
+    if(!g || !buf || buf->header.cf != LV_COLOR_FORMAT_XRGB8888 ||
+       !ra_comp_edges_fades(g->obj, strips, strips + 1)) return false;
+    int w = lv_area_get_width(strips);
+    int h = lv_area_get_height(strips) + lv_area_get_height(strips + 1);
+    if(w <= 0 || h <= 0 || strips[0].x1 < 0 || strips[0].x2 >= buf->header.w ||
+       strips[0].y1 < 0 || strips[1].y2 >= buf->header.h || strips[0].y2 >= strips[1].y1) return false;
+    uint32_t gen;
+    uint32_t *raw = ra_trans_scratch((uint32_t)w * h * sizeof(*raw), &gen);
+    if(!raw || (uintptr_t)raw % 4) return false;
+    if(saved.owner != g || saved.generation != gen || saved.surface != buf->data || saved.paper != PAL->paper ||
+       !lv_area_is_equal(&strips[0], &saved.area[0]) || !lv_area_is_equal(&strips[1], &saved.area[1])) {
+        saved.owner = g;
+        saved.pixels = raw;
+        saved.generation = gen;
+        saved.surface = buf->data;
+        saved.paper = PAL->paper;
+        saved.area[0] = strips[0];
+        saved.area[1] = strips[1];
+        saved.valid = (g->top == g->top_solid) | ((g->bottom == g->bottom_solid) << 1);
+    }
+    return true;
+}
+
+static uint32_t *raw_strip(int top)
+{
+    return saved.pixels + (top ? 0 : lv_area_get_size(&saved.area[0]));
+}
+
 static void edges_delete_cb(lv_event_t *e)
 {
     edges_t *g = edges_of(lv_event_get_current_target(e));
+    if(g == saved.owner) saved.owner = NULL;
     if(g) lv_memzero(g, sizeof(*g));
 }
 
@@ -1095,10 +1141,44 @@ static void flush_layer(lv_layer_t *l)
     }
 }
 
-/* The fade ramp blended straight into an XRGB8888 layer: the same mix as
- * ra_comp_draw_fade's row fills (LVGL's opacity fill into XRGB8888, the X
- * byte kept), one pass over only the clipped rows, no draw task per row. */
-static int fade_direct(lv_layer_t *l, const lv_area_t *a, int top)
+/* Only paper and ink pixels under the gradient change. Mix red and blue
+ * in parallel. The weights sum to 256 so flat backgrounds stay flat. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("O3")))
+#endif
+static void fade_rows(lv_draw_buf_t *b, int x0, int y0, const lv_area_t *a, lv_area_t c, int top, uint32_t *raw)
+{
+    int n = lv_area_get_height(a);
+    const ra_depth_prof_t *f = fade_ramp(n);
+    int solid = n - f->len;
+    const uint32_t paper = PAL->paper, rb = 0xff00ff, green = 0x00ff00;
+    uint32_t words = b->header.stride / 4;
+    int w = lv_area_get_width(&c);
+    for(int32_t y = c.y1; y <= c.y2; y++) {
+        int i = top ? y - a->y1 : a->y2 - y;
+        int d = i - solid;
+        uint32_t o = d < 0 ? LV_OPA_COVER : f->a[d];
+        uint32_t *p = (uint32_t *)b->data + (y - y0) * words + (c.x1 - x0);
+        if(raw) {
+            uint32_t *dst = raw + (y - a->y1) * lv_area_get_width(a) + c.x1 - a->x1;
+            ra_present_copy(dst, p, w);
+        }
+        if(o <= LV_OPA_MIN) continue;
+        if(o >= LV_OPA_MAX) {
+            for(int x = 0; x < w; x++) p[x] = 0xff000000u | paper;
+            continue;
+        }
+        uint32_t inv = 256 - o, sr = (paper & rb) * o, sg = (paper & green) * o;
+        for(int x = 0; x < w; x++) {
+            uint32_t v = p[x];
+            if((v & 0xffffffu) == paper) continue;
+            p[x] = 0xff000000u | (((sr + (v & rb) * inv) >> 8) & rb) |
+                   (((sg + (v & green) * inv) >> 8) & green);
+        }
+    }
+}
+
+static int fade_direct(edges_t *g, lv_layer_t *l, const lv_area_t *a, int top)
 {
     lv_draw_buf_t *b = l->draw_buf;
     lv_area_t c;
@@ -1106,43 +1186,70 @@ static int fade_direct(lv_layer_t *l, const lv_area_t *a, int top)
        ((uintptr_t)b->data & 3) || !lv_area_intersect(&c, a, &l->_clip_area) || !lv_area_intersect(&c, &c, &l->buf_area))
         return 0;
     flush_layer(l);
-    int n = lv_area_get_height(a);
-    const ra_depth_prof_t *f = fade_ramp(n);
-    int solid = n - f->len;
-    const uint32_t paper = PAL->paper;
-    const uint32_t rb = 0xff00ff, green = 0x00ff00;
-    uint32_t words = b->header.stride / 4;
-    for(int32_t y = c.y1; y <= c.y2; y++) {
-        int i = top ? y - a->y1 : a->y2 - y;
-        int d = i - solid;
-        uint32_t o = d < 0 ? LV_OPA_COVER : f->a[d];
-        if(o <= LV_OPA_MIN) continue;
-        uint32_t *p = (uint32_t *)b->data + (uint32_t)(y - l->buf_area.y1) * words + (c.x1 - l->buf_area.x1);
-        uint32_t *e = p + (c.x2 - c.x1 + 1);
-        if(o >= LV_OPA_MAX) {
-            for(; p < e; p++) *p = (*p & 0xff000000u) | paper;
-            continue;
-        }
-        /* Red and blue each have a spare byte for the product. Mix both
-         * together. The weights sum to 256 so a flat background stays flat. */
-        uint32_t inv = 256 - o, sr = (paper & rb) * o, sg = (paper & green) * o;
-        for(; p < e; p++) {
-            uint32_t v = *p;
-            *p = (v & 0xff000000u) | (((sr + (v & rb) * inv) >> 8) & rb) |
-                 (((sg + (v & green) * inv) >> 8) & green);
-        }
+    lv_display_t *d = lv_obj_get_display(g->obj);
+    lv_area_t strips[2];
+    uint32_t *raw = NULL;
+    if(lv_display_get_render_mode(d) == LV_DISPLAY_RENDER_MODE_DIRECT && b == lv_display_get_buf_active(d) &&
+       edge_rows(g, b, strips)) {
+        raw = raw_strip(top);
+        if(lv_area_is_equal(a, &c)) saved.valid |= top ? 1 : 2;
     }
+    fade_rows(b, l->buf_area.x1, l->buf_area.y1, a, c, top, raw);
     return 1;
 }
 
-static void strip_paint(lv_layer_t *l, const lv_area_t *st, int top, int solid)
+bool ra_comp_scroll(lv_obj_t *edges, lv_obj_t *obj, lv_area_t view, int32_t dy, void *surface, bool list)
+{
+    edges_t *g = edges_of(edges);
+    lv_display_t *d = lv_obj_get_display(obj);
+    lv_draw_buf_t *buf = ra_present_buffer(d, surface);
+    lv_area_t strips[2];
+    bool cached = edge_rows(g, buf, strips) && saved.valid == 3;
+    if(cached) {
+        /* Remove the stationary gradients before moving the text. */
+        for(int i = 0; i < 2; i++) {
+            lv_area_t a = strips[i];
+            uint32_t *raw = raw_strip(i == 0);
+            int w = lv_area_get_width(&a);
+            for(int y = a.y1; y <= a.y2; y++, raw += w) {
+                uint32_t *p = (uint32_t *)(buf->data + y * buf->header.stride) + a.x1;
+                ra_present_copy(p, raw, w);
+            }
+        }
+    }
+    else if(ra_comp_edges_fades(edges, strips, strips + 1)) {
+        /* No reserve or a slide just took it. The clear middle can
+         * still move, and painting both ramps seeds the next frame. */
+        view.y1 = strips[0].y2 + 1;
+        view.y2 = strips[1].y1 - 1;
+        for(int i = 0; i < 2; i++)
+            if(strips[i].y2 >= strips[i].y1) lv_obj_invalidate_area(edges, &strips[i]);
+    }
+    bool ok = list ? ra_present_scrolled_area(obj, dy, surface, &view) :
+                     ra_present_move(obj, view, lv_obj_get_x(obj), lv_obj_get_y(obj) + dy, surface);
+    if(cached) {
+        for(int i = 0; i < 2; i++) {
+            lv_area_t a = strips[i];
+            if(a.y2 < a.y1) continue;
+            fade_rows(buf, 0, 0, &a, a, i == 0, raw_strip(i == 0));
+            /* The rotated panel shifted its already shaded pixels.
+             * Republish the gradient and any rows that just left it. */
+            if(ok && dy > 0 && i == 0) a.y2 = LV_MIN(view.y2, a.y2 + dy);
+            if(ok && dy < 0 && i == 1) a.y1 = LV_MAX(view.y1, a.y1 + dy);
+            ra_present_publish(d, &a);
+        }
+    }
+    return ok;
+}
+
+static void strip_paint(edges_t *g, lv_layer_t *l, const lv_area_t *st, int top, int solid)
 {
     lv_area_t clip;
     if(!lv_area_intersect(&clip, st, &l->_clip_area)) return;
     lv_area_t f = *st;
     if(top) f.y1 += solid;
     else f.y2 -= solid;
-    if(!fade_direct(l, &f, top)) ra_comp_draw_fade(l, &f, top);
+    if(!fade_direct(g, l, &f, top)) ra_comp_draw_fade(l, &f, top);
     if(solid > 0) {
         lv_area_t s = *st;
         if(top) s.y2 = st->y1 + solid - 1;
@@ -1159,8 +1266,8 @@ static void edges_cb(lv_event_t *e)
     lv_layer_t *l = lv_event_get_layer(e);
     lv_area_t t, b;
     if(!ra_comp_edges_strips(o, &t, &b)) return;
-    if(g->top > 0) strip_paint(l, &t, 1, g->top_solid);
-    if(g->bottom > 0) strip_paint(l, &b, 0, g->bottom_solid);
+    if(g->top > 0) strip_paint(g, l, &t, 1, g->top_solid);
+    if(g->bottom > 0) strip_paint(g, l, &b, 0, g->bottom_solid);
 }
 
 lv_obj_t *ra_comp_edges(lv_obj_t *parent, int x, int y, int w, int h, int top, int top_solid, int bottom,

@@ -55,6 +55,16 @@ int32_t ra_scroll_drag(ra_scroll_t *s, int32_t y, int32_t max, bool elastic)
     return clamp(pos, -RA_UI_OVERSCROLL_MAX, max + RA_UI_OVERSCROLL_MAX);
 }
 
+/* The lift is already a frame after the last contact. Start coasting in
+ * that frame instead of freezing until the first timer tick. Never make
+ * up more than one frame of travel on a delayed release. */
+uint32_t ra_scroll_lift_age(const ra_scroll_t *s)
+{
+    if(!s->count) return 0;
+    uint32_t age = lv_tick_elaps(s->t[(s->count - 1) % RA_SCROLL_SAMPLES]);
+    return age > 17 ? 17 : age;
+}
+
 bool ra_scroll_release(ra_scroll_t *s, int32_t pos, int32_t max)
 {
     /* An UP packet need not carry a valid position. Use the last actual
@@ -96,10 +106,17 @@ bool ra_scroll_coast(ra_scroll_t *s, uint32_t dt, int32_t max, bool elastic, int
 
 int32_t ra_scroll_ease(int32_t from, int32_t to, uint32_t elapsed, uint32_t duration)
 {
+    /* Reserve a pixel per display tick, then ease the remaining distance
+     * out cubically. The last pixel of a short spring must not hang for
+     * 200 ms and jump into place after the finger has gone. */
+    int32_t distance = LV_ABS(to - from);
+    if(duration > (uint32_t)distance * 16) duration = (uint32_t)distance * 16;
     if(elapsed >= duration) return to;
-    int32_t q = 1024 - (int32_t)(elapsed * 1024 / duration);
-    int32_t f = 1024 - (q * q * q / (1024 * 1024));
-    return from + (to - from) * f / 1024;
+    int32_t steps = (int32_t)(duration + 15) / 16;
+    int32_t q = (int32_t)((duration - elapsed) * 1024 / duration);
+    int32_t cubic = (q * q * q + 524288) / 1048576;
+    int32_t left = (steps * q + (distance - steps) * cubic + 512) / 1024;
+    return to + (from > to ? left : -left);
 }
 
 /* All lists use LVGL's scroll coordinates (including programmatic moves
@@ -116,19 +133,11 @@ static void list_changed(lv_event_t *e)
     if(!l->placing && l->timer) ra_list_stop(l);
     const ra_trans_env_t *env = ra_trans_env();
     if(env->surface && !low_lead() && !ra_trans_active() && lv_obj_is_visible(l->view)) {
-        lv_area_t inner, top, bottom;
-        lv_obj_get_coords(l->view, &inner);
-        bool strips = ra_comp_edges_strips(l->edges, &top, &bottom);
-        if(strips) {
-            inner.y1 = top.y2 + 1;
-            inner.y2 = bottom.y1 - 1;
-        }
-        ra_present_fixed(l->header, &inner);
-        ra_present_fixed(l->thumb, &inner);
-        if(ra_present_scrolled_area(l->view, dy, env->surface, &inner) && strips) {
-            if(top.y2 >= top.y1) lv_obj_invalidate_area(l->edges, &top);
-            if(bottom.y2 >= bottom.y1) lv_obj_invalidate_area(l->edges, &bottom);
-        }
+        lv_area_t view;
+        lv_obj_get_coords(l->view, &view);
+        ra_present_fixed(l->header, &view);
+        ra_present_fixed(l->thumb, &view);
+        ra_comp_scroll(l->edges, l->view, view, dy, env->surface, true);
     }
     if(l->header) ra_comp_header_raise(l->header, y > 0);
     if(l->thumb) ra_comp_scroll_thumb_set(l->thumb, y, l->max, l->max + lv_obj_get_height(l->view));
@@ -163,9 +172,11 @@ static void release(ra_list_t *l, bool coast)
         ra_list_stop(l);
         return;
     }
-    l->last = l->start = lv_tick_get();
+    uint32_t age = coast ? ra_scroll_lift_age(&l->track) : 0;
+    l->last = l->start = lv_tick_get() - age;
     if(!l->timer) l->timer = lv_timer_create(tick, RA_SCROLL_TICK_MS, l);
     if(!l->timer) place(l, l->bounce_to);
+    else if(age) tick(l->timer);
 }
 
 static void tick(lv_timer_t *tm)
@@ -203,10 +214,10 @@ bool ra_list_input(ra_list_t *l, lv_event_code_t code, lv_point_t p)
 {
     if(code == LV_EVENT_PRESSED) {
         bool caught = l->timer != NULL;
-        ra_list_stop(l);
         lv_area_t a;
         lv_obj_get_coords(l->view, &a);
-        if(p.y < a.y1 || p.y > a.y2) return false;
+        if(p.x < a.x1 || p.x > a.x2 || p.y < a.y1 || p.y > a.y2) return false;
+        ra_list_stop(l);
         l->max = lv_obj_get_scroll_y(l->view) + lv_obj_get_scroll_bottom(l->view);
         if(l->max <= 0) return false;
         l->caught = caught;
@@ -220,12 +231,13 @@ bool ra_list_input(ra_list_t *l, lv_event_code_t code, lv_point_t p)
         if(!l->dragging) {
             int dx = LV_ABS(p.x - l->press.x), dy = LV_ABS(p.y - l->press.y);
             if(dx < RA_UI_TAP_SLOP && dy < RA_UI_TAP_SLOP) {
-                if(lv_tick_elaps(l->start) >= RA_UI_LONG_PRESS_MS) l->down = 0;
+                if(!l->caught && lv_tick_elaps(l->start) >= RA_UI_LONG_PRESS_MS) l->down = 0;
                 return false;
             }
             if(dx >= dy || (l->pull == RA_PULL_TOP && l->pos == 0 && p.y > l->press.y) ||
                (l->pull == RA_PULL_BOTTOM && l->pos == l->max && p.y < l->press.y)) {
                 l->down = 0;
+                if(l->caught) release(l, false);
                 return false;
             }
             l->dragging = 1;

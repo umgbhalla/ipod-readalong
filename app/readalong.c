@@ -3193,7 +3193,12 @@ static void transitions_env(void)
 static lv_obj_t *cb_library_root(void *ctx)
 {
     (void)ctx;
-    return s_lib ? ra_library_root(s_lib) : NULL;
+    ra_library_t *lib = s_lib;
+    /* A back swipe snapshots the hidden destination before show(). */
+    if (!lib) return NULL;
+    ra_library_apply_theme(lib);
+    ra_library_apply_fonts(lib);
+    return ra_library_root(lib);
 }
 
 static ra_ui_callbacks_t make_reader_cbs(void)

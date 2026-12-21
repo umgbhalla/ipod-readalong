@@ -9,6 +9,9 @@
 
 lv_draw_buf_t *ra_present_buffer(lv_display_t *display, void *surface);
 
+/* Copy n aligned pixels, including overlapping rows. */
+void ra_present_copy(uint32_t *out, const uint32_t *in, int n);
+
 /* Copy within the surface. Overlap is allowed in either direction.
  * Only the intersection of the viewport and its translation is written.
  * The caller paints the exposed pixels. Returns false without writing
@@ -26,6 +29,9 @@ void ra_present_publish(lv_display_t *display, const lv_area_t *area);
  * Call ra_present_finish after lv_timer_handler, before composition. */
 bool ra_present_move(lv_obj_t *obj, lv_area_t viewport, int32_t x, int32_t y, void *surface);
 void ra_present_finish(void);
+/* Screen bounds of an annotation carried by the column. NULL means
+ * invisible. Redraw the old and latest bounds after this frame's copy. */
+void ra_present_overlay(lv_obj_t *column, const lv_area_t *old, const lv_area_t *next);
 /* Before a shift, mark the part of a fixed overlay (including its shadow)
  * in the moving viewport. The copy and the overlay will both be repaired. */
 void ra_present_fixed(lv_obj_t *overlay, const lv_area_t *view);
@@ -52,7 +58,7 @@ void ra_present_hold(int on);
 typedef struct { uint32_t moves, scrolled, refused; } ra_present_stats_t;
 const ra_present_stats_t *ra_present_stats(void);
 
-/* Before deleting a display that saw ra_present_scrolled. */
+/* Before deleting a display that used the presenter. */
 void ra_present_forget(lv_display_t *display);
 
 #endif

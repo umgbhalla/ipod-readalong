@@ -19,6 +19,7 @@ typedef struct {
 
 void ra_scroll_press(ra_scroll_t *s, int32_t pos, int32_t y);
 int32_t ra_scroll_drag(ra_scroll_t *s, int32_t y, int32_t max, bool elastic);
+uint32_t ra_scroll_lift_age(const ra_scroll_t *s);
 bool ra_scroll_release(ra_scroll_t *s, int32_t pos, int32_t max);
 bool ra_scroll_coast(ra_scroll_t *s, uint32_t dt, int32_t max, bool elastic, int32_t *pos);
 int32_t ra_scroll_ease(int32_t from, int32_t to, uint32_t elapsed, uint32_t duration);

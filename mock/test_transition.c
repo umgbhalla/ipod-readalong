@@ -203,6 +203,16 @@ static void test_moves(int w, int h)
     assert(!ra_present_shift(&buf, bad, 0, -1));
 }
 
+static lv_area_t annotation_damage[2];
+static int annotation_count;
+
+static void collect_annotation(lv_event_t *e)
+{
+    const lv_area_t *a = lv_event_get_param(e);
+    assert(a && annotation_count < 2);
+    annotation_damage[annotation_count++] = *a;
+}
+
 static void test_column(lv_display_rotation_t rotation)
 {
     static uint32_t moved[W * H], published[W * H];
@@ -238,9 +248,40 @@ static void test_column(lv_display_rotation_t rotation)
         assert(!memcmp(moved, fb, sizeof fb));
         assert(!memcmp(published, panel, sizeof panel));
     }
+    /* Two clock updates and a drag can share a pump. Only the previous
+     * and final strips are repaired, in their post-copy coordinates. */
+    lv_area_t old = {16, 60, 52, 61}, mid = {55, 60, 91, 61}, last = {19, 87, 55, 88};
+    lv_obj_t *underline = lv_obj_create(column);
+    lv_obj_remove_style_all(underline);
+    lv_obj_set_style_bg_opa(underline, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(underline, lv_color_hex(0x3577af), 0);
+    lv_obj_set_size(underline, 37, 2);
+    lv_obj_set_pos(underline, old.x1, old.y1);
+    lv_refr_now(disp);
+    ra_present_overlay(column, &old, &mid);
+    ra_present_overlay(column, &mid, &last);
+    lv_display_enable_invalidation(disp, false);
+    lv_obj_set_pos(underline, last.x1, last.y1);
+    lv_obj_update_layout(underline);
+    lv_display_enable_invalidation(disp, true);
+    assert(ra_present_move(column, a, 0, -7, rotation ? panel : fb));
+    annotation_count = 0;
+    lv_display_add_event_cb(disp, collect_annotation, LV_EVENT_INVALIDATE_AREA, NULL);
+    ra_present_finish();
+    lv_display_remove_event_cb_with_user_data(disp, collect_annotation, NULL);
+    assert(annotation_count == 2);
+    assert(annotation_damage[0].x1 == old.x1 && annotation_damage[0].y1 == old.y1 - 7);
+    assert(annotation_damage[1].x1 == last.x1 && annotation_damage[1].y1 == last.y1 - 7);
+    memcpy(moved, fb, sizeof fb);
+    memcpy(published, panel, sizeof panel);
+    lv_obj_invalidate(scr);
+    lv_refr_now(disp);
+    assert(!memcmp(moved, fb, sizeof fb));
+    assert(!memcmp(published, panel, sizeof panel));
     lv_obj_invalidate(column);
     assert(!ra_present_move(column, a, 0, -2, fb));
-    assert(lv_obj_get_y(column) == 0);
+    assert(lv_obj_get_y(column) == -7);
+    ra_present_forget(disp);
     lv_display_delete(disp);
 }
 
@@ -326,16 +367,20 @@ static void test_scrolled(lv_display_rotation_t rotation)
         if(rotation) assert(!memcmp(published, panel, sizeof panel));
     }
     /* Dirty pixels travel with the copied rows. Repair them after the shift. */
-    lv_area_t row = {0, 100, w - 1, 120};
-    lv_obj_invalidate_area(list, &row);
+    int k = (lv_obj_get_scroll_y(list) + 60) / 58;
+    lv_obj_t *changed = lv_obj_get_child(list, k);
+    assert(changed && lv_obj_is_visible(changed));
+    lv_obj_set_style_text_color(changed, lv_color_hex(0xff0077), 0);
     int before = scroll_hits;
     lv_obj_scroll_by(list, 0, -5, LV_ANIM_OFF);
     ra_present_finish();
     assert(scroll_hits == before + 1);
     memcpy(moved, fb, sizeof fb);
+    memcpy(published, panel, sizeof panel);
     lv_obj_invalidate(scr);
     lv_refr_now(disp);
     assert(!memcmp(moved, fb, sizeof fb));
+    if(rotation) assert(!memcmp(published, panel, sizeof panel));
     before = scroll_hits;
     /* Without the surface: LVGL draws as before. */
     scroll_surface = NULL;
