@@ -47,8 +47,18 @@ extern "C" {
 #define RA_UI_STRIP_B_X         56    /* slot target 56..240 */
 #define RA_UI_MARGIN_W          24    /* page-turn tap margins left and right */
 #define RA_UI_TARGET_GAP        8
-#define RA_UI_MARK_BAR_X        20    /* 4 px current / direction bar 20..24 */
+#define RA_UI_MARK_BAR_X        20    /* 4 px current-sentence bar 20..24 */
 #define RA_UI_MARK_BAR_W        4
+/* Browsing: chevron_up / chevron_down 20 in the left margin pointing to the
+ * spoken page (up: at the column top, down: at its foot). Not a target. */
+#define RA_UI_DIR_X             2
+#define RA_UI_DIR_UP_Y          52
+#define RA_UI_DIR_DOWN_Y        356
+/* Strip errors (7.5 state 1): line 1 says what is wrong, line 2 what still
+ * works. Each fits B's 144 px. */
+#define RA_UI_ERR_WRONG_AUDIO   "Audio doesn't match"
+#define RA_UI_ERR_NO_AUDIO      "No audio found"
+#define RA_UI_ERR_TEXT_ONLY     "Text only, no sound"
 
 /* Gestures (section 13). One press is classified by how far the finger
  * travelled from where it went down:
@@ -256,6 +266,10 @@ void ra_ui_on_play_pause(ra_ui_t *ui);
 void ra_ui_on_rewind15(ra_ui_t *ui);
 void ra_ui_on_bookmark(ra_ui_t *ui);
 void ra_ui_on_chapter_button(ra_ui_t *ui, int index);
+/* Contents row index shows "Loading…" as its second line (-1 none). Set
+ * around the host's switch_chapter; an asynchronous host keeps it until
+ * the chapter is ready. */
+void ra_ui_set_chapter_loading(ra_ui_t *ui, int index);
 
 void ra_ui_set_drawer_open(ra_ui_t *ui, int open);
 int ra_ui_drawer_open(const ra_ui_t *ui);
@@ -367,7 +381,16 @@ typedef struct {
 int ra_ui_bookmark_count(const ra_ui_t *ui);
 const ra_ui_bookmark_t *ra_ui_bookmarks(const ra_ui_t *ui);
 void ra_ui_set_bookmarks(ra_ui_t *ui, const ra_ui_bookmark_t *b, int n);
-/* Same path as a hold on sentence s of the bound chapter (toggles). */
+/* state/<book>.bm text: "RABM1" then "chapter sentence ms snippet" lines.
+ * format returns the byte count (-1 when cap is too small); parse replaces
+ * the list (no bookmarks_changed call) and returns the count, -1 if the
+ * buffer is not a bookmark file. */
+#define RA_UI_BOOKMARK_FILE_CAP 1536
+int ra_ui_bookmarks_format(const ra_ui_t *ui, char *buf, int cap);
+int ra_ui_bookmarks_parse(ra_ui_t *ui, const char *buf, int len);
+/* Same path as a hold on sentence s of the bound chapter: adds a bookmark
+ * ("Bookmark added"); one already there stays ("Already bookmarked"), a
+ * full list refuses ("Bookmarks full"). Removal is in Contents. */
 void ra_ui_on_hold_sentence(ra_ui_t *ui, int sentence);
 /* Same path as a tap at screen y on the text column (section 7.3). Returns
  * the sentence it chose, -2 for "next page", -1 for nothing. */

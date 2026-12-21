@@ -46,17 +46,20 @@
 
 /* ---- Layout (root coordinates) ------------------------------------------- */
 #define RA_LIB_HEADER_H       44
-#define RA_LIB_LIST_Y         44
+#define RA_LIB_LIST_Y         52     /* 8 px below the bar: the gear is never next to a row (rule 2) */
 #define RA_LIB_LIST_H         (RA_LIB_H - RA_LIB_LIST_Y)
-#define RA_LIB_NOW_H          58
-#define RA_LIB_ROW_H          88     /* 87 + a 1 px rule 16..240 */
+#define RA_LIB_ROW_H          116    /* 115 + a 1 px rule 16..240 */
+#define RA_LIB_TITLE_Y        8
+#define RA_LIB_TITLE_LINES    2      /* titles wrap to two lines, then dots */
+#define RA_LIB_LINE_H         18     /* author, meta and snippet lines (Inter 14) */
 #define RA_LIB_COVER_X        16
 #define RA_LIB_COVER_Y        12
 #define RA_LIB_COVER_W        44
 #define RA_LIB_COVER_H        62
 #define RA_LIB_TEXT_X         72
 #define RA_LIB_TEXT_W         132    /* 72..204 */
-#define RA_LIB_BAR_Y          80
+#define RA_LIB_BAR_Y          106
+#define RA_UI_TARGET_GAP_LIB  8      /* rule 2 gap (RA_UI_TARGET_GAP) */
 #define RA_LIB_BAR_W          152    /* 72..224 */
 #define RA_LIB_TOAST_X        16
 #define RA_LIB_TOAST_Y        376
@@ -86,7 +89,10 @@ typedef struct {
     lv_obj_t *title;
     lv_obj_t *meta_icon;
     lv_obj_t *meta;
-    lv_obj_t *third;
+    lv_obj_t *author;
+    lv_obj_t *third;            /* resume snippet (books with a saved position) */
+    lv_obj_t *nbar;             /* Now reading: 4 px mark_bar at the left edge */
+    int lines;                  /* title lines laid out (1 or 2) */
     lv_obj_t *track;
     lv_obj_t *fill;
     lv_obj_t *chev;
@@ -102,10 +108,9 @@ struct ra_library {
     lv_obj_t *title_label;
     lv_obj_t *gear_btn;
     lv_obj_t *list;
-    lv_obj_t *now_row;
-    lv_obj_t *now_title;
-    lv_obj_t *now_sub;
+    lv_obj_t *now_row;          /* the Now reading book's own row (top slot) */
     int now_index;
+    int covered;                /* under the full-screen Settings panel */
     int now_chapter, now_playing;
     int rows_y;
 
@@ -417,7 +422,10 @@ static void marquee_start(ra_library_t *ui, lv_obj_t *label)
 {
     if(label == NULL || narration_playing(ui)) return;
     const char *txt = lv_label_get_text(label);
-    int over = ra_w_text_w(txt, lv_obj_get_style_text_font(label, LV_PART_MAIN)) - (int)lv_obj_get_width(label);
+    lv_point_t sz;
+    lv_text_get_size(&sz, txt, lv_obj_get_style_text_font(label, LV_PART_MAIN), 0, 0, lv_obj_get_width(label),
+                     LV_TEXT_FLAG_NONE);
+    int over = (int)sz.y - (int)lv_obj_get_height(label);   /* more lines than the label shows */
     if(over <= 0) return;
     marquee_stop(ui);
     /* One pass there and back at RA_LIB_MARQUEE_PX_S, then dots again. */
@@ -440,7 +448,7 @@ static void library_open_book(ra_library_t *ui, int i)
     if(read_state(ui, i) == RA_LIB_STATE_BROKEN) {
         const char *raw = read_raw_meta(ui, i);
         library_status(ui, "open refused: broken book");
-        ra_library_set_notice(ui, (raw != NULL && raw[0] != '\0') ? raw : "Can't open this book\nCopy it to the iPod again");
+        ra_library_set_notice(ui, (raw != NULL && raw[0] != '\0') ? raw : RA_LIB_BROKEN_NOTICE);
         return;
     }
     if(ui->cbs.open_book != NULL) {
@@ -483,17 +491,15 @@ static void row_event_cb(lv_event_t *e)
             if(dy < 0) dy = -dy;
             if(dx >= RA_LIB_TAP_SLOP || dy >= RA_LIB_TAP_SLOP) return;   /* a drag never opens */
         }
+        if(ui->now_row != NULL && r->row == ui->now_row && ui->cbs.resume_reader != NULL) {
+            /* The Now reading row returns to the reader without reloading. */
+            library_status(ui, "now reading: back to the reader");
+            marquee_stop(ui);
+            ui->cbs.resume_reader(ui->cbs.ctx);
+            return;
+        }
         library_open_book(ui, r->index);
     }
-}
-
-static void now_row_cb(lv_event_t *e)
-{
-    ra_library_t *ui = lv_event_get_user_data(e);
-    if(ui == NULL || ui->cbs.resume_reader == NULL) return;
-    library_status(ui, "now reading: back to the reader");
-    marquee_stop(ui);
-    ui->cbs.resume_reader(ui->cbs.ctx);
 }
 
 static void gear_cb(lv_event_t *e)
@@ -504,12 +510,23 @@ static void gear_cb(lv_event_t *e)
     ui->cbs.open_settings(ui->cbs.ctx);
 }
 
+/* While the toast shows, the list ends 8 px above it, so a tap on the toast
+ * never reaches a row underneath (the toast itself is not a target). */
+static void toast_room(ra_library_t *ui, int on)
+{
+    if(ui->list == NULL) return;
+    int h = on ? RA_LIB_TOAST_Y - RA_UI_TARGET_GAP_LIB - RA_LIB_LIST_Y : RA_LIB_LIST_H;
+    if(lv_obj_get_height(ui->list) != h || lv_obj_get_style_height(ui->list, LV_PART_MAIN) != h)
+        lv_obj_set_height(ui->list, h);
+}
+
 static void notice_timer_cb(lv_timer_t *t)
 {
     ra_library_t *ui = lv_timer_get_user_data(t);
     if(ui == NULL) return;
     ui->notice[0] = '\0';
     if(ui->toast != NULL) lv_obj_add_flag(ui->toast, LV_OBJ_FLAG_HIDDEN);
+    toast_room(ui, 0);
     lv_timer_pause(t);
 }
 
@@ -521,26 +538,38 @@ static void clear_body(ra_library_t *ui)
     if(ui->list != NULL) lv_obj_clean(ui->list);
     lv_memset(ui->rows, 0, sizeof(ui->rows));
     ui->built_rows = 0;
-    ui->now_row = ui->now_title = ui->now_sub = NULL;
+    ui->now_row = NULL;
     ui->now_index = -1;
     ui->empty = 0;
 }
 
+/* Book illustration for the empty state: a slate cover with a darker
+ * spine, two title lines and a page edge, so it reads as a book (an empty
+ * outline read as a missing image). Same objects in both themes. */
+static void build_book_art(lv_obj_t *parent, int x, int y)
+{
+    lv_obj_t *pages = ra_w_box(parent, x + 4, y + 3, RA_LIB_COVER_W, RA_LIB_COVER_H, PAL->paper, LV_OPA_COVER);
+    lv_obj_set_style_radius(pages, 2, 0);
+    lv_obj_set_style_border_width(pages, 1, 0);
+    lv_obj_set_style_border_color(pages, COL_HEX(PAL->line_strong), 0);
+    lv_obj_set_style_border_opa(pages, LV_OPA_COVER, 0);
+    lv_obj_t *cv = ra_w_box(parent, x, y, RA_LIB_COVER_W, RA_LIB_COVER_H, COL_ACCENT_FILL, LV_OPA_COVER);
+    lv_obj_set_style_radius(cv, 2, 0);
+    lv_obj_set_style_clip_corner(cv, 1, 0);
+    ra_w_box(cv, 0, 0, 5, RA_LIB_COVER_H, PAL->accent_down, LV_OPA_COVER);
+    ra_w_box(cv, 13, 16, 22, 3, COL_ON_ACCENT, LV_OPA_COVER);
+    ra_w_box(cv, 13, 23, 14, 3, COL_ON_ACCENT, LV_OPA_COVER);
+}
+
 static void build_empty(ra_library_t *ui)
 {
-    /* An empty cover outline (the shape of a Library row's cover), a
-     * heading, and where the books go, in words. */
+    /* A book, a heading, and where the books go, in words. */
     int lh = lv_font_get_line_height(FONT_UI);
-    int hh = lv_font_get_line_height(ra_font_head);
+    int hh = lv_font_get_line_height(RA_W_FONT_TITLE);
     int y = 112 - RA_LIB_LIST_Y;
-    lv_obj_t *cv = ra_w_box(ui->list, (RA_LIB_W - RA_LIB_COVER_W) / 2, y, RA_LIB_COVER_W, RA_LIB_COVER_H, COL_SURFACE,
-                            LV_OPA_COVER);
-    lv_obj_set_style_radius(cv, 2, 0);
-    lv_obj_set_style_border_width(cv, 1, 0);
-    lv_obj_set_style_border_color(cv, COL_HEX(PAL->line_strong), 0);
-    lv_obj_set_style_border_opa(cv, LV_OPA_COVER, 0);
-    y += RA_LIB_COVER_H + 16;
-    ra_w_label(ui->list, 0, y, RA_LIB_W, hh, "No books yet", ra_font_head, COL_INK, LV_LABEL_LONG_MODE_CLIP,
+    build_book_art(ui->list, (RA_LIB_W - RA_LIB_COVER_W) / 2 - 2, y);
+    y += RA_LIB_COVER_H + 3 + 16;
+    ra_w_label(ui->list, 0, y, RA_LIB_W, hh, "No books yet", RA_W_FONT_TITLE, COL_INK, LV_LABEL_LONG_MODE_CLIP,
                LV_TEXT_ALIGN_CENTER);
     y += hh + 8;
     ra_w_label(ui->list, 24, y, RA_LIB_W - 48, 5 * lh, "Connect the iPod to your computer and copy each book folder into ReadAlong/books on the iPod.",
@@ -548,28 +577,9 @@ static void build_empty(ra_library_t *ui)
     ui->empty = 1;
 }
 
-static void build_now_row(ra_library_t *ui)
-{
-    lv_obj_t *row = ra_w_button(ui->list, 0, 0, RA_LIB_W, RA_LIB_NOW_H);
-    lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
-    lv_obj_set_style_bg_color(row, COL_HEX(COL_MARK_TINT), 0);
-    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-    ra_w_pressable(row, COL_ACCENT_FILL);
-    lv_obj_add_event_cb(row, now_row_cb, LV_EVENT_CLICKED, ui);
-    ra_w_box(row, 0, 0, 4, RA_LIB_NOW_H, COL_MARK_BAR, LV_OPA_COVER);
-    lv_obj_t *ic = ra_w_icon(row, 16, 19, RA_ICON_NOW_READING, 20, COL_ACCENT);
-    ra_w_icon_states(ic, COL_ACCENT, COL_ON_ACCENT);
-    ui->now_title = ra_w_label(row, 44, 9, 160, 20, "", FONT_ROW, COL_MARK_INK, LV_LABEL_LONG_MODE_DOTS,
-                               LV_TEXT_ALIGN_LEFT);
-    ra_w_text_states(ui->now_title, COL_MARK_INK, COL_ON_ACCENT);
-    ui->now_sub = ra_w_label(row, 44, 31, 160, 18, "", FONT_UI, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
-                             LV_TEXT_ALIGN_LEFT);
-    ra_w_text_states(ui->now_sub, COL_INK_SOFT, COL_ON_ACCENT);
-    lv_obj_t *ch = ra_w_icon(row, 216, 21, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
-    ra_w_icon_states(ch, COL_INK_SOFT, COL_ON_ACCENT);
-    ui->now_row = row;
-}
-
+/* One design for every row (the Now reading row is the same row, moved to
+ * the top and marked): cover, title on up to two lines, author, meta line,
+ * resume snippet when the book has one, progress line, chevron. */
 static void create_row(ra_library_t *ui, int i)
 {
     ra_library_row_t *r = &ui->rows[i];
@@ -581,11 +591,15 @@ static void create_row(ra_library_t *ui, int i)
     /* A vertical drag that starts on a row scrolls the list (LVGL's scroll
      * limit, 10 px, cancels the click). */
     lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
+    lv_obj_set_style_bg_color(row, COL_HEX(COL_MARK_TINT), 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
     ra_w_pressable(row, COL_ACCENT_FILL);
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_CLICKED, r);
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_LONG_PRESSED, r);
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_PRESSED, r);
     r->row = row;
+    r->nbar = ra_w_box(row, 0, 0, 4, RA_LIB_ROW_H - 1, COL_MARK_BAR, LV_OPA_COVER);
+    lv_obj_add_flag(r->nbar, LV_OBJ_FLAG_HIDDEN);
 
     /* Cover 44 x 62 at (16, 12): generated art (palette fill, 3 px darker
      * spine, cream monogram and rule) unless a real cover is given. */
@@ -603,16 +617,20 @@ static void create_row(ra_library_t *ui, int i)
         lv_obj_set_style_outline_opa(r->cover, LV_OPA_COVER, 0);
     }
 
-    r->title = ra_w_label(row, RA_LIB_TEXT_X, 8, RA_LIB_TEXT_W, 20, "", FONT_ROW, COL_INK,
-                          LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
+    int rh = lv_font_get_line_height(FONT_ROW);
+    r->title = ra_w_label(row, RA_LIB_TEXT_X, RA_LIB_TITLE_Y, RA_LIB_TEXT_W, RA_LIB_TITLE_LINES * rh, "", FONT_ROW,
+                          COL_INK, LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
     ra_w_text_states(r->title, COL_INK, COL_ON_ACCENT);
-    r->meta_icon = ra_w_icon(row, RA_LIB_TEXT_X, 31, RA_ICON_CHECK, 16, COL_INK_SOFT);
+    r->author = ra_w_label(row, RA_LIB_TEXT_X, 0, RA_LIB_TEXT_W, RA_LIB_LINE_H, "", FONT_UI, COL_INK_SOFT,
+                           LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
+    ra_w_text_states(r->author, COL_INK_SOFT, COL_ON_ACCENT);
+    r->meta_icon = ra_w_icon(row, RA_LIB_TEXT_X, 0, RA_ICON_CHECK, 16, COL_INK_SOFT);
     ra_w_icon_states(r->meta_icon, COL_INK_SOFT, COL_ON_ACCENT);
     lv_obj_add_flag(r->meta_icon, LV_OBJ_FLAG_HIDDEN);
-    r->meta = ra_w_label(row, RA_LIB_TEXT_X, 30, RA_LIB_TEXT_W, 18, "", FONT_UI, COL_INK_SOFT,
+    r->meta = ra_w_label(row, RA_LIB_TEXT_X, 0, RA_LIB_TEXT_W, RA_LIB_LINE_H, "", FONT_UI, COL_INK_SOFT,
                          LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
     ra_w_text_states(r->meta, COL_INK_SOFT, COL_ON_ACCENT);
-    r->third = ra_w_label(row, RA_LIB_TEXT_X, 50, RA_LIB_TEXT_W, 18, "", FONT_UI, COL_INK_SOFT,
+    r->third = ra_w_label(row, RA_LIB_TEXT_X, 0, RA_LIB_TEXT_W, RA_LIB_LINE_H, "", FONT_UI, COL_INK_SOFT,
                           LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
     ra_w_text_states(r->third, COL_INK_SOFT, COL_ON_ACCENT);
     r->track = ra_w_box(row, RA_LIB_TEXT_X, RA_LIB_BAR_Y, RA_LIB_BAR_W, 2, COL_TRACK, LV_OPA_COVER);
@@ -621,9 +639,10 @@ static void create_row(ra_library_t *ui, int i)
      * on_accent, so the progress still reads while the finger is down. */
     lv_obj_set_style_bg_color(r->track, COL_HEX(PAL->accent_down), LV_STATE_PRESSED);
     lv_obj_set_style_bg_color(r->fill, COL_HEX(COL_ON_ACCENT), LV_STATE_PRESSED);
-    r->chev = ra_w_icon(row, 216, 36, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
+    r->chev = ra_w_icon(row, 216, (RA_LIB_ROW_H - 16) / 2, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
     ra_w_icon_states(r->chev, COL_INK_SOFT, COL_ON_ACCENT);
     ra_w_rule(row, 16, RA_LIB_ROW_H - 1, RA_LIB_W - 16);
+    r->lines = 0;
 }
 
 static void ensure_rows(ra_library_t *ui, int n)
@@ -640,10 +659,58 @@ static void ensure_rows(ra_library_t *ui, int n)
     }
 }
 
+/* Stack the text lines under a title of n lines (1 or 2). */
+static void place_lines(ra_library_row_t *r, int n)
+{
+    if(r->lines == n) return;
+    r->lines = n;
+    int rh = lv_font_get_line_height(FONT_ROW);
+    lv_obj_set_height(r->title, n * rh);
+    int y = RA_LIB_TITLE_Y + n * rh + 2;
+    lv_obj_set_y(r->author, y);
+    lv_obj_set_y(r->meta, y + RA_LIB_LINE_H);
+    lv_obj_set_y(r->meta_icon, y + RA_LIB_LINE_H + 1);
+    lv_obj_set_y(r->third, y + 2 * RA_LIB_LINE_H);
+}
+
+static void set_now_meta(ra_library_t *ui, ra_library_row_t *r, int chapter, int playing)
+{
+    (void)ui;
+    char s[48];
+    lv_snprintf(s, sizeof(s), "Ch %d \xC2\xB7 %s", chapter + 1, playing ? "Playing" : "Paused");
+    lv_label_set_text(r->meta, s);
+    ra_w_text_states(r->meta, COL_INK_SOFT, COL_ON_ACCENT);
+    ra_w_icon_set(r->meta_icon, RA_ICON_NOW_READING, 16);
+    ra_w_icon_states(r->meta_icon, COL_ACCENT, COL_ON_ACCENT);
+    lv_obj_remove_flag(r->meta_icon, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_x(r->meta, RA_LIB_TEXT_X + 20);
+}
+
+/* Slot, tint and bar of row i: the book in Now reading is listed once, at
+ * the top, marked (tint, bar, now_reading + "Ch 3 · Playing"); the rows
+ * above it in the list move down one slot. Change-only. */
+static void place_row(ra_library_t *ui, int i)
+{
+    ra_library_row_t *r = &ui->rows[i];
+    if(r->row == NULL) return;
+    int now = ui->now_row != NULL ? ui->now_index : -1;
+    int is_now = (i == now);
+    int slot = is_now ? 0 : (now >= 0 && i < now) ? i + 1 : i;
+    int y = ui->rows_y + slot * RA_LIB_ROW_H;
+    if(lv_obj_get_y(r->row) != y) lv_obj_set_y(r->row, y);
+    lv_opa_t opa = is_now ? LV_OPA_COVER : LV_OPA_TRANSP;
+    if(lv_obj_get_style_bg_opa(r->row, LV_PART_MAIN) != opa) lv_obj_set_style_bg_opa(r->row, opa, 0);
+    if(is_now == lv_obj_has_flag(r->nbar, LV_OBJ_FLAG_HIDDEN)) {
+        if(is_now) lv_obj_remove_flag(r->nbar, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(r->nbar, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 static void update_row(ra_library_t *ui, int i)
 {
     ra_library_row_t *r = &ui->rows[i];
     if(r->row == NULL) return;
+    int is_now = ui->now_row != NULL && i == ui->now_index;
 
     int state = read_state(ui, i);
     int prog = read_progress(ui, i);
@@ -695,30 +762,44 @@ static void update_row(ra_library_t *ui, int i)
         r->badge = NULL;
     }
 
+    /* Title on up to two lines (dots after the second), so a book that was
+     * never opened can still be told from one with a similar start. */
     if(ui->marquee != r->title) lv_label_set_text(r->title, title);
-    ra_w_text_states(r->title, broken ? COL_INK_SOFT : COL_INK, COL_ON_ACCENT);
+    lv_point_t sz;
+    lv_text_get_size(&sz, title, FONT_ROW, 0, 0, RA_LIB_TEXT_W, LV_TEXT_FLAG_NONE);
+    place_lines(r, sz.y > lv_font_get_line_height(FONT_ROW) ? RA_LIB_TITLE_LINES : 1);
+    ra_w_text_states(r->title, broken ? COL_INK_SOFT : is_now ? COL_MARK_INK : COL_INK, COL_ON_ACCENT);
+    lv_label_set_text(r->author, author);
 
-    uint32_t meta_col;
-    int meta_icon;
-    compute_meta(state, prog, read_raw_meta(ui, i), meta, sizeof(meta), &meta_col, &meta_icon);
-    lv_label_set_text(r->meta, meta);
-    ra_w_text_states(r->meta, meta_col, COL_ON_ACCENT);
-    if(meta_icon >= 0) lv_obj_remove_flag(r->meta_icon, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(r->meta_icon, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_x(r->meta, RA_LIB_TEXT_X + (meta_icon >= 0 ? 20 : 0));
+    if(is_now) {
+        set_now_meta(ui, r, ui->now_chapter, ui->now_playing);
+    }
+    else {
+        uint32_t meta_col;
+        int meta_icon;
+        compute_meta(state, prog, read_raw_meta(ui, i), meta, sizeof(meta), &meta_col, &meta_icon);
+        lv_label_set_text(r->meta, meta);
+        ra_w_text_states(r->meta, meta_col, COL_ON_ACCENT);
+        if(meta_icon >= 0) {
+            ra_w_icon_set(r->meta_icon, meta_icon, 16);
+            ra_w_icon_states(r->meta_icon, COL_INK_SOFT, COL_ON_ACCENT);
+            lv_obj_remove_flag(r->meta_icon, LV_OBJ_FLAG_HIDDEN);
+        }
+        else lv_obj_add_flag(r->meta_icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_x(r->meta, RA_LIB_TEXT_X + (meta_icon >= 0 ? 20 : 0));
+    }
 
-    /* Third line: the resume snippet in curly quotes on the last-read book
-     * (F9), the author otherwise. */
-    int last = ui->cbs.book_last_read ? ui->cbs.book_last_read(ui->cbs.ctx) : -1;
-    const char *snip = (i == last && ui->cbs.book_snippet) ? ui->cbs.book_snippet(ui->cbs.ctx, i) : NULL;
-    if(snip && snip[0]) {
+    /* Fourth line: the resume snippet in curly quotes (F9) when the host has
+     * one for this book; the author always stays on its own line. */
+    const char *snip = ui->cbs.book_snippet ? ui->cbs.book_snippet(ui->cbs.ctx, i) : NULL;
+    if(snip && snip[0] && state != RA_LIB_STATE_NEW && state != RA_LIB_STATE_FINISHED) {
         char q[96], s[80];
         copy_font_safe(s, sizeof(s), snip);
         lv_snprintf(q, sizeof(q), "\xE2\x80\x9C%s\xE2\x80\x9D", s);
         lv_label_set_text(r->third, q);
     }
     else {
-        lv_label_set_text(r->third, author);
+        lv_label_set_text(r->third, "");
     }
 
     /* Progress line: 2 px track with the accent fill to the fraction. */
@@ -739,9 +820,9 @@ static void update_row(ra_library_t *ui, int i)
 static void build_chrome(ra_library_t *ui)
 {
     ui->bar = ra_w_top_bar(ui->root);
-    int lh = lv_font_get_line_height(ra_font_head);
-    ui->title_label = ra_w_label(ui->bar, 16, (RA_LIB_HEADER_H - lh) / 2, 160, lh, "Library", ra_font_head,
-                                 COL_INK, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
+    /* The screen title sits where every screen puts it (centred 88..188,
+     * Inter SemiBold 20); the left slot is empty (nothing to go back to). */
+    ui->title_label = ra_w_panel_title(ui->bar, "Library");
     ui->gear_btn = NULL;
     if(ui->cbs.open_settings != NULL) {
         ui->gear_btn = ra_w_icon_button(ui->bar, 196, 0, 44, RA_LIB_HEADER_H, RA_ICON_SETTINGS, 20, COL_ACCENT, NULL);
@@ -750,6 +831,9 @@ static void build_chrome(ra_library_t *ui)
 
     ui->list = ra_w_box(ui->root, 0, RA_LIB_LIST_Y, RA_LIB_W, RA_LIB_LIST_H, COL_PAPER, LV_OPA_COVER);
     lv_obj_add_flag(ui->list, LV_OBJ_FLAG_SCROLLABLE);
+    /* Clickable, so a drag that starts below the last row (empty paper)
+     * finds the list and scrolls it instead of hitting the root. */
+    lv_obj_add_flag(ui->list, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(ui->list, LV_OBJ_FLAG_SCROLL_MOMENTUM);
     lv_obj_remove_flag(ui->list, LV_OBJ_FLAG_SCROLL_ELASTIC);
     lv_obj_set_scroll_dir(ui->list, LV_DIR_VER);
@@ -859,10 +943,8 @@ int ra_library_apply_fonts(ra_library_t *ui)
     lv_display_t *display = lv_obj_get_display(ui->root);
     lv_display_enable_invalidation(display, false);
     ui->fam = ra_font_family_get();
-    int lh = lv_font_get_line_height(ra_font_head);
-    lv_obj_set_style_text_font(ui->title_label, ra_font_head, 0);
-    lv_obj_set_height(ui->title_label, lh);
-    lv_obj_set_y(ui->title_label, (RA_LIB_HEADER_H - lh) / 2);
+    /* The title stays Inter SemiBold 20; only the cover monograms follow
+     * the book face. */
     for(int i = 0; i < ui->built_rows; i++) {
         lv_obj_set_style_text_font(ui->rows[i].cover_mono, ra_font_head, 0);
         if(i % 3 == 2) ra_w_yield();
@@ -874,9 +956,6 @@ int ra_library_apply_fonts(ra_library_t *ui)
 
 static void set_now_status(ra_library_t *ui, int chapter, int playing)
 {
-    char s[48];
-    lv_snprintf(s, sizeof(s), "Ch %d \xC2\xB7 %s", chapter + 1, playing ? "Playing" : "Paused");
-    lv_label_set_text(ui->now_sub, s);
     ui->now_chapter = chapter;
     ui->now_playing = playing;
     if(playing && ui->marquee) marquee_stop(ui);
@@ -900,43 +979,28 @@ static void refresh_body(ra_library_t *ui, int same_catalog)
     }
     if(ui->empty) clear_body(ui);
 
-    /* Now reading row: only while a book is loaded mid-book. */
+    /* Now reading: only while a book is loaded mid-book; its own row moves
+     * to the top slot and is marked. */
     int chapter = -1, playing = 0;
     int idx = now_book(ui, n, &chapter, &playing);
+    ensure_rows(ui, n);
     /* The device can return to the loaded book without rescanning.
      * A new book or a last-read snippet can also change a second row. */
     int current = idx >= 0 ? idx : ui->now_index;
     int only_current = same_catalog && n == ui->built_rows && current >= 0 &&
                        (ui->now_index < 0 || ui->now_index == current) && !ui->cbs.book_last_read;
-    if(idx >= 0 && ui->now_row == NULL) build_now_row(ui);
-    if(idx < 0 && ui->now_row != NULL) {
-        lv_obj_delete(ui->now_row);
-        ui->now_row = ui->now_title = ui->now_sub = NULL;
-    }
     ui->now_index = idx;
-    ui->rows_y = idx >= 0 ? RA_LIB_NOW_H : 0;
+    ui->now_row = idx >= 0 ? ui->rows[idx].row : NULL;
+    ui->rows_y = 0;
     if(idx >= 0) {
-        char t[128];
-        copy_font_safe(t, sizeof(t), read_title(ui, idx));
-        lv_label_set_text(ui->now_title, t);
         set_now_status(ui, chapter, playing);
     }
 
-    ensure_rows(ui, n);
     for(int i = 0; i < n; i++) {
-        /* The Now reading row replaces the ordinary entry for this book.
-         * Its neighbours only move, and keep their covers and labels. */
-        lv_obj_t *row = ui->rows[i].row;
-        if(i == idx) {
-            if(!lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN)) lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
-        }
-        else {
-            if(lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN)) lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
-            int slot = (idx >= 0 && i > idx) ? i - 1 : i;
-            int y = ui->rows_y + slot * RA_LIB_ROW_H;
-            if(lv_obj_get_y(row) != y) lv_obj_set_y(row, y);
-            if(!only_current || i == current) update_row(ui, i);
-        }
+        /* The Now reading book keeps its own row, moved to the top slot and
+         * marked; its neighbours only move, and keep covers and labels. */
+        place_row(ui, i);
+        if(!only_current || i == current) update_row(ui, i);
         if(i % 3 == 2) ra_w_yield();
     }
     /* Resolve new cover fonts and all row positions together. */
@@ -977,7 +1041,10 @@ int ra_library_update_playback(ra_library_t *ui)
         return 1;
     }
     if(idx < 0 || (chapter == ui->now_chapter && playing == ui->now_playing)) return 0;
+    /* Only the marked row's play state: its progress fill moves on the
+     * next entry (an autosave relayout can stall the 2x decoder). */
     set_now_status(ui, chapter, playing);
+    set_now_meta(ui, &ui->rows[idx], chapter, playing);
     return 1;
 }
 
@@ -988,6 +1055,7 @@ static void show_library(ra_library_t *ui, int visible, int same_catalog)
         int was_hidden = !ui->visible;
         lv_obj_remove_flag(ui->root, LV_OBJ_FLAG_HIDDEN);
         ui->visible = 1;
+        ra_library_set_covered(ui, 0);
         if(was_hidden && ui->list != NULL) lv_obj_scroll_to_y(ui->list, 0, LV_ANIM_OFF);
         /* The list stays still on entry. Long press for a one-shot marquee. */
         if(was_hidden) refresh_library(ui, same_catalog);
@@ -997,6 +1065,7 @@ static void show_library(ra_library_t *ui, int visible, int same_catalog)
         lv_obj_add_flag(ui->root, LV_OBJ_FLAG_HIDDEN);
         ui->visible = 0;
         if(ui->toast != NULL) lv_obj_add_flag(ui->toast, LV_OBJ_FLAG_HIDDEN);
+        toast_room(ui, 0);
         ui->notice[0] = '\0';
         if(ui->notice_timer != NULL) lv_timer_pause(ui->notice_timer);
     }
@@ -1012,18 +1081,38 @@ void ra_library_show_playback(ra_library_t *ui)
     show_library(ui, 1, 1);
 }
 
+void ra_library_set_covered(ra_library_t *ui, int covered)
+{
+    if(ui == NULL || ui->root == NULL) return;
+    covered = covered ? 1 : 0;
+    if(ui->covered == covered) return;
+    ui->covered = covered;
+    /* Rule 4: under the full-screen Settings panel the bar and the list are
+     * hidden, so nothing beneath it can be hit or redrawn. */
+    lv_obj_t *nodes[3] = { ui->bar, ui->list, ui->toast };
+    for(int k = 0; k < 3; k++) {
+        if(nodes[k] == NULL) continue;
+        if(covered) lv_obj_add_flag(nodes[k], LV_OBJ_FLAG_HIDDEN);
+        else if(nodes[k] != ui->toast || ui->notice[0]) lv_obj_remove_flag(nodes[k], LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+int ra_library_covered(const ra_library_t *ui) { return ui ? ui->covered : 0; }
+
 void ra_library_set_notice(ra_library_t *ui, const char *msg)
 {
     if(ui == NULL || ui->toast == NULL || ui->toast_label == NULL) return;
     if(msg == NULL || msg[0] == '\0') {
         ui->notice[0] = '\0';
         lv_obj_add_flag(ui->toast, LV_OBJ_FLAG_HIDDEN);
+        toast_room(ui, 0);
         if(ui->notice_timer != NULL) lv_timer_pause(ui->notice_timer);
         return;
     }
     copy_font_safe(ui->notice, sizeof(ui->notice), msg);
     lv_label_set_text(ui->toast_label, ui->notice);
     lv_obj_remove_flag(ui->toast, LV_OBJ_FLAG_HIDDEN);
+    toast_room(ui, 1);
     lv_obj_move_to_index(ui->toast, -1);
     if(ui->notice_timer != NULL) {
         lv_timer_reset(ui->notice_timer);

@@ -1,17 +1,20 @@
 /*
  * ra_setpanel.h — the Settings panel (docs/ux/polish-spec.md section 9), one
  * full-screen opaque panel used over the Reader (ra_ui owns one) and over
- * the Library (the host owns one). One labelled row per setting, segments
- * on the right, no scrolling:
+ * the Library (the host owns one). No scrolling. Short choices are one row
+ * (label at x 16, segments in one column 84..232); the two settings with
+ * four choices or long words have their label on a line of its own:
  *
- *   Theme    Light 96..160 | Dark 168..232        y  52..96 (icons + words)
- *   Font     Vibes 96..160 | Inter 168..232       y 108..152
+ *   Theme    Light 84..154 | Dark 162..232        y  52..96
+ *   Font     Mono 84..154 | Sans 162..232         y 108..152 (each in its face)
  *   Speed    ½× 84..128 | 1× 136..180 | 2× 188..232   y 164..208
- *   Sleep timer (label y 220..240)
- *            Off 16..64 | 15 72..120 | 30 128..176 | 60 184..232   y 244..288
- *   Figures  On 96..160 | Off 168..232            y 300..344
- *   Key echo Full 96..160 | Less 168..232         y 356..400
+ *   Figures  On 84..154 | Off 162..232            y 220..264
+ *   Sleep timer (minutes)                          label y 276..296
+ *            Off 16..64 | 15 72..120 | 30 128..176 | 60 184..232   y 300..344
+ *   Key press at screen edge                       label y 356..376
+ *            Animated 16..120 | Simple 128..232    y 380..424
  *
+ * Every row is 12 px from the next.
  * The selected segment is LV_STATE_CHECKED (accent_fill, on_accent); a sync
  * writes only the segments whose selection changed. Closing: Back, a swipe
  * up, or a right swipe from the left edge (x < 16, >= 60 px).
@@ -29,6 +32,12 @@ extern "C" {
 #endif
 
 #define RA_SETPANEL_SEGS 15   /* RA_UI_BTN_SET_LIGHT .. RA_UI_BTN_SET_FONT_INTER */
+#define RA_SETPANEL_ROW0_Y 52
+#define RA_SETPANEL_SEG_X  84
+#define RA_SETPANEL_SEG_FONT_VIBES 13
+/* What Animated / Simple change: the dent drawn at the screen edge when a
+ * side key (Play/Pause) is pressed. */
+#define RA_SETPANEL_MOTION_LABEL "Key press at screen edge"
 
 typedef struct {
     void *ctx;

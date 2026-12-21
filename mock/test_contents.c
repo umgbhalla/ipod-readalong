@@ -288,10 +288,10 @@ static void check_continuations(int family)
     assert(preview && lv_obj_is_visible(preview));
     assert(lv_label_get_long_mode(preview) == LV_LABEL_LONG_MODE_WRAP);
     const char *prefix = lv_label_get_text(preview);
-    /* A cut preview ends in "..." (whole words before it). */
+    /* A cut preview is whole lines of the sentence, no "..." added. */
     size_t plen = strlen(prefix);
-    assert(plen > 3 && !strcmp(prefix + plen - 3, "..."));
-    assert(plen - 3 < strlen(tall) && !strncmp(prefix, tall, plen - 3));
+    assert(plen > 0 && plen < strlen(tall) && !strncmp(prefix, tall, plen) && prefix[plen - 1] != ' ');
+    assert(tall[plen] == ' ' || tall[plen] == '\n');
     lv_point_t size;
     lv_text_get_size(&size, prefix, ra_font_body, 0, RA_UI_TEXT_LINE_SPACE,
                      RA_UI_SENT_TEXT_W, LV_TEXT_FLAG_NONE);
@@ -339,7 +339,7 @@ static void check_continuations(int family)
     ra_ui_destroy(ui);
 }
 
-/* No partial word before the dots, even if the final word is much wider
+/* No partial word at the end, even if the final word is much wider
  * than the visible lines. A preview with no complete word has no target. */
 static void check_preview_word(int family)
 {
@@ -365,7 +365,7 @@ static void check_preview_word(int family)
         lv_obj_t *preview = lv_obj_get_child(area, -1);
         assert(lv_obj_is_visible(preview) == first_word);
         if(first_word) {
-            assert(!strcmp(lv_label_get_text(preview), "Café..."));
+            assert(!strcmp(lv_label_get_text(preview), "Café"));
             assert(lv_obj_get_height(preview) == lv_font_get_line_height(ra_font_body) + 2 * RA_UI_SENT_PAD_V);
         }
         ra_ui_destroy(ui);
@@ -454,7 +454,8 @@ static void check_library_playback(lv_display_t *display)
     ra_library_t *lib = ra_library_create(lv_screen_active(), &cb);
     lv_obj_t *now = ra_library_now_row(lib);
     lv_obj_t *row = ra_library_row(lib, 0);
-    assert(now && row && child_text(now, "Ch 1 · Playing") && lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN));
+    /* One row per book: the Now reading row is book 0's own row, marked. */
+    assert(now && row && now == row && child_text(now, "Ch 1 · Playing"));
     lv_obj_update_layout(ra_library_root(lib));
     int objects = ra_library_object_count(lib);
     lv_display_add_event_cb(display, invalidated, LV_EVENT_INVALIDATE_AREA, NULL);
@@ -468,7 +469,7 @@ static void check_library_playback(lv_display_t *display)
     assert(ra_library_update_playback(lib) && child_text(now, "Ch 2 · Paused"));
     assert(!lib_reads);
     lib_progress = 510;
-    assert(!ra_library_update_playback(lib) && lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN));
+    assert(!ra_library_update_playback(lib) && child_text(row, "Ch 2 · Paused"));
     assert(!lib_reads);
     lib_invalidations = 0;
     lib_progress = 511;
@@ -496,9 +497,12 @@ static void check_library_playback(lv_display_t *display)
     lib_progress = 425;
     lib_other_reads = 0;
     ra_library_show_playback(lib);
-    assert(!lib_other_reads && ra_library_now_row(lib));
-    assert(lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN) && lv_obj_get_y(ra_library_row(lib, 1)) == 58);
-    assert(lv_obj_get_y(ra_library_row(lib, 11)) == 58 + 10 * 88);
+    /* One row per book: the playing book's row is marked in the top slot
+     * and the others keep theirs (book 0 already led the list). */
+    assert(!lib_other_reads && ra_library_now_row(lib) == row);
+    assert(!lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN) && lv_obj_get_y(row) == 0);
+    assert(lv_obj_get_y(ra_library_row(lib, 1)) == 116);
+    assert(lv_obj_get_y(ra_library_row(lib, 11)) == 11 * 116);
     ra_library_show(lib, 0);
     ra_library_show(lib, 1);
     assert(lib_other_reads && !ra_library_overflow_px(lib));

@@ -198,11 +198,13 @@ lv_obj_t *ra_w_icon_button(lv_obj_t *parent, int x, int y, int w, int h, int ico
 
 lv_obj_t *ra_w_panel_title(lv_obj_t *bar, const char *text)
 {
-    const lv_font_t *f = ra_font_head;
+    /* Every screen names itself the same way: Inter SemiBold 20, centred
+     * in the middle slot 88..188 (the slot of the reader's Contents button
+     * and the figure title), whatever the book font. */
+    const lv_font_t *f = RA_W_FONT_TITLE;
     int lh = lv_font_get_line_height(f);
-    int x0 = RA_W_BACK_W + 8;
-    return ra_w_label(bar, x0, (RA_W_BAR_H - lh) / 2, RA_W_TITLE_R - x0, lh, text, f, PAL->ink,
-                      LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_RIGHT);
+    return ra_w_label(bar, RA_W_TITLE_X, (RA_W_BAR_H - lh) / 2, RA_W_TITLE_W, lh, text, f, PAL->ink,
+                      LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
 }
 
 lv_obj_t *ra_w_segment(lv_obj_t *parent, int x, int y, int w, const char *text,

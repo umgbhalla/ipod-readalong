@@ -224,7 +224,8 @@ ra_edge_t *ra_edge_create(lv_obj_t *parent, const int key_y[RA_EDGE_KEYS])
     lv_obj_set_style_image_recolor(e->tab_icon, lv_color_hex(e->pal->on_accent), 0);
     lv_obj_set_style_image_recolor_opa(e->tab_icon, LV_OPA_COVER, 0);
     lv_obj_set_size(e->tab_icon, 16, 16);
-    lv_obj_set_pos(e->tab_icon, 4 + (RA_EDGE_TAB_W - 16) / 2, (RA_EDGE_TAB_H - 16) / 2);
+    lv_obj_set_pos(e->tab_icon, 0, 0);
+    lv_obj_add_flag(e->tab_icon, LV_OBJ_FLAG_HIDDEN);   /* a notch, not a play button */
 
     for(int k = 0; k < RA_EDGE_KEYS; k++) {
         e->key_y[k] = s_default_y[k];

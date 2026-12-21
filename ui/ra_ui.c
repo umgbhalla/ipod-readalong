@@ -73,7 +73,7 @@ typedef struct {
 #define CROW_SUB_Y     50
 #define BM_HEADER_H    36
 #define BM_MARKS       8
-#define LIST_Y         RA_UI_HEADER_H
+#define LIST_Y         (RA_UI_HEADER_H + RA_UI_TARGET_GAP)   /* 8 px from Back (rule 2) */
 
 struct ra_ui {
     ra_ui_callbacks_t cbs;
@@ -97,7 +97,7 @@ struct ra_ui {
     lv_obj_t *prev_btn;
     lv_obj_t *next_btn;
     lv_obj_t *mark_bar;         /* 4 px current-sentence bar 20..24 */
-    lv_obj_t *dir_bar;          /* browsing direction bar */
+    lv_obj_t *dir_bar;          /* browsing direction chevron in the left margin */
     lv_obj_t *preview;          /* first lines of the next page's sentence */
     int preview_sentence;
     lv_obj_t *bm_mark[BM_MARKS];
@@ -147,9 +147,11 @@ struct ra_ui {
     lv_obj_t *chapter_list;
     struct {
         lv_obj_t *num, *now, *title, *sub, *check, *chev, *bar;
+        int sub_y;          /* second line: right under a one-line title */
     } crow[CHAPTER_ROWS];
     int chapter_first;
     int chapter_btn_count;
+    int loading_ch;             /* chapter row whose second line reads "Loading…", -1 */
     int drawer_open;
     int scrolled_cur;
     lv_obj_t *bm_header;
@@ -179,9 +181,11 @@ struct ra_ui {
         int down;
         int done;
         int held;           /* a hold fired: swallow the click */
+        int long_tap;       /* released still after RA_UI_LONG_PRESS_MS: not a tap */
         int32_t x0, y0, x, y;
         int32_t moved;
-        uint32_t t0;
+        uint32_t t0, t_up;
+        int page0, serial0; /* the page under the finger when it went down */
     } sw;
     ra_ui_swipe_stats_t swipe_stats;
 
@@ -489,7 +493,9 @@ static void build_reader(ra_ui_t *ui)
      * (20..24), above the margin target, never targets themselves. */
     ui->mark_bar = ra_w_box(ui->root, RA_UI_MARK_BAR_X, y, RA_UI_MARK_BAR_W, 20, COL_MARK_BAR, LV_OPA_COVER);
     lv_obj_add_flag(ui->mark_bar, LV_OBJ_FLAG_HIDDEN);
-    ui->dir_bar = ra_w_box(ui->root, RA_UI_MARK_BAR_X, y, RA_UI_MARK_BAR_W, 32, COL_MARK_BAR, LV_OPA_COVER);
+    /* Browsing: a chevron in the left margin points up (the spoken page is
+     * earlier) or down (later), the same chevron strip B shows. */
+    ui->dir_bar = ra_w_icon(ui->root, RA_UI_DIR_X, y, RA_ICON_CHEVRON_UP, 20, COL_MARK_BAR);
     lv_obj_add_flag(ui->dir_bar, LV_OBJ_FLAG_HIDDEN);
     for(int i = 0; i < BM_MARKS; i++) {
         ui->bm_mark[i] = ra_w_icon(ui->root, 220, y, RA_ICON_BOOKMARK, 16, COL_ACCENT);
@@ -505,7 +511,6 @@ static void build_strip(ra_ui_t *ui)
 {
     /* Two fixed targets, never relaid out: A play/pause 0..48, B 56..240. */
     ui->chrome_bottom = ra_w_box(ui->root, 0, RA_UI_STRIP_Y, RA_UI_W, RA_UI_STRIP_H, COL_SURFACE, LV_OPA_COVER);
-    ra_w_rule(ui->chrome_bottom, 0, 0, RA_UI_W);   /* a child, not a border (exact hitboxes) */
     bubble(ui->chrome_bottom);
 
     ui->a_btn = ra_w_icon_button(ui->chrome_bottom, 0, 0, RA_UI_STRIP_A_W, RA_UI_STRIP_H,
@@ -545,6 +550,10 @@ static void build_strip(ra_ui_t *ui)
     wire_button(ui, b, RA_UI_BTN_STRIP);
     ui->buttons[RA_UI_BTN_FOLLOW] = b;
     ui->strip_state = 0;
+    /* The top rule is a child made after A and B, so it is drawn over B's
+     * fill: one unbroken line across the strip (not a border: exact
+     * hitboxes, and not covered by an opaque B). */
+    ra_w_rule(ui->chrome_bottom, 0, 0, RA_UI_W);
 
     /* Legacy hidden hooks (never drawn, never clickable). */
     ui->rewind_btn = ra_w_button(ui->root, 0, 0, 1, 1);
@@ -662,6 +671,7 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     ui->highlighted = -1;
     ui->scrolled_cur = -1;
     ui->chapter_btn_count = 0;
+    ui->loading_ch = -1;
     ui->pal = ra_theme();
     ra_settings_defaults(&ui->set);
     ui->set.theme = ra_theme_get();
@@ -927,29 +937,16 @@ static int preview_space(char c)
     return c == ' ' || c == '\n' || c == '\r' || c == '\t';
 }
 
-/* Leave room for dots even when a single word fills the final line.
- * Back up to a word boundary in the visible prefix only. */
-static int preview_keep_with_dots(const char *t, int start, int end, const lv_font_t *font)
+/* Bytes of t to keep: the complete lines [0, end), backed up to a word
+ * boundary when a long word was split, less trailing spaces. */
+static int preview_keep_lines(const char *t, int end)
 {
-    char lb[200];
     int keep = end;
     if(!preview_space(t[end])) {
         while(keep && !preview_space(t[keep - 1])) keep--;
     }
-    while(keep > 0) {
-        while(keep && preview_space(t[keep - 1])) keep--;
-        int n = keep - start;
-        if(n <= 0) return keep;
-        if(n + 4 <= (int)sizeof(lb)) {
-            lv_memcpy(lb, t + start, (size_t)n);
-            lv_memcpy(lb + n, "...", 4);
-            lv_point_t sz;
-            lv_text_get_size(&sz, lb, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-            if(sz.x <= RA_UI_SENT_TEXT_W) return keep;
-        }
-        while(keep && !preview_space(t[keep - 1])) keep--;
-    }
-    return 0;
+    while(keep && preview_space(t[keep - 1])) keep--;
+    return keep;
 }
 
 /* Ask the same LVGL line breaker for byte offsets only on tall items.
@@ -1106,7 +1103,7 @@ static void rebuild_page(ra_ui_t *ui)
         lv_obj_set_width(ui->preview, RA_UI_TEXT_COL_W);
         lv_label_set_long_mode(ui->preview, LV_LABEL_LONG_MODE_WRAP);
         lv_obj_set_style_text_font(ui->preview, body, 0);
-        lv_obj_set_style_text_color(ui->preview, HEX(COL_INK_SOFT), 0);
+        lv_obj_set_style_text_color(ui->preview, HEX(COL_INK_BODY), 0);
         lv_obj_set_style_text_line_space(ui->preview, RA_UI_TEXT_LINE_SPACE, 0);
         lv_obj_set_style_pad_hor(ui->preview, RA_UI_SENT_PAD_H, 0);
         lv_obj_set_style_pad_ver(ui->preview, RA_UI_SENT_PAD_V, 0);
@@ -1119,13 +1116,13 @@ static void rebuild_page(ra_ui_t *ui)
     }
     const char *pt = lines ? ui->texts[next] : NULL;
     int cut = pt && pt[preview_bytes];
-    int keep = cut ? preview_keep_with_dots(pt, last_start, preview_bytes, body) : preview_bytes;
+    int keep = cut ? preview_keep_lines(pt, preview_bytes) : preview_bytes;
+    (void)last_start;
     if(keep > 0) {
         int h = lines * preview_line_h() + (lines - 1) * RA_UI_TEXT_LINE_SPACE + 2 * RA_UI_SENT_PAD_V;
-        /* A cut sentence ends in "..." on its last line (whole words only),
-         * so the preview never reads as a truncated rendering. */
-        if(cut) lv_label_set_text_fmt(ui->preview, "%.*s...", keep, pt);
-        else lv_label_set_text_fmt(ui->preview, "%.*s", keep, pt);
+        /* The next sentence's first whole lines in body ink, like a printed
+         * page that runs on: no fade, no "..."; the page turn carries on. */
+        lv_label_set_text_fmt(ui->preview, "%.*s", keep, pt);
         ui->stat_lv_sets++;
         /* A word spanning several lines may have disappeared entirely.
          * Blank space below the remaining text must still turn the page. */
@@ -1277,7 +1274,6 @@ int ra_ui_apply_fonts(ra_ui_t *ui)
     if(ui->fam == to) return 0;
     /* Only the book text and the screen titles follow the family. */
     int writes = ra_font_family_restyle(ui->text_area, ui->fam);
-    if(ui->drawer_title) { lv_obj_set_style_text_font(ui->drawer_title, ra_font_head, 0); writes++; }
     ra_setpanel_apply_fonts(ui->setp);
     ui->fam = to;
     ui->menu_full[0] = '\0';
@@ -1345,6 +1341,18 @@ static void bind_chapter_row(ra_ui_t *ui, int i, int cur)
         lv_obj_set_y(row, i * CHAPTER_ROW_H);
         const char *t = ui->cbs.chapter_title ? ui->cbs.chapter_title(ui->cbs.ctx, i) : NULL;
         lv_label_set_text(ui->crow[slot].title, (t && t[0]) ? t : "Untitled chapter");
+        /* A one-line title and its second line sit together, centred in
+         * the row; a two-line title keeps the second line at y 50. */
+        lv_point_t sz;
+        lv_text_get_size(&sz, lv_label_get_text(ui->crow[slot].title), FONT_ROW, 0, 0, 160, LV_TEXT_FLAG_NONE);
+        int rh = lv_font_get_line_height(FONT_ROW), lh = lv_font_get_line_height(FONT_UI);
+        int one = sz.y <= rh;
+        int ty = one ? (CHAPTER_ROW_H - 1 - rh - 2 - lh) / 2 : 8;
+        ui->crow[slot].sub_y = one ? ty + rh + 2 : CROW_SUB_Y;
+        lv_obj_set_y(ui->crow[slot].title, ty);
+        lv_obj_set_y(ui->crow[slot].num, ty + 2);
+        lv_obj_set_y(ui->crow[slot].now, ui->crow[slot].sub_y + 1);
+        lv_obj_set_y(ui->crow[slot].check, ui->crow[slot].sub_y + 1);
         char nb[8];
         lv_snprintf(nb, sizeof(nb), "%d", i + 1);
         lv_label_set_text(ui->crow[slot].num, nb);
@@ -1377,8 +1385,9 @@ static void bind_chapter_row(ra_ui_t *ui, int i, int cur)
     else if(is_cur) {
         lv_strlcpy(sub, ui->st.playing ? "Playing" : "Paused", sizeof(sub));
     }
+    if(i == ui->loading_ch) lv_strlcpy(sub, "Loading\xE2\x80\xA6", sizeof(sub));
     ui_set_hidden(ui, ui->crow[slot].check, !done);
-    ui_set_pos(ui, ui->crow[slot].sub, (done || is_cur) ? 64 : 44, CROW_SUB_Y);
+    ui_set_pos(ui, ui->crow[slot].sub, (done || is_cur) ? 64 : 44, ui->crow[slot].sub_y);
     ui_set_text(ui, ui->crow[slot].sub, sub);
 }
 
@@ -1535,7 +1544,7 @@ static void notice_icon(const char *msg, int *icon, uint32_t *color)
 {
     *icon = RA_ICON_CHECK;
     *color = COL_ACCENT;
-    if(str_has(msg, "Bookmark")) *icon = RA_ICON_BOOKMARK;
+    if(str_has(msg, "ookmark")) *icon = RA_ICON_BOOKMARK;
     else if(str_has(msg, "Sleep")) *icon = RA_ICON_SLEEP_TIMER;
     else if(str_has(msg, "Not narrated")) { *icon = RA_ICON_AUDIO_OFF; *color = COL_INK_SOFT; }
     else if(str_has(msg, "Audio") || str_has(msg, "Seek")) { *icon = RA_ICON_AUDIO_OFF; *color = COL_WARN; }
@@ -1563,11 +1572,12 @@ static void refresh_strip(ra_ui_t *ui, int page)
     switch(state) {
         case RA_UI_STRIP_ERROR:
             clickable = 0;
+            /* Line 1 says what is wrong, line 2 what still works. */
             if(wrong_audio(ui)) {
-                icon = RA_ICON_WARNING; t1 = "Wrong audio"; t2 = "Copy the book again";
+                icon = RA_ICON_WARNING; t1 = RA_UI_ERR_WRONG_AUDIO; t2 = RA_UI_ERR_TEXT_ONLY;
             }
             else if(!ui->st.has_audio) {
-                icon = RA_ICON_AUDIO_OFF; t1 = "Audio unavailable"; t2 = "Check the book files";
+                icon = RA_ICON_AUDIO_OFF; t1 = RA_UI_ERR_NO_AUDIO; t2 = RA_UI_ERR_TEXT_ONLY;
             }
             else {
                 icon = RA_ICON_WARNING; t1 = ui->err1; t2 = ui->err2[0] ? ui->err2 : NULL;
@@ -1656,10 +1666,12 @@ static void refresh_strip(ra_ui_t *ui, int page)
     ui_set_hidden(ui, ui->b_chev, chev < 0);
     if(chev >= 0) ui_set_icon(ui, ui->b_chev, chev, 20);
 
-    /* A: always play/pause; play in ink_faint and not clickable without
-     * usable audio or at the book end. */
+    /* A: always play/pause; play in ink_faint and not clickable at the
+     * book end; audio_off in ink_faint without usable audio, so the greyed
+     * control says why it cannot play. */
     int a_ok = ui->st.audio_ok && !ui->err1[0] && !book_end(ui);
     int a_icon = (ui->st.playing && a_ok) ? RA_ICON_PAUSE : RA_ICON_PLAY;
+    if(state == RA_UI_STRIP_ERROR && !ui->err1[0]) a_icon = RA_ICON_AUDIO_OFF;
     ui_set_icon(ui, ui->a_icon, a_icon, 20);
     ui->a_icon_id = a_icon;
     ui_set_img_color(ui, ui->a_icon, a_ok ? COL_INK : COL_INK_FAINT);
@@ -1670,15 +1682,19 @@ static void refresh_strip(ra_ui_t *ui, int page)
     int browsing = under == RA_UI_STRIP_BROWSING;
     /* Hidden under a panel: one decision, so a poll never toggles it. */
     ui_set_hidden(ui, ui->dir_bar, !browsing || ui->drawer_open || ui->settings_open);
-    if(browsing) ui_set_pos(ui, ui->dir_bar, RA_UI_MARK_BAR_X, sp < page ? 52 : 344);
+    if(browsing) {
+        ui_set_icon(ui, ui->dir_bar, sp < page ? RA_ICON_CHEVRON_UP : RA_ICON_CHEVRON_DOWN, 20);
+        ui_set_pos(ui, ui->dir_bar, RA_UI_DIR_X, sp < page ? RA_UI_DIR_UP_Y : RA_UI_DIR_DOWN_Y);
+    }
 
     /* Text for hosts and tests: words, second line and time joined. */
     lv_snprintf(ui->strip_buf, sizeof(ui->strip_buf), "%s%s%s%s%s", t1, t2 ? " " : "", t2 ? t2 : "",
                 show_time ? " " : "", show_time ? tbuf : "");
 
-    /* F7: a static tab beside Play/Pause while paused. */
-    ui->stat_lv_sets += (uint32_t)ra_edge_set_tab(ui->edge, ui->st.has_audio && ui->st.audio_ok &&
-                                                  !wrong_audio(ui) && !ui->st.playing);
+    /* F7: a static notch beside Play/Pause while paused, only while the
+     * key can play (never with an error or at the book end). */
+    ui->stat_lv_sets += (uint32_t)ra_edge_set_tab(ui->edge, a_ok && ui->st.has_audio && !wrong_audio(ui) &&
+                                                  !ui->st.playing);
 }
 
 /* Top bar Contents label: the first form that fits 72 px. */
@@ -1975,6 +1991,12 @@ uint32_t ra_ui_browse(ra_ui_t *ui, int delta)
     if(ui == NULL) return RA_CHANGE_NONE;
     uint32_t change = ra_state_browse(&ui->st, delta);
     if(change & RA_CHANGE_PAGE) {
+        /* Paging back onto the spoken page rejoins narration: the strip
+         * says "Playing" there, so the next page turn must follow too. */
+        if(!ui->st.follow && ui->st.audio_ok) {
+            int sp = spoken_page(ui);
+            if(sp >= 0 && sp == (int)ui->st.page) ra_state_follow_now(&ui->st);
+        }
         drop_notice(ui);
         ra_ui_refresh(ui);
         ui_status(ui, delta > 0 ? "browse next" : "browse prev");
@@ -2081,8 +2103,10 @@ void ra_ui_on_bookmark(ra_ui_t *ui)
     ui_status(ui, "bookmark");
 }
 
-/* Hold on a sentence (600 ms): add a bookmark there, or remove the one it
- * has. The mark appears in the right margin and the strip says so. */
+/* Hold on a sentence (600 ms): add a bookmark there. The mark appears in
+ * the right margin and the strip says so. A sentence that already has one
+ * keeps it ("Already bookmarked"): removal asks first, in Contents. A full
+ * list refuses ("Bookmarks full") instead of dropping the oldest. */
 void ra_ui_on_hold_sentence(ra_ui_t *ui, int sentence)
 {
     if(ui == NULL || ui->chapter == NULL || ui->texts == NULL) return;
@@ -2091,17 +2115,14 @@ void ra_ui_on_hold_sentence(ra_ui_t *ui, int sentence)
     int cur = current_chapter(ui);
     int k = bookmark_index(ui, cur, sentence);
     if(k >= 0) {
-        for(int i = k; i + 1 < ui->bm_count; i++) ui->bm[i] = ui->bm[i + 1];
-        ui->bm_count--;
-        ui->bm_serial++;
-        if(ui->cbs.bookmarks_changed) ui->cbs.bookmarks_changed(ui->cbs.ctx);
-        ui_status(ui, "bookmark removed");
-        ra_ui_set_notice(ui, "Bookmark removed");
+        ui_status(ui, "bookmark: already there");
+        ra_ui_set_notice(ui, "Already bookmarked");
         return;
     }
     if(ui->bm_count >= RA_UI_MAX_BOOKMARKS) {
-        for(int i = 0; i + 1 < ui->bm_count; i++) ui->bm[i] = ui->bm[i + 1];
-        ui->bm_count--;
+        ui_status(ui, "bookmark: list full");
+        ra_ui_set_notice(ui, "Bookmarks full");
+        return;
     }
     ra_ui_bookmark_t *b = &ui->bm[ui->bm_count++];
     b->chapter = (int16_t)cur;
@@ -2131,6 +2152,71 @@ void ra_ui_set_bookmarks(ra_ui_t *ui, const ra_ui_bookmark_t *b, int n)
     ra_ui_refresh(ui);
 }
 
+/* Bookmark file (state/<book>.bm, goals F9): a "RABM1" line, then one line
+ * per bookmark: "chapter sentence ms snippet" (snippet to the line end,
+ * newlines in it become spaces). Plain text, no libc, so the device and
+ * the mock share it. */
+int ra_ui_bookmarks_format(const ra_ui_t *ui, char *buf, int cap)
+{
+    if(buf == NULL || cap < 8) return -1;
+    int n = (int)lv_snprintf(buf, (uint32_t)cap, "RABM1\n");
+    for(int k = 0; ui != NULL && k < ui->bm_count; k++) {
+        const ra_ui_bookmark_t *b = &ui->bm[k];
+        char s[sizeof(b->snippet)];
+        lv_strlcpy(s, b->snippet, sizeof(s));
+        for(char *p = s; *p; p++) if(*p == '\n' || *p == '\r') *p = ' ';
+        int w = (int)lv_snprintf(buf + n, (uint32_t)(cap - n), "%d %d %d %s\n", (int)b->chapter, (int)b->sentence,
+                                 (int)b->ms, s);
+        if(w <= 0 || n + w >= cap) return -1;    /* never write a cut list */
+        n += w;
+    }
+    return n;
+}
+
+static const char *bm_int(const char *p, const char *end, int32_t *out)
+{
+    int neg = 0, any = 0;
+    int32_t v = 0;
+    while(p < end && *p == ' ') p++;
+    if(p < end && *p == '-') { neg = 1; p++; }
+    while(p < end && *p >= '0' && *p <= '9') { v = v * 10 + (*p - '0'); p++; any = 1; }
+    if(!any) return NULL;
+    *out = neg ? -v : v;
+    return p;
+}
+
+int ra_ui_bookmarks_parse(ra_ui_t *ui, const char *buf, int len)
+{
+    if(ui == NULL || buf == NULL || len < 6) return -1;
+    static const char magic[] = "RABM1\n";
+    for(int i = 0; i < 6; i++) if(buf[i] != magic[i]) return -1;
+    ra_ui_bookmark_t list[RA_UI_MAX_BOOKMARKS];
+    int n = 0;
+    const char *p = buf + 6, *end = buf + len;
+    while(p < end && n < RA_UI_MAX_BOOKMARKS) {
+        const char *eol = p;
+        while(eol < end && *eol != '\n') eol++;
+        int32_t c, s, ms;
+        const char *q = bm_int(p, eol, &c);
+        if(q) q = bm_int(q, eol, &s);
+        if(q) q = bm_int(q, eol, &ms);
+        if(q && c >= 0 && s >= 0) {
+            ra_ui_bookmark_t *b = &list[n++];
+            lv_memzero(b, sizeof(*b));
+            b->chapter = (int16_t)c;
+            b->sentence = (int16_t)s;
+            b->ms = ms;
+            if(q < eol && *q == ' ') q++;
+            int k = 0;
+            while(q < eol && k < (int)sizeof(b->snippet) - 1) b->snippet[k++] = *q++;
+            b->snippet[k] = 0;
+        }
+        p = eol < end ? eol + 1 : end;
+    }
+    ra_ui_set_bookmarks(ui, list, n);
+    return n;
+}
+
 /* Seek to (chapter, ms) and follow; records where we came from (state 3). */
 static void jump_to(ra_ui_t *ui, int chapter, int32_t ms, int record)
 {
@@ -2147,6 +2233,15 @@ static void jump_to(ra_ui_t *ui, int chapter, int32_t ms, int record)
     ra_ui_refresh(ui);
 }
 
+void ra_ui_set_chapter_loading(ra_ui_t *ui, int index)
+{
+    if(ui == NULL) return;
+    if(index < 0 || index >= ui->chapter_btn_count) index = -1;
+    if(ui->loading_ch == index) return;
+    ui->loading_ch = index;
+    if(ui->drawer_open) display_chapters(ui, current_chapter(ui));
+}
+
 void ra_ui_on_chapter_button(ra_ui_t *ui, int index)
 {
     if(ui == NULL || ui->cbs.switch_chapter == NULL) return;
@@ -2159,7 +2254,9 @@ void ra_ui_on_chapter_button(ra_ui_t *ui, int index)
     if(cur >= 0) ra_ui_mark_jump(ui, cur, ui->st.media_ms);
     int back = ui->back_ch;
     int32_t back_ms = ui->back_ms;
+    ra_ui_set_chapter_loading(ui, index);     /* an asynchronous host shows it until ready */
     ui->cbs.switch_chapter(ui->cbs.ctx, index);
+    ra_ui_set_chapter_loading(ui, -1);
     /* open_chapter cleared nothing of the jump record; keep it alive. */
     ui->back_ch = back;
     ui->back_ms = back_ms;
@@ -2466,6 +2563,9 @@ static void root_event_cb(lv_event_t *e)
             ui->sw.down = 1;
             ui->sw.done = 0;
             ui->sw.held = 0;
+            ui->sw.long_tap = 0;
+            ui->sw.page0 = ui->built_page;
+            ui->sw.serial0 = ui->chapter_serial;
             ui->sw.x0 = ui->sw.x = p.x;
             ui->sw.y0 = ui->sw.y = p.y;
             ui->sw.moved = 0;
@@ -2498,6 +2598,11 @@ static void root_event_cb(lv_event_t *e)
             break;
         case LV_EVENT_GESTURE: {
             if(!ui->sw.down || ui->sw.done) break;
+            if(ui->sw.held) {               /* a hold already acted: no swipe after it */
+                ui->sw.done = 1;
+                lv_indev_wait_release(indev);
+                break;
+            }
             /* The current point, not the last PRESSING one: LVGL sends the
              * gesture on the read that crosses its threshold, one read after
              * sw.x was stored. */
@@ -2526,9 +2631,18 @@ static void root_event_cb(lv_event_t *e)
             int moved = (int)ui->sw.moved;
             if(ax > moved) moved = ax;
             if(ay > moved) moved = ay;
-            if(moved < RA_UI_TAP_SLOP) break;              /* a tap: let it click */
+            if(moved < RA_UI_TAP_SLOP) {
+                /* Still, but held past RA_UI_LONG_PRESS_MS: a hold, not a
+                 * tap. LVGL still sends CLICKED; the handlers drop it. */
+                if(lv_tick_elaps(ui->sw.t0) >= RA_UI_LONG_PRESS_MS) {
+                    ui->sw.long_tap = 1;
+                    ui->sw.t_up = lv_tick_get();
+                }
+                break;                                      /* a tap: let it click */
+            }
             ui->sw.done = 1;
             lv_indev_reset(indev, NULL);                    /* never a click after a drag */
+            if(ui->sw.held) break;                          /* a hold acted: no swipe after it */
             if(lv_tick_elaps(ui->sw.t0) > RA_UI_SWIPE_MAX_MS) break;
             if(ax < RA_UI_SWIPE_MIN_PX && ay < RA_UI_SWIPE_MIN_PX) break;   /* dead band */
             ra_ui_on_swipe(ui, ui->sw.x0, ui->sw.y0, dx, dy, RA_UI_SWIPE_PATH_DELTA);
@@ -2540,6 +2654,20 @@ static void root_event_cb(lv_event_t *e)
 }
 
 /* ---- LVGL event callbacks ------------------------------------------------ */
+
+/* The press that is ending was held past RA_UI_LONG_PRESS_MS (one use). */
+static int take_long_tap(ra_ui_t *ui)
+{
+    if(!ui->sw.long_tap) return 0;
+    ui->sw.long_tap = 0;
+    return lv_tick_elaps(ui->sw.t_up) < 50;
+}
+
+/* The page under the finger changed since it went down. */
+static int press_page_changed(const ra_ui_t *ui)
+{
+    return ui->sw.page0 != ui->built_page || ui->sw.serial0 != ui->chapter_serial;
+}
 
 static void set_pressed_sentence(ra_ui_t *ui, int s)
 {
@@ -2563,15 +2691,31 @@ static void text_area_event_cb(lv_event_t *e)
         set_pressed_sentence(ui, s >= 0 && s != ui->highlighted ? s : -1);
     }
     else if(code == LV_EVENT_PRESSING) {
-        if(ui->sw.moved >= RA_UI_TAP_SLOP) {
+        /* The column gets PRESSING before it bubbles to the root tracker,
+         * so measure this read's travel here instead of reading sw.moved. */
+        int32_t moved = ui->sw.moved;
+        if(indev != NULL) {
+            lv_point_t p;
+            lv_indev_get_point(indev, &p);
+            int32_t mx = p.x - ui->sw.x0, my = p.y - ui->sw.y0;
+            if(mx < 0) mx = -mx;
+            if(my < 0) my = -my;
+            if(mx > moved) moved = mx;
+            if(my > moved) moved = my;
+        }
+        if(moved >= RA_UI_TAP_SLOP) {
             set_pressed_sentence(ui, -1);
             return;
         }
         if(!ui->sw.held && ui->sw.down && lv_tick_elaps(ui->sw.t0) >= RA_UI_LONG_PRESS_MS) {
             ui->sw.held = 1;
             set_pressed_sentence(ui, -1);
-            int s = ra_ui_column_hit(ui, (int)ui->sw.y0);
-            if(s >= 0) ra_ui_on_hold_sentence(ui, s);
+            /* A page that turned under the finger (narration moved on) is
+             * not the page that was pressed: no bookmark at all. */
+            if(!press_page_changed(ui)) {
+                int s = ra_ui_column_hit(ui, (int)ui->sw.y0);
+                if(s >= 0) ra_ui_on_hold_sentence(ui, s);
+            }
         }
     }
     else if(code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
@@ -2584,6 +2728,11 @@ static void text_area_event_cb(lv_event_t *e)
         }
         int y = indev ? (int)ui->sw.y0 : -1;
         if(y < 0) return;
+        if(take_long_tap(ui)) return;
+        if(press_page_changed(ui)) {    /* the press was on another page */
+            ui_status(ui, "tap dropped: the page turned under the finger");
+            return;
+        }
         ra_ui_on_column_tap(ui, y);
     }
 }
@@ -2598,6 +2747,10 @@ static void btn_event_cb(lv_event_t *e)
 
     if(ui->drawer_open && ui->sw.held) {   /* a bookmark-row hold, not a tap */
         ui->sw.held = 0;
+        return;
+    }
+    if(take_long_tap(ui)) {                /* held 600 ms: a hold is never a tap */
+        ui_status(ui, "hold on a control ignored");
         return;
     }
     if(ui->bm_prompt >= 0 && !(id >= RA_UI_BTN_BOOKMARK_ROW0 && id < RA_UI_BTN_CHAPTER_BASE)) set_bm_prompt(ui, -1);

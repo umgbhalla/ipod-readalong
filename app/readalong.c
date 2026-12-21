@@ -478,6 +478,11 @@ static void cb_open_figure(void *ctx, int slot, int sentence)
     s_fig = ra_figure_create(lv_screen_active(), &fc, s_fig_cur.w, s_fig_cur.h);
     if (!s_fig) return;
     s_fig_max_us = 0;
+    {
+        char ft[24];
+        lv_snprintf(ft, sizeof ft, "Figure %d", slot + 1);
+        ra_figure_set_title(s_fig, ft, s_ui ? ra_ui_state(s_ui)->playing : 0);
+    }
     if (s_ui) lv_obj_add_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN);
     hb_trace_log("RAFIG", 0x01000000u | ((uint32_t)slot << 16) | (uint32_t)(sentence & 0xffff), hb_os_heap_largest());
     int rc = fig_start_load(s_fig_cur.file, s_fig_cur.w, s_fig_cur.h, 0);
@@ -575,6 +580,38 @@ static int parse_i32_line(const char *s, int32_t *out)
     if (!any) return 0;
     *out = (int32_t)(neg ? -v : v);
     return 1;
+}
+
+/* Bookmarks (goals F9): STATE_DIR/<book>.bm beside the .pos file. Written
+ * whole from the UI callback on a hold or a Contents removal (a user
+ * action, never the refill path), read once when the book opens. */
+static void bookmark_path_for(const char *book_id, char *out, int cap)
+{
+    state_path_for(book_id, out, cap);
+    int n = (int)strlen(out);
+    if (n >= 4 && n + 0 < cap) { out[n - 3] = 'b'; out[n - 2] = 'm'; out[n - 1] = 0; }
+}
+
+static char s_bm_buf[RA_UI_BOOKMARK_FILE_CAP];
+
+static void cb_bookmarks_changed(void *ctx)
+{
+    (void)ctx;
+    if (!s_ui || s_current_book < 0 || s_current_book >= s_book_count) return;
+    char path[128];
+    bookmark_path_for(s_books[s_current_book].id, path, sizeof path);
+    int n = ra_ui_bookmarks_format(s_ui, s_bm_buf, (int)sizeof s_bm_buf);
+    if (n > 0) hb_fs_write(path, s_bm_buf, (uint32_t)n);
+    hb_trace_log("RABM", (uint32_t)ra_ui_bookmark_count(s_ui), (uint32_t)(n > 0 ? n : 0));
+}
+
+static void load_bookmarks_for(const char *book_id)
+{
+    if (!s_ui) return;
+    char path[128];
+    bookmark_path_for(book_id, path, sizeof path);
+    int n = (int)hb_fs_read(path, s_bm_buf, sizeof s_bm_buf);
+    if (n > 0) ra_ui_bookmarks_parse(s_ui, s_bm_buf, n);
 }
 
 /* State file: book_id \n chapter_id \n text_id \n media_ms \n percent \n */
@@ -1579,6 +1616,7 @@ static void lib_set_close(void *ctx)
 {
     (void)ctx;
     if (s_lib_set) ra_setpanel_show(s_lib_set, 0);
+    if (s_lib) ra_library_set_covered(s_lib, 0);
 }
 
 static void lib_open_settings(void *ctx)
@@ -1604,6 +1642,7 @@ static void lib_open_settings(void *ctx)
     ra_setpanel_sync(s_lib_set, &s);
     lv_obj_move_to_index(ra_setpanel_root(s_lib_set), -1);
     ra_setpanel_show(s_lib_set, 1);
+    if (s_lib) ra_library_set_covered(s_lib, 1);   /* rule 4: nothing redraws under it */
 }
 
 /* Reader Settings panel: the UI already switched the palette and restyled
@@ -1664,6 +1703,7 @@ static ra_ui_callbacks_t make_reader_cbs(void)
     cbs.open_figure = cb_open_figure;
     cbs.settings_changed = cb_settings_changed;
     cbs.swiped = cb_swiped;
+    cbs.bookmarks_changed = cb_bookmarks_changed;
     return cbs;
 }
 
@@ -1763,7 +1803,7 @@ static void open_book_index(int i)
     book_entry_t *be = &s_books[i];
     if (be->broken) {
         if (s_lib) ra_library_set_notice(s_lib, be->broken == 2 ?
-                                         "Too many chapters" : "Can't open this book\nCopy it to the iPod again");
+                                         "Too many chapters" : RA_LIB_BROKEN_NOTICE);
         return;
     }
     if (s_lib_narrating && s_audio_active && i == s_current_book && s_ui) {
@@ -1797,7 +1837,7 @@ static void open_book_index(int i)
     s_root[n] = 0;
     if (!load_manifest()) {
         if (s_lib) ra_library_set_notice(s_lib, s_pkg.too_many_chapters ?
-                                         "Too many chapters" : "Can't open this book\nCopy it to the iPod again");
+                                         "Too many chapters" : RA_LIB_BROKEN_NOTICE);
         return;
     }
     char saved_ch[RA_CHAPTER_ID_CAP];
@@ -1878,6 +1918,9 @@ static void open_book_index(int i)
     }
     if (!has_saved && !s_be.mock) ra_ui_set_chrome_open(s_ui, 1);
     if (!has_saved && s_be.mock) ra_ui_set_chrome_open(s_ui, 0);
+    load_bookmarks_for(be->id);
+    /* Opened at a saved position: "Resumed · 12:04" for 3 s (goals F9). */
+    if (has_saved && start_pos > (int32_t)m->start_ms) ra_ui_show_resumed(s_ui);
     s_last_poll_ms = hb_time_uptime_ms();
     s_last_autosave_ms = s_last_poll_ms;
     show_reader();

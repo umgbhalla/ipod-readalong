@@ -136,9 +136,10 @@ static int check_pages(ra_ui_t *ui, chapter_view_t *v)
             const char *prefix = lv_label_get_text(preview);
             size_t bytes = strlen(prefix);
             if (strcmp(prefix, v->lines[end])) {
-                REQUIRE(bytes >= 3 && !strcmp(prefix + bytes - 3, "..."));
-                bytes -= 3;
+                /* Whole lines in body ink, no "..." added: cut on a word. */
                 REQUIRE(bytes < strlen(v->lines[end]));
+                char after = v->lines[end][bytes];
+                REQUIRE(after == ' ' || after == '\n' || after == '\r' || after == '\t');
             }
             REQUIRE(bytes && !strncmp(v->lines[end], prefix, bytes));
             lv_point_t size;

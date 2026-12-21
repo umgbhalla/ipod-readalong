@@ -93,6 +93,8 @@ void ra_figure_destroy(ra_figure_t *f);
 /* Title "Figure N" centred in the top bar; playing shows the now_reading
  * icon beside it (one flag write when the play state changes). */
 void ra_figure_set_title(ra_figure_t *f, const char *title, int playing);
+/* The bar title as last set ("" before any). */
+const char *ra_figure_title_text(const ra_figure_t *f);
 void ra_figure_set_message(ra_figure_t *f, const char *msg);
 /* Show (or swap to) pixels. dsc may be the base or the detail copy; the
  * viewer keeps the current zoom and scroll. The descriptor must stay valid

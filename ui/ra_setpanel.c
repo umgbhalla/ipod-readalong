@@ -16,7 +16,18 @@ struct ra_setpanel {
     int sw_down, sw_done;
     lv_point_t sw0;
     uint32_t sw_t0;
+    int long_tap;           /* the ending press was held still RA_UI_LONG_PRESS_MS */
+    uint32_t t_up;
 };
+
+/* A press held still for RA_UI_LONG_PRESS_MS is a hold, never a tap: the
+ * CLICKED LVGL sends after it is dropped (one use). */
+static int take_long_tap(ra_setpanel_t *p)
+{
+    if(!p->long_tap) return 0;
+    p->long_tap = 0;
+    return lv_tick_elaps(p->t_up) < 50;
+}
 
 static const struct { int what, value; } k_choice[RA_SETPANEL_SEGS] = {
     { RA_UI_SET_THEME, RA_THEME_LIGHT }, { RA_UI_SET_THEME, RA_THEME_DARK },
@@ -38,6 +49,7 @@ static void seg_cb(lv_event_t *e)
 {
     ra_setpanel_t *p = lv_event_get_user_data(e);
     lv_obj_t *t = lv_event_get_current_target(e);
+    if(take_long_tap(p)) return;
     for(int k = 0; k < RA_SETPANEL_SEGS; k++) {
         if(p->seg[k] != t) continue;
         if(p->cbs.chose) p->cbs.chose(p->cbs.ctx, k_choice[k].what, k_choice[k].value);
@@ -48,6 +60,7 @@ static void seg_cb(lv_event_t *e)
 static void back_cb(lv_event_t *e)
 {
     ra_setpanel_t *p = lv_event_get_user_data(e);
+    if(take_long_tap(p)) return;
     if(p->cbs.close) p->cbs.close(p->cbs.ctx);
 }
 
@@ -73,6 +86,7 @@ static void root_cb(lv_event_t *e)
     if(code == LV_EVENT_PRESSED) {
         p->sw_down = 1;
         p->sw_done = 0;
+        p->long_tap = 0;
         p->sw0 = pt;
         p->sw_t0 = lv_tick_get();
     }
@@ -80,7 +94,13 @@ static void root_cb(lv_event_t *e)
         p->sw_down = 0;
         int dx = (int)(pt.x - p->sw0.x), dy = (int)(pt.y - p->sw0.y);
         int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
-        if(ax < RA_UI_TAP_SLOP && ay < RA_UI_TAP_SLOP) return;
+        if(ax < RA_UI_TAP_SLOP && ay < RA_UI_TAP_SLOP) {
+            if(lv_tick_elaps(p->sw_t0) >= RA_UI_LONG_PRESS_MS) {
+                p->long_tap = 1;
+                p->t_up = lv_tick_get();
+            }
+            return;
+        }
         lv_indev_reset(indev, NULL);           /* no tap at the end of a drag */
         if(lv_tick_elaps(p->sw_t0) > RA_UI_SWIPE_MAX_MS) return;
         if(ra_setpanel_closes((int)p->sw0.x, (int)p->sw0.y, dx, dy) && p->cbs.close)
@@ -123,20 +143,23 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
 
     const lv_font_t *ui = RA_W_FONT_UI;
     int lh = lv_font_get_line_height(ui);
-    /* Row label: x 16, max 72, vertically centred on its 44 px segments;
-     * a longer label sits on its own line above full-width segments. Every
-     * segment is plain text in the UI face (no lone icons, no mixed faces). */
+    /* Two row kinds, each used as one block: short choices are one row with
+     * the label at x 16 and the segments in one column 84..232 (2 x 70 or
+     * 3 x 44); the two settings with four choices or long words put the
+     * label on its own line over full-width segments. Every row is 12 px
+     * from the next. The Font segments are samples: each word is set in
+     * the face it picks. */
     static const struct { const char *label; int y, first, n, x0, w; } rows[] = {
-        { "Theme",    52,  0, 2, 96, 64 },
-        { "Font",     108, 13, 2, 96, 64 },
-        { "Speed",    164, 2, 3, 84, 44 },
-        { "Sleep timer (minutes)", 244, 5, 4, 16, 48 },
-        { "Figures",  300, 9, 2, 96, 64 },
-        { "Side-button feedback", 376, 11, 2, 16, 104 },
+        { "Theme",    RA_SETPANEL_ROW0_Y,       0, 2, RA_SETPANEL_SEG_X, 70 },
+        { "Font",     RA_SETPANEL_ROW0_Y + 56,  13, 2, RA_SETPANEL_SEG_X, 70 },
+        { "Speed",    RA_SETPANEL_ROW0_Y + 112, 2, 3, RA_SETPANEL_SEG_X, 44 },
+        { "Figures",  RA_SETPANEL_ROW0_Y + 168, 9, 2, RA_SETPANEL_SEG_X, 70 },
+        { "Sleep timer (minutes)", RA_SETPANEL_ROW0_Y + 248, 5, 4, 16, 48 },
+        { RA_SETPANEL_MOTION_LABEL, RA_SETPANEL_ROW0_Y + 328, 11, 2, 16, 104 },
     };
     static const char *const names[RA_SETPANEL_SEGS] = {
         "Light", "Dark", "\xC2\xBD\xC3\x97", "1\xC3\x97", "2\xC3\x97", "Off", "15", "30", "60",
-        "On", "Off", "Animated", "Simple", "Vibes", "Inter",
+        "On", "Off", "Animated", "Simple", "Mono", "Sans",
     };
     for(unsigned r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
         if(rows[r].x0 == 16)   /* label on its own line, 24 px above the segments */
@@ -149,6 +172,7 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
             int k = rows[r].first + i;
             int x = rows[r].x0 + i * (rows[r].w + 8);
             const lv_font_t *f = ui;
+            if(k == RA_SETPANEL_SEG_FONT_VIBES) f = &ra_font_vibes14;   /* a sample of each face */
             int icon = -1;
             p->seg[k] = ra_w_segment(p->root, x, rows[r].y, rows[r].w, names[k], f, icon, NULL, NULL);
             bubble(p->seg[k]);
@@ -217,8 +241,7 @@ int ra_setpanel_apply_theme(ra_setpanel_t *p)
 
 void ra_setpanel_apply_fonts(ra_setpanel_t *p)
 {
-    if(p && p->title && lv_obj_get_style_text_font(p->title, LV_PART_MAIN) != ra_font_head)
-        lv_obj_set_style_text_font(p->title, ra_font_head, 0);
+    (void)p;   /* titles are Inter SemiBold 20 in both families (ra_w_panel_title) */
 }
 
 lv_obj_t *ra_setpanel_root(const ra_setpanel_t *p) { return p ? p->root : NULL; }

@@ -117,8 +117,9 @@ static lv_obj_t *mk_box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t b
 
 /* Icon control state: accent and clickable, or ink_faint and not clickable
  * (a disabled control has no pressed state). */
-/* Disabled controls are ink_faint at half strength, so "cannot zoom
- * further" never looks like an accent control. The Fit control is a label. */
+/* Disabled controls are ink_faint at full strength (3.4:1 or more, the
+ * spec's disabled-ink floor): visibly a control that cannot act now, never
+ * a faded ghost of one. The Fit control is a label. */
 static void set_enabled(lv_obj_t *btn, lv_obj_t *icon, int on)
 {
     const ra_palette_t *p = ra_theme();
@@ -130,8 +131,7 @@ static void set_enabled(lv_obj_t *btn, lv_obj_t *icon, int on)
         if(is_label) lv_obj_set_style_text_color(icon, c, 0);
         else lv_obj_set_style_image_recolor(icon, c, 0);
     }
-    lv_opa_t opa = on ? LV_OPA_COVER : LV_OPA_50;
-    if(lv_obj_get_style_opa(icon, LV_PART_MAIN) != opa) lv_obj_set_style_opa(icon, opa, 0);
+    if(lv_obj_get_style_opa(icon, LV_PART_MAIN) != LV_OPA_COVER) lv_obj_set_style_opa(icon, LV_OPA_COVER, 0);
     if(on) lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
     else lv_obj_remove_flag(btn, LV_OBJ_FLAG_CLICKABLE);
 }
@@ -476,14 +476,36 @@ void ra_figure_destroy(ra_figure_t *f)
     lv_free(f);
 }
 
+/* The words as shown: "Not enough memory" on a line of its own, then what
+ * it stops (never one word left alone on line 2); with no figure shown,
+ * a last line says where Back goes. */
+static void display_text(const ra_figure_t *f, char *out, int cap)
+{
+    const char *m = f->msg_text;
+    static const char head[] = "Not enough memory ";
+    int n = (int)sizeof(head) - 1;
+    int i = 0;
+    while(i < n && m[i] == head[i]) i++;
+    if(i == n && m[n]) {
+        const char *rest = m + n;
+        const char *tail = lv_strcmp(rest, "to enlarge") == 0 ? " this figure" : "";
+        if(f->dsc != NULL) lv_snprintf(out, (uint32_t)cap, "Not enough memory\n%s%s", rest, tail);
+        else lv_snprintf(out, (uint32_t)cap, "Not enough memory\n%s%s\nBack returns to the book", rest, tail);
+        return;
+    }
+    lv_strlcpy(out, m, (uint32_t)cap);
+}
+
 void ra_figure_set_message(ra_figure_t *f, const char *msg)
 {
     if(f == NULL) return;
     lv_strlcpy(f->msg_text, msg ? msg : "", sizeof(f->msg_text));
+    char shown[112];
+    display_text(f, shown, (int)sizeof(shown));
     if(f->dsc != NULL && f->msg_text[0]) {
         /* Over a shown figure: a notice in the bottom bar for 2500 ms, never
          * on the figure itself. */
-        lv_label_set_text(f->note_label, f->msg_text);
+        lv_label_set_text(f->note_label, shown);
         lv_obj_remove_flag(f->note, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(f->msg, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(f->msg_icon, LV_OBJ_FLAG_HIDDEN);
@@ -495,7 +517,7 @@ void ra_figure_set_message(ra_figure_t *f, const char *msg)
     }
     if(f->note && !lv_obj_has_flag(f->note, LV_OBJ_FLAG_HIDDEN)) lv_obj_add_flag(f->note, LV_OBJ_FLAG_HIDDEN);
     if(f->note_timer) lv_timer_pause(f->note_timer);
-    lv_label_set_text(f->msg, f->msg_text);
+    lv_label_set_text(f->msg, shown);
     /* Centred in the empty body; over a shown figure the note sits at the
      * foot of the body on paper. The label is LV_SIZE_CONTENT high, so a
      * wrapped second line grows it instead of being clipped. */
@@ -557,6 +579,11 @@ void ra_figure_set_image(ra_figure_t *f, const lv_image_dsc_t *dsc)
     }
     else update_controls(f);
     fig_status(f, keep ? "figure detail" : "figure shown");
+}
+
+const char *ra_figure_title_text(const ra_figure_t *f)
+{
+    return f ? f->title_text : "";
 }
 
 void ra_figure_set_title(ra_figure_t *f, const char *title, int playing)

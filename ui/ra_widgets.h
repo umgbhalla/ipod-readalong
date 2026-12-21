@@ -5,7 +5,7 @@
  *   top bar      0..240 x 0..44, surface, 1 px line rule at y 43
  *   back button  hitbox 0..80 x 0..44: back icon (accent) at 8..28, label from x 30
  *   icon button  hitbox 44 x 44 (or any size), one icon centred
- *   panel title  title font (ra_font_head), ink, right-aligned to x 224
+ *   screen title Inter SemiBold 20, ink, centred in 88..188 (every screen)
  *   segment      44 tall, surface + 1 px line_strong border, radius 6;
  *                selected (LV_STATE_CHECKED) = accent_fill, on_accent content
  *
@@ -42,7 +42,10 @@ extern "C" {
 
 #define RA_W_BAR_H     44
 #define RA_W_BACK_W    80
-#define RA_W_TITLE_R   224     /* panel titles end here */
+#define RA_W_TITLE_R   224     /* legacy: panel titles used to end here */
+#define RA_W_TITLE_X   88      /* screen titles: centred in the middle slot 88..188 */
+#define RA_W_TITLE_W   100
+#define RA_W_FONT_TITLE (&ra_font_head20)
 #define RA_W_SEG_H     44
 #define RA_W_SEG_R     6
 

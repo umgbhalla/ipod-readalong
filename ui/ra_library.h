@@ -5,17 +5,20 @@
  * I/O, no libc printf/malloc. The host owns the book list and all persistence
  * and supplies a small callback table; the widget renders:
  *
- *   0 books   empty state ("No books", where to copy them)
- *   1+ books  always rows (pitch 88): cover 44 x 62, title, meta, resume
- *             snippet or author, 2 px progress line, chevron
+ *   0 books   empty state (a book drawing, "No books yet", where to copy them)
+ *   1+ books  always rows (pitch 116), one design: cover 44 x 62, title on
+ *             up to two lines, author, meta, resume snippet when the book
+ *             has one, 2 px progress line, chevron
  *
  * Layout (docs/ux/polish-spec.md section 10):
- *   y   0..44  top bar: "Library" (title font) at x 16; gear 196..240 when
- *              the host gives open_settings (Theme and Figures live there)
- *   y  44..102 "Now reading" row while a book is loaded mid-book (tint, bar,
- *              now_reading icon, "Ch 3 · Playing"); tap returns to the Reader
- *   then       book rows, finger scroll only (no momentum, no elastic)
- *   376..424   transient toast (2 s), not a target
+ *   y   0..44  top bar: "Library" centred in 88..188 (Inter SemiBold 20);
+ *              gear 196..240 when the host gives open_settings
+ *   y  52..    the list (8 px below the bar), finger scroll only. While a
+ *              book is loaded mid-book its own row is the top row, marked
+ *              (tint, 4 px bar, now_reading + "Ch 3 · Playing"); its tap
+ *              returns to the Reader without reloading
+ *   376..424   transient toast (2 s), not a target; the list ends at 368
+ *              while it shows, so a tap on it never opens a row
  *
  * Covers are generated deterministically from book_id (palette colour, spine,
  * cream monogram/rule) unless book_cover returns a real 44 x 62 RGB565 image.
@@ -127,6 +130,15 @@ void ra_library_refresh(ra_library_t *ui);
  * the visible Now reading row changed. */
 int ra_library_update_playback(ra_library_t *ui);
 
+/* Under the host's full-screen Settings panel (rule 4): 1 hides the bar
+ * and the list (no hits, no redraws beneath the panel), 0 shows them.
+ * ra_library_show(ui, 1) uncovers too. */
+void ra_library_set_covered(ra_library_t *ui, int covered);
+int ra_library_covered(const ra_library_t *ui);
+
+/* What happened, then what to do: the toast for a book that cannot open. */
+#define RA_LIB_BROKEN_NOTICE "Book files are missing\nCopy its folder again"
+
 /* Show (visible != 0) or hide the root. Entering from hidden resets the list
  * scroll to the top and hiding clears any transient notice. */
 void ra_library_show(ra_library_t *ui, int visible);
@@ -139,7 +151,8 @@ lv_obj_t *ra_library_root(const ra_library_t *ui);
 
 /* Row of book i (selftest synthetic clicks). NULL when out of range. */
 lv_obj_t *ra_library_row(const ra_library_t *ui, int i);
-/* The Now reading row (NULL while hidden). */
+/* The Now reading row: the loaded book's own row while it is marked at
+ * the top (NULL otherwise). */
 lv_obj_t *ra_library_now_row(const ra_library_t *ui);
 
 /* Number of book rows rendered (0 for the empty state). */

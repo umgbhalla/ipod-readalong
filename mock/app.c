@@ -281,6 +281,46 @@ static void cb_exit_to_library(void *ctx)
     if(a != NULL) app_show_library(a);
 }
 
+/* Bookmarks (goals F9): state/<book>.bm next to the .pos file, written
+ * whole on each change (a hold or a Contents removal), never per poll. */
+static void mock_bookmark_path(const app_t *a, char *out, size_t cap)
+{
+    copy_str(out, cap, a->state_path);
+    size_t n = strlen(out);
+    if(n >= 4 && strcmp(out + n - 4, ".pos") == 0) out[n - 4] = '\0';
+    n = strlen(out);
+    if(n + 4 < cap) memcpy(out + n, ".bm", 4);
+}
+
+static void cb_bookmarks_changed(void *ctx)
+{
+    app_t *a = (app_t *)ctx;
+    if(a == NULL || a->ui == NULL || a->state_path[0] == '\0') return;
+    char path[1100], buf[RA_UI_BOOKMARK_FILE_CAP];
+    mock_bookmark_path(a, path, sizeof(path));
+    int n = ra_ui_bookmarks_format(a->ui, buf, (int)sizeof(buf));
+    FILE *f = n > 0 ? fopen(path, "wb") : NULL;
+    int ok = 0;
+    if(f != NULL) {
+        ok = fwrite(buf, 1, (size_t)n, f) == (size_t)n;
+        ok = (fclose(f) == 0) && ok;
+    }
+    app_log(a, "bookmarks: %d saved -> %s %s", ra_ui_bookmark_count(a->ui), path, ok ? "ok" : "FAILED");
+}
+
+static void mock_load_bookmarks(app_t *a)
+{
+    if(a == NULL || a->ui == NULL || a->state_path[0] == '\0') return;
+    char path[1100], buf[RA_UI_BOOKMARK_FILE_CAP];
+    mock_bookmark_path(a, path, sizeof(path));
+    FILE *f = fopen(path, "rb");
+    if(f == NULL) return;
+    size_t n = fread(buf, 1, sizeof(buf), f);
+    fclose(f);
+    int k = ra_ui_bookmarks_parse(a->ui, buf, (int)n);
+    app_log(a, "bookmarks: %d loaded from %s", k, path);
+}
+
 static void mock_current_settings(const app_t *a, ra_settings_t *s)
 {
     *s = a->cfg;
@@ -973,6 +1013,11 @@ static void cb_open_figure(void *ctx, int slot, int sentence)
     a->fig = ra_figure_create(lv_screen_active(), &fc, a->fig_meta.w, a->fig_meta.h);
     if(a->fig == NULL) return;
     a->fig_opens++;
+    {
+        char ft[24];
+        snprintf(ft, sizeof(ft), "Figure %d", slot + 1);
+        ra_figure_set_title(a->fig, ft, a->ui ? ra_ui_state(a->ui)->playing : 0);
+    }
     /* The opaque viewer covers the reader; hiding the reader keeps its 10 Hz
      * label updates from invalidating (and redrawing) the figure. */
     if(a->ui) lv_obj_add_flag(ra_ui_root(a->ui), LV_OBJ_FLAG_HIDDEN);
@@ -999,6 +1044,7 @@ static ra_ui_callbacks_t make_callbacks(app_t *a)
     cbs.exit_to_library = cb_exit_to_library;
     cbs.open_figure = cb_open_figure;
     cbs.settings_changed = cb_settings_changed;
+    cbs.bookmarks_changed = cb_bookmarks_changed;
     return cbs;
 }
 
@@ -1136,6 +1182,9 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
             cm->id, cm->title, a->loaded->ch.sentence_count, a->loaded->ch.page_count,
             a->loaded->max_page_used_px, RA_UI_PAGE_BUDGET);
     app_log(a, "state file: %s", a->state_path);
+    mock_load_bookmarks(a);
+    /* Opened at a saved position: say where for 3 s (goals F9, strip 5). */
+    if(a->restored && start_pos > (int32_t)cm->start_ms) ra_ui_show_resumed(a->ui);
     return 0;
 }
 
@@ -1227,6 +1276,7 @@ static void lib_set_close(void *ctx)
 {
     app_t *a = (app_t *)ctx;
     if(a && a->lib_set) ra_setpanel_show(a->lib_set, 0);
+    if(a && a->lib) ra_library_set_covered(a->lib, 0);
     if(a) app_log(a, "library settings closed");
 }
 
@@ -1254,6 +1304,9 @@ static void lib_cb_open_settings(void *ctx)
     ra_setpanel_sync(a->lib_set, &s);
     lv_obj_move_to_index(ra_setpanel_root(a->lib_set), -1);
     ra_setpanel_show(a->lib_set, 1);
+    /* Rule 4: the Library under the opaque panel is hidden (no hits, no
+     * redraws from a cover load or a progress save beneath it). */
+    if(a->lib) ra_library_set_covered(a->lib, 1);
     app_log(a, "library settings open");
 }
 
@@ -1378,7 +1431,7 @@ int app_open_library_book(app_t *app, int index)
     if(app == NULL || !app->library_mode || index < 0 || index >= app->book_count) return -1;
     mock_book_t *b = &app->books[index];
     if(b->broken) {
-        if(app->lib) ra_library_set_notice(app->lib, "Can't open this book\nCopy it to the iPod again");
+        if(app->lib) ra_library_set_notice(app->lib, RA_LIB_BROKEN_NOTICE);
         return -1;
     }
     if(app->lib_narrating && app->ui != NULL && index == app->current_book) {
@@ -1401,7 +1454,7 @@ int app_open_library_book(app_t *app, int index)
         app_log(app, "open book %s failed: %s", b->title, err[0] ? err : "unknown");
         if(app->lib) {
             ra_library_show(app->lib, 1);
-            ra_library_set_notice(app->lib, "Can't open this book\nCopy it to the iPod again");
+            ra_library_set_notice(app->lib, RA_LIB_BROKEN_NOTICE);
         }
         app->in_library = 1;
         return -1;
