@@ -19,6 +19,7 @@
 #include "ra_fonts.h"
 #include "ra_figure.h"
 #include "ra_inline.h"
+#include "ra_transition.h"
 
 /* F2 figure loading in the mock mirrors the device: at most one bounded read
  * per timer tick, gated by the device's ra_figure_pace() (frame budget, no
@@ -293,6 +294,39 @@ static void cb_exit_to_library(void *ctx)
 {
     app_t *a = (app_t *)ctx;
     if(a != NULL) app_show_library(a);
+}
+
+/* F11 transitions: LVGL heap snapshots (the device uses the OS heap),
+ * heap readings for RATRHEAP, the trace on stdout. No audio lead: the
+ * selftest installs its own to test the guard. */
+static uint32_t mock_tr_heap_free(void)
+{
+    lv_mem_monitor_t m;
+    lv_mem_monitor(&m);
+    return (uint32_t)m.free_size;
+}
+
+static int s_mock_tr_quiet;
+static void mock_tr_trace(const char *tag, uint32_t a, uint32_t b)
+{
+    if(!s_mock_tr_quiet) printf("[trace] %-8s 0x%08x 0x%08x\n", tag, (unsigned)a, (unsigned)b);
+}
+
+static void mock_transitions_env(const app_t *a)
+{
+    s_mock_tr_quiet = a->opts.quiet;
+    ra_trans_env_t env;
+    memset(&env, 0, sizeof(env));
+    env.heap_free = mock_tr_heap_free;
+    env.trace = mock_tr_trace;
+    ra_trans_set_env(&env);
+}
+
+/* F11: the Library under a left-edge slide (library mode only). */
+static lv_obj_t *cb_library_root(void *ctx)
+{
+    app_t *a = (app_t *)ctx;
+    return (a != NULL && a->library_mode && a->lib != NULL) ? ra_library_root(a->lib) : NULL;
 }
 
 /* Bookmarks (goals F9): state/<book>.bm next to the .pos file, written
@@ -1120,6 +1154,7 @@ static ra_ui_callbacks_t make_callbacks(app_t *a)
     cbs.open_book_figure = cb_open_book_figure;
     cbs.settings_changed = cb_settings_changed;
     cbs.bookmarks_changed = cb_bookmarks_changed;
+    cbs.library_root = cb_library_root;
     return cbs;
 }
 
@@ -1325,6 +1360,7 @@ static void lib_set_chose(void *ctx, int what, int value)
         case RA_UI_SET_SLEEP: s.sleep_min = value; break;
         case RA_UI_SET_FIGURES: s.figures_on = value ? 1 : 0; break;
         case RA_UI_SET_FONT: s.font = value; ra_font_family_set(value); break;
+        case RA_UI_SET_TRANS: s.transitions = value; break;
         default: return;
     }
     a->cfg = s;
@@ -1430,6 +1466,7 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
 
     /* 1. LVGL + display. */
     lv_init();
+    mock_transitions_env(a);
     if(a->opts.headless) {
         a->disp = lv_display_create(RA_UI_W, RA_UI_H);
         if(a->disp == NULL) { set_err(err, err_cap, "lv_display_create failed"); app_destroy(a); return NULL; }

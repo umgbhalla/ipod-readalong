@@ -11,8 +11,9 @@
  *   Figures    On 84..154 | Off 162..232                      y 214..258
  *   Sleep      Off 84..154 | 15 min 162..232                  y 268..312
  *   timer      30 min 84..154 | 60 min 162..232               y 320..364
+ *   Transitions  Slide 84..154 | Instant 162..232             y 374..418
  *
- * Rows are 10 px apart, segments 8 px apart; 364..432 is panel paper.
+ * Rows are 10 px apart, segments 8 px apart; 418..432 is panel paper.
  * The selected segment is LV_STATE_CHECKED (accent_fill, on_accent); a sync
  * writes only the segments whose selection changed. Closing: Back, a swipe
  * up, or a right swipe from the left edge (x < 16, >= 60 px).
@@ -29,7 +30,7 @@
 extern "C" {
 #endif
 
-#define RA_SETPANEL_SEGS 13   /* RA_UI_BTN_SET_LIGHT .. RA_UI_BTN_SET_FONT_INTER */
+#define RA_SETPANEL_SEGS 15   /* RA_UI_BTN_SET_LIGHT .. RA_UI_BTN_SET_TRANS_INSTANT */
 #define RA_SETPANEL_ROW0_Y 52
 #define RA_SETPANEL_SEG_X  84
 #define RA_SETPANEL_SEG_FONT_VIBES 11

@@ -26,6 +26,7 @@
 #include "ra_fonts.h"
 #include "ra_figure.h"
 #include "ra_inline.h"
+#include "ra_transition.h"
 
 #include <math.h>
 
@@ -3223,6 +3224,7 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     SWIPE_FAST(app, 120, RA_UI_H - 4, 120, 300);
     st_check(st, ra_ui_drawer_open(ui), "fast swipe up from the bottom edge opens Contents");
     st_check(st, app_state(app)->playing == playing0, "the strip must not toggle at the start of a swipe");
+    advance_ms(st, app, 220);   /* F11: the slide settles (<= 200 ms) */
     st_shot(st, app, "42_swipe_up_contents");
     do_click(st, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), "Contents Back");
     SWIPE_SLOW(app, 120, RA_UI_H - 6, 122, RA_UI_H - 70);
@@ -3243,7 +3245,9 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     st_check(st, app_library_in_library(app) == 0, "the Library button under the finger must not fire");
     st_check(st, app_state(app)->playing == 1 && mock_backend_seek_count(app_backend(app)) == seeks0,
              "Contents/Settings swipes keep narration playing, no seek");
-    st_check(st, lv_anim_count_running() == 0, "Settings opens with no animation");
+    /* F11: the slide settles within 200 ms; the panel itself never animates. */
+    advance_ms(st, app, 220);
+    st_check(st, lv_anim_count_running() == 0 && !ra_trans_active(), "Settings opens with no animation once the slide settled");
     st_shot(st, app, "43_settings_light");
 
     /* 8. Settings: every choice persists in settings.cfg; speed reaches the
@@ -3352,6 +3356,7 @@ static void step_swipes(st_t *st, const app_opts_t *base)
         st_check(st, lroot != NULL && ra_library_now_row(app_library(app)) != NULL &&
                      ft_find_label(lroot, "Playing") != NULL,
                  "the Library shows the Now reading row ('Ch N · Playing')");
+        if(ra_trans_active()) advance_ms(st, app, 220);   /* F11: the slide settles */
         st_shot(st, app, "46_swipe_edge_library");
         sw_open_book(st, app);
         ui = ui_of(app);
@@ -3601,7 +3606,7 @@ static void step_contents_figures(st_t *st, const app_opts_t *base)
                 const char *t = th_button_text(ra_setpanel_segment(ra_ui_settings_panel(ui), k));
                 if(strcmp(t, "Animated") == 0 || strcmp(t, "Still") == 0) echo_rows++;
             }
-            st_check(st, echo_rows == 0 && cf_label_prefix(ra_ui_root(ui), "Play key") == NULL && RA_SETPANEL_SEGS == 13,
+            st_check(st, echo_rows == 0 && cf_label_prefix(ra_ui_root(ui), "Play key") == NULL && RA_SETPANEL_SEGS == 15,
                      "Settings has no key-press-at-screen-edge row (%d segments, %d echo)", RA_SETPANEL_SEGS, echo_rows);
             ra_ui_set_settings_open(ui, 0);
             advance_ms(st, app, 40);
@@ -5929,6 +5934,539 @@ static void step_press_rules(st_t *st, const app_opts_t *base)
     st_step_end(st, id, fb, NULL, "seek: none");
 }
 
+/* ========================================================================
+ *  Phase Q: F11 interactive transitions (ra_transition.c)
+ *
+ *  Real LVGL pointer drags for all three edges (Library, Contents,
+ *  Settings): a partial drag that springs back, a release past 1/3 that
+ *  completes, a fling, an allocation failure that falls back to the instant
+ *  switch, a low audio lead that snaps (mid-drag and mid-settle) or refuses,
+ *  the Slide / Instant setting, mid-drag goldens in light and dark checked
+ *  pixel by pixel against the screens at rest, and the render cost per
+ *  overlay frame on this machine.
+ * ======================================================================== */
+
+static int32_t s_tr_lead = -1;
+static int32_t tr_test_lead(void) { return s_tr_lead; }
+static void *tr_fail_alloc(uint32_t n) { (void)n; return NULL; }
+static uint32_t tr_real_us(void) { return (uint32_t)mono_us(); }
+
+typedef struct {
+    int kind;
+    const char *name;
+    int x0, y0, dx, dy;    /* press point, unit direction toward the destination */
+} tr_edge_t;
+
+static const tr_edge_t k_tr_edges[3] = {
+    { RA_TR_LIBRARY,  "library",  4,   200,         1,  0 },
+    { RA_TR_CONTENTS, "contents", 120, RA_UI_H - 6, 0, -1 },
+    { RA_TR_SETTINGS, "settings", 130, 6,           0,  1 },
+};
+
+/* Press and move travel px toward the destination in n reads ms apart,
+ * LVGL timers running between reads as on the device (the finger stays
+ * down). */
+static void tr_press_move(app_t *app, const tr_edge_t *e, int travel, int n, int ms)
+{
+    ptr_step(app, e->x0, e->y0, 1, 0);
+    lv_timer_handler();
+    for(int i = 1; i <= n; i++) {
+        int t = travel * i / n;
+        ptr_step(app, e->x0 + e->dx * t, e->y0 + e->dy * t, 1, ms);
+        lv_timer_handler();
+    }
+}
+
+/* Hold still for ms (reads every 16 ms), then lift. */
+static void tr_hold_release(app_t *app, const tr_edge_t *e, int travel, int hold_ms)
+{
+    int x = e->x0 + e->dx * travel, y = e->y0 + e->dy * travel;
+    for(int t = 0; t < hold_ms; t += 16) {
+        ptr_step(app, x, y, 1, 16);
+        lv_timer_handler();
+    }
+    ptr_step(app, x, y, 0, 16);
+    lv_timer_handler();
+}
+
+static int tr_dest_open(app_t *app, int kind)
+{
+    ra_ui_t *ui = ui_of(app);
+    if(kind == RA_TR_LIBRARY) return app_library_in_library(app) && (ui == NULL || lv_obj_has_flag(ra_ui_root(ui), LV_OBJ_FLAG_HIDDEN));
+    if(ui == NULL) return 0;
+    return kind == RA_TR_CONTENTS ? ra_ui_drawer_open(ui) : ra_ui_settings_open(ui);
+}
+
+/* Back to the reader with nothing open. */
+static ra_ui_t *tr_back_to_reader(st_t *st, app_t *app)
+{
+    advance_ms(st, app, 260);
+    ra_ui_t *ui = ui_of(app);
+    if(app_library_in_library(app) && (ui == NULL || lv_obj_has_flag(ra_ui_root(ui), LV_OBJ_FLAG_HIDDEN))) {
+        sw_open_book(st, app);
+        advance_ms(st, app, 100);
+        ui = ui_of(app);
+    }
+    if(ui && ra_ui_drawer_open(ui)) ra_ui_set_drawer_open(ui, 0);
+    if(ui && ra_ui_settings_open(ui)) ra_ui_set_settings_open(ui, 0);
+    advance_ms(st, app, 60);
+    return ui_of(app);
+}
+
+static int tr_timer_count(void)
+{
+    int n = 0;
+    for(lv_timer_t *t = lv_timer_get_next(NULL); t; t = lv_timer_get_next(t)) n++;
+    return n;
+}
+
+static int tr_lum(uint32_t c) { return (int)(((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10; }
+
+/* The mid-drag frame against the two screens at rest: the moving screen is
+ * the reader shifted by d, the destination is shifted by its parallax and
+ * dimmed, the shadow darkens next to the edge. Returns failures. */
+static int tr_check_frame(st_t *st, const char *mid, const char *rest, const char *dest, int kind, int d,
+                          const char *what)
+{
+    int D = ra_trans_distance(kind), lag = (D - d) / RA_TR_PARALLAX_DIV;
+    int dim = RA_TR_DIM_MAX_OPA * (D - d) / D;
+    int bad = 0, n_mov = 0, n_dst = 0;
+    for(int i = 0; i < 7; i++) {
+        for(int j = 0; j < 9; j++) {
+            int x = 8 + i * 37, y = 10 + j * 51;
+            if(x >= RA_UI_W) x = RA_UI_W - 1;
+            if(y >= RA_UI_H) y = RA_UI_H - 1;
+            int a = kind == RA_TR_LIBRARY ? x : y;     /* along the axis */
+            int sx = x, sy = y, moving, near_edge;
+            if(kind == RA_TR_CONTENTS) {
+                moving = a < D - d;
+                near_edge = a >= D - d && a < D - d + RA_TR_SHADOW_PX + 2;
+            }
+            else {
+                moving = a >= d;
+                near_edge = a < d && a >= d - RA_TR_SHADOW_PX - 2;
+            }
+            if(near_edge) continue;
+            uint32_t got = ep_pixel(mid, x, y), want;
+            if(moving) {
+                int src = kind == RA_TR_CONTENTS ? a + d : a - d;
+                if(kind == RA_TR_LIBRARY) sx = src; else sy = src;
+                want = ep_pixel(rest, sx, sy);
+                n_mov++;
+            }
+            else {
+                int src = kind == RA_TR_CONTENTS ? a - lag : a + lag;
+                if(kind == RA_TR_LIBRARY) sx = src; else sy = src;
+                uint32_t c = ep_pixel(dest, sx, sy);
+                want = 0;
+                for(int k = 0; k < 3; k++) {
+                    uint32_t v = (c >> (8 * k)) & 255;
+                    want |= (v * (uint32_t)(255 - dim) / 255) << (8 * k);
+                }
+                n_dst++;
+            }
+            if(!ep_near(got, want, 14)) {
+                if(bad < 3) st_out(st, "    %s: (%d,%d) %s got %06x want %06x", what, x, y, moving ? "moving" : "dest",
+                                   (unsigned)got, (unsigned)want);
+                bad++;
+            }
+        }
+    }
+    st_check(st, bad == 0 && n_mov > 0 && n_dst > 0, "%s: moving screen and dimmed parallax destination match the rest screens (%d off of %d/%d)",
+             what, bad, n_mov, n_dst);
+    /* The shadow: darker right next to the edge than a little further in. */
+    if(d > RA_TR_SHADOW_PX + 4 && d < D - RA_TR_SHADOW_PX - 4) {
+        int y = 100, x = 120, k_near, k_far;
+        uint32_t pn, pf;
+        if(kind == RA_TR_LIBRARY) { k_near = d - 1; k_far = d - RA_TR_SHADOW_PX - 1; pn = ep_pixel(mid, k_near, y); pf = ep_pixel(mid, k_far, y); }
+        else if(kind == RA_TR_CONTENTS) { k_near = D - d; k_far = D - d + RA_TR_SHADOW_PX + 1; pn = ep_pixel(mid, x, k_near); pf = ep_pixel(mid, x, k_far); }
+        else { k_near = d - 1; k_far = d - RA_TR_SHADOW_PX - 1; pn = ep_pixel(mid, x, k_near); pf = ep_pixel(mid, x, k_far); }
+        uint32_t base_n = kind == RA_TR_LIBRARY ? ep_pixel(dest, k_near + lag, y) :
+                          ep_pixel(dest, x, kind == RA_TR_CONTENTS ? k_near - lag : k_near + lag);
+        uint32_t base_f = kind == RA_TR_LIBRARY ? ep_pixel(dest, k_far + lag, y) :
+                          ep_pixel(dest, x, kind == RA_TR_CONTENTS ? k_far - lag : k_far + lag);
+        /* Against the dimmed destination it covers: next to the edge the
+         * shadow takes >= 20 % more off, RA_TR_SHADOW_PX + 1 px in nothing.
+         * (On a dark destination there is too little light to measure.) */
+        uint32_t en = 0, ef = 0;
+        for(int c = 0; c < 3; c++) {
+            en |= ((((base_n >> (8 * c)) & 255) * (uint32_t)(255 - dim) / 255) << (8 * c));
+            ef |= ((((base_f >> (8 * c)) & 255) * (uint32_t)(255 - dim) / 255) << (8 * c));
+        }
+        if(tr_lum(en) >= 60)
+            st_check(st, tr_lum(pn) * 10 <= tr_lum(en) * 8 && tr_lum(pf) + 8 >= tr_lum(ef),
+                     "%s: shadow strip next to the edge (lum %d of %d) and gone %d px in (lum %d of %d)",
+                     what, tr_lum(pn), tr_lum(en), RA_TR_SHADOW_PX + 1, tr_lum(pf), tr_lum(ef));
+    }
+    return bad;
+}
+
+static void tr_shot_path(st_t *st, char *out, size_t cap, const char *name)
+{
+    snprintf(out, cap, "%s/%s.bmp", st->sandbox, name);
+}
+
+static void step_transitions(st_t *st, const app_opts_t *base)
+{
+    const char *id = "27";
+    int fb = st_step_begin(st, id, "F11 interactive transitions: three edges, spring back, 1/3 release, fling, alloc failure, low-lead snap, Slide/Instant, mid-drag goldens light + dark, frame cost");
+
+    /* 0. settings.cfg: transitions=instant only for the non-default choice. */
+    {
+        ra_settings_t s;
+        ra_settings_defaults(&s);
+        st_check(st, s.transitions == RA_TRANS_SLIDE, "Slide is the default");
+        char buf[192];
+        ra_settings_write(&s, buf, (int)sizeof(buf));
+        st_check(st, strstr(buf, "transitions=") == NULL, "Slide writes no line (got '%s')", buf);
+        s.transitions = RA_TRANS_INSTANT;
+        ra_settings_write(&s, buf, (int)sizeof(buf));
+        st_check(st, strstr(buf, "transitions=instant\n") != NULL, "Instant writes transitions=instant (got '%s')", buf);
+        ra_settings_t p;
+        ra_settings_parse(buf, (int)strlen(buf), &p);
+        st_check(st, p.transitions == RA_TRANS_INSTANT && p.theme == s.theme, "transitions=instant parses back");
+        ra_settings_parse("theme=dark\ntransitions=slide\n", 31, &p);
+        st_check(st, p.transitions == RA_TRANS_SLIDE && p.theme == RA_THEME_DARK, "transitions=slide parses");
+        st_check(st, ra_trans_commits(RA_TR_LIBRARY, 80, 0) && !ra_trans_commits(RA_TR_LIBRARY, 79, 0) &&
+                     ra_trans_commits(RA_TR_CONTENTS, 144, 0) && !ra_trans_commits(RA_TR_SETTINGS, 143, 0),
+                 "release completes at 1/3 of the distance (80 px across, 144 px down/up)");
+        st_check(st, ra_trans_commits(RA_TR_SETTINGS, 40, RA_TR_FLING_PX_S) && !ra_trans_commits(RA_TR_SETTINGS, 39, 5000) &&
+                     !ra_trans_commits(RA_TR_LIBRARY, 60, RA_TR_FLING_PX_S - 1),
+                 "a fling completes from 40 px at >= %d px/s", RA_TR_FLING_PX_S);
+    }
+
+    char libdir[1400], statedir[1400], booksdir[1500], b1[1500], cmd[3200];
+    snprintf(libdir, sizeof(libdir), "%s/trans-lib", st->sandbox);
+    snprintf(statedir, sizeof(statedir), "%s/trans-lib/state", st->sandbox);
+    snprintf(booksdir, sizeof(booksdir), "%s/books", libdir);
+    snprintf(b1, sizeof(b1), "%s/the-lantern-keeper", booksdir);
+    st_rm_rf_sandbox(libdir);
+    mkdir(libdir, 0755);
+    mkdir(statedir, 0755);
+    mkdir(booksdir, 0755);
+    snprintf(cmd, sizeof(cmd), "cp -R '%s' '%s'", st->o->package_dir, b1);
+    st_check(st, system(cmd) == 0, "could not stage the transitions library");
+
+    app_opts_t ao = *base;
+    ao.package_dir = NULL;
+    ao.library_dir = booksdir;
+    ao.state_dir = statedir;
+    ao.state_path = NULL;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.headless = st->o->use_window ? 0 : 1;
+    ao.theme = APP_THEME_LIGHT;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "transitions app failed: %s", err)) {
+        st_out(st, "  %s FAIL | (no app)", id);
+        return;
+    }
+    const ra_trans_env_t env0 = *ra_trans_env();
+    ptr_attach();
+    lv_timer_handler();
+    sw_open_book(st, app);
+    advance_ms(st, app, 100);
+    ra_ui_t *ui = ui_of(app);
+    if(!st_check(st, ui != NULL, "reader must open from the Library")) {
+        ptr_detach();
+        app_destroy(app);
+        return;
+    }
+    st_check(st, ra_ui_settings(ui)->transitions == RA_TRANS_SLIDE, "the reader starts with Slide");
+
+    /* 1. Settings row: Transitions, Slide | Instant, Slide checked. */
+    {
+        ra_ui_set_settings_open(ui, 1);
+        advance_ms(st, app, 40);
+        ra_setpanel_t *sp = ra_ui_settings_panel(ui);
+        lv_obj_t *sl = ra_setpanel_segment(sp, RA_UI_BTN_SET_TRANS_SLIDE - RA_UI_BTN_SET_LIGHT);
+        lv_obj_t *in = ra_setpanel_segment(sp, RA_UI_BTN_SET_TRANS_INSTANT - RA_UI_BTN_SET_LIGHT);
+        st_check(st, sl && in && strcmp(th_button_text(sl), "Slide") == 0 && strcmp(th_button_text(in), "Instant") == 0,
+                 "Settings has Slide | Instant segments");
+        st_check(st, sl && lv_obj_has_state(sl, LV_STATE_CHECKED) && in && !lv_obj_has_state(in, LV_STATE_CHECKED),
+                 "Slide is selected");
+        if(sl && in) {
+            lv_area_t a, b;
+            lv_obj_update_layout(sl);
+            lv_obj_get_coords(sl, &a);
+            lv_obj_get_coords(in, &b);
+            st_check(st, a.y1 == 374 && a.y2 == 417 && a.x1 == 84 && b.x1 == 162 && lv_area_get_width(&a) == 70,
+                     "Transitions row is 84..154 | 162..232 x 374..418 (got %d..%d x %d..%d)", (int)a.x1, (int)a.x2 + 1,
+                     (int)a.y1, (int)a.y2 + 1);
+        }
+        lv_obj_t *lab = cf_label_prefix(ra_setpanel_root(sp), "Transitions");
+        st_check(st, lab != NULL, "the row is labelled Transitions");
+        if(lab) {
+            lv_point_t sz;
+            lv_text_get_size(&sz, lv_label_get_text(lab), lv_obj_get_style_text_font(lab, 0),
+                             lv_obj_get_style_text_letter_space(lab, 0), 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            lv_obj_update_layout(lab);
+            st_check(st, sz.x <= lv_obj_get_width(lab), "the label fits (%d px in %d)", (int)sz.x, (int)lv_obj_get_width(lab));
+        }
+        st_shot(st, app, "90_f11_transitions_setting_light");
+        /* Instant persists; the slide then never starts. */
+        do_click(st, in, "Instant");
+        advance_ms(st, app, 40);
+        st_check(st, ra_ui_settings(ui)->transitions == RA_TRANS_INSTANT && sw_file_has(app_settings_path(app), "transitions=instant\n"),
+                 "Instant applies and persists (transitions=instant)");
+        ra_ui_set_settings_open(ui, 0);
+        advance_ms(st, app, 40);
+        const tr_edge_t *e = &k_tr_edges[2];
+        tr_press_move(app, e, 150, 8, 16);
+        st_check(st, !ra_trans_active(), "Instant: an edge drag shows no overlay");
+        tr_hold_release(app, e, 150, 0);
+        st_check(st, ra_ui_settings_open(ui) && !ra_trans_active(), "Instant: the release opens Settings at once");
+        do_click(st, ra_setpanel_segment(sp, RA_UI_BTN_SET_TRANS_SLIDE - RA_UI_BTN_SET_LIGHT), "Slide");
+        advance_ms(st, app, 40);
+        st_check(st, ra_ui_settings(ui)->transitions == RA_TRANS_SLIDE && !sw_file_has(app_settings_path(app), "transitions="),
+                 "Slide applies and drops the line");
+        ui = tr_back_to_reader(st, app);
+    }
+
+    /* 2. Each edge: partial (spring back), past 1/3 (completes), fling. */
+    char rest[1600], mid[1600], dest[1600];
+    tr_shot_path(st, rest, sizeof(rest), "f11_rest_reader");
+    int timers0 = tr_timer_count();
+    for(int t = 0; t < 2; t++) {
+        const char *tn = t ? "dark" : "light";
+        if(t) {
+            ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
+            advance_ms(st, app, 60);
+        }
+        for(int k = 0; k < 3; k++) {
+            const tr_edge_t *e = &k_tr_edges[k];
+            int D = ra_trans_distance(e->kind);
+            char what[96];
+            ui = tr_back_to_reader(st, app);
+            if(!st_check(st, ui != NULL, "reader back for %s", e->name)) break;
+            app_screenshot(app, rest);
+            ra_ui_swipe_stats_t s0;
+            ra_ui_swipe_stats(ui, &s0);
+
+            /* a. partial drag, still, release: springs back. */
+            int part = D / 5;
+            tr_press_move(app, e, part, 6, 16);
+            snprintf(what, sizeof(what), "%s %s partial", e->name, tn);
+            st_check(st, ra_trans_dragging() && ra_trans_kind() == e->kind && ra_ui_sliding(ui),
+                     "%s: the drag runs a transition", what);
+            st_check(st, ra_trans_offset() == part, "%s: the screen follows the finger (%d px, want %d)", what, ra_trans_offset(), part);
+            st_check(st, ra_trans_bytes_held() == 2u * (RA_TR_SNAP_BYTES + RA_TR_W * 2) + RA_TR_SHADOW_PX * (uint32_t)(e->kind == RA_TR_LIBRARY ? RA_UI_H : RA_UI_W),
+                     "%s: two RGB565 snapshots + one shadow strip held (%u bytes)", what, (unsigned)ra_trans_bytes_held());
+            st_check(st, !tr_dest_open(app, e->kind), "%s: nothing switched while dragging", what);
+            tr_hold_release(app, e, part, 120);
+            st_check(st, ra_trans_active() && !ra_trans_dragging(), "%s: released, the screen settles back", what);
+            advance_ms(st, app, 220);
+            const ra_trans_stats_t *ls = ra_trans_last();
+            st_check(st, !ra_trans_active() && ls->outcome == RA_TR_OUT_SPRING && !tr_dest_open(app, e->kind),
+                     "%s: sprang back within 200 ms, nothing opened (outcome %d)", what, ls->outcome);
+            st_check(st, ra_trans_bytes_held() == 0 && lv_anim_count_running() == 0 && tr_timer_count() == timers0,
+                     "%s: idle again: no bytes, no animation, no extra timer (%d timers, %d before)", what, tr_timer_count(), timers0);
+            st_check(st, ls->frames >= 3 && ls->settle_frames >= 2 && ls->max_offset == part,
+                     "%s: frames drawn while dragging and settling (%u, %u settle)", what, (unsigned)ls->frames, (unsigned)ls->settle_frames);
+            st_check(st, ls->heap_before >= ls->heap_during + ls->bytes && ls->heap_after + 4096 >= ls->heap_during + ls->bytes,
+                     "%s: heap %u before, %u during, %u after (snapshots %u bytes returned)", what, (unsigned)ls->heap_before,
+                     (unsigned)ls->heap_during, (unsigned)ls->heap_after, (unsigned)ls->bytes);
+            ui = ui_of(app);
+            ra_ui_swipe_stats_t s1;
+            ra_ui_swipe_stats(ui, &s1);
+            st_check(st, s1.slide_back == s0.slide_back + 1 && s1.by_slide == s0.by_slide, "%s: counted as a slide back", what);
+
+            /* b. past 1/3, still, release: completes; mid-drag golden. */
+            int far = D * 45 / 100;
+            tr_press_move(app, e, far, 10, 16);
+            snprintf(what, sizeof(what), "%s %s mid-drag", e->name, tn);
+            tr_shot_path(st, mid, sizeof(mid), "f11_mid");
+            app_screenshot(app, mid);
+            char gname[96];
+            snprintf(gname, sizeof(gname), "9%d_f11_slide_%s_mid_%s", 1 + k, e->name, tn);
+            st_shot(st, app, gname);
+            /* The LVGL draw path (any non-32-bit layer) gives the same frame. */
+            {
+                lv_draw_buf_t *b16 = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_RGB565);
+                int off = 0, n16 = 0;
+                if(b16) {
+                    for(int y = 6; y < RA_UI_H; y += 47) {
+                        for(int x = 3; x < RA_UI_W; x += 29) {
+                            uint16_t c = ((const uint16_t *)(b16->data + y * b16->header.stride))[x];
+                            uint32_t rgb = (((uint32_t)(c >> 11) * 255 / 31) << 16) | (((uint32_t)((c >> 5) & 63) * 255 / 63) << 8) |
+                                           ((uint32_t)(c & 31) * 255 / 31);
+                            n16++;
+                            if(!ep_near(rgb, ep_pixel(mid, x, y), 16)) off++;
+                        }
+                    }
+                    lv_draw_buf_destroy(b16);
+                }
+                st_check(st, b16 != NULL && n16 > 0 && off == 0, "%s: LVGL draw path (16-bit layer) matches the direct blit (%d of %d off)",
+                         what, off, n16);
+            }
+            tr_hold_release(app, e, far, 120);
+            st_check(st, tr_dest_open(app, e->kind), "%s: released past 1/3: the destination is open at once", what);
+            st_check(st, ra_trans_active(), "%s: ... while the overlay settles above it", what);
+            advance_ms(st, app, 220);
+            ls = ra_trans_last();
+            st_check(st, !ra_trans_active() && ls->outcome == RA_TR_OUT_DONE && ls->committed && ra_trans_bytes_held() == 0,
+                     "%s: completed within 200 ms and freed (outcome %d)", what, ls->outcome);
+            st_check(st, ls->direct_parts > 0 && ls->direct_parts * 4 >= ls->blit_parts * 3,
+                     "%s: frames take the direct 32-bit blit (%u of %u draws)", what, (unsigned)ls->direct_parts, (unsigned)ls->blit_parts);
+            if(e->kind != RA_TR_LIBRARY)   /* the Library has timers of its own */
+                st_check(st, lv_anim_count_running() == 0 && tr_timer_count() == timers0, "%s: nothing runs after the gesture", what);
+            tr_shot_path(st, dest, sizeof(dest), "f11_dest");
+            app_screenshot(app, dest);
+            tr_check_frame(st, mid, rest, dest, e->kind, far, what);
+            if(app_ui(app)) {
+                ra_ui_swipe_stats_t s2;
+                ra_ui_swipe_stats(ui_of(app), &s2);
+                if(e->kind != RA_TR_LIBRARY)
+                    st_check(st, s2.by_slide == s1.by_slide + 1 && s2.last_path == RA_UI_SWIPE_PATH_SLIDE,
+                             "%s: acted as a slide swipe", what);
+            }
+
+            /* c. fling: 60 px in three quick reads. */
+            ui = tr_back_to_reader(st, app);
+            if(!st_check(st, ui != NULL, "reader back after %s", what)) break;
+            tr_press_move(app, e, 60, 3, 16);
+            snprintf(what, sizeof(what), "%s %s fling", e->name, tn);
+            st_check(st, ra_trans_dragging(), "%s: the drag runs a transition", what);
+            ptr_step(app, e->x0 + e->dx * 60, e->y0 + e->dy * 60, 0, 16);
+            lv_timer_handler();
+            st_check(st, tr_dest_open(app, e->kind), "%s: a 60 px fling completes", what);
+            advance_ms(st, app, 220);
+            ls = ra_trans_last();
+            st_check(st, ls->outcome == RA_TR_OUT_DONE && !ra_trans_active() && ra_trans_bytes_held() == 0,
+                     "%s: settled and freed (outcome %d)", what, ls->outcome);
+        }
+    }
+    ui = tr_back_to_reader(st, app);
+    ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_LIGHT);
+    advance_ms(st, app, 60);
+
+    /* 3. Allocation failure: the instant switch, as before F11. */
+    for(int k = 0; k < 3; k++) {
+        const tr_edge_t *e = &k_tr_edges[k];
+        ui = tr_back_to_reader(st, app);
+        if(ui == NULL) break;
+        ra_trans_env_t env = env0;
+        env.alloc = tr_fail_alloc;
+        ra_trans_set_env(&env);
+        uint32_t no_mem0 = ra_trans_count(RA_TR_OUT_NO_MEM);
+        int travel = e->kind == RA_TR_LIBRARY ? 100 : 150;
+        tr_press_move(app, e, travel, 8, 16);
+        st_check(st, !ra_trans_active() && ra_trans_count(RA_TR_OUT_NO_MEM) == no_mem0 + 1 && ra_trans_bytes_held() == 0,
+                 "%s alloc failure: no overlay, nothing held (outcome %d)", e->name, ra_trans_last()->outcome);
+        tr_hold_release(app, e, travel, 0);
+        st_check(st, tr_dest_open(app, e->kind), "%s alloc failure: the release still switches instantly", e->name);
+        ra_trans_set_env(&env0);
+    }
+
+    /* 4. Audio lead guard. */
+    {
+        const tr_edge_t *e = &k_tr_edges[2];
+        ui = tr_back_to_reader(st, app);
+        ra_trans_env_t env = env0;
+        env.lead_ms = tr_test_lead;
+        ra_trans_set_env(&env);
+        /* a. low at the start: refused, instant. */
+        s_tr_lead = RA_TR_MIN_LEAD_MS - 1;
+        tr_press_move(app, e, 150, 8, 16);
+        st_check(st, !ra_trans_active() && ra_trans_last()->outcome == RA_TR_OUT_LOW_LEAD,
+                 "low lead at the start: no overlay (outcome %d)", ra_trans_last()->outcome);
+        tr_hold_release(app, e, 150, 0);
+        st_check(st, ra_ui_settings_open(ui), "low lead at the start: Settings opens instantly");
+        /* b. drops mid-drag: snapped at once, the release decides instantly. */
+        ui = tr_back_to_reader(st, app);
+        s_tr_lead = 1500;
+        tr_press_move(app, e, 60, 4, 16);
+        st_check(st, ra_trans_dragging(), "healthy lead: the drag animates");
+        s_tr_lead = 120;
+        ptr_step(app, e->x0, e->y0 + 80, 1, 16);
+        lv_timer_handler();
+        const ra_trans_stats_t *ls = ra_trans_last();
+        st_check(st, !ra_trans_active() && ls->outcome == RA_TR_OUT_SNAP_LEAD && ls->min_lead_ms == 120 && ra_trans_bytes_held() == 0,
+                 "lead drops mid-drag: torn down at once (outcome %d, min lead %d)", ls->outcome, (int)ls->min_lead_ms);
+        ptr_step(app, e->x0, e->y0 + 150, 1, 16);
+        lv_timer_handler();
+        st_check(st, !ra_trans_active(), "no overlay comes back in the same press");
+        ptr_step(app, e->x0, e->y0 + 150, 0, 16);
+        lv_timer_handler();
+        st_check(st, ra_ui_settings_open(ui), "after the snap the release opens Settings instantly");
+        /* c. drops while settling: jumps to the end. */
+        ui = tr_back_to_reader(st, app);
+        s_tr_lead = 1500;
+        tr_press_move(app, e, 200, 8, 16);
+        tr_hold_release(app, e, 200, 48);
+        st_check(st, ra_ui_settings_open(ui) && ra_trans_active(), "healthy lead: completes and settles");
+        s_tr_lead = 90;
+        advance_ms(st, app, 20);
+        ls = ra_trans_last();
+        st_check(st, !ra_trans_active() && ls->outcome == RA_TR_OUT_SNAP_LEAD && ls->committed && ra_ui_settings_open(ui),
+                 "lead drops while settling: snapped to the end (outcome %d)", ls->outcome);
+        s_tr_lead = -1;
+        ra_trans_set_env(&env0);
+    }
+
+    /* 5. During (mock) narration: Library slide keeps narration playing. */
+    {
+        const tr_edge_t *e = &k_tr_edges[0];
+        ui = tr_back_to_reader(st, app);
+        if(!app_state(app)->playing) ra_ui_on_play_pause(ui);
+        advance_ms(st, app, 400);
+        int playing0 = app_state(app)->playing;
+        int32_t ms0 = app_state(app)->media_ms;
+        tr_press_move(app, e, 140, 10, 16);
+        tr_hold_release(app, e, 140, 32);
+        advance_ms(st, app, 260);
+        st_check(st, playing0 && app_state(app)->playing && app_library_in_library(app) && ra_trans_last()->outcome == RA_TR_OUT_DONE,
+                 "a Library slide during narration completes and narration keeps playing");
+        st_check(st, app_state(app)->media_ms > ms0, "narration advanced through the slide (%d -> %d ms)", (int)ms0, (int)app_state(app)->media_ms);
+        ui = tr_back_to_reader(st, app);
+        if(ui && app_state(app)->playing) ra_ui_on_play_pause(ui);
+        advance_ms(st, app, 60);
+    }
+
+    /* 6. Cost on this machine: snapshots and one overlay frame, real clock. */
+    {
+        const tr_edge_t *e = &k_tr_edges[0];
+        ui = tr_back_to_reader(st, app);
+        ra_trans_env_t env = env0;
+        env.now_us = tr_real_us;
+        ra_trans_set_env(&env);
+        ptr_step(app, e->x0, e->y0, 1, 0);
+        lv_timer_handler();
+        ptr_step(app, e->x0 + 12, e->y0, 1, 16);
+        uint64_t worst = 0, sum = 0;
+        int n = 0;
+        for(int i = 1; i <= 40; i++) {
+            ptr_step(app, e->x0 + 12 + i * 5, e->y0, 1, 16);
+            uint64_t t0 = mono_us();
+            lv_refr_now(NULL);
+            uint64_t dt = mono_us() - t0;
+            sum += dt;
+            if(dt > worst) worst = dt;
+            n++;
+        }
+        ptr_step(app, e->x0 + 212, e->y0, 0, 16);
+        lv_timer_handler();
+        advance_ms(st, app, 260);
+        const ra_trans_stats_t *ls = ra_trans_last();
+        double avg = n ? (double)sum / n / 1000.0 : 0;
+        st_out(st, "    F11 mock cost: snapshots %.2f ms (both), overlay frame avg %.3f ms, worst %.3f ms (%d frames) -> %.0f fps renderable; blit avg %u us, worst %u us; %u bytes held",
+               ls->snap_us / 1000.0, avg, worst / 1000.0, n, avg > 0 ? 1000.0 / avg : 0.0,
+               (unsigned)(ls->blit_parts ? ls->blit_us_sum / ls->blit_parts : 0), (unsigned)ls->blit_us_max, (unsigned)ls->bytes);
+        st_check(st, n == 40 && avg > 0 && worst < 16000, "an overlay frame renders in < 16 ms here (worst %.3f ms)", worst / 1000.0);
+        ra_trans_set_env(&env0);
+    }
+
+    ptr_detach();
+    app_destroy(app);
+    st_check(st, !ra_trans_active() && ra_trans_bytes_held() == 0, "nothing held after the app is gone");
+    st_step_end(st, id, fb, NULL, "slides: %u done, %u back, %u snapped, %u refused (mem), %u refused (lead)",
+                (unsigned)ra_trans_count(RA_TR_OUT_DONE), (unsigned)ra_trans_count(RA_TR_OUT_SPRING),
+                (unsigned)ra_trans_count(RA_TR_OUT_SNAP_LEAD), (unsigned)ra_trans_count(RA_TR_OUT_NO_MEM),
+                (unsigned)ra_trans_count(RA_TR_OUT_LOW_LEAD));
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -6056,6 +6594,8 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* ---------------- Phase P: inline images ---------------- */
     step_inline_images(&st, &base);
+    /* ---------------- Phase Q: F11 interactive transitions ---------------- */
+    step_transitions(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);

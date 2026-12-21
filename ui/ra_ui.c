@@ -17,6 +17,8 @@
  * / src / text write on fixed-size objects, made only when the value really
  * changes (S1: zero LVGL writes per idle poll). No lv_anim, no periodic UI
  * timer: the notice, "Back to where I was" and "Resumed" timers are one-shot.
+ * The one exception is an edge-swipe transition (F11, ra_transition.c): a
+ * snapshot overlay and its settle animation exist only during a gesture.
  */
 #include "ra_ui.h"
 #include "ra_theme.h"
@@ -26,6 +28,7 @@
 #include "ra_widgets.h"
 #include "ra_setpanel.h"
 #include "ra_inline.h"
+#include "ra_transition.h"
 
 /* ---- Palette (current global theme, read at call time) ------------------- */
 #define PAL               (ra_theme())
@@ -188,6 +191,9 @@ struct ra_ui {
         uint32_t t0, t_up;
         int page0, serial0; /* the page under the finger when it went down */
         int list_top0;      /* Contents list at its top when the finger went down */
+        int tr;             /* F11: 0 undecided, 1 this press drags a transition, 2 none */
+        int tr_kind;        /* RA_TR_* while tr == 1 */
+        int tr_lib_hidden;  /* the Library root was hidden before its snapshot */
     } sw;
     ra_ui_swipe_stats_t swipe_stats;
 
@@ -346,7 +352,7 @@ static lv_obj_t *find_button(ra_ui_t *ui, int id)
         int slot = RA_UI_BTN_CHAPTER_BASE + (id - RA_UI_BTN_CHAPTER_BASE) % CHAPTER_ROWS;
         return ui->btn_ctx[slot].id == id ? ui->buttons[slot] : NULL;
     }
-    if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_FONT_INTER)
+    if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_TRANS_INSTANT)
         return ra_setpanel_segment(ui->setp, id - RA_UI_BTN_SET_LIGHT);
     if(id == RA_UI_BTN_SETTINGS_DONE) return ra_setpanel_back(ui->setp);
     return ui->buttons[id];
@@ -766,6 +772,8 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
 void ra_ui_destroy(ra_ui_t *ui)
 {
     if(ui == NULL) return;
+    /* A drag still bound to this reader ends; a completed slide settles on. */
+    if(ui->sw.tr == 1 && ra_trans_dragging()) ra_trans_abort();
     lv_timer_t **timers[4] = { &ui->notice_timer, &ui->back_timer, &ui->resumed_timer, &ui->bm_prompt_timer };
     for(int i = 0; i < 4; i++) {
         if(*timers[i]) lv_timer_delete(*timers[i]);
@@ -2786,6 +2794,11 @@ void ra_ui_choose_setting(ra_ui_t *ui, int what, int value)
             if(s->figures_on == value) return;
             s->figures_on = value;
             break;
+        case RA_UI_SET_TRANS:
+            value = value == RA_TRANS_INSTANT ? RA_TRANS_INSTANT : RA_TRANS_SLIDE;
+            if(s->transitions == value) return;
+            s->transitions = value;
+            break;
         case RA_UI_SET_FONT:
             value = value == RA_FONT_INTER ? RA_FONT_INTER : RA_FONT_VIBES;
             if(s->font == value && ra_font_family_get() == value) return;
@@ -2835,18 +2848,12 @@ static int list_at_top(const ra_ui_t *ui)
     return lv_obj_get_scroll_y(ui->chapter_list) <= 0;
 }
 
-static int on_swipe(ra_ui_t *ui, int x0, int y0, int dx, int dy, int path, int list_top0)
+/* Act on a recognised swipe: stats, the trace hook, then the action (which
+ * can destroy ui: the Library switch). */
+static void swipe_act(ra_ui_t *ui, int act, int path)
 {
-    if(ui == NULL || ui->settings_open || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN))
-        return RA_UI_SWIPE_NONE;
-    int act;
-    if(ui->drawer_open) act = contents_closes(list_top0, x0, dx, dy) ? RA_UI_SWIPE_CLOSE : RA_UI_SWIPE_NONE;
-    else act = ra_ui_swipe_classify(x0, y0, dx, dy);
-    if(act == RA_UI_SWIPE_NONE) {
-        ui->swipe_stats.ignored++;
-        return act;
-    }
     if(path == RA_UI_SWIPE_PATH_GESTURE) ui->swipe_stats.by_gesture++;
+    else if(path == RA_UI_SWIPE_PATH_SLIDE) ui->swipe_stats.by_slide++;
     else ui->swipe_stats.by_delta++;
     ui->swipe_stats.last_action = act;
     ui->swipe_stats.last_path = path;
@@ -2872,7 +2879,145 @@ static int on_swipe(ra_ui_t *ui, int x0, int y0, int dx, int dy, int path, int l
             break;
         default: break;
     }
+}
+
+static int on_swipe(ra_ui_t *ui, int x0, int y0, int dx, int dy, int path, int list_top0)
+{
+    if(ui == NULL || ui->settings_open || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN))
+        return RA_UI_SWIPE_NONE;
+    int act;
+    if(ui->drawer_open) act = contents_closes(list_top0, x0, dx, dy) ? RA_UI_SWIPE_CLOSE : RA_UI_SWIPE_NONE;
+    else act = ra_ui_swipe_classify(x0, y0, dx, dy);
+    if(act == RA_UI_SWIPE_NONE) {
+        ui->swipe_stats.ignored++;
+        return act;
+    }
+    swipe_act(ui, act, path);
     return act;
+}
+
+/* ---- F11 interactive transitions ------------------------------------------
+ * An edge drag from the reader (nothing open over it, Slide chosen) becomes
+ * a transition once the finger has gone RA_UI_TAP_SLOP along the edge's
+ * axis, toward the destination:
+ *   - right from the left edge (x0 < RA_UI_EDGE_PX): Library;
+ *   - up from the strip (y0 >= RA_UI_STRIP_Y): Contents;
+ *   - down from the top bar (y0 < RA_UI_HEADER_H): Settings.
+ * The snapshots are taken then, once (not at the press itself: a tap on a
+ * strip or bar button must stay free). The release decides (1/3 of the
+ * distance or a fling); a completed one switches at once through the same
+ * action an instant swipe takes (path RA_UI_SWIPE_PATH_SLIDE) while the
+ * overlay settles above the real destination. Any refusal (allocation, low
+ * audio lead, no Library root) leaves the press to the instant rules. */
+
+static int tr_dest(void *ctx, int kind, int on)
+{
+    ra_ui_t *ui = ctx;
+    switch(kind) {
+        case RA_TR_LIBRARY: {
+            lv_obj_t *lib = ui->cbs.library_root ? ui->cbs.library_root(ui->cbs.ctx) : NULL;
+            if(lib == NULL) return 0;
+            if(on) {
+                ui->sw.tr_lib_hidden = lv_obj_has_flag(lib, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_add_flag(ui->root, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_remove_flag(lib, LV_OBJ_FLAG_HIDDEN);
+            }
+            else {
+                if(ui->sw.tr_lib_hidden) lv_obj_add_flag(lib, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_remove_flag(ui->root, LV_OBJ_FLAG_HIDDEN);
+            }
+            return 1;
+        }
+        case RA_TR_CONTENTS:
+            if(ui->drawer == NULL) return 0;
+            ui->drawer_open = on;
+            ui->scrolled_cur = -1;
+            if(on) {
+                lv_obj_remove_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_move_to_index(ui->drawer, -1);
+            }
+            else lv_obj_add_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
+            ra_ui_refresh(ui);
+            return 1;
+        case RA_TR_SETTINGS:
+            if(ui->setp == NULL) return 0;
+            if(on) ra_setpanel_sync(ui->setp, &ui->set);
+            ra_setpanel_show(ui->setp, on);
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static int tr_travel(int kind, int dx, int dy)
+{
+    return kind == RA_TR_LIBRARY ? dx : kind == RA_TR_CONTENTS ? -dy : dy;
+}
+
+static void set_pressed_sentence(ra_ui_t *ui, int s);
+
+/* PRESSING: start a transition once the drag is clear, then follow it. */
+static void tr_track(ra_ui_t *ui, int dx, int dy)
+{
+    if(ui->sw.tr == 1) {
+        if(ra_trans_dragging()) ra_trans_drag(tr_travel(ui->sw.tr_kind, dx, dy));
+        if(!ra_trans_dragging()) ui->sw.tr = 2;     /* snapped (low lead): instant rules */
+        return;
+    }
+    if(ui->sw.tr) return;
+    int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    if(ax < RA_UI_TAP_SLOP && ay < RA_UI_TAP_SLOP) return;
+    ui->sw.tr = 2;                                   /* decided now, once */
+    if(ui->set.transitions != RA_TRANS_SLIDE || ui->sw.held || ui->sw.still || ui->sw.done) return;
+    if(ui->drawer_open || ui->settings_open || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) return;
+    if(lv_tick_elaps(ui->sw.t0) > RA_UI_SWIPE_MAX_MS) return;
+    int kind = RA_TR_NONE;
+    if(ui->sw.x0 < RA_UI_EDGE_PX && dx > 0 && ax > ay) kind = RA_TR_LIBRARY;
+    else if(ui->sw.y0 >= RA_UI_STRIP_Y && dy < 0 && ay > ax) kind = RA_TR_CONTENTS;
+    else if(ui->sw.y0 < RA_UI_HEADER_H && dy > 0 && ay > ax) kind = RA_TR_SETTINGS;
+    if(kind == RA_TR_NONE) return;
+    /* The snapshot shows the reader at rest: no pressed tint. */
+    set_pressed_sentence(ui, -1);
+    lv_obj_t *act = lv_indev_get_active_obj();
+    if(act) lv_obj_remove_state(act, LV_STATE_PRESSED);
+    if(!ra_trans_begin(kind, lv_obj_get_screen(ui->root), tr_dest, ui)) {
+        ui_status(ui, "slide refused: instant switch");
+        return;
+    }
+    ui->sw.tr = 1;
+    ui->sw.tr_kind = kind;
+    ra_trans_drag(tr_travel(kind, dx, dy));
+}
+
+/* RELEASED with a transition being dragged: 1 when it handled the press. */
+static int tr_release(ra_ui_t *ui, lv_indev_t *indev, int dx, int dy)
+{
+    if(ui->sw.tr != 1 || !ra_trans_dragging()) return 0;
+    ui->sw.done = 1;
+    lv_indev_reset(indev, NULL);                    /* never a click after a drag */
+    int kind = ui->sw.tr_kind;
+    ra_trans_drag(tr_travel(kind, dx, dy));
+    int r = ra_trans_release();
+    if(r < 0) {                                     /* snapped just now: instant rules */
+        ui->sw.done = 0;
+        ui->sw.tr = 2;
+        return 0;
+    }
+    if(r == 0) {
+        ui->swipe_stats.slide_back++;
+        ui_status(ui, "slide: back");
+        return 1;
+    }
+    int act = kind == RA_TR_LIBRARY ? RA_UI_SWIPE_LIBRARY :
+              kind == RA_TR_CONTENTS ? RA_UI_SWIPE_CONTENTS : RA_UI_SWIPE_SETTINGS;
+    swipe_act(ui, act, RA_UI_SWIPE_PATH_SLIDE);     /* may destroy ui */
+    ra_trans_raise();
+    return 1;
+}
+
+int ra_ui_sliding(const ra_ui_t *ui)
+{
+    return ui && ui->sw.tr == 1 && ra_trans_dragging();
 }
 
 /* A swipe given whole (no press tracked): the list position now is the one
@@ -2957,6 +3102,8 @@ static void root_event_cb(lv_event_t *e)
             ui->sw.moved = 0;
             ui->sw.t0 = lv_tick_get();
             ui->sw.list_top0 = list_at_top(ui);
+            ui->sw.tr = 0;
+            if(ra_trans_active()) ra_trans_abort();   /* a settle still running ends now */
             break;
         case LV_EVENT_PRESSING:
             if(ui->sw.down) {
@@ -2973,13 +3120,17 @@ static void root_event_cb(lv_event_t *e)
                     ui->sw.still = 1;
                     bm_row_hold(ui);
                 }
+                if(!ui->sw.done) tr_track(ui, (int)(p.x - ui->sw.x0), (int)(p.y - ui->sw.y0));
             }
             break;
         case LV_EVENT_PRESS_LOST:
             ui->sw.down = 0;
+            if(ui->sw.tr == 1 && ra_trans_dragging()) ra_trans_abort();
+            ui->sw.tr = 2;
             break;
         case LV_EVENT_GESTURE: {
             if(!ui->sw.down || ui->sw.done) break;
+            if(ui->sw.tr == 1 && ra_trans_dragging()) break;   /* the release decides */
             /* A hold (still RA_UI_LONG_PRESS_MS, acted or not) is never
              * followed by a swipe, and a swipe ends within
              * RA_UI_SWIPE_MAX_MS of the press: a flick after a long press
@@ -3014,6 +3165,7 @@ static void root_event_cb(lv_event_t *e)
             if(ui->sw.done) break;
             int dx = (int)(p.x - ui->sw.x0);
             int dy = (int)(p.y - ui->sw.y0);
+            if(tr_release(ui, indev, dx, dy)) break;        /* F11: may destroy ui */
             int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
             int moved = (int)ui->sw.moved;
             if(ax > moved) moved = ax;
@@ -3240,7 +3392,7 @@ static void btn_event_cb(lv_event_t *e)
             ra_ui_on_bookmark(ui);
             break;
         default:
-            if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_FONT_INTER) {
+            if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_TRANS_INSTANT) {
                 int what, value;
                 ra_setpanel_segment_choice(id - RA_UI_BTN_SET_LIGHT, &what, &value);
                 ra_ui_choose_setting(ui, what, value);

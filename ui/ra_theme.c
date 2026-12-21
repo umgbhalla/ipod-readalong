@@ -198,6 +198,7 @@ void ra_settings_defaults(ra_settings_t *s)
     s->speed = RA_SPEED_1X;
     s->sleep_min = 0;
     s->font = RA_FONT_VIBES;
+    s->transitions = RA_TRANS_SLIDE;
 }
 
 int ra_settings_valid_sleep(int minutes)
@@ -250,6 +251,10 @@ void ra_settings_parse(const char *buf, int len, ra_settings_t *s)
             if(word_eq(v, vn, "inter")) s->font = RA_FONT_INTER;
             else if(word_eq(v, vn, "vibes")) s->font = RA_FONT_VIBES;
         }
+        else if(word_eq(buf + ls, ke - ls, "transitions")) {
+            if(word_eq(v, vn, "instant")) s->transitions = RA_TRANS_INSTANT;
+            else if(word_eq(v, vn, "slide")) s->transitions = RA_TRANS_SLIDE;
+        }
     }
 }
 
@@ -276,6 +281,7 @@ int ra_settings_write(const ra_settings_t *s, char *buf, int cap)
     else if(s->sleep_min == 30) o = put_str(buf, cap, o, "sleep=30\n");
     else if(s->sleep_min == 60) o = put_str(buf, cap, o, "sleep=60\n");
     if(s->font == RA_FONT_INTER) o = put_str(buf, cap, o, "font=inter\n");
+    if(s->transitions == RA_TRANS_INSTANT) o = put_str(buf, cap, o, "transitions=instant\n");
     if(o < 0) { buf[0] = 0; return 0; }
     return o;
 }

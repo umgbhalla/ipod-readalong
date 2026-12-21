@@ -35,6 +35,7 @@
 #include "ra_audio_out.h"
 #include "ra_figure.h"
 #include "ra_inline.h"
+#include "ra_transition.h"
 #include "hb_heap.h"
 
 #define PKG_ROOT       "/Data/ReadAlong"
@@ -88,6 +89,7 @@ static int s_lib_ended;            /* EOF of this pass, independent of saved com
 static int s_audio_active;      /* real PCM engine owns the book audio */
 static int s_retry_book = -1;
 static int s_was_playing;
+static int32_t s_lead_rate;         /* sample rate of the open stream, for the F11 lead guard */
 static int s_reattaching;
 static void open_book_index(int i, int auto_start);
 
@@ -1850,6 +1852,7 @@ static void lib_set_chose(void *ctx, int what, int value)
     case RA_UI_SET_SLEEP: s.sleep_min = value; break;
     case RA_UI_SET_FIGURES: s.figures_on = value ? 1 : 0; break;
     case RA_UI_SET_FONT: s.font = value; ra_font_family_set(value); break;
+    case RA_UI_SET_TRANS: s.transitions = value; break;
     default: return;
     }
     s_cfg = s;
@@ -1944,11 +1947,47 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
 }
 
 /* RASWIPE a = RA_UI_SWIPE_* (1 next, 2 prev, 3 Library, 4 Contents,
- * 5 Settings), b = 1 LVGL gesture / 2 press-release delta fallback. */
+ * 5 Settings), b = 1 LVGL gesture / 2 press-release delta fallback /
+ * 3 F11 interactive slide completed. */
 static void cb_swiped(void *ctx, int action, int path)
 {
     (void)ctx;
     hb_trace_log("RASWIPE", (uint32_t)action, (uint32_t)path);
+}
+
+/* ---- F11 transitions: snapshots in the OS heap, the audio lead guard --- */
+
+static void *tr_alloc(uint32_t bytes) { return hb_os_alloc(bytes); }
+static void tr_free(void *p) { hb_os_free(p); }
+static uint32_t tr_heap_free(void) { return hb_os_heap_free(); }
+static uint32_t tr_now_us(void) { return hb_time_uptime_us(); }
+static void tr_trace(const char *tag, uint32_t a, uint32_t b) { hb_trace_log(tag, a, b); }
+
+/* Queued lead in ms while our own voice plays, else -1 (nothing to guard). */
+static int32_t tr_lead_ms(void)
+{
+    if (!s_audio_active || !s_was_playing || ra_playback_background() || s_lead_rate <= 0) return -1;
+    return (int32_t)(((uint64_t)ra_out_lead_frames() * 1000u) / (uint32_t)s_lead_rate);
+}
+
+static void transitions_env(void)
+{
+    ra_trans_env_t env;
+    memset(&env, 0, sizeof env);
+    env.alloc = tr_alloc;
+    env.free = tr_free;
+    env.heap_free = tr_heap_free;
+    env.lead_ms = tr_lead_ms;
+    env.now_us = tr_now_us;
+    env.trace = tr_trace;
+    ra_trans_set_env(&env);
+}
+
+/* The Library under a left-edge slide: its root, hidden behind the reader. */
+static lv_obj_t *cb_library_root(void *ctx)
+{
+    (void)ctx;
+    return s_lib ? ra_library_root(s_lib) : NULL;
 }
 
 static ra_ui_callbacks_t make_reader_cbs(void)
@@ -1972,6 +2011,7 @@ static ra_ui_callbacks_t make_reader_cbs(void)
     cbs.settings_changed = cb_settings_changed;
     cbs.swiped = cb_swiped;
     cbs.bookmarks_changed = cb_bookmarks_changed;
+    cbs.library_root = cb_library_root;
     return cbs;
 }
 
@@ -2197,6 +2237,7 @@ static void open_book_index(int i, int auto_start)
                 s_audio_active = 1;
                 if (source != RA_OPEN_LIVE && ra_playback_background())
                     ra_playback_publish_cues(&s_pkg, read_pkg_file, &s_loading);
+                s_lead_rate = af->stream.sample_rate;
                 apply_speed();
                 if (source == RA_OPEN_LIVE) {
                     ra_audio_state_t live;
@@ -2263,6 +2304,7 @@ HB_APP_ENTRY(payload_entry)
     s_last_poll_ms = hb_time_uptime_ms();
     s_last_autosave_ms = s_last_poll_ms;
     lv_display_add_event_cb(lv_display_get_default(), measure_display, LV_EVENT_ALL, NULL);
+    transitions_env();
     hb_lv_set_frame_cb(on_frame);
     hb_lv_set_post_cb(after_frame);
     if (s_reattaching) {

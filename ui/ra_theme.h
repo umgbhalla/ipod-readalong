@@ -94,6 +94,7 @@ int ra_settings_format(int theme, int figures_on, char *buf, int cap);
  * Lines are written only when they differ from the default, so a light,
  * figures-on, 1x, no-sleep file stays exactly "theme=light\n":
  *   theme=light|dark   figures=off   speed=0.5|2   sleep=15|30|60   font=inter
+ *   transitions=instant (F11; slide is the default)
  * (lines a newer or older build wrote, such as the dropped F7 motion= and
  * key_y_*=, are ignored and not written back).
  * speed is the narration rate choice (RA_SPEED_*); sleep_min is the sleep
@@ -108,7 +109,10 @@ typedef struct {
     int speed;        /* RA_SPEED_* */
     int sleep_min;    /* 0, 15, 30 or 60 */
     int font;         /* RA_FONT_VIBES (default) / RA_FONT_INTER: font= (F8) */
+    int transitions;  /* RA_TRANS_SLIDE (default) / RA_TRANS_INSTANT: transitions= (F11) */
 } ra_settings_t;
+#define RA_TRANS_SLIDE   0
+#define RA_TRANS_INSTANT 1
 #ifndef RA_FONT_VIBES
 #define RA_FONT_VIBES 0   /* same values as ui/fonts/ra_fonts.h */
 #define RA_FONT_INTER 1

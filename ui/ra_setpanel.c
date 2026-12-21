@@ -39,6 +39,7 @@ static const struct { int what, value; } k_choice[RA_SETPANEL_SEGS] = {
     { RA_UI_SET_SLEEP, 0 }, { RA_UI_SET_SLEEP, 15 }, { RA_UI_SET_SLEEP, 30 }, { RA_UI_SET_SLEEP, 60 },
     { RA_UI_SET_FIGURES, 1 }, { RA_UI_SET_FIGURES, 0 },
     { RA_UI_SET_FONT, RA_FONT_VIBES }, { RA_UI_SET_FONT, RA_FONT_INTER },
+    { RA_UI_SET_TRANS, RA_TRANS_SLIDE }, { RA_UI_SET_TRANS, RA_TRANS_INSTANT },
 };
 
 void ra_setpanel_segment_choice(int k, int *what, int *value)
@@ -170,10 +171,11 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
         { "Speed",              RA_SETPANEL_ROW0_Y + 108, 2, 3, 44 },
         { "Figures",            RA_SETPANEL_ROW0_Y + 162, 9, 2, 70 },
         { "Sleep\ntimer",       RA_SETPANEL_ROW0_Y + 216, 5, 4, 70 },
+        { "Transitions",        RA_SETPANEL_ROW0_Y + 322, 13, 2, 70 },
     };
     static const char *const names[RA_SETPANEL_SEGS] = {
         "Light", "Dark", "0.5\xC3\x97", "1\xC3\x97", "2\xC3\x97", "Off", "15 min", "30 min", "60 min",
-        "On", "Off", "Mono", "Sans",
+        "On", "Off", "Mono", "Sans", "Slide", "Instant",
     };
     for(unsigned r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
         int per = rows[r].n == 4 ? 2 : rows[r].n;            /* segments per line */
@@ -185,6 +187,9 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
                                      RA_SETPANEL_SEG_X - 16 - 4, ll * lh, rows[r].label, ui,
                                      c->ink_soft, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
         if(k_choice[rows[r].first].what == RA_UI_SET_SPEED) p->speed_label = label;
+        /* "Transitions" is 71 px in Inter 14, the label 64: tighten its
+         * tracking by 1 px rather than hyphenate the word. */
+        if(k_choice[rows[r].first].what == RA_UI_SET_TRANS) lv_obj_set_style_text_letter_space(label, -1, 0);
         for(int i = 0; i < rows[r].n; i++) {
             int k = rows[r].first + i;
             int x = RA_SETPANEL_SEG_X + (i % per) * (rows[r].w + 8);
@@ -251,6 +256,7 @@ int ra_setpanel_sync(ra_setpanel_t *p, const ra_settings_t *s)
             case RA_UI_SET_SLEEP:   on = s->sleep_min == v; break;
             case RA_UI_SET_FIGURES: on = (s->figures_on != 0) == (v != 0); break;
             case RA_UI_SET_FONT:    on = (s->font == RA_FONT_INTER) == (v == RA_FONT_INTER); break;
+            case RA_UI_SET_TRANS:   on = (s->transitions == RA_TRANS_INSTANT) == (v == RA_TRANS_INSTANT); break;
             default: break;
         }
         w += ra_w_set_checked(p->seg[k], on);

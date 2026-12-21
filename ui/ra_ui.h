@@ -167,6 +167,11 @@ typedef struct {
      * Contents removed one). The host persists ra_ui_bookmarks(). */
     void (*bookmarks_changed)(void *ctx);
 
+    /* Optional (F11): the Library's root object, hidden behind the reader,
+     * for the one snapshot of the Library a left-edge slide shows under the
+     * reader. NULL (or a NULL result): that swipe stays instant. */
+    lv_obj_t *(*library_root)(void *ctx);
+
     /* Optional: the Contents "Figures" section (below the chapters, above
      * Bookmarks) lists every figure of the book in reading order. The
      * section is hidden while figure_count returns 0 (or is NULL).
@@ -193,6 +198,7 @@ typedef struct ra_ui_figure_info {
 #define RA_UI_SET_FIGURES 4
 /* 5 was the F7 key-echo motion setting (dropped). */
 #define RA_UI_SET_FONT    6   /* F8: Vibes Mono / Inter */
+#define RA_UI_SET_TRANS   7   /* F11: RA_TRANS_SLIDE / RA_TRANS_INSTANT */
 
 typedef enum {
     RA_UI_BTN_DRAWER_TOGGLE = 0,
@@ -218,6 +224,8 @@ typedef enum {
     RA_UI_BTN_SET_FIG_OFF,
     RA_UI_BTN_SET_FONT_VIBES,   /* F8: Vibes Mono (default) */
     RA_UI_BTN_SET_FONT_INTER,   /* F8: Inter */
+    RA_UI_BTN_SET_TRANS_SLIDE,  /* F11: interactive slide (default) */
+    RA_UI_BTN_SET_TRANS_INSTANT,/* F11: instant switch */
     RA_UI_BTN_STRIP_A,          /* strip play/pause (0..48), = RA_UI_BTN_PLAY_PAUSE */
     RA_UI_BTN_BOOKMARK_ROW0,    /* Contents bookmark rows (RA_UI_MAX_BOOKMARKS) */
     RA_UI_BTN_FIGURE_ROW0 = RA_UI_BTN_BOOKMARK_ROW0 + RA_UI_MAX_BOOKMARKS, /* Contents figure rows */
@@ -332,6 +340,7 @@ void ra_ui_set_sleep_test_ms(ra_ui_t *ui, uint32_t ms);
 #define RA_UI_SWIPE_CLOSE     6   /* close the open Contents / Settings panel */
 #define RA_UI_SWIPE_PATH_GESTURE 1   /* LVGL LV_EVENT_GESTURE */
 #define RA_UI_SWIPE_PATH_DELTA   2   /* press/release delta fallback */
+#define RA_UI_SWIPE_PATH_SLIDE   3   /* F11 interactive transition completed */
 /* Pure classification of a reader swipe that starts at (x0, y0) (screen
  * coordinates) and moves by (dx, dy); moves under RA_UI_SWIPE_MIN_PX are
  * NONE. */
@@ -344,7 +353,11 @@ typedef struct {
     uint32_t ignored;       /* recognised moves that mapped to no action */
     int last_action;        /* RA_UI_SWIPE_* */
     int last_path;          /* RA_UI_SWIPE_PATH_* */
+    uint32_t by_slide;      /* F11: interactive transitions that completed */
+    uint32_t slide_back;    /* F11: interactive transitions that sprang back */
 } ra_ui_swipe_stats_t;
+/* F11: 1 while this reader's press drags an interactive transition. */
+int ra_ui_sliding(const ra_ui_t *ui);
 void ra_ui_swipe_stats(const ra_ui_t *ui, ra_ui_swipe_stats_t *out);
 
 /* Contents Figures section: the host's list changed (more figures known).

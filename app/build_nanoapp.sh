@@ -32,6 +32,7 @@ cp "$REPO/ui/ra_inline.c" "$REPO/ui/ra_inline.h" "$REPO/ui/ra_inline_map.c" "$RE
 cp "$REPO"/ui/fonts/*.c "$REPO/ui/fonts/ra_fonts.h" "$TARGET/"
 cp "$REPO/ui/ra_widgets.c" "$REPO/ui/ra_widgets.h" "$TARGET/"
 cp "$REPO/ui/ra_setpanel.c" "$REPO/ui/ra_setpanel.h" "$TARGET/"
+cp "$REPO/ui/ra_transition.c" "$REPO/ui/ra_transition.h" "$TARGET/"
 cp "$REPO/ui/icons/ra_icons.c" "$REPO/ui/icons/ra_icons.h" "$TARGET/"
 cp "$REPO/core/readalong.c" "$TARGET/readalong_core.c"
 cp "$REPO/core/readalong.h" "$REPO/core/readalong_player.h" "$TARGET/"

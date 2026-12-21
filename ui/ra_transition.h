@@ -1,0 +1,168 @@
+/*
+ * ra_transition.h — interactive edge-swipe transitions (goals F11).
+ *
+ * Like the stock iPod nano Settings swipe-back: once an edge drag is
+ * recognised, the current screen and the destination are each rendered ONCE
+ * into an RGB565 snapshot (two 240x432 buffers, 207,360 bytes each, held
+ * only during the gesture). Every frame after that only blits:
+ *
+ *   - the current screen slides with the finger;
+ *   - the destination sits underneath with parallax (1/3 speed) under a
+ *     black dim that fades as it is uncovered;
+ *   - a soft shadow strip (pre-rendered A8, RA_TR_SHADOW_PX) lies on the
+ *     destination along the moving screen's leading edge.
+ *
+ * A full-screen overlay object (last child of the screen, not clickable,
+ * reports COVER so LVGL draws nothing beneath it) does the drawing: one
+ * pass per pixel straight into the 32-bit layer (lookup tables carry the
+ * dim and the shadow), or LVGL image/rect draws for any other layer.
+ * Release past 1/3 of the distance, or a forward fling, completes with an
+ * ease-out of at most RA_TR_SETTLE_MAX_MS; otherwise it springs back. The
+ * owner performs the real screen switch at the release that completes, so
+ * the state is the destination's at once and only the pixels settle. Then
+ * both snapshots are freed and the overlay deleted: nothing is allocated
+ * and no timer runs while idle.
+ *
+ * Guard (north star): a transition starts only while the audio lead (env
+ * lead_ms, when audio plays) is >= RA_TR_MIN_LEAD_MS; if it drops below
+ * mid-gesture, the overlay is torn down at once (a drag falls back to the
+ * instant swipe at release, a settle jumps to its end). An allocation
+ * failure also falls back to the instant switch.
+ *
+ * Trace (env trace) at the end of each transition that started or was
+ * refused:
+ *   RATRANS  a = kind | outcome << 4 | snapshot ms << 16, b = min lead ms
+ *                (0xffffffff when no audio played)
+ *   RAFPS    a = frames drawn, b = ms from the first to the last frame
+ *   RAFPSA   a = settle frames | worst settle frame gap ms << 16, b = settle ms
+ *   RAFPSB   a = average overlay draw us, b = slowest overlay draw us
+ *   RATRHEAP a = heap free before the snapshots, b = heap free after they
+ *                were freed (env heap_free; 0 when unknown)
+ *
+ * Portability: lvgl.h + LVGL's private draw headers, no libc.
+ */
+#ifndef RA_TRANSITION_H_INCLUDED
+#define RA_TRANSITION_H_INCLUDED
+
+#include "lvgl.h"
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RA_TR_W               240
+#define RA_TR_H               432
+#define RA_TR_SNAP_BYTES      (RA_TR_W * RA_TR_H * 2)   /* one RGB565 snapshot */
+#define RA_TR_SHADOW_PX       10
+#define RA_TR_SHADOW_MAX_OPA  96      /* at the moving edge */
+#define RA_TR_DIM_MAX_OPA     110     /* destination dim while fully covered */
+#define RA_TR_PARALLAX_DIV    3       /* destination moves at 1/3 speed */
+#define RA_TR_SETTLE_MAX_MS   200
+#define RA_TR_SETTLE_MIN_MS   60
+#define RA_TR_FLING_PX_S      180     /* forward speed at release that completes */
+#define RA_TR_FLING_MIN_PX    40      /* ... once the drag is at least this long */
+#define RA_TR_VEL_WINDOW_MS   100     /* release speed is measured over this window */
+#define RA_TR_MIN_LEAD_MS     400     /* audio lead needed to animate */
+
+/* Kinds: which screen slides where. */
+#define RA_TR_NONE      0
+#define RA_TR_LIBRARY   1   /* right from the left edge: reader slides right over the Library */
+#define RA_TR_CONTENTS  2   /* up from the bottom strip: reader slides up over Contents */
+#define RA_TR_SETTINGS  3   /* down from the top bar: reader slides down over Settings */
+
+/* Outcomes (RATRANS a bits 4..7). */
+#define RA_TR_OUT_NONE       0
+#define RA_TR_OUT_DONE       1   /* released past 1/3 or flung: completed */
+#define RA_TR_OUT_SPRING     2   /* released short: sprang back */
+#define RA_TR_OUT_SNAP_LEAD  3   /* lead dropped mid-gesture: torn down at once */
+#define RA_TR_OUT_NO_MEM     4   /* snapshot allocation failed: instant switch */
+#define RA_TR_OUT_LOW_LEAD   5   /* lead too low at the start: instant switch */
+#define RA_TR_OUT_ABORT      6   /* owner aborted (new press, destroy) */
+
+typedef struct {
+    /* Snapshot memory (device: the OS heap; default lv_malloc / lv_free).
+     * alloc may return NULL: the transition then falls back. */
+    void *(*alloc)(uint32_t bytes);
+    void (*free)(void *p);
+    /* Optional: free heap bytes, for RATRHEAP. */
+    uint32_t (*heap_free)(void);
+    /* Optional: queued audio lead in ms, or < 0 when no audio plays. */
+    int32_t (*lead_ms)(void);
+    /* Optional: a microsecond clock (default lv_tick_get() * 1000). */
+    uint32_t (*now_us)(void);
+    /* Optional: trace sink for RATRANS / RAFPS / RAFPSA / RATRHEAP. */
+    void (*trace)(const char *tag, uint32_t a, uint32_t b);
+} ra_trans_env_t;
+
+typedef struct {
+    int kind;
+    int outcome;             /* RA_TR_OUT_* */
+    int committed;           /* the release completed (owner switched) */
+    uint32_t frames;         /* overlay frames drawn */
+    uint32_t ms;             /* first to last frame */
+    uint32_t settle_frames;  /* frames drawn while settling after the release */
+    uint32_t settle_ms;
+    uint32_t worst_gap_ms;   /* worst gap between settle frames */
+    uint32_t snap_us;        /* both snapshots rendered */
+    uint32_t heap_before;    /* env heap_free before the snapshots */
+    uint32_t heap_during;    /* ... while they were held */
+    uint32_t heap_after;     /* ... after they were freed */
+    uint32_t bytes;          /* bytes held during the gesture */
+    int32_t min_lead_ms;     /* lowest lead seen, -1 when no audio */
+    int max_offset;          /* furthest the screen moved (px) */
+    uint32_t blit_parts;     /* overlay draws (a frame can be several parts) */
+    uint32_t blit_us_sum;    /* time spent drawing them */
+    uint32_t blit_us_max;    /* the slowest one */
+    uint32_t direct_parts;   /* ... of which took the direct 32-bit blit */
+} ra_trans_stats_t;
+
+/* Install the environment (copied). NULL restores the defaults. */
+void ra_trans_set_env(const ra_trans_env_t *env);
+const ra_trans_env_t *ra_trans_env(void);
+
+/* The owner shows (on = 1) or restores (on = 0) the destination of kind on
+ * the screen, for the one destination snapshot. Returns 0 when it cannot. */
+typedef int (*ra_trans_dest_fn)(void *ctx, int kind, int on);
+
+/* Start a transition of kind over screen: snapshot the screen as it is, call
+ * dest(ctx, kind, 1), snapshot again, dest(ctx, kind, 0), then show the
+ * overlay at offset 0. Returns 1 when the overlay is up, 0 when the owner
+ * must keep its instant behaviour (see ra_trans_last()->outcome). */
+int ra_trans_begin(int kind, lv_obj_t *screen, ra_trans_dest_fn dest, void *ctx);
+
+/* The finger's travel toward the destination (px, clamped to the distance). */
+void ra_trans_drag(int travel);
+
+/* The finger lifted. Returns 1: completes (the owner switches now, then
+ * calls ra_trans_raise()), 0: springs back, -1: no transition is being
+ * dragged (the owner decides as without transitions). */
+int ra_trans_release(void);
+
+/* Pure decision used by ra_trans_release: completes when travel >= dist/3,
+ * or when the forward speed is >= RA_TR_FLING_PX_S after RA_TR_FLING_MIN_PX. */
+int ra_trans_commits(int kind, int travel, int speed_px_s);
+
+/* Keep the overlay above whatever the switch showed. */
+void ra_trans_raise(void);
+
+/* Tear down at once (no animation). Safe when idle. */
+void ra_trans_abort(void);
+
+int ra_trans_active(void);     /* overlay up (dragging or settling) */
+int ra_trans_dragging(void);   /* overlay up and the finger down */
+int ra_trans_kind(void);
+int ra_trans_offset(void);     /* current offset (px) */
+int ra_trans_distance(int kind);   /* 240 or 432 */
+lv_obj_t *ra_trans_overlay(void);
+/* The last finished (or refused) transition. */
+const ra_trans_stats_t *ra_trans_last(void);
+/* Transitions finished since start, by outcome (index RA_TR_OUT_*). */
+uint32_t ra_trans_count(int outcome);
+/* Bytes currently held (0 when idle). */
+uint32_t ra_trans_bytes_held(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* RA_TRANSITION_H_INCLUDED */
