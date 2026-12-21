@@ -1104,7 +1104,7 @@ static bool edge_rows(edges_t *g, lv_draw_buf_t *buf, lv_area_t strips[2])
     /* One uint16 count and at most w offsets per row, word aligned.
      * Raw pixels + offsets fit a single slide even at 408 x 80. */
     int pitch = (w + 2) / 2;
-    uint32_t *raw = ra_trans_scratch((uint32_t)(w + pitch) * h * sizeof(*raw), &gen);
+    uint32_t *raw = ra_trans_scratch(0, (uint32_t)(w + pitch) * h * sizeof(*raw), &gen);
     if(!raw || (uintptr_t)raw % 4) return false;
     if(saved.owner != g || saved.generation != gen || saved.surface != buf->data || saved.paper != PAL->paper ||
        !lv_area_is_equal(&strips[0], &saved.area[0]) || !lv_area_is_equal(&strips[1], &saved.area[1])) {
@@ -1157,7 +1157,7 @@ static void edges_delete_cb(lv_event_t *e)
 
 /* Finish every queued draw task of the layer, so its buffer holds what is
  * under the strip. */
-static void flush_layer(lv_layer_t *l)
+void ra_comp_flush_layer(lv_layer_t *l)
 {
     for(int tries = 0; tries < 32; tries++) {
         int pending = 0;
@@ -1225,7 +1225,7 @@ static int fade_direct(edges_t *g, lv_layer_t *l, const lv_area_t *a, int top)
     if(b == NULL || b->data == NULL || b->header.cf != LV_COLOR_FORMAT_XRGB8888 || (b->header.stride & 3) ||
        ((uintptr_t)b->data & 3) || !lv_area_intersect(&c, a, &l->_clip_area) || !lv_area_intersect(&c, &c, &l->buf_area))
         return 0;
-    flush_layer(l);
+    ra_comp_flush_layer(l);
     lv_display_t *d = lv_obj_get_display(g->obj);
     lv_area_t strips[2];
     uint32_t *raw = NULL;

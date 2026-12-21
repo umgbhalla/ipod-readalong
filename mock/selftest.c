@@ -11175,6 +11175,68 @@ static void sp_returns(st_t *st, app_t *app, const char *tag)
     sp_check(st, &r);
 }
 
+/* Optional parity run with an unmodified package. A copy of book.pos in
+ * the test sandbox selects the saved chapter. All writes stay in the
+ * sandbox, including the chapter position during the four playback runs. */
+static void step_scroll_book(st_t *st, const app_opts_t *base)
+{
+    const char *id = "scrollbook";
+    int fb = st_step_begin(st, id, "book playback in DIRECT mode, both themes and orientations");
+    char source[1400];
+    snprintf(source, sizeof(source), "%s/book.pos", st->sandbox);
+    for(int land = 0; land < 2; land++) for(int dark = 0; dark < 2; dark++) {
+        app_opts_t ao = *base;
+        ao.direct = ao.headless = 1;
+        ao.theme = dark ? APP_THEME_DARK : APP_THEME_LIGHT;
+        ao.state_dir = st->sandbox;
+        ao.state_path = st->path_a;
+        FILE *f = fopen(source, "rb");
+        if(f) {
+            char pos[1024];
+            size_t n = fread(pos, 1, sizeof pos, f);
+            fclose(f);
+            f = fopen(ao.state_path, "wb");
+            if(!st_check(st, f != NULL, "can stage the position")) break;
+            int ok = n > 0 && n < sizeof pos && fwrite(pos, 1, n, f) == n;
+            fclose(f);
+            if(!st_check(st, ok, "copied the saved position")) break;
+            ao.fresh = 0;
+        }
+        char err[512] = "", tag[64];
+        snprintf(tag, sizeof(tag), "book_%s_%s", land ? "land" : "portrait", dark ? "dark" : "light");
+        app_t *app = app_create(&ao, err, sizeof err);
+        if(!st_check(st, app != NULL, "%s: open book: %s", tag, err)) continue;
+        st_check(st, ao.fresh || app_restored_from_state(app), "%s: restored requested chapter", tag);
+        ptr_attach();
+        sp_run_t r = { .tag = tag };
+        if(land) app_set_tilt(app, 270);
+        sp_wait(st, app, &r, 960);
+        st_check(st, app_layout(app) == (land ? RA_LAYOUT_LANDSCAPE : RA_LAYOUT_PORTRAIT) &&
+                 ra_theme_get() == (dark ? RA_THEME_DARK : RA_THEME_LIGHT), "%s: appearance and layout", tag);
+        ra_ui_t *ui = app_ui_mut(app);
+        if(ui && app_backend(app)) {
+            if(!mock_backend_playing(app_backend(app))) ra_ui_on_play_pause(ui);
+            ra_ui_follow(ui);
+            ra_ui_word_stats_t begin, end;
+            ra_ui_word_stats(ui, &begin);
+            for(int i = 0; i < 1440; i++) sp_wait(st, app, &r, 16);
+            int x = land ? 216 : 120, lo = land ? 50 : 100, hi = land ? 190 : 315;
+            sp_drag(st, app, &r, x, hi, x, lo, 55, 16, 0, 1300);
+            sp_drag(st, app, &r, x, lo, x, hi, 55, 16, 0, 1300);
+            ra_ui_word_stats(ui, &end);
+            st_check(st, end.moves > begin.moves, "%s: timed words changed (%u)", tag, (unsigned)(end.moves - begin.moves));
+            if(mock_backend_playing(app_backend(app))) ra_ui_on_play_pause(ui);
+            sp_wait(st, app, &r, 320);
+            sp_drag(st, app, &r, x, hi, x, lo, 15, 16, 0, 2100);
+        }
+        else st_check(st, 0, "%s: reader and clock", tag);
+        sp_check(st, &r);
+        ptr_detach();
+        app_destroy(app);
+    }
+    st_step_end(st, id, fb, NULL, "package frames and device panel match a fresh render");
+}
+
 static void step_scroll_px(st_t *st, const app_opts_t *base)
 {
     const char *id = "scrollpx";
@@ -11373,8 +11435,9 @@ int selftest_run(const selftest_opts_t *opts)
         return st.failures ? 1 : 0;
     }
     /* RA_SELFTEST_ONLY=scrollpx runs just the scroll frame pixels step. */
-    if(only != NULL && strcmp(only, "scrollpx") == 0) {
-        step_scroll_px(&st, &base);
+    if(only != NULL && (!strcmp(only, "scrollpx") || !strcmp(only, "scrollbook"))) {
+        if(!strcmp(only, "scrollbook")) step_scroll_book(&st, &base);
+        else step_scroll_px(&st, &base);
         st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps, only %s)", st.failures ? "FAIL" : "PASS", st.checks,
                st.failures, st.steps, only);
         return st.failures ? 1 : 0;

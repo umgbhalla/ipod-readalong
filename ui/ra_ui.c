@@ -29,7 +29,7 @@
 #include "ra_theme.h"
 #include "ra_fonts.h"
 #include "src/misc/lv_text_private.h"   /* same line breaks as lv_text_get_size */
-#include "src/misc/lv_area_private.h"   /* lv_area_intersect (F11b zoom rect) */
+#include "lvgl_private.h"   /* direct layer clip and glyph coverage */
 #include "ra_icons.h"
 #include "ra_widgets.h"
 #include "ra_setpanel.h"
@@ -116,7 +116,9 @@ typedef struct {
     int16_t hang;           /* F5 list item's first line: marker column, 0 none */
     char marker[8];
     int16_t drawn_hi, drawn_press;   /* highlight state last drawn (change-driven) */
-    uint8_t np, nm;
+    uint8_t np, nm, slot;
+    int16_t ink_count;      /* -1 new binding, -2 draw with LVGL */
+    uint32_t ink_generation;
     line_piece_t pc[LINE_PIECES];
     struct { int16_t s, x; uint16_t note; } mk[LINE_MARKS];
     char text[LINE_TEXT_CAP];
@@ -2107,6 +2109,122 @@ static void word_sync(ra_ui_t *ui)
     }
 }
 
+/* The other idle slide holds the glyph coverage of the live lines. Keep
+ * LVGL's exact shaping, kerning, mask values and glyph order, independent
+ * of the current highlight or palette. Only the exposed part of a line
+ * needs to be painted. A snapshot, an unsupported font, an unusually
+ * dense line or a missing reserve takes the ordinary label path. */
+typedef struct {
+    uint16_t xy;           /* 9 bits of x, 7 bits of y inside the line */
+    uint8_t alpha, piece;
+} ink_pixel_t;
+
+typedef struct {
+    lv_draw_label_dsc_t desc;
+    ink_pixel_t *pixels;
+    int count, capacity;
+    uint8_t piece;
+} ink_run_t;
+
+static void remember_glyph(lv_draw_task_t *task, lv_draw_glyph_dsc_t *glyph,
+                           lv_draw_fill_dsc_t *fill, const lv_area_t *area)
+{
+    ink_run_t *run = task->draw_dsc;
+    if(run->count < 0) return;
+    if(!glyph || fill || !glyph->_draw_buf || glyph->format == LV_FONT_GLYPH_FORMAT_NONE ||
+       glyph->format >= LV_FONT_GLYPH_FORMAT_IMAGE) {
+        run->count = -1;
+        return;
+    }
+    const lv_draw_buf_t *mask = lv_font_get_glyph_bitmap(glyph->g, glyph->_draw_buf);
+    if(!mask || mask->header.cf != LV_COLOR_FORMAT_A8) {
+        run->count = -1;
+        return;
+    }
+    lv_area_t box;
+    const lv_area_t *a = glyph->letter_coords;
+    if(!lv_area_intersect(&box, a, &task->clip_area)) return;
+    for(int y = box.y1; y <= box.y2; y++) {
+        const uint8_t *p = mask->data + (y - a->y1) * mask->header.stride;
+        for(int x = box.x1; x <= box.x2; x++) {
+            uint8_t alpha = p[x - a->x1];
+            if(!alpha) continue;
+            if(run->count == run->capacity) {
+                run->count = -1;
+                return;
+            }
+            run->pixels[run->count++] = (ink_pixel_t){(uint16_t)((y << 9) | x), alpha, run->piece};
+        }
+    }
+}
+
+/* Mix like LVGL's masked XRGB8888 glyph fill (weights sum to 255).
+ * Direct writes must follow the tint's draw task and precede the word
+ * underline, which crosses the descenders. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("O3")))
+#endif
+static bool line_pixels(ra_ui_t *ui, flow_line_t *line, lv_layer_t *layer, const lv_area_t *box)
+{
+    lv_draw_buf_t *buf = layer->draw_buf;
+    lv_area_t clip;
+    lv_display_t *display = lv_obj_get_display(line->obj);
+    if(!buf || buf != lv_display_get_buf_active(display) || buf->header.cf != LV_COLOR_FORMAT_XRGB8888 ||
+       lv_display_get_render_mode(display) != LV_DISPLAY_RENDER_MODE_DIRECT || layer->buf_area.x1 ||
+       layer->buf_area.y1 || !lv_area_intersect(&clip, &layer->_clip_area, box)) return false;
+    int width = lv_area_get_width(box), height = lv_area_get_height(box);
+    if(width != RA_UI_TEXT_COL_W || width > 512 || height > 128) return false;
+    int capacity = 8 * width;
+    uint32_t generation;
+    ink_pixel_t *base = ra_trans_scratch(1, (line->slot + 1) * capacity * sizeof(*base), &generation);
+    if(!base) return false;
+    ink_pixel_t *pixels = base + line->slot * capacity;
+    if(line->ink_count == -1 || line->ink_generation != generation) {
+        ink_run_t run = { .pixels = pixels, .capacity = capacity };
+        lv_draw_task_t task = { .draw_dsc = &run, .clip_area = {0, 0, width - 1, height - 1} };
+        lv_draw_label_dsc_init(&run.desc);
+        run.desc.font = line->font;
+        int lh = lv_font_get_line_height(line->font);
+        for(int i = 0; i < line->np && run.count >= 0; i++) {
+            const line_piece_t *pc = &line->pc[i];
+            if(!pc->len) continue;
+            run.desc.text = line->text + pc->at;
+            run.desc.text_length = pc->len;
+            run.piece = i;
+            int x = line->tx + pc->x0;
+            lv_area_t a = {x, line->ty, x + 2 * RA_UI_W, line->ty + lh - 1};
+            lv_draw_label_iterate_characters(&task, &run.desc, &a, remember_glyph);
+        }
+        line->ink_generation = generation;
+        line->ink_count = run.count < 0 ? -2 : run.count;
+    }
+    if(line->ink_count < 0) return false;
+    uint32_t colors[LINE_PIECES];
+    const ra_palette_t *pal = PAL;
+    for(int i = 0; i < line->np; i++) {
+        int s = line->pc[i].s;
+        colors[i] = s == ui->hi_now && s != ui->pressed_sentence ? pal->mark_ink : pal->ink_body;
+    }
+    ra_comp_flush_layer(layer);
+    lv_area_move(&clip, -box->x1, -box->y1);
+    int stride = buf->header.stride / 4;
+    for(int i = 0; i < line->ink_count; i++) {
+        const ink_pixel_t *px = &pixels[i];
+        int x = px->xy & 511, y = px->xy >> 9;
+        if(y < clip.y1 || y > clip.y2 || x < clip.x1 || x > clip.x2) continue;
+        uint32_t *dst = (uint32_t *)buf->data + (box->y1 + y) * stride + box->x1 + x;
+        uint32_t fg = colors[px->piece], alpha = px->alpha;
+        if(alpha < LV_OPA_MAX) {
+            uint32_t bg = *dst, inv = 255 - alpha;
+            uint32_t rb = ((fg & 0xff00ff) * alpha + (bg & 0xff00ff) * inv) >> 8;
+            uint32_t g = ((fg & 0x00ff00) * alpha + (bg & 0x00ff00) * inv) >> 8;
+            fg = (rb & 0xff00ff) | (g & 0x00ff00);
+        }
+        *dst = 0xff000000u | fg;
+    }
+    return true;
+}
+
 /* One line of flowed text draws itself: a left rule (quotes, cells), the
  * tint behind the spoken sentence's glyph run (mark_tint, r_s corners, 3 px
  * past the glyphs; the pressed sentence's in line), the text run by run
@@ -2151,7 +2269,7 @@ static void line_draw_cb(lv_event_t *e)
         lv_area_t a = { ox + pc->x0 - RA_UI_RUN_PAD_H, oy - 1, ox + pc->x1 + RA_UI_RUN_PAD_H - 1, oy + lh };
         lv_draw_rect(layer, &r, &a);
     }
-    for(int i = 0; i < L->np; i++) {
+    if(!line_pixels(ui, L, layer, &c)) for(int i = 0; i < L->np; i++) {
         const line_piece_t *pc = &L->pc[i];
         if(pc->len == 0) continue;
         lv_draw_label_dsc_init(&d);
@@ -2498,6 +2616,7 @@ static flow_line_t *mk_line(ra_ui_t *ui)
     flow_line_t *L = lv_malloc_zeroed(sizeof *L);
     if(L == NULL) return NULL;
     L->item = -1;
+    L->slot = ui->line_capacity;
     lv_obj_t *o = lv_obj_create(ui->col);
     lv_obj_remove_style_all(o);
     lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
@@ -2590,6 +2709,7 @@ static void bind_line(ra_ui_t *ui, flow_line_t *L, int k)
         at += n + 1;
     }
     L->item = k;
+    L->ink_count = -1;
     L->drawn_hi = L->drawn_press = -2;                        /* apply_highlight decides */
     int32_t y = item_top(ui, k);
     int h = item_h(ui, k);

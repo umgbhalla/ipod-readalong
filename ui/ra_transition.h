@@ -324,9 +324,9 @@ uint32_t ra_trans_bytes_held(void);
 int ra_trans_reserve(void);
 int ra_trans_reserved(void);
 uint32_t ra_trans_reserve_bytes(void);
-/* One idle snapshot can hold unfaded rows between scroll frames. Reacquire
+/* Idle snapshots can hold edge rows (0) and glyph coverage (1). Reacquire
  * before each use. NULL or a new generation invalidates all saved pixels. */
-void *ra_trans_scratch(uint32_t bytes, uint32_t *generation);
+void *ra_trans_scratch(unsigned slot, uint32_t bytes, uint32_t *generation);
 
 #ifdef __cplusplus
 }

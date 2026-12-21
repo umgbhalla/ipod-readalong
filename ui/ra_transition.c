@@ -163,11 +163,11 @@ int ra_trans_reserve(void)
     return ok;
 }
 
-void *ra_trans_scratch(uint32_t bytes, uint32_t *generation)
+void *ra_trans_scratch(unsigned slot, uint32_t bytes, uint32_t *generation)
 {
-    if(s.cur || s.busy || s.ov || bytes > TR_ALLOC || !ra_trans_reserved()) return NULL;
+    if(slot >= 2 || s.cur || s.busy || s.ov || bytes > TR_ALLOC || !ra_trans_reserved()) return NULL;
     *generation = pool_generation;
-    return s_pool[0];
+    return s_pool[slot];
 }
 
 int ra_trans_reserved(void) { return s_pool[0] && s_pool[1]; }

@@ -255,6 +255,20 @@ static int check_tables(ra_ui_t *ui, chapter_view_t *v)
     return n;
 }
 
+/* The two pools retain their high-water marks across chapters and
+ * rotations. row_objects includes the text lines as well as block rows. */
+static void check_pools(const ra_ui_t *ui)
+{
+    int lines = ra_ui_line_objects(ui);
+    int blocks = ra_ui_row_objects(ui) - lines;
+    REQUIRE(lines >= 0 && lines <= RA_UI_MAX_LIVE_LINES);
+    REQUIRE(blocks >= 0 && blocks <= RA_UI_MAX_LIVE_ROWS);
+    REQUIRE(ra_ui_live_rows(ui) <= lines + blocks);
+    ra_ui_scroll_stats_t stats;
+    ra_ui_scroll_stats(ui, &stats);
+    REQUIRE(stats.pool_full == 0);
+}
+
 static int check_column(ra_ui_t *ui, chapter_view_t *v)
 {
     ra_chapter_t *ch = &v->chapter;
@@ -284,8 +298,7 @@ static int check_column(ra_ui_t *ui, chapter_view_t *v)
             fprintf(stderr, "DBG overflow ch=%d y=%d over=%d\n", current + 1, (int)y, ra_ui_layout_overflow_px(ui));
             REQUIRE(0);
         }
-        REQUIRE(ra_ui_line_objects(ui) <= RA_UI_MAX_LIVE_LINES);
-        REQUIRE(ra_ui_row_objects(ui) <= RA_UI_MAX_LIVE_ROWS + RA_UI_MAX_LIVE_LINES);
+        check_pools(ui);
         if (ra_ui_line_objects(ui) > max_line_objs) max_line_objs = ra_ui_line_objects(ui);
         if (ra_ui_live_rows(ui) > max_live) max_live = ra_ui_live_rows(ui);
         for (int i = ra_ui_first_visible(ui); i >= 0 && i < ch->sentence_count &&
@@ -550,7 +563,7 @@ int main(int argc, char **argv)
             last_poll = elapsed;
             polls++;
             ra_ui_update(ui, book.files[0].id, st.pos_ms, st.playing);
-            REQUIRE(ra_ui_row_objects(ui) <= RA_UI_MAX_LIVE_ROWS);
+            check_pools(ui);
             int page = ra_ui_built_page(ui);
             if (page != last_page) {
                 turns++;
