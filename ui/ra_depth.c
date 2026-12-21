@@ -12,6 +12,10 @@ static int s_dark;
 
 void ra_depth_set_dark(int dark) { s_dark = dark ? 1 : 0; }
 
+static ra_depth_skin_fn s_skin;
+
+void ra_depth_set_skin(ra_depth_skin_fn fn) { s_skin = fn; }
+
 int ra_depth_set(void)
 {
     return s_dark;
@@ -102,6 +106,7 @@ static void nine(lv_layer_t *layer, const lv_area_t *body, const ra_depth9_t *n,
 void ra_depth_body(lv_layer_t *layer, const lv_area_t *area, int kind)
 {
     if(layer == NULL || area == NULL || kind < 0 || kind >= RA_DK_COUNT) return;
+    if(s_skin != NULL && s_skin(layer, area, kind)) return;
     nine(layer, area, &ra_depth_bodies[ra_depth_set()][kind], 0);
 }
 
@@ -142,12 +147,14 @@ void ra_depth_fill(lv_layer_t *layer, const lv_area_t *area, uint32_t hex, int r
 void ra_depth_ledge(lv_layer_t *layer, const lv_area_t *area, int facing)
 {
     if(layer == NULL || area == NULL) return;
-    ra_depth_fill(layer, area, ra_depth_tone(RA_DT_L1), 0);
+    /* skinned: the skin's own face replaces the flat face and its lit line */
+    int skinned = s_skin != NULL && s_skin(layer, area, RA_DEPTH_SKIN_LEDGE + facing);
+    if(!skinned) ra_depth_fill(layer, area, ra_depth_tone(RA_DT_L1), 0);
     const lv_image_dsc_t *e;
     lv_area_t s = *area;
     if(facing == RA_DEPTH_UP) {
         lv_area_t hi = { area->x1, area->y1, area->x2, area->y1 };
-        ra_depth_fill(layer, &hi, ra_depth_tone(RA_DT_L1_HI), 0);
+        if(!skinned) ra_depth_fill(layer, &hi, ra_depth_tone(RA_DT_L1_HI), 0);
         e = ra_depth_edges[RA_DE_L1_UP];
         s.y2 = area->y1 - 1;
         s.y1 = area->y1 - (int32_t)e->header.h;
@@ -155,7 +162,7 @@ void ra_depth_ledge(lv_layer_t *layer, const lv_area_t *area, int facing)
     }
     else if(facing == RA_DEPTH_LEFT) {
         lv_area_t hi = { area->x1, area->y1, area->x1, area->y2 };
-        ra_depth_fill(layer, &hi, ra_depth_tone(RA_DT_L1_HI), 0);
+        if(!skinned) ra_depth_fill(layer, &hi, ra_depth_tone(RA_DT_L1_HI), 0);
         e = ra_depth_edges[RA_DE_L1_LEFT];
         s.x2 = area->x1 - 1;
         s.x1 = area->x1 - (int32_t)e->header.w;

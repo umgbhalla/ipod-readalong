@@ -31,6 +31,8 @@ extern "C" {
 
 #define RA_THEME_LIGHT 0
 #define RA_THEME_DARK  1
+#define RA_THEME_CLASSIC 2   /* F6: Classic (2012), a light palette + ra_skin.h textures */
+#define RA_THEME_COUNT 3
 
 /* All colours are 0xRRGGBB. The first RA_THEME_RECOLOR_FIELDS members are
  * the "reader set": every reader widget colour is one of them and each value
@@ -66,17 +68,17 @@ typedef struct {
 
 /* Current palette (never NULL). Default is light. */
 const ra_palette_t *ra_theme(void);
-/* Palette for RA_THEME_LIGHT / RA_THEME_DARK (anything else: light). */
+/* Palette for RA_THEME_LIGHT / _DARK / _CLASSIC (anything else: light). */
 const ra_palette_t *ra_theme_palette(int theme);
 int ra_theme_get(void);
 /* Select the current theme. Does not touch widgets: callers restyle with
  * ra_library_apply_theme() / ra_ui_apply_theme(). */
 void ra_theme_set(int theme);
-const char *ra_theme_name(int theme);      /* "light" / "dark" */
+const char *ra_theme_name(int theme);      /* "light" / "dark" / "classic" */
 
 /* Settings file helpers (key=value lines, '#' comments, unknown keys kept
  * out of the way for later settings such as F2's "images=on").
- * parse: returns RA_THEME_DARK / RA_THEME_LIGHT from a "theme=" line, or
+ * parse: returns RA_THEME_DARK / _LIGHT / _CLASSIC from a "theme=" line, or
  *        fallback when the buffer has no valid theme line.
  * format: writes "theme=<name>\n" into buf (NUL-terminated), returns the
  *        length without the NUL, or 0 if cap is too small. */
@@ -93,7 +95,7 @@ int ra_settings_format(int theme, int figures_on, char *buf, int cap);
 /* All global settings in settings.cfg (Reader Settings panel + Library).
  * Lines are written only when they differ from the default, so a light,
  * figures-on, 1x, no-sleep file stays exactly "theme=light\n":
- *   theme=light|dark   figures=off   speed=0.5|2   sleep=15|30|60   font=inter
+ *   theme=light|dark|classic   figures=off   speed=0.5|2   sleep=15|30|60   font=inter
  *   transitions=instant (F11; slide is the default)   hints=0..3 (Rev 4)
  *   words=off (word underline)
  * (lines a newer or older build wrote, such as the dropped F7 motion= and
@@ -105,7 +107,7 @@ int ra_settings_format(int theme, int figures_on, char *buf, int cap);
 #define RA_SPEED_1X   1
 #define RA_SPEED_2X   2
 typedef struct {
-    int theme;        /* RA_THEME_LIGHT / RA_THEME_DARK */
+    int theme;        /* RA_THEME_LIGHT / RA_THEME_DARK / RA_THEME_CLASSIC */
     int figures_on;   /* 1 / 0 */
     int speed;        /* RA_SPEED_* */
     int sleep_min;    /* 0, 15, 30 or 60 */

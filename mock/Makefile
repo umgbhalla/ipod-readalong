@@ -58,7 +58,7 @@ $(RENDER_STAMP):
 
 # ---- Flags -------------------------------------------------------------------
 COMMON_DEFS := -DLV_CONF_INCLUDE_SIMPLE -I$(MOCK_DIR) -I$(LVGL_DIR) -I$(LVGL_DIR)/include \
-               $(SDL_RENDER_DEFS) -I$(REPO_DIR)/core -I$(REPO_DIR)/ui -I$(REPO_DIR)/ui/fonts -I$(REPO_DIR)/ui/icons -I$(MOCK_DIR) $(SDL_CFLAGS_RA)
+               $(SDL_RENDER_DEFS) -I$(REPO_DIR)/core -I$(REPO_DIR)/ui -I$(REPO_DIR)/ui/fonts -I$(REPO_DIR)/ui/icons -I$(REPO_DIR)/ui/classic -I$(MOCK_DIR) $(SDL_CFLAGS_RA)
 
 LV_CFLAGS   := -std=gnu99 -O2 -g $(COMMON_DEFS) -DLV_CONF_PATH='"$(MOCK_DIR)/lv_conf.h"'
 APP_CFLAGS  := -std=gnu99 -O2 -g -Wall -Wextra -Wno-unused-parameter $(COMMON_DEFS) \
@@ -73,14 +73,14 @@ LV_SRCS  := $(shell find $(LVGL_DIR)/src -name '*.c' | sort)
 LV_OBJS  := $(patsubst $(LVGL_DIR)/src/%.c,$(LVOBJ)/%.o,$(LV_SRCS))
 
 CORE_SRCS := $(REPO_DIR)/core/readalong.c
-UI_SRCS   := $(REPO_DIR)/ui/ra_setpanel.c $(REPO_DIR)/ui/ra_widgets.c $(REPO_DIR)/ui/ra_ui.c $(REPO_DIR)/ui/ra_library.c $(REPO_DIR)/ui/ra_theme.c $(REPO_DIR)/ui/ra_figure.c $(REPO_DIR)/ui/ra_inline.c $(REPO_DIR)/ui/ra_inline_map.c $(REPO_DIR)/ui/ra_rich_map.c $(REPO_DIR)/ui/ra_rich.c $(REPO_DIR)/ui/ra_transition.c $(REPO_DIR)/ui/ra_present.c $(REPO_DIR)/ui/ra_depth.c $(REPO_DIR)/ui/ra_depth_assets.c $(REPO_DIR)/ui/ra_search.c $(REPO_DIR)/ui/ra_search_idx.c
+UI_SRCS   := $(REPO_DIR)/ui/ra_setpanel.c $(REPO_DIR)/ui/ra_widgets.c $(REPO_DIR)/ui/ra_ui.c $(REPO_DIR)/ui/ra_library.c $(REPO_DIR)/ui/ra_theme.c $(REPO_DIR)/ui/ra_figure.c $(REPO_DIR)/ui/ra_inline.c $(REPO_DIR)/ui/ra_inline_map.c $(REPO_DIR)/ui/ra_rich_map.c $(REPO_DIR)/ui/ra_rich.c $(REPO_DIR)/ui/ra_transition.c $(REPO_DIR)/ui/ra_present.c $(REPO_DIR)/ui/ra_depth.c $(REPO_DIR)/ui/ra_depth_assets.c $(REPO_DIR)/ui/ra_search.c $(REPO_DIR)/ui/ra_search_idx.c $(REPO_DIR)/ui/ra_skin.c $(REPO_DIR)/ui/classic/ra_classic_assets.c
 HOST_SRCS := $(MOCK_DIR)/mock_backend.c $(MOCK_DIR)/ra_package.c $(MOCK_DIR)/app.c \
              $(MOCK_DIR)/selftest.c $(MOCK_DIR)/main.c
 HOST_OBJS := $(patsubst $(MOCK_DIR)/%.c,$(OBJ)/%.o,$(HOST_SRCS))
 CORE_OBJS := $(OBJ)/core_readalong.o
 FONT_SRCS := $(sort $(wildcard $(REPO_DIR)/ui/fonts/*.c))
 FONT_OBJS := $(patsubst $(REPO_DIR)/ui/fonts/%.c,$(OBJ)/font_%.o,$(FONT_SRCS))
-UI_OBJS   := $(OBJ)/ui_ra_ui.o $(OBJ)/ui_ra_library.o $(OBJ)/ui_ra_theme.o $(OBJ)/ui_ra_figure.o $(OBJ)/ui_ra_inline.o $(OBJ)/ui_ra_inline_map.o $(OBJ)/ui_ra_rich_map.o $(OBJ)/ui_ra_rich.o $(OBJ)/ui_ra_icons.o $(OBJ)/ui_ra_widgets.o $(OBJ)/ui_ra_setpanel.o $(OBJ)/ui_ra_transition.o $(OBJ)/ui_ra_present.o $(OBJ)/ui_ra_depth.o $(OBJ)/ui_ra_depth_assets.o $(OBJ)/ui_ra_search.o $(OBJ)/ui_ra_search_idx.o $(FONT_OBJS)
+UI_OBJS   := $(OBJ)/ui_ra_ui.o $(OBJ)/ui_ra_library.o $(OBJ)/ui_ra_theme.o $(OBJ)/ui_ra_figure.o $(OBJ)/ui_ra_inline.o $(OBJ)/ui_ra_inline_map.o $(OBJ)/ui_ra_rich_map.o $(OBJ)/ui_ra_rich.o $(OBJ)/ui_ra_icons.o $(OBJ)/ui_ra_widgets.o $(OBJ)/ui_ra_setpanel.o $(OBJ)/ui_ra_transition.o $(OBJ)/ui_ra_present.o $(OBJ)/ui_ra_depth.o $(OBJ)/ui_ra_depth_assets.o $(OBJ)/ui_ra_search.o $(OBJ)/ui_ra_search_idx.o $(OBJ)/ui_ra_skin.o $(OBJ)/ui_ra_classic_assets.o $(FONT_OBJS)
 
 .PHONY: all clean run selftest lvgl-only print-config
 
@@ -171,6 +171,14 @@ $(OBJ)/ui_ra_search.o: $(REPO_DIR)/ui/ra_search.c $(REPO_DIR)/ui/ra_search.h $(R
 $(OBJ)/ui_ra_search_idx.o: $(REPO_DIR)/ui/ra_search_idx.c $(REPO_DIR)/ui/ra_search_idx.h
 	@mkdir -p $(dir $@) $(DEPS)
 	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_search_idx.d -c $< -o $@
+
+$(OBJ)/ui_ra_skin.o: $(REPO_DIR)/ui/ra_skin.c $(REPO_DIR)/ui/ra_skin.h $(REPO_DIR)/ui/ra_theme.h $(REPO_DIR)/ui/classic/ra_classic_assets.h $(MOCK_DIR)/lv_conf.h
+	@mkdir -p $(dir $@) $(DEPS)
+	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_skin.d -c $< -o $@
+
+$(OBJ)/ui_ra_classic_assets.o: $(REPO_DIR)/ui/classic/ra_classic_assets.c $(REPO_DIR)/ui/classic/ra_classic_assets.h $(MOCK_DIR)/lv_conf.h
+	@mkdir -p $(dir $@) $(DEPS)
+	$(CC) $(APP_CFLAGS) -c $< -o $@
 
 $(OBJ)/ui_ra_icons.o: $(REPO_DIR)/ui/icons/ra_icons.c $(REPO_DIR)/ui/icons/ra_icons.h $(MOCK_DIR)/lv_conf.h
 	@mkdir -p $(dir $@) $(DEPS)

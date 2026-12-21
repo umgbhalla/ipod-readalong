@@ -32,6 +32,14 @@ extern "C" {
 int ra_depth_set(void);
 void ra_depth_set_dark(int dark);
 
+/* F6 Classic: a skin that may draw a body (RA_DK_*) or an L1 ledge
+ * (RA_DEPTH_SKIN_LEDGE + facing) itself; it returns 1 when it drew, 0 to
+ * leave the Light asset. Set by ra_theme_set() (NULL outside Classic), so
+ * this module still links without the theme or skin modules. */
+#define RA_DEPTH_SKIN_LEDGE 100
+typedef int (*ra_depth_skin_fn)(lv_layer_t *layer, const lv_area_t *area, int kind);
+void ra_depth_set_skin(ra_depth_skin_fn fn);
+
 /* A body (RA_DK_*) filling area exactly, current theme. */
 void ra_depth_body(lv_layer_t *layer, const lv_area_t *area, int kind);
 /* The shadow (RA_DS_*) of a body at area (drawn outside it, before it). */

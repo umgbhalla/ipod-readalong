@@ -4,6 +4,7 @@
 #include "ra_widgets.h"
 #include "ra_transition.h"
 #include "ra_present.h"
+#include "ra_skin.h"
 
 #define HEX(c) lv_color_hex(c)
 
@@ -48,6 +49,7 @@ static const struct { int what, value; } k_choice[RA_SETPANEL_SEGS] = {
     { RA_UI_SET_FONT, RA_FONT_VIBES }, { RA_UI_SET_FONT, RA_FONT_INTER },
     { RA_UI_SET_TRANS, RA_TRANS_SLIDE }, { RA_UI_SET_TRANS, RA_TRANS_INSTANT },
     { RA_UI_SET_WORDS, 1 }, { RA_UI_SET_WORDS, 0 },
+    { RA_UI_SET_THEME, RA_THEME_CLASSIC },
 };
 
 void ra_setpanel_segment_choice(int k, int *what, int *value)
@@ -228,7 +230,7 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
     };
     static const char *const names[RA_SETPANEL_SEGS] = {
         "Light", "Dark", "0.5\xC3\x97", "1\xC3\x97", "2\xC3\x97", "Off", "15 min", "30 min", "60 min",
-        "On", "Off", "Mono", "Sans", "Slide", "Instant", "On", "Off",
+        "On", "Off", "Mono", "Sans", "Slide", "Instant", "On", "Off", "Classic",
     };
     const int top = RA_W_BAR_H;   /* row y in panel coordinates -> content */
     int bottom = 0;
@@ -246,13 +248,21 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
         /* "Transitions" is 71 px in Inter 14, the label 64: tighten its
          * tracking by 1 px rather than hyphenate the word. */
         if(k_choice[rows[r].first].what == RA_UI_SET_TRANS) lv_obj_set_style_text_letter_space(label, -1, 0);
-        for(int i = 0; i < rows[r].n; i++) {
-            int k = rows[r].first + i;
-            int x = RA_SETPANEL_SEG_X + (i % per) * (rows[r].w + 8);
-            int y = rows[r].y - top + (i / per) * 52;
+        int theme_row = k_choice[rows[r].first].what == RA_UI_SET_THEME;
+        for(int i = 0; i < rows[r].n + theme_row; i++) {
+            /* Theme: Light, Dark, Classic (F6). Three of 44 cannot hold
+             * "Classic" in Inter 14 (48 px), so this row alone starts at x 66
+             * (after "Theme", which ends at x 59): 46 + 46 + 58 + 2 x 8 = 166
+             * to x 232. */
+            static const int tw[3] = { 46, 46, 58 }, tx[3] = { 0, 54, 108 };
+            int k = (theme_row && i == 2) ? RA_SETPANEL_SEG_CLASSIC : rows[r].first + i;
+            int x = theme_row ? RA_SETPANEL_THEME_X + tx[i]
+                              : RA_SETPANEL_SEG_X + (i % per) * (rows[r].w + 8);
+            int y = rows[r].y - top + (theme_row ? 0 : (i / per) * 52);
+            int w = theme_row ? tw[i] : rows[r].w;
             const lv_font_t *f = ui;
             if(k == RA_SETPANEL_SEG_FONT_VIBES) f = &ra_font_vibes14;   /* a sample of each face */
-            p->seg[k] = ra_w_segment(p->content, x, y, rows[r].w, names[k], f, -1, NULL, NULL);
+            p->seg[k] = ra_w_segment(p->content, x, y, w, names[k], f, -1, NULL, NULL);
             bubble(p->seg[k]);
             lv_obj_add_event_cb(p->seg[k], seg_cb, LV_EVENT_CLICKED, p);
         }
@@ -263,6 +273,8 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
     lv_obj_set_height(p->content, content_h);
     p->scroll_max = content_h - (432 - top);
     lv_obj_add_flag(p->root, LV_OBJ_FLAG_HIDDEN);
+    ra_skin_grouped(p->root);     /* F6: pinstripe ground in Classic */
+    ra_skin_tree(p->root);
     return p;
 }
 

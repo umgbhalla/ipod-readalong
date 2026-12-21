@@ -27,6 +27,7 @@
  */
 #include "ra_ui.h"
 #include "ra_theme.h"
+#include "ra_skin.h"
 #include "ra_fonts.h"
 #include "src/misc/lv_text_private.h"   /* same line breaks as lv_text_get_size */
 #include "src/misc/lv_area_private.h"   /* lv_area_intersect (F11b zoom rect) */
@@ -455,7 +456,7 @@ static lv_obj_t *find_button(ra_ui_t *ui, int id)
         int slot = RA_UI_BTN_CHAPTER_BASE + (id - RA_UI_BTN_CHAPTER_BASE) % CHAPTER_ROWS;
         return ui->btn_ctx[slot].id == id ? ui->buttons[slot] : NULL;
     }
-    if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_WORDS_OFF)
+    if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_CLASSIC)
         return ra_setpanel_segment(ui->setp, id - RA_UI_BTN_SET_LIGHT);
     if(id == RA_UI_BTN_SETTINGS_DONE) return ra_setpanel_back(ui->setp);
     return ui->buttons[id];
@@ -923,6 +924,7 @@ static lv_obj_t *build_chapter_row(ra_ui_t *ui, int slot)
     ui->crow[slot].chev = ra_w_icon(row, 216, (CHAPTER_ROW_H - 16) / 2, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
     ra_w_icon_states(ui->crow[slot].chev, COL_INK_SOFT, COL_ON_ACCENT);
     ra_w_rule(row, 16, CHAPTER_ROW_H - 1, RA_UI_W - 16);
+    ra_skin_tree(row);
     return row;
 }
 
@@ -1058,6 +1060,7 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
 
     ra_state_init(&ui->st);
     ui->inl = ra_inline_view_create();
+    ra_skin_tree(ui->root);      /* F6: Classic gloss hooks (no-op in Light / Dark) */
     return ui;
 }
 
@@ -1491,6 +1494,7 @@ static void set_marker(ra_ui_t *ui, page_label_t *pl, int fig)
         lv_obj_add_flag(pl->icon, LV_OBJ_FLAG_IGNORE_LAYOUT);
         pl->chev = ra_w_icon(l, FIG_TEXT_W + 4, iy, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
         lv_obj_add_flag(pl->chev, LV_OBJ_FLAG_IGNORE_LAYOUT);
+        ra_skin_tree(l);          /* F6: a raised gloss button in Classic */
     }
     else {
         lv_obj_delete(pl->icon);
@@ -2395,6 +2399,7 @@ static void refresh_figure_rows(ra_ui_t *ui)
     }
     ui->fig_built_count = rows;
     ui->fig_section_h = BM_HEADER_H + rows * BM_ROW_H;
+    ra_skin_tree(ui->chapter_list);
 }
 
 void ra_ui_figures_changed(ra_ui_t *ui)
@@ -2493,6 +2498,7 @@ static void refresh_bookmark_rows(ra_ui_t *ui)
         wire_button(ui, row, RA_UI_BTN_BOOKMARK_ROW0 + k);
         ui->bm_built_count++;
     }
+    ra_skin_tree(ui->chapter_list);
 }
 
 /* "Remove bookmark?" prompt on bookmark row k (-1 restores). */
@@ -3963,7 +3969,7 @@ void ra_ui_choose_setting(ra_ui_t *ui, int what, int value)
     ra_settings_t *s = &ui->set;
     switch(what) {
         case RA_UI_SET_THEME:
-            value = value == RA_THEME_DARK ? RA_THEME_DARK : RA_THEME_LIGHT;
+            if(value != RA_THEME_DARK && value != RA_THEME_CLASSIC) value = RA_THEME_LIGHT;
             if(s->theme == value && ra_theme_get() == value) return;
             s->theme = value;
             ra_theme_set(value);
@@ -4954,7 +4960,7 @@ static void btn_event_cb(lv_event_t *e)
             ra_ui_open_search(ui);
             break;
         default:
-            if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_WORDS_OFF) {
+            if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_CLASSIC) {
                 int what, value;
                 ra_setpanel_segment_choice(id - RA_UI_BTN_SET_LIGHT, &what, &value);
                 ra_ui_choose_setting(ui, what, value);

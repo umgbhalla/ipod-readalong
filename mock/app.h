@@ -48,6 +48,7 @@ typedef struct {
 #define APP_THEME_FILE  0
 #define APP_THEME_LIGHT 1
 #define APP_THEME_DARK  2
+#define APP_THEME_CLASSIC 3
 
 /* Create controller, LVGL display (SDL window unless headless), load manifest,
  * restore saved position when valid, load the first/restored chapter, build

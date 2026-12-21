@@ -9,6 +9,7 @@
  */
 #include "ra_library.h"
 #include "ra_theme.h"
+#include "ra_skin.h"
 #include "ra_fonts.h"
 #include "ra_icons.h"
 #include "ra_widgets.h"
@@ -787,6 +788,7 @@ static void create_row(ra_library_t *ui, int i)
     ra_w_icon_states(r->chev, COL_INK_SOFT, COL_ON_ACCENT);
     ra_w_rule(row, 16, RA_LIB_ROW_H - 1, RA_LIB_W - 16);
     r->lines = 0;
+    ra_skin_tree(row);
 }
 
 /* The Now reading row is an L2 card 8..232 x row+4..row+121 with its
@@ -1036,6 +1038,7 @@ static void build_chrome(ra_library_t *ui)
     ui->toast_label = ra_w_label(ui->toast, 34, (RA_LIB_TOAST_H - 2 - 2 * th) / 2, RA_LIB_TOAST_W - 2 - 40, 2 * th, "",
                                  FONT_UI, COL_TOAST_INK, LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
     lv_obj_add_flag(ui->toast, LV_OBJ_FLAG_HIDDEN);
+    ra_skin_tree(ui->root);
 }
 
 ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)

@@ -19,6 +19,7 @@
 #include "ra_theme.h"
 #include "ra_widgets.h"
 #include "ra_depth.h"
+#include "ra_skin.h"
 
 static const ra_palette_t s_light = {
     .paper       = 0xF6F0E4u,
@@ -68,11 +69,49 @@ static const ra_palette_t s_dark = {
     .check_ink   = 0x394A5Cu,   /* cream disc stays light: keep the dark ink */
 };
 
+/* Classic (2012), F6. Cream paper, near-black ink, a period blue for links
+ * and selection, a yellow highlighter with an amber margin bar. surface is
+ * the flat stand-in for the silver gloss bars (ra_skin.h): every pair is
+ * checked on it and on the darkest gloss row (#D3D7DC: accent 4.89,
+ * ink_soft 4.83); white on the lightest selected-segment row (#3D74C8) 4.64.
+ *                                              classic
+ *   ink_body / ink on paper                     13.53 / 15.67
+ *   mark_ink on mark_tint                       14.59
+ *   mark_bar vs paper / tint                     5.35 / 4.70
+ *   ink_soft on paper / surface                  6.37 / 5.64
+ *   accent on paper / surface                    6.44 / 5.71
+ *   on_accent on accent_fill / accent_down       5.96 / 8.64
+ *   line_strong, ink_faint on paper              3.85, 4.31
+ *   warn on paper / surface                      5.94 / 5.26 */
+static const ra_palette_t s_classic = {
+    .paper       = 0xF8F3E6u,
+    .surface     = 0xE4E6E9u,
+    .line        = 0xDDD4C2u,
+    .line_strong = 0x7F7A72u,
+    .ink         = 0x1C1A17u,
+    .ink_body    = 0x2B2620u,
+    .ink_soft    = 0x5D5850u,
+    .ink_faint   = 0x77726Au,
+    .accent      = 0x2456A4u,
+    .accent_fill = 0x2E62B4u,
+    .accent_down = 0x1F4A8Eu,
+    .on_accent   = 0xFFFFFEu,
+    .mark_tint   = 0xFBE58Au,
+    .mark_ink    = 0x17140Fu,
+    .mark_bar    = 0x8A5A06u,
+    .track       = 0xE0D8C6u,
+    .warn        = 0xA03E12u,
+    .toast_bg    = 0xF1ECDFu,
+    .toast_ink   = 0x1E1B17u,
+    .cream       = 0xFFF9EEu,
+    .check_ink   = 0x394A5Cu,
+};
+
 static int s_theme = RA_THEME_LIGHT;
 
 const ra_palette_t *ra_theme_palette(int theme)
 {
-    return theme == RA_THEME_DARK ? &s_dark : &s_light;
+    return theme == RA_THEME_DARK ? &s_dark : theme == RA_THEME_CLASSIC ? &s_classic : &s_light;
 }
 
 const ra_palette_t *ra_theme(void)
@@ -87,13 +126,14 @@ int ra_theme_get(void)
 
 void ra_theme_set(int theme)
 {
-    s_theme = (theme == RA_THEME_DARK) ? RA_THEME_DARK : RA_THEME_LIGHT;
-    ra_depth_set_dark(s_theme == RA_THEME_DARK);
+    s_theme = (theme == RA_THEME_DARK || theme == RA_THEME_CLASSIC) ? theme : RA_THEME_LIGHT;
+    ra_depth_set_dark(s_theme == RA_THEME_DARK);   /* Classic is a light theme for the depth layer */
+    ra_depth_set_skin(s_theme == RA_THEME_CLASSIC ? ra_skin_depth : NULL);
 }
 
 const char *ra_theme_name(int theme)
 {
-    return theme == RA_THEME_DARK ? "dark" : "light";
+    return theme == RA_THEME_DARK ? "dark" : theme == RA_THEME_CLASSIC ? "classic" : "light";
 }
 
 static int is_space(char c)
@@ -134,6 +174,7 @@ int ra_theme_parse(const char *buf, int len, int fallback)
         if(!word_eq(buf + ls, ke - ls, "theme")) continue;
         if(word_eq(buf + vs, le - vs, "dark")) result = RA_THEME_DARK;
         else if(word_eq(buf + vs, le - vs, "light")) result = RA_THEME_LIGHT;
+        else if(word_eq(buf + vs, le - vs, "classic")) result = RA_THEME_CLASSIC;
     }
     return result;
 }
@@ -364,6 +405,7 @@ int ra_theme_recolor_tree(lv_obj_t *obj, const ra_palette_t *from, const ra_pale
     int writes = recolor_obj(obj, from, to, &visited);
     lv_obj_enable_style_refresh(true);
     lv_display_enable_invalidation(display, true);
+    ra_skin_tree(obj);          /* into Classic: hook the gloss bodies once */
     lv_obj_invalidate(obj);
     ra_w_yield();
     return writes;

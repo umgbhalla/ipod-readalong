@@ -42,7 +42,7 @@ static void usage(FILE *f)
         "  --package DIR       ReadAlong v1 package folder (or first positional arg)\n"
         "  --library DIR       Multi-book folder containing one package folder per book\n"
         "  --state-dir DIR     Per-book state folder used with --library (default $TMPDIR)\n"
-        "  --theme dark|light  Start in this theme (overrides settings.cfg, not saved)\n"
+        "  --theme dark|light|classic  Start in this theme (overrides settings.cfg, not saved)\n"
         "  --state FILE        Position state file (default $TMPDIR/readalong-mock-<bookid>.pos)\n"
         "  --fresh             Ignore any saved position on launch\n"
         "  --paused            Start paused (default: MOCK clock plays on launch)\n"
@@ -153,7 +153,8 @@ static int parse_cli(int argc, char **argv, cli_opts_t *o)
             if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
             if(strcmp(argv[i], "dark") == 0) o->theme = APP_THEME_DARK;
             else if(strcmp(argv[i], "light") == 0) o->theme = APP_THEME_LIGHT;
-            else { fprintf(stderr, "--theme takes dark or light\n"); return -1; }
+            else if(strcmp(argv[i], "classic") == 0) o->theme = APP_THEME_CLASSIC;
+            else { fprintf(stderr, "--theme takes dark, light or classic\n"); return -1; }
         }
         else if(strcmp(a, "--fresh") == 0) o->fresh = 1;
         else if(strcmp(a, "--paused") == 0) o->paused = 1;

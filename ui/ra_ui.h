@@ -294,6 +294,7 @@ typedef enum {
     RA_UI_BTN_SET_TRANS_INSTANT,/* F11: instant switch */
     RA_UI_BTN_SET_WORDS_ON,     /* word underline on (default) */
     RA_UI_BTN_SET_WORDS_OFF,
+    RA_UI_BTN_SET_CLASSIC,      /* F6: Classic (2012) theme (third Theme segment) */
     RA_UI_BTN_STRIP_A,          /* the drawer's Play/Pause row, = RA_UI_BTN_PLAY_PAUSE */
     RA_UI_BTN_BOOKMARK_LIST,    /* the drawer's Bookmarks row (Contents at Bookmarks) */
     RA_UI_BTN_SEARCH,           /* the drawer's Search row: the Search panel */

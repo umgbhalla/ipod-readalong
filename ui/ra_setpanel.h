@@ -35,9 +35,11 @@
 extern "C" {
 #endif
 
-#define RA_SETPANEL_SEGS 17   /* RA_UI_BTN_SET_LIGHT .. RA_UI_BTN_SET_WORDS_OFF */
+#define RA_SETPANEL_SEGS 18   /* RA_UI_BTN_SET_LIGHT .. RA_UI_BTN_SET_CLASSIC */
+#define RA_SETPANEL_SEG_CLASSIC 17   /* appended so the older indices hold */
 #define RA_SETPANEL_ROW0_Y 52
 #define RA_SETPANEL_SEG_X  84
+#define RA_SETPANEL_THEME_X 66   /* the Theme row's three segments (F6) */
 #define RA_SETPANEL_SEG_FONT_VIBES 11
 
 typedef struct {
