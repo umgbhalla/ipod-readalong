@@ -4417,6 +4417,7 @@ def validate_reader_package(pkg_dir: str) -> dict:
 WORD_UNIT_MS = 20
 WORDS_MAX_BYTES = 36863           # the device reads a chapter file into 36864 bytes, NUL included
 WORD_MIN_MATCH = 0.5              # share of a sentence's words the transcript must confirm
+WORD_SWEEP_MS = 2 * WORD_UNIT_MS  # two words in a row shorter than this: the row is not stored
 _WORD_SPLIT_RE = re.compile(r"[ \t\n\r\f\v]+")
 
 
@@ -4547,7 +4548,19 @@ def cue_word_starts(line: str, start_ms: int, end_ms: int, timed: list, starts_i
     if not anchor or len(anchor) < WORD_MIN_MATCH * max(1, content):
         return None
     last_ok = end_ms - WORD_UNIT_MS
-    # Keep anchors inside the cue and in order (a late repeat can match early).
+    # A word heard after the cue has ended does not confirm the cue. One such
+    # match (a short word of the next sentence) is dropped; more mean the
+    # sentence runs on past its cue, and clamping those words to the cue end
+    # would sweep the underline over them in a few milliseconds. Words heard
+    # early are clamped to the cue start and spread below.
+    late = [i for i in anchor if anchor[i] >= end_ms]
+    if len(late) > 1:
+        return None
+    for i in late:
+        del anchor[i]
+    if len(anchor) < WORD_MIN_MATCH * max(1, content):
+        return None
+    # Keep anchors in order (a late repeat can match early).
     clean, prev = {}, start_ms
     for i in sorted(anchor):
         t = min(max(anchor[i], start_ms), last_ok)
@@ -4591,6 +4604,12 @@ def cue_word_starts(line: str, start_ms: int, end_ms: int, timed: list, starts_i
             nxt = out[j + 1] if j + 1 < n else end_ms
             out[k:j + 1] = _share(out[k], nxt, weights[k:j + 1])
         k = j + 1
+    # Never store a sweep: two words in a row shorter than WORD_SWEEP_MS each
+    # would flick the underline past them; the device's share by length reads
+    # better than that.
+    spans = [b - a for a, b in zip(out, out[1:] + [end_ms])]
+    if any(a < WORD_SWEEP_MS and b < WORD_SWEEP_MS for a, b in zip(spans, spans[1:])):
+        return None
     return out
 
 

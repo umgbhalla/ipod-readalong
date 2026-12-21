@@ -9253,6 +9253,75 @@ static void wd_invalidate_cb(lv_event_t *e)
     if(a->x1 < s_wd.box.x1 || a->x2 > s_wd.box.x2 || a->y1 < s_wd.box.y1 || a->y2 > s_wd.box.y2) s_wd.outside++;
 }
 
+/* Frame rate with and without the underline (step 30, 5b): rendered frames
+ * (a refresh that flushed) and their host cost, while s_fr.on. */
+static struct {
+    int on, flushed;
+    uint32_t frames;
+    uint64_t t0, us, worst;
+} s_fr;
+
+static void fr_display_cb(lv_event_t *e)
+{
+    if(!s_fr.on) return;
+    lv_event_code_t code = lv_event_get_code(e);
+    if(code == LV_EVENT_REFR_START) {
+        s_fr.t0 = mono_us();
+        s_fr.flushed = 0;
+    }
+    else if(code == LV_EVENT_FLUSH_START) s_fr.flushed = 1;
+    else if(code == LV_EVENT_REFR_READY && s_fr.flushed) {
+        uint64_t us = mono_us() - s_fr.t0;
+        s_fr.frames++;
+        s_fr.us += us;
+        if(us > s_fr.worst) s_fr.worst = us;
+    }
+}
+
+typedef struct {
+    uint32_t frames, moves, glides, glide_frames, glide_ms, glide_worst_ms;
+    uint64_t render_us, worst_us;
+} wd_fps_t;
+
+/* The same 3 s of playback with the underline on or off: a real finger drag
+ * moves the column away from the narration, a real tap on the state bar
+ * glides it back, then the reader plays on. */
+static void wd_fps_run(st_t *st, app_t *app, mock_backend_t *mb, int on, wd_fps_t *out)
+{
+    ra_ui_t *ui = ui_of(app);
+    ra_ui_choose_setting(ui, RA_UI_SET_WORDS, on);
+    mock_backend_reanchor(mb, 0);
+    mock_backend_set_playing(mb, 1);
+    advance_ms(st, app, 300);
+    ui_settle(st, app);
+    ra_ui_word_stats_t w0, w1;
+    ra_ui_scroll_stats_t s0, s1;
+    ra_ui_word_stats(ui, &w0);
+    ra_ui_scroll_stats(ui, &s0);
+    memset(&s_fr, 0, sizeof(s_fr));
+    s_fr.on = 1;
+    ptr_drag_hold(app, 120, 330, 120, 190, 14, 16, 0);
+    advance_ms(st, app, 700);
+    ptr_tap(app, 120, RA_UI_H - 20);
+    advance_ms(st, app, 10);
+    ui_settle(st, app);
+    advance_ms(st, app, 2000);
+    s_fr.on = 0;
+    ra_ui_word_stats(ui, &w1);
+    ra_ui_scroll_stats(ui, &s1);
+    if(ra_ui_sheet_open(ui)) ra_ui_set_sheet_open(ui, 0);
+    mock_backend_set_playing(mb, 0);
+    advance_ms(st, app, 60);
+    out->frames = s_fr.frames;
+    out->render_us = s_fr.us;
+    out->worst_us = s_fr.worst;
+    out->moves = w1.moves - w0.moves;
+    out->glides = s1.glides - s0.glides;
+    out->glide_frames = s1.frames;
+    out->glide_ms = s1.ms;
+    out->glide_worst_ms = s1.worst_ms;
+}
+
 /* The bar sits under word w of the label: from its first letter, the word's
  * width, just under the baseline of that letter's line. */
 static int wd_bar_matches(ra_ui_t *ui, lv_obj_t *label, const char *txt, int w, char *why, size_t cap)
@@ -9479,6 +9548,48 @@ static void step_words(st_t *st, const app_opts_t *base)
                (unsigned)(ws.us_total / (ws.moves ? ws.moves : 1)), (unsigned)ws.moves, (unsigned)ws.polls);
         st_check(st, ws.moves > 0 && ws.us_max < 1000, "a word change costs < 1 ms: worst %u us, mean %u us over %u moves",
                  (unsigned)ws.us_max, (unsigned)(ws.us_total / (ws.moves ? ws.moves : 1)), (unsigned)ws.moves);
+    }
+
+    /* 5b. Frame rate unchanged by the underline: the same playback with a
+     *     real drag away and a real tap that glides back, with the underline
+     *     off and on (twice each, the cheaper run kept). The glide has the
+     *     same frames and pacing, the reader renders only the underline
+     *     moves more, and a rendered frame costs the host no more. */
+    {
+        lv_display_add_event_cb(lv_display_get_default(), fr_display_cb, LV_EVENT_ALL, NULL);
+        wd_fps_t r[2], t;
+        memset(r, 0, sizeof(r));
+        for(int rep = 0; rep < 2; rep++) {
+            for(int on = 0; on < 2; on++) {
+                wd_fps_run(st, app, mb, on, &t);
+                if(rep == 0 || t.render_us < r[on].render_us) r[on] = t;
+            }
+        }
+        lv_display_remove_event_cb_with_user_data(lv_display_get_default(), fr_display_cb, NULL);
+        double mean[2], fps[2];
+        for(int k = 0; k < 2; k++) {
+            mean[k] = r[k].frames ? (double)r[k].render_us / r[k].frames / 1000.0 : 0;
+            fps[k] = r[k].glide_ms ? (r[k].glide_frames - 1) * 1000.0 / r[k].glide_ms : 0;
+            st_out(st, "    underline %s: glide %u frames in %u ms = %.1f fps (worst gap %u ms); %u frames rendered, "
+                   "mean %.3f ms, worst %.3f ms host; %u underline moves",
+                   k ? "on " : "off", (unsigned)r[k].glide_frames, (unsigned)r[k].glide_ms, fps[k],
+                   (unsigned)r[k].glide_worst_ms, (unsigned)r[k].frames, mean[k], (double)r[k].worst_us / 1000.0,
+                   (unsigned)r[k].moves);
+        }
+        st_check(st, r[0].glides == 1 && r[1].glides == 1 && r[0].moves == 0 && r[1].moves > 3,
+                 "both runs glide back once (off %u, on %u); the underline moves only when on (%u, %u)",
+                 (unsigned)r[0].glides, (unsigned)r[1].glides, (unsigned)r[0].moves, (unsigned)r[1].moves);
+        st_check(st, r[0].glide_frames == r[1].glide_frames && r[0].glide_ms == r[1].glide_ms &&
+                     r[0].glide_worst_ms == r[1].glide_worst_ms,
+                 "the glide's fps is unchanged: %.1f fps off, %.1f fps on (%u / %u frames, worst gap %u / %u ms)",
+                 fps[0], fps[1], (unsigned)r[0].glide_frames, (unsigned)r[1].glide_frames,
+                 (unsigned)r[0].glide_worst_ms, (unsigned)r[1].glide_worst_ms);
+        st_check(st, r[1].frames <= r[0].frames + r[1].moves,
+                 "rendered frames: %u off, %u on, at most one more per underline move (%u)",
+                 (unsigned)r[0].frames, (unsigned)r[1].frames, (unsigned)r[1].moves);
+        st_check(st, mean[1] <= mean[0] * 1.25 + 0.2,
+                 "a rendered frame costs the same with the underline on: mean %.3f ms off, %.3f ms on",
+                 mean[0], mean[1]);
     }
 
     /* 6. Dark golden, then Settings with a real finger: the new row is below

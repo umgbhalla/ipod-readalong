@@ -1,0 +1,120 @@
+{
+  "entries": 256,
+  "tags": {
+    "RATHEME": 1,
+    "RAFONT": 1,
+    "RAFAM": 1,
+    "RAKEY": 2,
+    "RAAUTO": 1,
+    "RACHRDY": 2,
+    "RACHMAP": 1,
+    "RAOPEN": 2,
+    "RATHREAD": 1,
+    "RASPEED": 1,
+    "RAAUD": 1,
+    "RAPLAY": 1,
+    "RASTART": 1,
+    "RASEG": 2,
+    "RARATE": 1,
+    "RAPRIME": 1,
+    "RAHWPOS": 1,
+    "RAPULL": 1,
+    "SURFRUN": 1,
+    "XPALLOC": 1,
+    "TIMRSTRT": 1,
+    "DSFRAME": 8,
+    "RAFIGIX": 1,
+    "XPDRAW": 8,
+    "PUSHED": 1,
+    "RAREAD": 1,
+    "RATICK": 46,
+    "RAPOS": 48,
+    "RAWORK": 9,
+    "RABUSY": 9,
+    "RAUI": 10,
+    "RACAD": 10,
+    "RADRAW": 10,
+    "RAFLUSH": 10,
+    "RAPERF": 9,
+    "RADECUS": 10,
+    "RAMP3": 10,
+    "RAFEED": 10,
+    "RASCROLL": 2,
+    "RASCRLD": 2,
+    "RALOG": 2,
+    "RACHPRE": 1,
+    "RAHEAP": 2,
+    "RAHEXT": 2,
+    "RAHFREE": 2,
+    "RAHSPAN": 2,
+    "RABATT": 2,
+    "RACUM": 2,
+    "RACHHIT": 1,
+    "RAEND": 1
+  },
+  "speed": {
+    "mode": "timestamped (RATICK)",
+    "intervals": 44,
+    "sum_pos_ms": 45850,
+    "delta_ms": {
+      "n": 44,
+      "min": 1000,
+      "median": 1042,
+      "p95": 1078,
+      "max": 1104
+    },
+    "runs": [
+      {
+        "start_index": 44,
+        "samples": 45,
+        "rate": 1.0,
+        "expected": 1.0
+      }
+    ],
+    "rate": 1.0,
+    "expected": 1.0,
+    "stalls": [],
+    "jumps": []
+  },
+  "errors": {
+    "RAERR": [],
+    "RAHWERR": 0,
+    "RADEC": 0
+  },
+  "underruns": 0,
+  "starves": 0,
+  "raperf": {
+    "samples": 9,
+    "worst_max_loop_ms": 160,
+    "worst_avg_loop_ms": 92,
+    "worst_max_tick_ms": 6.8,
+    "worst_min_lead_ms": 641
+  },
+  "raseg": {
+    "samples": 2,
+    "by_kind": {
+      "sync-seek": 1,
+      "prefetch-done": 1
+    },
+    "worst_call_ms": 15.4,
+    "worst_seg": 0,
+    "worst_total_ms": 15,
+    "max_total_ms": 15
+  },
+  "frames": {
+    "windows": 10,
+    "fps_min": 96.29,
+    "fps_mean": 99.69,
+    "fps_max": 100.92,
+    "worst_frame_us": 50674,
+    "mean_frame_us": 257
+  },
+  "status": "pass",
+  "failures": [],
+  "warnings": [],
+  "notes": [
+    "underruns: RAPERF present and no RAUND, so 0"
+  ],
+  "header": null,
+  "skipped_lines": 0
+}

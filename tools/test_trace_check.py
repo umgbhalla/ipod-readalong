@@ -317,6 +317,25 @@ class Perf(unittest.TestCase):
         rep = grade_lines(play(steady()) + [line("RAUND", 0, 0)], require_perf=True)
         self.assertEqual(rep["status"], "pass", rep["failures"])
 
+    def test_frames_and_word_underline(self):
+        lines = play(steady())
+        lines += [line("RAUI", 9000, 4000), line("RACAD", 150, 5000000),
+                  line("RAUI", 12000, 4200), line("RACAD", 140, 5000000),
+                  line("RAWORD", 10, (800 << 16) | 300), line("RAWORD", 25, (900 << 16) | 350)]
+        rep = grade_lines(lines)
+        self.assertEqual(rep["status"], "pass", rep["failures"])
+        self.assertEqual(rep["frames"]["fps_min"], 28.0)
+        self.assertEqual(rep["frames"]["fps_mean"], 29.0)
+        self.assertEqual(rep["frames"]["worst_frame_us"], 12000)
+        self.assertEqual(rep["words"], {"samples": 2, "moves": 25, "worst_move_us": 900, "mean_move_us": 350})
+        self.assertIn("RAWORD (2): 25 underline moves, worst 900 us", tc.format_report(rep))
+        # A move over the budget fails (the gate runs with the default).
+        rep = grade_lines(play(steady()) + [line("RAWORD", 3, (2500 << 16) | 900)])
+        self.assertEqual(rep["status"], "fail")
+        self.assertIn("RAWORD", rep["failures"][0])
+        rep = grade_lines(play(steady()) + [line("RAWORD", 3, (2500 << 16) | 900)], max_word_us=3000)
+        self.assertEqual(rep["status"], "pass", rep["failures"])
+
     def test_raperf_and_raseg_worst(self):
         lines = play(steady())
         lines += [line("RAPERF", (45 << 16) | 33, (12 << 16) | 700),
