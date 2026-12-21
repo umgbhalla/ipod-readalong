@@ -1,6 +1,7 @@
 """Check the real fixed-clock run, then corrupt one signal at a time."""
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,6 +17,44 @@ def fixture(stem):
 
 
 class BudgetTests(unittest.TestCase):
+    def test_mixer_requires_every_block_and_a_valid_tail(self):
+        path = ROOT / "evidence/emulator/audio/g7/pilot.csv"
+        self.assertEqual(ab.continuous_mixer(path),
+                         dict(completed_blocks=352, frames=4976775, events=706))
+        short = ab.soak(fixture("g7/pilot"), path)
+        self.assertIn("less than two hours of mixer output", short["errors"])
+        rows = path.read_text().splitlines(keepends=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "events.csv"
+            for damaged in (rows[:-1], rows + [rows[1]], rows[:1] + rows[3:],
+                            rows[:5] + rows[7:], rows[:3] + [rows[3].replace("take", "gap")] + rows[4:],
+                            rows[:2] + [rows[2].replace("0x0946afb0", "0x01")] + rows[3:],
+                            rows[:1] + [rows[1].replace("14112", "1")] + rows[2:],
+                            rows[:-1] + [rows[-1].replace("4976775", "4976774")]):
+                bad.write_text("".join(damaged))
+                with self.assertRaises(ValueError):
+                    ab.continuous_mixer(bad)
+
+    def test_power(self):
+        start = 4100 << 16 | 14 << 8
+        end = 3970 << 16 | 11 << 8 | 5
+        early = [("RAHSPAN", 10000, 10000), ("RABATT", start, start), ("RACUM", 400, 180)]
+        late = [("RAHSPAN", 40000, 39999), ("RABATT", start, end), ("RACUM", 1700, 720)]
+        result = ab.power(early + [("RAOPEN", 0, 0x80000000)] + late)
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["last"], dict(mv=3970, level=11, charger=5))
+        self.assertEqual(result["charger_states"], [0, 5])
+        self.assertEqual((result["worker_occupancy_pct"], result["passes_per_s"]), (4.25, 18))
+        self.assertEqual(ab.power(early[1:] + late), ab.power(late))
+        self.assertEqual(ab.power(early + [("RAOPEN", 1, 0)] + late), ab.power(late))
+        for broken in (late[:-1], late[::-1], early, [("RAHSPAN", 40000, 1)] + late[1:],
+                       [late[0], ("RABATT", start, 0), late[2]],
+                       [late[0], ("RABATT", end, end), late[2]],
+                       late[:2] + [("RACUM", 399, 720)], late[:2] + [("RACUM", 50000, 720)],
+                       late[:2] + [("RACUM", 1700, 180)]):
+            with self.subTest(broken=broken):
+                self.assertTrue(ab.power(early + broken)["errors"])
+
     def test_guest(self):
         r = ab.budget(fixture("refill"))
         self.assertEqual([], r["errors"])

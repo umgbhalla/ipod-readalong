@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Check sampled ReadAlong refill margin or a long-session heap report."""
+"""Check ReadAlong refill margin, heap, or power telemetry."""
 import argparse
 from collections import defaultdict
 import csv
+import gzip
 import json
 from pathlib import Path
 import sys
@@ -167,6 +168,42 @@ def read_events(path):
         return [(row["event"], int(row["frame"])) for row in csv.DictReader(f)]
 
 
+def continuous_mixer(path):
+    """Check a single uninterrupted 320 ms SFX chain, stopped mid-book."""
+    opener = gzip.open if path.suffix == ".gz" else open
+    start = exit_frame = descriptor = None
+    blocks = 0
+    with opener(path, "rt", newline="") as f:
+        for i, row in enumerate(csv.DictReader(f), 2):
+            event = row["event"]
+            time, frame = int(row["guest_ns"]), int(row["frame"])
+            addr, size = int(row["descriptor"], 0), int(row["frames"])
+            if start is None:
+                start = time
+            if exit_frame is not None:
+                raise ValueError(f"mixer line {i} after exit")
+            if event == "exit" and descriptor:
+                tail = frame - blocks * 14112
+                # The last sample time can be rounded to an integer ns.
+                if not (addr == descriptor and size == 0 and 0 <= tail <= 14112 and
+                        abs((time - start) * 44100 - frame * 10**9) <= 44100):
+                    raise ValueError(f"invalid mixer exit at line {i}")
+                exit_frame = frame
+                continue
+            if event == "complete" and descriptor and descriptor == addr and not size:
+                descriptor = None
+                blocks += 1
+            elif event == "take" and not descriptor and addr > 0 and size == 14112:
+                descriptor = addr
+            else:
+                raise ValueError(f"unexpected mixer {event} at line {i}, frame {frame}")
+            if frame != blocks * 14112 or time - start != blocks * 320000000:
+                raise ValueError(f"non-contiguous mixer clock at line {i}")
+    if not exit_frame or not blocks:
+        raise ValueError("need complete mixer blocks and an exit")
+    return dict(completed_blocks=blocks, frames=exit_frame, events=2 * blocks + 2)
+
+
 def heap(entries):
     """Check every visible report for the last open, including a partial ring."""
     order = ("RAHEAP", "RAHEXT", "RAHFREE", "RAHSPAN")
@@ -212,12 +249,70 @@ def heap(entries):
                 total_low=total_low, total_high=total_high)
 
 
+def soak(entries, events):
+    """Grade heap and continuous output separately from the timing reserve."""
+    result = heap(entries)
+    try:
+        result["mixer"] = continuous_mixer(events)
+        if result["mixer"]["frames"] < 7200 * 44100:
+            result["errors"].append("less than two hours of mixer output")
+    except ValueError as exc:
+        result["errors"].append(str(exc))
+    data = records(entries)
+    if len(data["RASTART"]) != 1 or any(data[t] for t in (
+            "RAUND", "RAERR", "RAHWERR", "RASEEK", "RASTOP", "RAPAUS", "RALOST")):
+        result["errors"].append("need one uninterrupted playback session")
+    return result
+
+
+def power(entries):
+    """Summarize the worker and PMU since the last open, even after trace wrap."""
+    order = ("RAHSPAN", "RABATT", "RACUM")
+    rows = []
+    for tag, a, b in entries:
+        if tag == "RAOPEN" and b != 0x80000000:
+            rows.clear()
+        elif tag == order[0] or (rows and tag in order):
+            rows.append((tag, a, b))
+    if not rows or len(rows) % 3 or any(r[0] != order[i % 3] for i, r in enumerate(rows)):
+        return {"errors": ["need complete RAHSPAN/RABATT/RACUM worker reports"]}
+
+    def battery(word):
+        return dict(mv=word >> 16, level=(word >> 8) & 255, charger=word & 255)
+
+    errors = set()
+    first = battery(rows[1][1])
+    chargers = {first["charger"]}
+    elapsed = sampled = busy = passes = 0
+    for i in range(0, len(rows), 3):
+        (_, now, at), (_, base, latest), (_, ms, count) = rows[i:i + 3]
+        last = battery(latest)
+        if battery(base) != first:
+            errors.add("battery baseline changed")
+        if any(not b["mv"] or b["level"] > 15 for b in (first, last)):
+            errors.add("invalid battery reading")
+        chargers.add(last["charger"])
+        if now <= elapsed or at <= sampled or at > now or now - at >= 5000:
+            errors.add("invalid power sample time")
+        if ms < busy or ms > now or count <= passes:
+            errors.add("invalid cumulative worker counts")
+        elapsed, sampled, busy, passes = now, at, ms, count
+    return dict(errors=sorted(errors), reports=len(rows) // 3, elapsed_ms=elapsed,
+                sampled_ms=sampled, first=first, last=last, charger_states=sorted(chargers),
+                worker_busy_ms=busy, passes=passes,
+                worker_occupancy_pct=round(100 * busy / elapsed, 3) if elapsed else None,
+                passes_per_s=round(1000 * passes / elapsed, 3) if elapsed else None)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
     kind = parser.add_mutually_exclusive_group()
     kind.add_argument("--steady-only", action="store_true", help="omit startup check for older traces")
     kind.add_argument("--heap", action="store_true", help="grade heap reports since the last audio open")
+    kind.add_argument("--power", action="store_true", help="summarize worker occupancy and PMU readings")
+    kind.add_argument("--soak-events", type=Path, metavar="CSV",
+                      help="check a continuous two-hour heap trace and its mixer CSV or CSV.gz")
     kind.add_argument("--seek-events", type=Path, metavar="CSV",
                       help="grade playing seek handoffs against the guest SFX event CSV")
     args = parser.parse_args()
@@ -225,6 +320,10 @@ def main():
         entries, header, skipped = trace_check.load(args.trace)
         if args.seek_events:
             result = seeks(entries, read_events(args.seek_events))
+        elif args.power:
+            result = power(entries)
+        elif args.soak_events:
+            result = soak(entries, args.soak_events)
         else:
             result = heap(entries) if args.heap else budget(entries, args.steady_only)
     except (OSError, ValueError, TypeError, KeyError, csv.Error, trace_check.TraceError) as exc:
