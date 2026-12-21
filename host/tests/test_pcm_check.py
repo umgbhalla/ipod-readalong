@@ -34,6 +34,15 @@ class PCMCheckTests(unittest.TestCase):
 
             clean = bytearray(9 * 576 * 2 * 4)
             check(clean, 0)
+            # The first playable sample at 1 ms is source sample 23.
+            # 161 ms crosses the join into the preroll-bearing second file.
+            for ms, skip in ((0, 0), (1, 23), (161, 3551)):
+                tail = clean[skip * 8:]
+                check(tail, 0, "--start-ms", str(ms))
+                check(tail + bytes(8), 2, "--start-ms", str(ms))
+                check(tail[:900 * 4], 0, "--prefix-frames", "900", "--start-ms", str(ms))
+            for invalid in ("", "-1", "1.2", "161x", "2147483648", "236"):
+                check(clean, 2, "--start-ms", invalid)
             check(clean[:-4], 2)
             check(clean + bytes(4), 2)
             # The guest can stop in the middle of a 2x upsampling pair.

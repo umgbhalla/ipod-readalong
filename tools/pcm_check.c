@@ -1,12 +1,14 @@
 /* Compare an uninterrupted NanoEmu E1 WAV to one continuous minimp3 decode.
  * cc -O2 -ffp-contract=off -Ithird_party tools/pcm_check.c app/minimp3_impl.c -o build/pcm_check
- * build/pcm_check [--mono|--stereo] [--prefix-frames N] out.wav audio/seg/s*.mp3
+ * build/pcm_check [--mono|--stereo] [--prefix-frames N] [--start-ms MS] out.wav audio/seg/s*.mp3
  * For a soak stopped during playback, supply the exact 44100 Hz frame
  * count from the mixer exit event. The default still requires book EOF.
  * For 0.5x and 2x, also compile with -DRA_PCM_TEMPO app/ra_tempo.c and
  * use --speed 50 or --speed 200 before the path to the recording.
  * Repeat --at OUTPUT_FRAME PERCENT for changes within a run (RATEMPO b a).
- * Expect the default stream_prep format, four preroll frames, no seek,
+ * For a cold resume supply the exact initial media ms. Decode continuously
+ * from segment zero and discard samples strictly before that time.
+ * Expect the default stream_prep format, four preroll frames, no later seek,
  * full volume, and a single 80 ms start fade. No time alignment or tolerance.
  * Require one conversion for the entire capture, including all segment joins. */
 #include <stdint.h>
@@ -100,6 +102,14 @@ int main(int argc, char **argv)
         argv += 2;
         argc -= 2;
     }
+    uint64_t start_ms = 0;
+    if (argc > 2 && !strcmp(argv[1], "--start-ms")) {
+        REQUIRE(*argv[2] && strspn(argv[2], "0123456789") == strlen(argv[2]));
+        start_ms = strtoull(argv[2], NULL, 10);
+        REQUIRE(start_ms <= INT32_MAX);
+        argv += 2;
+        argc -= 2;
+    }
 #ifdef RA_PCM_TEMPO
     ra_tempo_t tempo = {0};
     unsigned speed = 100;
@@ -132,6 +142,14 @@ int main(int argc, char **argv)
     REQUIRE(bytes && bytes % 4 == 0 && le32(header+4) == bytes + 36u);
     REQUIRE(!prefix || bytes / 4 == prefix);
 
+    /* Offsets are in the 22050 Hz source, before tempo, fade and upsampling. */
+    uint64_t skip = (start_ms * 22050 + 999) / 1000;
+    while (skip) {
+        int16_t discarded[576];
+        unsigned n = skip > 576 ? 576 : (unsigned)skip;
+        REQUIRE(source(discarded, n) == n);
+        skip -= n;
+    }
     uint64_t frames = 0;
     struct { uint64_t wrong, first; uint32_t expected, actual; } match[2] = {0};
     int previous = 0;
