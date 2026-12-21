@@ -1,0 +1,52 @@
+{
+ "run": "NanoEmu (NanoEmu-codex QEMU, Session 1 fixed timing), RC6 runtime residents, fixture book, settings orientation=landscape",
+ "app": "platform SDK build with -DHB_LV_ROTATE (bss 1,627,352)",
+ "rotate_to_landscape": {
+  "trace": "RAROT 0xfffff10e 0x301a0500",
+  "angle": 270,
+  "platform_rotate_us": 1280,
+  "relayout_us": 12314,
+  "first_frame_draw_us": 49851
+ },
+ "rotate_to_portrait_for_settings": {
+  "trace": "RAROT 0xfffff000 0x34c0053f",
+  "angle": 0,
+  "platform_rotate_us": 1343,
+  "relayout_us": 13504,
+  "first_frame_draw_us": 64565
+ },
+ "landscape_scroll_episodes": [
+  {
+   "frames": 40,
+   "ms": 1255,
+   "app_fps": 31.1,
+   "worst_frame_ms": 68,
+   "travel_px": 31
+  },
+  {
+   "frames": 47,
+   "ms": 1212,
+   "app_fps": 38,
+   "worst_frame_ms": 41,
+   "travel_px": 105
+  },
+  {
+   "frames": 24,
+   "ms": 633,
+   "app_fps": 36.3,
+   "worst_frame_ms": 46,
+   "travel_px": 107
+  },
+  {
+   "frames": 31,
+   "ms": 796,
+   "app_fps": 37.7,
+   "worst_frame_ms": 42,
+   "travel_px": 112
+  }
+ ],
+ "notes": [
+  "RASCRLD lead is 0xffffffff (no lead sample in these episodes), so tools/scroll_check.py refuses to grade; fps computed from RASCROLL as scroll_check does",
+  "The scenario's left-edge swipe did not close Settings, so land_again.png still shows Settings in portrait"
+ ]
+}
