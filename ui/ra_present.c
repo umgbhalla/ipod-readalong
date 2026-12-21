@@ -114,11 +114,92 @@ bool ra_present_move(lv_obj_t *obj, lv_area_t a, int32_t x, int32_t y, void *sur
     return true;
 }
 
+/* One scroll copy waits for the container's own invalidation (LVGL sends
+ * it right after LV_EVENT_SCROLL) and narrows it to the exposed band. */
+static struct {
+    lv_display_t *d;
+    lv_area_t view, band;
+    int armed;
+} scrolled;
+
+static void scrolled_inv_cb(lv_event_t *e)
+{
+    lv_area_t *a = lv_event_get_param(e);
+    if(!scrolled.armed || !a || lv_event_get_current_target(e) != scrolled.d) return;
+    /* Anything but the whole viewport (a row rebinding, a label) redraws
+     * as LVGL asked: correct pixels on top of the copy. */
+    if(a->x1 != scrolled.view.x1 || a->y1 != scrolled.view.y1 ||
+       a->x2 != scrolled.view.x2 || a->y2 != scrolled.view.y2) return;
+    *a = scrolled.band;
+    scrolled.armed = 0;
+}
+
+/* The visible part of obj: its coordinates clipped by every parent. */
+static bool visible_area(lv_obj_t *obj, lv_area_t *out)
+{
+    lv_obj_get_coords(obj, out);
+    for(lv_obj_t *p = lv_obj_get_parent(obj); p; p = lv_obj_get_parent(p)) {
+        lv_area_t pa;
+        lv_obj_get_coords(p, &pa);
+        if(!lv_area_intersect(out, out, &pa)) return false;
+    }
+    return true;
+}
+
+bool ra_present_scrolled(lv_obj_t *obj, int32_t dy, void *surface)
+{
+    if(!surface || !obj || !dy || scrolled.armed) return false;
+    lv_display_t *d = lv_obj_get_display(obj);
+    lv_draw_buf_t *buf = ra_present_buffer(d, surface);
+    lv_area_t a;
+    if(!buf || !lv_obj_is_visible(obj) || !visible_area(obj, &a)) return false;
+    lv_area_t scr = {0, 0, lv_display_get_horizontal_resolution(d) - 1,
+                     lv_display_get_vertical_resolution(d) - 1};
+    if(!lv_area_intersect(&a, &a, &scr)) return false;
+    /* Never move stale content, e.g. a pressed row or an earlier band. */
+    for(uint32_t i = 0; i < d->inv_p; i++) {
+        lv_area_t dirty;
+        if(lv_area_intersect(&dirty, &a, &d->inv_areas[i])) return false;
+    }
+    /* The container must draw nothing of its own past its content (no
+     * scrollbar, no shadow): the copy covers exactly its children. */
+    if(lv_obj_get_scrollbar_mode(obj) != LV_SCROLLBAR_MODE_OFF ||
+       lv_obj_get_ext_draw_size(obj) != 0) return false;
+    if(!ra_present_shift(buf, a, 0, dy)) return false;
+    lv_area_t moved = a, band = a;
+    if(dy > 0) { moved.y1 += dy; band.y2 = a.y1 + dy - 1; }
+    else { moved.y2 += dy; band.y1 = a.y2 + dy + 1; }
+    ra_present_publish(d, &moved);
+    if(scrolled.d != d) {
+        if(scrolled.d) lv_display_remove_event_cb_with_user_data(scrolled.d, scrolled_inv_cb, &scrolled);
+        lv_display_add_event_cb(d, scrolled_inv_cb, LV_EVENT_INVALIDATE_AREA, &scrolled);
+        scrolled.d = d;
+    }
+    scrolled.view = a;
+    scrolled.band = band;
+    scrolled.armed = 1;
+    pending = d;
+    return true;
+}
+
+void ra_present_forget(lv_display_t *d)
+{
+    if(!d || scrolled.d != d) return;
+    lv_display_remove_event_cb_with_user_data(d, scrolled_inv_cb, &scrolled);
+    scrolled.d = NULL;
+    scrolled.armed = 0;
+}
+
 void ra_present_finish(void)
 {
     /* A pointer read may follow this tick's refresh timer. Fill the exposed
      * strip in this frame even in that order. */
     lv_display_t *d = pending;
     pending = NULL;
+    if(scrolled.armed) {
+        /* The container never asked for its redraw: paint the band now. */
+        scrolled.armed = 0;
+        lv_inv_area(scrolled.d, &scrolled.band);
+    }
     if(d && d->inv_p) lv_refr_now(d);
 }
