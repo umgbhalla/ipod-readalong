@@ -112,23 +112,47 @@ def excluded(text, english=False):
     return None
 
 
-def exact_asides(sentences, printed, spoken, pairs):
+def exact_asides(sentences, printed, spoken, pairs, windows=None):
     """A narrator may read a boxed aside out of print order within a chapter."""
-    targets = Counter(map(tuple, printed))
-    readings = Counter(map(tuple, spoken))
-    remaining = {tuple(tokens): i for i, tokens in enumerate(printed)
-                 if len(tokens) >= 5 and targets[tuple(tokens)] == 1}
+    # Tables of contents and indexes often repeat prose from another
+    # chapter. Only the chapter enclosing this gap can own the highlight.
+    keys = [(s.chapter_idx, tuple(words)) for s, words in zip(sentences, printed)]
+    targets = Counter(keys)
+    remaining = {key: i for i, key in enumerate(keys)
+                 if targets[key] == 1 and len(key[1]) >= 3 and len("".join(key[1])) >= 12}
     for i, *_ in pairs:
-        remaining.pop(tuple(printed[i]), None)
+        remaining.pop(keys[i], None)
+    # Count all occurrences, including those already used by another
+    # sentence. A phrase in an unrelated chapter is not ambiguous here.
+    if not pairs or not remaining:
+        return
+    readings = Counter()
+    pos = 0
+    for j, words in enumerate(spoken):
+        while pos + 1 < len(pairs) and pairs[pos+1][1] <= j:
+            pos += 1
+        readings[sentences[pairs[pos][0]].chapter_idx, tuple(words)] += 1
+    found = []
     for left, right in zip(pairs, pairs[1:]):
         chapter = sentences[left[0]].chapter_idx
         if sentences[right[0]].chapter_idx != chapter:
             continue
-        for j in range(left[2] + 1, right[1]):
-            key = tuple(spoken[j])
-            i = remaining.get(key)
-            if i is not None and readings[key] == 1 and sentences[i].chapter_idx == chapter:
-                yield (i, j, j, 1.0)
+        for a in range(left[2] + 1, right[1]):
+            words = []
+            for b in range(a, min(right[1], a + 4)):
+                if not spoken[b] or (b > a and windows and
+                        windows[b].start_ms - windows[b-1].end_ms >= hp.PAUSE_SPLIT_MS):
+                    break
+                words.extend(spoken[b])
+                key = chapter, tuple(words)
+                elsewhere = readings[key] - (1 if a == b else 0)
+                if key in remaining and not elsewhere:
+                    found.append((remaining[key], a, b, 1.0))
+    ids = Counter(p[0] for p in found)
+    usage = Counter(j for _, a, b, _ in found for j in range(a, b+1))
+    for p in found:
+        if ids[p[0]] == 1 and all(usage[j] == 1 for j in range(p[1], p[2]+1)):
+            yield p
 
 
 def between_anchors(sentences, printed, spoken, windows, pairs, numbers):
@@ -338,7 +362,7 @@ def align(book, windows):
     pairs = [p for p in pairs if len(printed[p[0]]) >= 3
              or anchors[sentences[p[0]].chapter_idx] > 1 or len(book.chapters) == 1]
     pairs = sorted(pairs + list(between_anchors(sentences, printed, spoken, windows, pairs, numbers)))
-    asides = list(exact_asides(sentences, printed, spoken, pairs))
+    asides = list(exact_asides(sentences, printed, spoken, pairs, windows))
     pairs.extend(asides)
     starts = {i: a for i, a, _, _ in pairs}
     used = {j for _, a, b, _ in pairs for j in range(a, b+1)}
