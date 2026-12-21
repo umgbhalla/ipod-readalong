@@ -1,0 +1,202 @@
+{
+  "work": "/private/tmp/claude-501/s/125296650444/scratchpad/voc/guest/voc-6oodh5n0",
+  "runtime": 1797840662,
+  "books": [
+    "hamming-voice",
+    "the-lantern-keeper"
+  ],
+  "launches": 1,
+  "opens": [
+    [
+      0,
+      0
+    ]
+  ],
+  "p5marks": [
+    [
+      1,
+      0
+    ],
+    [
+      2,
+      0
+    ],
+    [
+      3,
+      0
+    ],
+    [
+      4,
+      1
+    ],
+    [
+      5,
+      1
+    ],
+    [
+      6,
+      2
+    ],
+    [
+      6,
+      2
+    ],
+    [
+      4294967295,
+      3
+    ],
+    [
+      4294967295,
+      3
+    ],
+    [
+      10,
+      3
+    ]
+  ],
+  "p5state": [
+    [
+      1,
+      2
+    ],
+    [
+      2,
+      2
+    ],
+    [
+      3,
+      2
+    ],
+    [
+      4,
+      2
+    ],
+    [
+      5,
+      1
+    ],
+    [
+      5,
+      2
+    ],
+    [
+      5,
+      1
+    ],
+    [
+      6,
+      1
+    ],
+    [
+      6,
+      2
+    ],
+    [
+      6,
+      3
+    ],
+    [
+      6,
+      1
+    ],
+    [
+      6,
+      2
+    ],
+    [
+      8,
+      2
+    ],
+    [
+      9,
+      2
+    ],
+    [
+      10,
+      2
+    ]
+  ],
+  "sayfail": [],
+  "saystart": [
+    [
+      3,
+      115407
+    ],
+    [
+      4,
+      190094
+    ],
+    [
+      5,
+      0
+    ],
+    [
+      6,
+      0
+    ],
+    [
+      6,
+      30451
+    ],
+    [
+      8,
+      216226
+    ]
+  ],
+  "sayload": [
+    [
+      0,
+      25
+    ],
+    [
+      0,
+      25
+    ]
+  ],
+  "sayaway": [
+    [
+      0,
+      6
+    ]
+  ],
+  "p5attach": [
+    [
+      0,
+      8
+    ]
+  ],
+  "ralibx": [
+    [
+      0,
+      16
+    ]
+  ],
+  "saykey": [],
+  "mixer_events": {
+    "take": 134,
+    "complete": 133,
+    "empty": 6,
+    "gap": 5,
+    "replace": 1,
+    "exit": 1
+  },
+  "shots": [
+    "away.png",
+    "back.png",
+    "back2.png",
+    "book.png",
+    "browse.png",
+    "drawer.png",
+    "follow.png",
+    "library.png",
+    "library2.png",
+    "next.png",
+    "paused.png",
+    "read01.png",
+    "read02.png",
+    "read03.png",
+    "resumed.png",
+    "still.png",
+    "tapped.png"
+  ]
+}

@@ -70,6 +70,9 @@ typedef struct {
     ra_chapter_meta_t chapters[RA_PKG_MAX_CHAPTERS];
     int audio_count;
     ra_audio_meta_t audios[RA_PKG_MAX_AUDIO];
+    /* "narration": "vocalizer": no recording, cues or figures; the iPod
+     * voice reads chapters/chNN.txt (NanoApps-platform tools/vocalizer_book.py). */
+    int vocalizer;
 } ra_manifest_t;
 
 #define RA_PKG_MAX_FIGURES 64

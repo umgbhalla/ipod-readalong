@@ -21,6 +21,30 @@
 #include "hb_heap.h"
 #include "ra_chapter.h"
 #include "ra_manifest.h"
+/* RC6 speech service (NanoApps-platform sdk/hb_speech.h). One build: an
+ * SDK without it still compiles, and a voice book then says the voice is
+ * unavailable instead of speaking. */
+#if defined(__has_include)
+#if __has_include("hb_speech.h")
+#include "hb_speech.h"
+#define RA_HAVE_SPEECH 1
+#endif
+#endif
+#ifndef RA_HAVE_SPEECH
+enum { HB_SAY_STATUS, HB_SAY_START, HB_SAY_PAUSE, HB_SAY_RESUME, HB_SAY_STOP,
+       HB_SAY_BOOK, HB_SAY_BOOK_STATUS, HB_SAY_ATTACH, HB_SAY_LEAVE };
+enum { HB_SAY_IDLE, HB_SAY_PREPARING, HB_SAY_PLAYING, HB_SAY_HELD,
+       HB_SAY_ENDED, HB_SAY_FAILED };
+typedef struct {
+    uint32_t op;
+    const char *const *lines;
+    uint32_t count, index;
+    uint32_t state, elapsed_ms, error;
+} hb_speech_t;
+typedef struct { hb_speech_t voice; uint32_t chapter; char book[64]; } hb_speech_book_t;
+static inline int hb_speech(hb_speech_t *m) { (void)m; return 0; }
+static inline int hb_speech_book(hb_speech_book_t *m) { (void)m; return 0; }
+#endif
 #include "lvgl/lvgl.h"
 #include <string.h>
 #include "readalong.h"
@@ -73,7 +97,7 @@ typedef struct {
     char rel_dir[48];
     int chapter_count;
     int32_t duration_ms;
-    int has_stream;
+    int has_stream, vocalizer;
     uint32_t recording;
     int32_t saved_ms;
     int progress;          /* 0..1000, -1 = never opened */
@@ -1065,6 +1089,7 @@ static void flush_slide_save(void)
 static void save_position_file(const char *reason)
 {
     flush_slide_save();
+    if (s_pkg.vocalizer) return; /* no MP3 time or recording checkpoint */
     if (!s_ui || s_chapter_index < 0 || s_current_book < 0 || s_current_book >= s_book_count) return;
     ra_position_t pos;
     if (ra_state_position(ra_ui_state(s_ui), &pos) < 0) return;
@@ -1194,6 +1219,7 @@ static void scan_one_book(const char *rel_dir, const char *fallback)
         return;
     }
     be->broken = 0;
+    be->vocalizer = s_pkg.vocalizer;
     be->recording = ra_recording_id(&s_pkg);
     int k = 0;
     for (; s_pkg.book_id[k] && k < (int)sizeof(be->id)-1; k++) be->id[k] = s_pkg.book_id[k];
@@ -1408,10 +1434,93 @@ static void cb_seek(void *ctx, int32_t target_ms)
     ra_ui_set_notice(s_ui, "Audio not linked");
 }
 
+static hb_speech_t speech;
+static int speech_following;
+static void cb_switch_chapter(void *ctx, int index);
+
+static void speech_stop(void)
+{
+    if (speech.state) {
+        hb_speech_t m = {.op = HB_SAY_STOP};
+        hb_speech(&m);
+    }
+    memset(&speech, 0, sizeof speech);
+}
+
+static void speech_show(hb_speech_t *m)
+{
+    int changed = speech.state != m->state || speech.index != m->index;
+    speech = *m;
+    speech.lines = NULL;
+    if (!changed) return;
+    int speaking = m->state == HB_SAY_PLAYING;
+    int preparing = m->state == HB_SAY_PREPARING;
+    int visible = speaking || (m->state == HB_SAY_HELD && m->elapsed_ms);
+    ra_ui_speech(s_ui, visible ? (int)m->index : -1, speaking || preparing,
+                 preparing, m->state == HB_SAY_ENDED);
+    hb_trace_log("P5STATE", m->index, m->state);
+    if (speaking) hb_trace_log("P5MARK", ra_ui_highlighted_sentence(s_ui), ra_ui_state(s_ui)->page);
+    if (m->state == HB_SAY_FAILED) ra_ui_set_notice(s_ui, "Voice unavailable");
+}
+
+static void speech_start(void *ctx, int sentence)
+{
+    (void)ctx;
+    if (!s_view || sentence < 0 || sentence >= s_view->chapter.sentence_count) return;
+    const char *paths[RA_MAX_CHAPTERS];
+    for (int i = 0; i < s_pkg.chapter_count; ++i) paths[i] = s_pkg.chapters[i].text;
+    hb_speech_book_t b = {.voice = {.op = HB_SAY_BOOK, .lines = paths,
+        .count = s_pkg.chapter_count, .index = sentence}, .chapter = s_chapter_index};
+    strcpy(b.book, s_pkg.book_id);
+    if (!hb_speech_book(&b)) {
+        speech_stop();
+        ra_ui_speech(s_ui, -1, 0, 0, 0);
+        ra_ui_set_notice(s_ui, "Voice unavailable");
+        return;
+    }
+    speech_show(&b.voice);
+}
+
+static void speech_poll(void)
+{
+    if (!speech.state || speech.state == HB_SAY_ENDED || speech.state == HB_SAY_FAILED) return;
+    /* A held voice changes only on a key at Home: poll it at 4 Hz, not
+     * every frame. Speaking or preparing, every frame keeps the highlight
+     * within a frame of the hardware playhead. */
+    static uint32_t held_poll_ms;
+    if (speech.state == HB_SAY_HELD) {
+        uint32_t now = hb_time_uptime_ms();
+        if (now - held_poll_ms < 250) return;
+        held_poll_ms = now;
+    }
+    hb_speech_book_t b = {.voice = {.op = HB_SAY_BOOK_STATUS}};
+    if (!hb_speech_book(&b)) return;
+    if (b.chapter != (unsigned)s_chapter_index) {
+        speech_following = 1;
+        cb_switch_chapter(NULL, (int)b.chapter);
+        speech_following = 0;
+        if (b.chapter != (unsigned)s_chapter_index) {
+            speech_stop();
+            ra_ui_set_notice(s_ui, "Could not load chapter");
+            return;
+        }
+        speech.state = HB_SAY_IDLE; /* force repaint even for equal sentence indices */
+    }
+    speech_show(&b.voice);
+}
+
 static void cb_set_playing(void *ctx, int playing)
 {
     (void)ctx;
     s_key_nav.batch.count = 0;
+    if (s_pkg.vocalizer) {
+        if (playing && speech.state != HB_SAY_HELD) speech_start(NULL, 0);
+        else {
+            hb_speech_t m = {.op = playing ? HB_SAY_RESUME : HB_SAY_PAUSE};
+            if (hb_speech(&m)) speech_show(&m);
+        }
+        return;
+    }
     hb_trace_log("RAPLAY", playing ? 1u : 0u, s_audio_active ? 1u : 0u);
     if (s_be.mock) {
         be_set_playing(&s_be, playing);
@@ -1504,6 +1613,7 @@ static void cb_switch_chapter(void *ctx, int index)
         ra_playback_state(&after);
         playing = after.playing;
     }
+    if (s_pkg.vocalizer && !speech_following) speech_stop();
     use_prepared_chapter();
     open_ui_for_chapter(index, start_ms, playing, 1);
     save_position_file("chapter_change");
@@ -1649,6 +1759,19 @@ static void key_frame(void)
     if (b->lost) hb_trace_log("RAKDROP", b->lost, b->last_seq);
     if (!n) return;
     uint32_t code = b->codes[n-1];
+    if (s_pkg.vocalizer && s_ui) {
+        b->count = 0;
+        if (code == RA_KEY_TOGGLE)
+            cb_set_playing(NULL, speech.state != HB_SAY_PLAYING && speech.state != HB_SAY_PREPARING);
+        else {
+            int target = (int)speech.index;
+            for (unsigned i = 0; i < n; ++i)
+                target += b->codes[i] == RA_KEY_NEXT ? 1 : -1;
+            if (target >= 0 && target < s_view->chapter.sentence_count) speech_start(NULL, target);
+            else ra_ui_set_notice(s_ui, target < 0 ? "First sentence" : "Last sentence");
+        }
+        return;
+    }
     int playing = s_be.mock ? s_be.playing : a.playing;
     hb_trace_log("RAPHKAPP", b->last_seq, code == RA_KEY_TOGGLE ? (uint32_t)!playing : code);
     if (hb_shared->ra_media.claim == 2)
@@ -1770,6 +1893,10 @@ static void on_frame_work(void)
         return;
     }
     key_frame();
+    if (s_current_book >= 0 && s_pkg.vocalizer) {
+        if (!ra_trans_active()) speech_poll();   /* never repaint under a slide */
+        return;
+    }
     if (!ra_trans_active()) book_figures_step();   /* F11b: one chapter's files, never under a slide */
 
     if (s_be.mock) {
@@ -1880,6 +2007,12 @@ static int lib_book_state(void *ctx, int i)
     if (s_books[i].saved_ms > 0 || s_books[i].progress > 0) return RA_LIB_STATE_READING;
     return RA_LIB_STATE_NEW;
 }
+static int lib_book_voice(void *ctx, int i)
+{
+    (void)ctx;
+    return i >= 0 && i < s_book_count && s_books[i].vocalizer;
+}
+
 static const char *lib_book_meta(void *ctx, int i)
 {
     (void)ctx;
@@ -2221,6 +2354,7 @@ static ra_ui_callbacks_t make_reader_cbs(void)
 {
     static ra_ui_callbacks_t cbs;
     memset(&cbs, 0, sizeof cbs);
+    if (s_pkg.vocalizer) cbs.speak = speech_start;
     cbs.seek = cb_seek;
     cbs.set_playing = cb_set_playing;
     cbs.save_position = cb_save_position;
@@ -2256,6 +2390,7 @@ static ra_library_cbs_t make_library_cbs(void)
     cbs.book_progress = lib_book_progress;
     cbs.book_state = lib_book_state;
     cbs.book_meta = lib_book_meta;
+    cbs.book_voice = lib_book_voice;
     cbs.book_cover = lib_book_cover;
     cbs.open_book = lib_open_book;
     cbs.status = lib_status;
@@ -2305,6 +2440,7 @@ static void cb_exit_to_library(void *ctx)
 {
     (void)ctx;
     fig_close_now();
+    speech_stop();
     if (s_current_book >= 0) save_position_file("library");
     flush_export();                         /* the reader closes */
     uint32_t why = 0x10u | (s_audio_active ? 1u : 0u);
@@ -2394,7 +2530,11 @@ static void open_book_index(int i, int auto_start)
     strcpy(saved_ch, "");
     int32_t saved_ms = 0;
     int has_saved = load_position_file_for(be->id, saved_ch, sizeof saved_ch, &saved_ms, NULL);
-    s_be.mock = hb_fs_exists(MOCK_FLAG);
+    hb_speech_book_t live_voice = {.voice = {.op = HB_SAY_ATTACH}};
+    int speaking = s_pkg.vocalizer && hb_speech_book(&live_voice) &&
+                   !strcmp(live_voice.book, s_pkg.book_id) &&
+                   live_voice.chapter < (unsigned)s_pkg.chapter_count;
+    s_be.mock = !s_pkg.vocalizer && hb_fs_exists(MOCK_FLAG);
     ra_open_source_t source = s_be.mock ? RA_OPEN_LOCAL : ra_playback_lookup(&s_pkg, &saved_ms);
     if (source == RA_OPEN_BUSY) {
         if (s_lib) ra_library_set_notice(s_lib, "Background audio in use");
@@ -2406,7 +2546,8 @@ static void open_book_index(int i, int auto_start)
     }
     int from_service = source == RA_OPEN_SAVED || source == RA_OPEN_LIVE;
     int start = 0;
-    if (from_service) {
+    if (speaking) start = (int)live_voice.chapter;
+    else if (from_service) {
         has_saved = 1;
         start = chapter_at(s_pkg.chapters, s_pkg.chapter_count, 0, saved_ms);
     } else if (has_saved) {
@@ -2488,6 +2629,10 @@ static void open_book_index(int i, int auto_start)
     ra_media_claim(1);   /* the open book owns the media key even if audio failed */
     if (s_ui) ra_ui_set_mock_badge(s_ui, s_be.mock);
     open_ui_for_chapter(start, start_pos, playing, 1);
+    if (speaking) {
+        hb_trace_log("P5ATTACH", live_voice.chapter, live_voice.voice.index);
+        speech_show(&live_voice.voice);
+    }
     if (s_audio_active) {
         ra_audio_state_t a;
         memset(&a, 0, sizeof a);
@@ -2503,7 +2648,7 @@ static void open_book_index(int i, int auto_start)
     s_last_autosave_ms = s_last_poll_ms;
     s_was_playing = playing;
     show_reader();
-    if (s_audio_active && !from_service && auto_start) cb_set_playing(NULL, 1);
+    if ((s_audio_active || s_pkg.vocalizer) && !from_service && !speaking && auto_start) cb_set_playing(NULL, 1);
     (void)audio_id_present;
 }
 
@@ -2541,6 +2686,19 @@ HB_APP_ENTRY(payload_entry)
     transitions_env();
     hb_lv_set_frame_cb(on_frame);
     hb_lv_set_post_cb(after_frame);
+    hb_speech_book_t live_voice = {.voice = {.op = HB_SAY_ATTACH}};
+    if (hb_speech_book(&live_voice)) {
+        for (int i = 0; i < s_book_count; ++i) {
+            if (s_books[i].vocalizer && !strcmp(s_books[i].id, live_voice.book)) {
+                s_retry_book = i;
+                return;
+            }
+        }
+        hb_speech_t stop = {.op = HB_SAY_STOP};
+        hb_speech(&stop);
+        ra_library_set_notice(s_lib, "Speaking book unavailable");
+        return;
+    }
     if (s_reattaching) {
         int match = -1;
         for (int i = 0; i < s_book_count; ++i) {

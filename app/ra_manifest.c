@@ -358,7 +358,7 @@ static int parse_chapter(jcur_t *c)
         if (j_take(c, '}')) break;
         if (!j_take(c, ',')) return 0;
     }
-    if (!m.id[0] || !m.text[0] || !m.cues[0]) return 0;
+    if (!m.id[0] || !m.text[0]) return 0;
     if (!m.title[0]) m.title = m.id;
     c->pkg->chapters[c->pkg->chapter_count++] = m;
     return 1;
@@ -388,6 +388,11 @@ int ra_manifest_parse(package_t *pkg, const char *buf, int len)
         int ok;
         if (!strcmp(key, "book")) ok = parse_book(&c);
         else if (!strcmp(key, "audio")) ok = parse_audio(&c);
+        else if (!strcmp(key, "narration")) {
+            char mode[24];
+            ok = j_string(&c, mode, sizeof mode);
+            if (ok && !strcmp(mode, "vocalizer")) pkg->vocalizer = 1;
+        }
         else if (!strcmp(key, "chapters")) ok = parse_chapters(&c);
         else ok = j_skip(&c);
         if (!ok) return 0;
@@ -395,6 +400,11 @@ int ra_manifest_parse(package_t *pkg, const char *buf, int len)
         if (!j_take(&c, ',')) return 0;
     }
     for (int i = 0; i < pkg->chapter_count; i++) {
+        const chapter_meta_t *ch = &pkg->chapters[i];
+        if (pkg->vocalizer) {
+            if (pkg->file_count || *ch->cues || *ch->audio_id || ch->start_ms ||
+                ch->end_ms || *ch->figs || ch->inline_count) return 0;
+        } else if (!*ch->cues) return 0;
         for (int f = 0; f < pkg->file_count; f++) {
             if (!strcmp(pkg->files[f].id, pkg->chapters[i].audio_id)) {
                 pkg->chapters[i].audio_duration_ms = pkg->files[f].duration_ms;

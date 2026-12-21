@@ -172,6 +172,7 @@ typedef struct {
      * state request (ra_state_tap_sentence / ra_state_rewind_15). The host must
      * seek, read back a fresh snapshot and feed it through ra_ui_update(). */
     void (*seek)(void *ctx, int32_t target_ms);
+    void (*speak)(void *ctx, int sentence);
 
     /* Ask the host to pause (0) or resume (1). The host updates the backend
      * and feeds ra_ui_update() with a fresh snapshot. */
@@ -381,6 +382,9 @@ int ra_ui_last_sentence_on_page(const ra_chapter_t *ch, int page);
 void ra_ui_open_chapter(ra_ui_t *ui, ra_chapter_t *ch,
                         const char *const *texts, const uint8_t *para_start,
                         const ra_ui_open_opts_t *opts);
+
+/* Text-only mode. No time cues are inferred from the sentence number. */
+void ra_ui_speech(ra_ui_t *ui, int sentence, int playing, int preparing, int ended);
 
 /* Feed one authoritative snapshot (audio id, media time, playing flag).
  * Calls ra_state_update() and refreshes widgets. Returns RA_CHANGE_* mask. */

@@ -392,11 +392,20 @@ static int read_progress(ra_library_t *ui, int i)
 
 
 /* Meta line, its colour and an optional leading icon for a book state. */
-static void compute_meta(int state, int progress, const char *raw,
+static void compute_meta(int state, int progress, const char *raw, int voice,
                          char *out, size_t cap, uint32_t *color, int *icon)
 {
     *color = COL_INK_SOFT;
     *icon = -1;
+    if(voice && state != RA_LIB_STATE_FINISHED && state != RA_LIB_STATE_BROKEN) {
+        /* Voice badge: the book has no recording, the iPod voice reads it. */
+        *icon = RA_ICON_VOICE;
+        if(raw != NULL && raw[0] != '\0') copy_font_safe(out, cap, raw);
+        else if(state == RA_LIB_STATE_READING && progress >= 0)
+            lv_snprintf(out, cap, "iPod voice \xC2\xB7 %d%%", (progress * 100 + 500) / 1000);
+        else lv_strlcpy(out, "iPod voice", cap);
+        return;
+    }
     if(state == RA_LIB_STATE_FINISHED) {
         lv_strlcpy(out, "Finished", cap);
         *icon = RA_ICON_CHECK;
@@ -945,7 +954,9 @@ static void update_row(ra_library_t *ui, int i)
     else {
         uint32_t meta_col;
         int meta_icon;
-        compute_meta(state, prog, read_raw_meta(ui, i), meta, sizeof(meta), &meta_col, &meta_icon);
+        compute_meta(state, prog, read_raw_meta(ui, i),
+                     ui->cbs.book_voice != NULL && ui->cbs.book_voice(ui->cbs.ctx, i),
+                     meta, sizeof(meta), &meta_col, &meta_icon);
         ra_w_fit_text(fit, (int)sizeof(fit), meta, FONT_UI, RA_LIB_TEXT_W - (meta_icon >= 0 ? 20 : 0), 1);
         lv_label_set_text(r->meta, fit);
         ra_w_text_states(r->meta, meta_col, COL_ON_ACCENT);

@@ -116,6 +116,7 @@ struct ra_ui {
     ra_ui_callbacks_t cbs;
     const ra_palette_t *pal;    /* palette the widgets were painted with */
     ra_state_t st;
+    int preparing_speech;
     lv_obj_t *root;
 
     /* top bar */
@@ -2649,6 +2650,11 @@ static int chapter_permille(const ra_ui_t *ui)
         if(at > len) at = len;
         return (int)((int64_t)at * 1000 / len);
     }
+    if(ui->cbs.speak && ch->sentence_count > 0) {
+        /* The voice is sentence-indexed: progress is the spoken sentence. */
+        int sp = spoken_sentence(ui);
+        if(sp >= 0) return (int)((int64_t)sp * 1000 / ch->sentence_count);
+    }
     return scroll_percent(ui) * 10;
 }
 
@@ -2717,6 +2723,11 @@ static void render_sheet(ra_ui_t *ui, int state)
     ui_set_img_color(ui, ui->a_icon, a_ok ? COL_ACCENT : COL_INK_FAINT);
     ui_set_text(ui, ui->sh_play_label, word);
     ui_set_text_color(ui, ui->sh_play_label, a_ok ? COL_INK : COL_INK_FAINT);
+    if(ui->cbs.speak) {
+        /* The iPod voice has no clock: say who reads, or that it is warming up. */
+        ui_set_text(ui, ui->sh_play_time, ui->preparing_speech ? "Preparing\xE2\x80\xA6" : "iPod voice");
+        return;
+    }
     int32_t cl = ch ? (int32_t)ch->audio_duration_ms - ui->st.media_ms : 0;
     if(cl < 0) cl = 0;
     char c[16];
@@ -2873,6 +2884,11 @@ static void refresh_strip(ra_ui_t *ui)
             clickable = 0;
             break;
         default: {
+            if (ui->cbs.speak) {
+                t1 = ui->preparing_speech ? "Preparing voice" :
+                     ui->st.playing ? "Reading aloud" : "Read aloud";
+                break;
+            }
             t1 = ui->st.playing ? "Playing" : "Paused";
             int32_t left = ch ? (int32_t)ch->audio_duration_ms - ui->st.media_ms : 0;
             if(left < 0) left = 0;
@@ -3165,6 +3181,14 @@ void ra_ui_open_chapter(ra_ui_t *ui, ra_chapter_t *ch,
     ui->err1[0] = ui->err2[0] = 0;
     clear_resumed(ui);
 
+    if (ui->cbs.speak) {
+        ra_state_init(&ui->st);
+        ui->st.chapter = ch;
+        ui->st.has_audio = ui->st.audio_ok = ui->st.follow = 1;
+        ui->preparing_speech = 0;
+        ra_ui_refresh(ui);
+        return;
+    }
     ra_state_open_chapter(&ui->st, ch, opts->media_ms, opts->audio_id, opts->playing, opts->start_following);
     if(opts->audio_id == NULL) {
         /* No audio backend linked at all (reader-only): distinct from wrong audio. */
@@ -3217,6 +3241,18 @@ int32_t ra_ui_sleep_left_ms(const ra_ui_t *ui)
 void ra_ui_set_sleep_test_ms(ra_ui_t *ui, uint32_t ms)
 {
     if(ui) ui->sleep_test_ms = ms;
+}
+
+void ra_ui_speech(ra_ui_t *ui, int sentence, int playing, int preparing, int ended)
+{
+    if (!ui || !ui->cbs.speak || !ui->chapter) return;
+    ui->preparing_speech = preparing;
+    ui->st.active_sentence = sentence;
+    ui->st.playing = playing;
+    ui->st.chapter_ended = ended;
+    if (ui->st.follow && sentence >= 0) ra_state_follow_now(&ui->st);
+    sleep_check(ui);
+    ra_ui_refresh(ui);
 }
 
 uint32_t ra_ui_update(ra_ui_t *ui, const char *audio_id, int32_t media_ms, int playing)
@@ -3299,6 +3335,11 @@ void ra_ui_on_tap_sentence(ra_ui_t *ui, int sentence)
 {
     if(ui == NULL || ui->st.chapter == NULL) return;
 
+    if (ui->cbs.speak) {
+        ui->st.follow = 1;
+        ui->cbs.speak(ui->cbs.ctx, sentence);
+        return;
+    }
     if(ra_inline_slot(ui->inline_map, sentence) >= 0) return;   /* an image row is not a sentence */
     int slot = ra_ui_figure_slot(ui, sentence);
     if(slot >= 0) {
@@ -3371,6 +3412,7 @@ void ra_ui_on_rewind15(ra_ui_t *ui)
         return;
     }
     int32_t target = 0;
+    if(ui->cbs.speak) return;     /* the voice has no clock to rewind */
     if(ra_state_rewind_15(&ui->st, &target)) {
         drop_notice(ui);
         ra_ui_refresh(ui);
@@ -3517,7 +3559,7 @@ static void jump_to(ra_ui_t *ui, int chapter, int32_t ms, int record)
     }
     if(ui->st.audio_ok) {
         ra_state_follow_now(&ui->st);
-        if(ui->cbs.seek && ms >= 0) ui->cbs.seek(ui->cbs.ctx, ms);
+        if(ui->cbs.seek && !ui->cbs.speak && ms >= 0) ui->cbs.seek(ui->cbs.ctx, ms);
     }
     ra_ui_refresh(ui);
 }

@@ -21,7 +21,7 @@ typedef struct {
     char title[RA_TITLE_CAP];
     char author[RA_AUTHOR_CAP];
     audio_file_t files[RA_MANIFEST_FILES];
-    int file_count;
+    int file_count, vocalizer;
     chapter_meta_t chapters[RA_MAX_CHAPTERS];
     int chapter_count;
     int too_many_chapters;

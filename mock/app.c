@@ -50,6 +50,7 @@ typedef struct {
     long saved_mtime;   /* state file mtime: the last-read book is the newest */
     char snippet[RA_SNIPPET_CAP];
     char meta[48];      /* "Ch 3 · 12:04 · 41%" */
+    int vocalizer;      /* text-only edition read by the iPod voice */
     int has_cover_thumb;
     int has_cover_hero;
     uint8_t *cover_thumb_px;
@@ -145,6 +146,16 @@ struct app {
     int fig_opens, fig_frees, fig_refused, fig_detail_loads, fig_max_read;
     ra_figure_pace_t fig_pace;     /* same pacing decision as the device */
     uint32_t fig_frame_work_us;    /* selftest: simulated earlier work this frame */
+
+    /* Vocalizer books: a MOCK of the RC6 speech service (hb_speech.h
+     * HB_SAY_BOOK). Same states and sentence-indexed position; each
+     * sentence "speaks" for a time derived from its length. */
+    int voc_state;                 /* APP_SAY_* */
+    int voc_index;                 /* current sentence in the current chapter */
+    uint32_t voc_ms;               /* time in the current state / sentence */
+    int voc_shown_state, voc_shown_index;
+    int voc_following;             /* chapter change made by the voice itself */
+    int voc_starts, voc_chapter_joins;
 };
 
 static void set_err(char *err, size_t cap, const char *fmt, ...)
@@ -229,10 +240,109 @@ static int SDLCALL sdl_quit_watch(void *userdata, SDL_Event *ev)
 
 /* ---- UI callbacks (the UI calls these; they are the only path to backend) - */
 
+/* ---- Vocalizer (MOCK speech service) --------------------------------------- */
+
+#define VOC_PREPARE_MS 400u
+
+static int voc_on(const app_t *a) { return a != NULL && a->manifest.vocalizer && a->ui != NULL && a->loaded != NULL; }
+
+/* Spoken length of one sentence: about 15 characters a second. */
+static uint32_t voc_sentence_ms(const app_t *a, int i)
+{
+    const char *t = (a->loaded && i >= 0 && i < a->loaded->sentence_count) ? a->loaded->texts[i] : NULL;
+    uint32_t n = 0;
+    for(; t && *t; t++) n += ((unsigned char)*t & 0xC0) != 0x80;
+    uint32_t ms = n * 66u;
+    return ms < 700u ? 700u : ms > 12000u ? 12000u : ms;
+}
+
+/* Push the service state to the reader only when it changed (the device's
+ * speech_show): an idle or steadily speaking reader is not repainted. */
+static void voc_show(app_t *a)
+{
+    if(!voc_on(a)) return;
+    if(a->voc_state == a->voc_shown_state && a->voc_index == a->voc_shown_index) return;
+    a->voc_shown_state = a->voc_state;
+    a->voc_shown_index = a->voc_index;
+    int speaking = a->voc_state == APP_SAY_PLAYING;
+    int preparing = a->voc_state == APP_SAY_PREPARING;
+    int visible = speaking || a->voc_state == APP_SAY_HELD;
+    ra_ui_speech(a->ui, visible ? a->voc_index : -1, speaking || preparing, preparing,
+                 a->voc_state == APP_SAY_ENDED);
+    const ra_state_t *st = ra_ui_state(a->ui);
+    app_log(a, "voice: state=%d chapter=%d sentence=%d highlighted=%d page=%d",
+            a->voc_state, a->chapter_index, a->voc_index,
+            ra_ui_highlighted_sentence(a->ui), st ? (int)st->page : -1);
+}
+
+static void voc_stop(app_t *a)
+{
+    a->voc_state = APP_SAY_IDLE;
+    a->voc_index = 0;
+    a->voc_ms = 0;
+    a->voc_shown_state = a->voc_shown_index = -1;
+}
+
+static void voc_start(app_t *a, int sentence)
+{
+    if(!voc_on(a) || sentence < 0 || sentence >= a->loaded->sentence_count) return;
+    a->voc_state = APP_SAY_PREPARING;
+    a->voc_index = sentence;
+    a->voc_ms = 0;
+    a->voc_starts++;
+    app_log(a, "voice: start chapter=%d sentence=%d", a->chapter_index, sentence);
+    voc_show(a);
+}
+
+static void cb_speak(void *ctx, int sentence) { voc_start((app_t *)ctx, sentence); }
+
+static void voc_set_playing(app_t *a, int playing)
+{
+    if(playing && a->voc_state != APP_SAY_HELD) voc_start(a, 0);
+    else if(playing) { a->voc_state = APP_SAY_PLAYING; voc_show(a); }
+    else if(a->voc_state == APP_SAY_PLAYING || a->voc_state == APP_SAY_PREPARING) {
+        a->voc_state = APP_SAY_HELD;
+        voc_show(a);
+    }
+}
+
+static void voc_tick(app_t *a, uint32_t elapsed)
+{
+    if(!voc_on(a)) return;
+    if(a->voc_state == APP_SAY_PREPARING) {
+        a->voc_ms += elapsed;
+        if(a->voc_ms < VOC_PREPARE_MS) return;
+        elapsed = a->voc_ms - VOC_PREPARE_MS;
+        a->voc_ms = 0;
+        a->voc_state = APP_SAY_PLAYING;
+    }
+    if(a->voc_state != APP_SAY_PLAYING) { voc_show(a); return; }
+    a->voc_ms += elapsed;
+    while(a->voc_state == APP_SAY_PLAYING && a->voc_ms >= voc_sentence_ms(a, a->voc_index)) {
+        a->voc_ms -= voc_sentence_ms(a, a->voc_index);
+        if(a->voc_index + 1 < a->loaded->sentence_count) { a->voc_index++; continue; }
+        /* Chapter end: the service reads on into the next file. */
+        if(a->chapter_index + 1 >= a->manifest.chapter_count) {
+            a->voc_state = APP_SAY_ENDED;
+            break;
+        }
+        a->voc_following = 1;
+        int ok = app_switch_chapter(a, a->chapter_index + 1) == 0;
+        a->voc_following = 0;
+        if(!ok) { voc_stop(a); ra_ui_set_notice(a->ui, "Could not load chapter"); return; }
+        a->voc_chapter_joins++;
+        a->voc_state = APP_SAY_PLAYING;
+        a->voc_index = 0;
+        a->voc_shown_state = -1;      /* repaint even for an equal index */
+    }
+    voc_show(a);
+}
+
 static void cb_seek(void *ctx, int32_t target_ms)
 {
     app_t *a = (app_t *)ctx;
     if(a == NULL || a->backend == NULL) return;
+    if(a->manifest.vocalizer) return;   /* sentence-indexed voice: no clock */
 
     int32_t serial_before = mock_backend_seek_serial(a->backend);
     ra_player_result_t r = a->player.seek_ms(a->player.ctx, target_ms);
@@ -255,6 +365,7 @@ static void cb_set_playing(void *ctx, int playing)
 {
     app_t *a = (app_t *)ctx;
     if(a == NULL || a->backend == NULL) return;
+    if(a->manifest.vocalizer) { voc_set_playing(a, playing); return; }
     int now = mock_backend_set_playing(a->backend, playing);
     app_log(a, "transport: %s (MOCK clock, audio_id=%s)", now ? "play" : "pause",
             mock_backend_audio_id(a->backend));
@@ -593,6 +704,7 @@ static void book_set_position(mock_book_t *b, int chapter, int32_t ms)
 int app_poll_now(app_t *app)
 {
     if(app == NULL || app->ui == NULL || app->backend == NULL) return -1;
+    if(app->manifest.vocalizer) return 0;   /* voc_tick pushes speech state */
 
     ra_media_t m;
     memset(&m, 0, sizeof(m));
@@ -669,6 +781,23 @@ int app_key_press(app_t *app, int code, int low_lead)
     const ra_state_t *s = ra_ui_state(app->ui);
     (void)low_lead;
     if(s == NULL || s->chapter == NULL) return -1;
+    if(app->manifest.vocalizer) {
+        /* The device's key_frame for a voice book: toggle, or move one
+         * sentence in this chapter. */
+        if(code == APP_KEY_TOGGLE) {
+            int speaking = app->voc_state == APP_SAY_PLAYING || app->voc_state == APP_SAY_PREPARING;
+            voc_set_playing(app, !speaking);
+            app_log(app, "key: play/pause -> %s (voice)", speaking ? "pause" : "play");
+            return speaking ? APP_KEY_ACT_PAUSE : APP_KEY_ACT_PLAY;
+        }
+        int target = app->voc_index + (code == APP_KEY_NEXT ? 1 : -1);
+        if(target < 0 || target >= app->loaded->sentence_count) {
+            ra_ui_set_notice(app->ui, target < 0 ? "First sentence" : "Last sentence");
+            return APP_KEY_ACT_UNAVAILABLE;
+        }
+        voc_start(app, target);
+        return code == APP_KEY_NEXT ? APP_KEY_ACT_NEXT : APP_KEY_ACT_PREV;
+    }
     if(!s->audio_ok) {
         ra_ui_set_notice(app->ui, s->has_audio ? RA_UI_ERR_WRONG_AUDIO : "Audio not linked");
         return APP_KEY_ACT_UNAVAILABLE;
@@ -715,6 +844,7 @@ void app_tick(app_t *app, uint32_t elapsed_ms)
                 ra_figure_zoom(app->fig));
     }
     if(app == NULL || app->backend == NULL) return;
+    if(app->manifest.vocalizer) { voc_tick(app, elapsed_ms); return; }
     if(app->player.tick) app->player.tick(app->player.ctx, elapsed_ms);
 }
 
@@ -724,6 +854,7 @@ int app_save_position(app_t *app, const char *reason)
 {
     if(app == NULL || app->ui == NULL) return -1;
     if(reason == NULL) reason = "save";
+    if(app->manifest.vocalizer) return 0;   /* like the device: no recording checkpoint */
 
     ra_position_t pos;
     memset(&pos, 0, sizeof(pos));
@@ -776,6 +907,7 @@ static void fig_close_now(app_t *a);
 static void mock_destroy_reader(app_t *a)
 {
     if(a == NULL) return;
+    voc_stop(a);
     if(a->fig != NULL && lv_is_initialized()) fig_close_now(a);
     if(a->poll_timer == NULL) {
         /* keep poll timer; it is owned by the app */
@@ -873,6 +1005,7 @@ static void mock_scan_library(app_t *a)
             copy_str(b->title, sizeof(b->title), m.title);
             copy_str(b->author, sizeof(b->author), m.author);
             b->chapter_count = m.chapter_count;
+            b->vocalizer = m.vocalizer;
             b->duration_ms = 0;
             for(int i = 0; i < m.audio_count; i++)
                 if(m.audios[i].duration_ms) { b->duration_ms = (int32_t)m.audios[i].duration_ms; break; }
@@ -957,6 +1090,11 @@ static const char *lib_cb_meta(void *ctx, int i)
     if(!a || i < 0 || i >= a->book_count) return NULL;
     mock_book_t *b = &a->books[i];
     return (!b->broken && !b->finished && b->pos_ms > 0 && b->meta[0]) ? b->meta : NULL;
+}
+static int lib_cb_voice(void *ctx, int i)
+{
+    app_t *a = (app_t *)ctx;
+    return a && i >= 0 && i < a->book_count && a->books[i].vocalizer;
 }
 static const char *lib_cb_snippet(void *ctx, int i)
 {
@@ -1311,6 +1449,7 @@ static ra_ui_callbacks_t make_callbacks(app_t *a)
     cbs.search_index = cb_search_index;
     cbs.search_release = cb_search_release;
     cbs.line_text = cb_line_text;
+    if(a->manifest.vocalizer) cbs.speak = cb_speak;
     return cbs;
 }
 
@@ -1331,7 +1470,10 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
     int start_index = 0;
     int32_t saved_ms = -1;
     a->restored = 0;
-    if(fresh) {
+    if(a->manifest.vocalizer) {
+        app_log(a, "state: voice book, no saved position (sentence-indexed speech, like the device)");
+    }
+    else if(fresh) {
         app_log(a, "state: --fresh given, ignoring any saved position");
     }
     else if(ra_state_load(a->state_path, &a->saved) == 0) {
@@ -1390,12 +1532,12 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
 
     mock_backend_opts_t bo;
     memset(&bo, 0, sizeof(bo));
-    bo.duration_ms = (int32_t)cm->audio_duration_ms;
+    bo.duration_ms = a->manifest.vocalizer ? 1 : (int32_t)cm->audio_duration_ms;
     bo.audio_id = cm->audio_id;
     bo.wrong_audio_id = "other";
     bo.wrong_audio = a->opts.wrong_audio ? 1 : 0;
     bo.start_ms = start_pos;
-    bo.playing = a->opts.start_playing ? 1 : 0;
+    bo.playing = a->opts.start_playing && !a->manifest.vocalizer ? 1 : 0;
 
     char audio_path[1400];
     audio_path[0] = '\0';
@@ -1461,6 +1603,7 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
         ra_ui_show_resumed(a->ui);
         app_log(a, "ui: Resumed pill shown (restored %d ms past the chapter start)", (int)(start_pos - (int32_t)cm->start_ms));
     }
+    if(a->manifest.vocalizer && a->opts.start_playing) voc_start(a, 0);
     return 0;
 }
 
@@ -1684,6 +1827,7 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
         lcbs.book_progress = lib_cb_progress;
         lcbs.book_state = lib_cb_state;
         lcbs.book_meta = lib_cb_meta;
+        lcbs.book_voice = lib_cb_voice;
         lcbs.book_cover = lib_cb_cover;
         lcbs.open_book = lib_cb_open;
         lcbs.status = lib_cb_status;
@@ -1858,6 +2002,8 @@ int app_switch_chapter(app_t *app, int index)
 
     int old = app->chapter_index;
 
+    if(app->manifest.vocalizer && !app->voc_following) voc_stop(app);   /* like the device */
+
     /* Remember where we were in the old chapter, then persist it. */
     ra_position_t pos;
     if(ra_state_position(ra_ui_state(app->ui), &pos) == 0) app->chapter_pos[old] = pos.media_ms;
@@ -1896,6 +2042,20 @@ int app_switch_chapter(app_t *app, int index)
     free(app->loaded);
     app->loaded = next;
     app->chapter_index = index;
+
+    if(app->manifest.vocalizer) {
+        /* No clock to seek: bind the text; the voice state follows. */
+        ra_ui_open_opts_t vo;
+        memset(&vo, 0, sizeof(vo));
+        vo.book_title = app->manifest.title;
+        vo.chapter_id = cm->id;
+        vo.start_following = 1;
+        ra_ui_open_chapter(app->ui, &next->ch, (const char *const *)next->texts, next->para_start, &vo);
+        app->voc_shown_state = app->voc_shown_index = -1;
+        app_log(app, "chapter switch %s -> %s ('%s') (voice%s)", app->manifest.chapters[old].id, cm->id,
+                cm->title, app->voc_following ? ", read on" : "");
+        return 0;
+    }
 
     /* Resume point: in-session position for a revisited chapter, else start. */
     int32_t want = app->chapter_pos[index] >= 0 ? app->chapter_pos[index]
@@ -2081,3 +2241,11 @@ int app_exports_written(const app_t *app) { return app ? app->exports_written : 
 int app_export_pending(const app_t *app) { return app ? app->export_pending : 0; }
 const char *app_export_path(const app_t *app) { return app ? app->export_path : ""; }
 ra_ui_t *app_ui_mut(app_t *app) { return app ? app->ui : NULL; }
+int app_is_vocalizer(const app_t *app) { return app ? app->manifest.vocalizer : 0; }
+void app_voice(const app_t *app, int *state, int *sentence, int *starts, int *joins)
+{
+    if(state) *state = app ? app->voc_state : APP_SAY_IDLE;
+    if(sentence) *sentence = app ? app->voc_index : -1;
+    if(starts) *starts = app ? app->voc_starts : 0;
+    if(joins) *joins = app ? app->voc_chapter_joins : 0;
+}

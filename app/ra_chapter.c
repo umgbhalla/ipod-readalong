@@ -184,6 +184,16 @@ int chapter_step(chapter_load_t *job, chapter_read_fn read, chapter_pages_fn pag
         return 0;
     }
     case CH_TEXT:
+        if (!*m->cues && !*m->audio_id) {
+            /* Explicit text edition. No fabricated cues or media duration. */
+            memset(ch, 0, sizeof *ch);
+            strcpy(ch->id, m->id);
+            strcpy(ch->title, m->title);
+            if (read(m->text, v->text, sizeof v->text) <= 0) break;
+            job->cursor = v->text;
+            job->phase = CH_SENTENCES;
+            return 0;
+        }
         if (ra_chapter_init(ch, m->id, m->title, m->audio_id,
                             m->audio_duration_ms ? m->audio_duration_ms : m->end_ms,
                             m->start_ms, m->end_ms) < 0 ||
@@ -206,7 +216,12 @@ int chapter_step(chapter_load_t *job, chapter_read_fn read, chapter_pages_fn pag
             v->para[i] = (uint8_t)job->paragraph;
             job->paragraph = 0;
         }
-        if (!*job->cursor) job->phase = CH_CUES;
+        if (!*job->cursor) {
+            if (!*m->cues && !*m->audio_id) {
+                if (!ch->sentence_count) break;
+                start_pages(job);
+            } else job->phase = CH_CUES;
+        }
         return 0;
     case CH_CUES:
         if (read(m->cues, job->cues, sizeof job->cues) <= 0) break;

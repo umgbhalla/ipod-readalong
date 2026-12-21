@@ -405,6 +405,33 @@ anchors, shares the spans between anchors by word length, spreads runs of
 words stamped with one time, and writes a row only when the transcript
 confirms at least half of the sentence's words. It rewrites the package in
 place and validates it; `--dry-run` reports only.
+## Voice editions (`"narration": "vocalizer"`)
+
+A book with no recording. The iPod system voice reads it through the RC6
+speech service (NanoApps-platform `sdk/hb_speech.h`, `HB_SAY_BOOK`;
+docs/platform/P5-background.md). The manifest has a top-level
+`"narration": "vocalizer"`, no `audio` block, and each chapter has only
+`id`, `title` and `text` (no `cues`, `audio_id`, `start_ms`, `end_ms` or
+`figures`; either reader rejects a voice edition that has them). Limits:
+128 chapters, 768 sentence lines and 98,303 bytes per chapter, the folder
+named for the book id, chapters at `chapters/chNN.txt`.
+
+Build one from any EPUB (the packer's EPUB reader and sentence splitter,
+then the platform's own `tools/vocalizer_book.py` writes the package):
+
+```sh
+python3 tools/epub_voice.py BOOK.epub OUT/<new-book-id>
+```
+
+The Library marks it with the voice badge ("iPod voice"). It opens in the
+same reader: Play (drawer or Play/Pause key) starts the voice at the
+chapter's first sentence, a tap on a sentence speaks from there, double and
+triple clicks move one sentence, the highlight follows and the column
+scrolls with it, and the voice reads on into the next chapter. Home keeps it
+speaking; reopening the app follows the live chapter and sentence. Library
+stops it. No position is saved (the voice is sentence-indexed and has no
+recording checkpoint). An SDK without `hb_speech.h` still builds the app;
+such a book then says "Voice unavailable".
 
 ## Validation
 

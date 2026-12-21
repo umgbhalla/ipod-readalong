@@ -145,6 +145,18 @@ size_t app_figure_got(const app_t *app);
  * APP_KEY_ACT_* action taken (the device key_feedback codes), or -1 with
  * no book open. low_lead is ignored (kept for callers). In the window:
  * P/space, ], [. There is no on-screen echo (F7 was dropped). */
+/* ---- Vocalizer books (MOCK of the RC6 speech service) ---------------------- */
+/* States mirror hb_speech.h HB_SAY_*. */
+#define APP_SAY_IDLE      0
+#define APP_SAY_PREPARING 1
+#define APP_SAY_PLAYING   2
+#define APP_SAY_HELD      3
+#define APP_SAY_ENDED     4
+#define APP_SAY_FAILED    5
+int app_is_vocalizer(const app_t *app);
+/* state, current sentence; starts and voice-made chapter joins so far. */
+void app_voice(const app_t *app, int *state, int *sentence, int *starts, int *joins);
+
 #define APP_KEY_TOGGLE 1
 #define APP_KEY_NEXT   2
 #define APP_KEY_BACK   3

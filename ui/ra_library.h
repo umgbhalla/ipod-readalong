@@ -78,6 +78,11 @@ typedef struct {
      * ASCII punctuation). */
     const char *(*book_meta)(void *ctx, int i);
 
+    /* Optional: 1 when book i has no recording and the iPod voice reads it
+     * (a "narration": "vocalizer" package). Its meta line then carries the
+     * voice badge (RA_ICON_VOICE) and says "iPod voice" instead of "New". */
+    int (*book_voice)(void *ctx, int i);
+
     /* Optional real cover (44 x 62 RGB565 lv_image_dsc_t; hero is always 0
      * now). The host owns the descriptor; NULL falls back to the generated
      * cover. */

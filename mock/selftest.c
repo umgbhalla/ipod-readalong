@@ -3840,6 +3840,7 @@ static void ep_invalidate_cb(lv_event_t *e)
      * rounder while it splits a large redraw: not an invalidation. */
     if(a->x1 == 0 && a->x2 == 0 && a->y1 == 0) return;
     s_inv.areas++;
+    if(getenv("RA_INV_DEBUG")) fprintf(stderr, "[inv] %d,%d..%d,%d\n", (int)a->x1, (int)a->y1, (int)a->x2, (int)a->y2);
     int w = lv_area_get_width(a), h = lv_area_get_height(a);
     if(w >= RA_UI_W && h >= RA_UI_H) s_inv.full++;
     if(a->x1 >= RA_UI_MARK_BAR_X && a->x2 < RA_UI_MARK_BAR_X + RA_UI_MARK_BAR_W) s_inv.bar++;
@@ -8739,6 +8740,263 @@ out:
     st_step_end(st, id, fb, NULL, "Classic: chosen/undone by taps, hooked on every screen, gloss in pixels, persisted");
 }
 
+/* ---- Vocalizer books: the iPod voice reads a text-only edition --------------
+ * A "narration": "vocalizer" package (NanoApps-platform tools/vocalizer_book.py)
+ * next to a recorded book in one Library. Every input below is real LVGL
+ * pointer input (press, move, release through the indev), except the
+ * physical Play/Pause clicks, which use the device key codes. */
+static void voc_tap_obj(app_t *app, lv_obj_t *o)
+{
+    if(o == NULL) return;
+    lv_area_t a;
+    lv_obj_update_layout(o);
+    lv_obj_get_coords(o, &a);
+    ptr_tap(app, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
+}
+
+#define VOC_EXTRA 30
+/* Rev 4: the drawer is the only control surface. A tap on the state bar
+ * opens it; a tap on the dimmed page closes it. */
+static void voc_drawer_tap(st_t *st, app_t *app, int button)
+{
+    ra_ui_t *ui = ui_of(app);
+    if(!ra_ui_sheet_open(ui)) ptr_tap(app, 120, RA_UI_H - 8);
+    advance_ms(st, app, 400);
+    st_check(st, ra_ui_sheet_open(ui), "a tap on the state bar opens the drawer");
+    voc_tap_obj(app, ra_ui_button(ui, button));
+    advance_ms(st, app, 50);
+}
+static void voc_drawer_close(st_t *st, app_t *app)
+{
+    ra_ui_t *ui = ui_of(app);
+    if(ui && ra_ui_sheet_open(ui)) ptr_tap(app, 120, 60);
+    advance_ms(st, app, 400);
+    st_check(st, ui == NULL || !ra_ui_sheet_open(ui), "a tap on the dimmed page closes the drawer");
+}
+
+static int voc_stage(st_t *st, const char *dir, const char *id)
+{
+    ra_manifest_t m;
+    char err[256];
+    if(ra_manifest_load(st->o->package_dir, &m, err, sizeof(err)) != 0) return -1;
+    char cmd[3200], path[1600];
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s' && mkdir -p '%s/chapters'", dir, dir);
+    if(system(cmd) != 0) return -1;
+    FILE *f;
+    snprintf(path, sizeof(path), "%s/manifest.json", dir);
+    if((f = fopen(path, "w")) == NULL) return -1;
+    fprintf(f, "{\n  \"format\": \"ipod-readalong\",\n  \"version\": 1,\n  \"narration\": \"vocalizer\",\n"
+               "  \"book\": {\"id\": \"%s\", \"title\": \"The Lantern Keeper (voice)\", "
+               "\"author\": \"ReadAlong Fixture Authors\", \"language\": \"en\"},\n  \"chapters\": [", id);
+    for(int i = 0; i < m.chapter_count; i++) {
+        fprintf(f, "%s\n    {\"id\": \"ch%02d\", \"title\": \"%s\", \"text\": \"chapters/ch%02d.txt\"}",
+                i ? "," : "", i + 1, m.chapters[i].title, i + 1);
+        snprintf(cmd, sizeof(cmd), "cp '%s/%s' '%s/chapters/ch%02d.txt'", st->o->package_dir, m.chapters[i].text, dir, i + 1);
+        if(system(cmd) != 0) { fclose(f); return -1; }
+        if(i == 0) {
+            /* A chapter taller than the view, so the column scrolls. */
+            snprintf(path, sizeof(path), "%s/chapters/ch01.txt", dir);
+            FILE *t = fopen(path, "a");
+            if(t == NULL) { fclose(f); return -1; }
+            for(int k = 1; k <= VOC_EXTRA; k++)
+                fprintf(t, "%sThe keeper counted wave number %d, and the lamp turned on through the night.\n",
+                        k % 4 == 1 ? "\n" : "", k);
+            fclose(t);
+        }
+    }
+    fprintf(f, "\n  ]\n}\n");
+    fclose(f);
+    return m.chapter_count;
+}
+
+static void step_vocalizer(st_t *st, const app_opts_t *base)
+{
+    const char *id = "41";
+    int fb = st_step_begin(st, id, "Vocalizer: a text-only book read by the iPod voice, voice badge, same reader");
+
+    char libdir[1400], statedir[1400], booksdir[1500], rec[1600], voc[1600], cmd[3400];
+    snprintf(libdir, sizeof(libdir), "%s/voclib", st->sandbox);
+    snprintf(statedir, sizeof(statedir), "%s/voclib-state", st->sandbox);
+    snprintf(booksdir, sizeof(booksdir), "%s/books", libdir);
+    snprintf(rec, sizeof(rec), "%s/the-lantern-keeper", booksdir);
+    snprintf(voc, sizeof(voc), "%s/lantern-voice", booksdir);
+    st_rm_rf_sandbox(libdir);
+    st_rm_rf_sandbox(statedir);
+    ensure_dir(booksdir);
+    ensure_dir(statedir);
+    snprintf(cmd, sizeof(cmd), "cp -R '%s' '%s'", st->o->package_dir, rec);
+    st_check(st, system(cmd) == 0, "could not stage the recorded book");
+    int chapters = voc_stage(st, voc, "lantern-voice");
+    st_check(st, chapters >= 2, "could not stage the voice edition (%d chapters)", chapters);
+    {
+        ra_manifest_t m;
+        char err[256] = "";
+        int rc = ra_manifest_load(voc, &m, err, sizeof(err));
+        st_check(st, rc == 0 && m.vocalizer == 1 && m.audio_count == 0 && m.chapter_count == chapters &&
+                         m.chapters[0].cues[0] == '\0' && m.chapters[0].audio_id[0] == '\0',
+                 "voice manifest must parse as vocalizer with no audio or cues (%s)", err);
+    }
+
+    for(int theme = APP_THEME_LIGHT; theme <= APP_THEME_DARK; theme++) {
+        const char *tn = theme == APP_THEME_DARK ? "dark" : "light";
+        app_opts_t ao = *base;
+        ao.package_dir = NULL;
+        ao.library_dir = booksdir;
+        ao.state_dir = statedir;
+        ao.state_path = NULL;
+        ao.fresh = 1;
+        ao.start_playing = 0;
+        ao.theme = theme;
+        ao.headless = st->o->use_window ? 0 : 1;
+        char err[512] = "";
+        app_t *app = app_create(&ao, err, sizeof(err));
+        if(!st_check(st, app != NULL, "voice library app failed: %s", err)) continue;
+        lv_timer_handler();
+        ptr_attach();
+        st_check(st, app_library_book_count(app) == 2, "library must list both editions (got %d)",
+                 app_library_book_count(app));
+        /* Title sort: "The Lantern Keeper" < "The Lantern Keeper (voice)". */
+        lv_obj_t *vrow = app_library_row(app, 1);
+        lv_obj_t *rrow = app_library_row(app, 0);
+        st_check(st, vrow && lib_row_label(vrow, "iPod voice") != NULL, "voice row must say \"iPod voice\"");
+        st_check(st, rrow && lib_row_label(rrow, "iPod voice") == NULL, "recorded row must not carry the voice badge");
+        char shot[64];
+        snprintf(shot, sizeof(shot), "41_voice_library_%s", tn);
+        st_shot(st, app, shot);
+
+        /* Open the voice book with a real tap on its row. */
+        voc_tap_obj(app, vrow);
+        advance_ms(st, app, 400);
+        ra_ui_t *ui = ui_of(app);
+        if(!st_check(st, ui != NULL && !app_library_in_library(app) && app_is_vocalizer(app),
+                     "tapping the voice row must open it in the same reader")) { ptr_detach(); app_destroy(app); continue; }
+        int vs = -1, vi = -1, starts = 0, joins = 0;
+        app_voice(app, &vs, &vi, &starts, &joins);
+        st_check(st, vs == APP_SAY_IDLE && ra_ui_highlighted_sentence(ui) < 0 && !app_state(app)->playing,
+                 "an opened voice book waits for Play (state %d)", vs);
+
+        /* Play in the drawer: preparing, then the first sentence lights. */
+        voc_drawer_tap(st, app, RA_UI_BTN_PLAY_PAUSE);
+        advance_ms(st, app, 50);
+        app_voice(app, &vs, &vi, &starts, &joins);
+        st_check(st, vs == APP_SAY_PREPARING && app_state(app)->playing,
+                 "Play starts the voice (preparing, state %d)", vs);
+        st_check(st, ra_ui_sheet_open(ui) && lib_row_label(ra_ui_sheet(ui), "Preparing\xE2\x80\xA6") != NULL,
+                 "the drawer says the voice is preparing");
+        snprintf(shot, sizeof(shot), "41_voice_drawer_%s", tn);
+        st_shot(st, app, shot);
+        voc_drawer_close(st, app);
+        app_voice(app, &vs, &vi, &starts, &joins);
+        st_check(st, vs == APP_SAY_PLAYING && vi == 0 && ra_ui_highlighted_sentence(ui) == 0,
+                 "first sentence spoken and highlighted (state %d sentence %d hl %d)", vs, vi,
+                 ra_ui_highlighted_sentence(ui));
+        snprintf(shot, sizeof(shot), "41_voice_reading_%s", tn);
+        st_shot(st, app, shot);
+
+        /* The highlight follows the voice sentence by sentence, in view. */
+        int moved = 0, wrong = 0, out = 0;
+        for(int t = 0; t < 40000 && moved < 3; t += 50) {
+            int before = vi;
+            advance_ms(st, app, 50);
+            app_voice(app, &vs, &vi, &starts, &joins);
+            if(vi != before) {
+                moved++;
+                ui_settle(st, app);
+                if(ra_ui_highlighted_sentence(ui) != vi) wrong++;
+                if(!ra_ui_row_in_view(ui, vi)) out++;
+            }
+        }
+        st_check(st, moved == 3 && wrong == 0 && out == 0,
+                 "highlight follows three sentence changes (moved %d, wrong %d, out of view %d)", moved, wrong, out);
+
+        /* Tap a later sentence: the voice restarts there. */
+        int target = -1;
+        for(int s = vi + 2; s < ch_of(app)->sentence_count; s++)
+            if(ra_ui_row_in_view(ui, s)) { target = s; break; }
+        if(st_check(st, target > vi, "a later sentence must be in view (voice at %d)", vi)) {
+            int y = RA_UI_TEXT_COL_Y + ra_ui_row_top(ui, target) - ra_ui_scroll_y(ui) + ra_ui_row_height(ui, target) / 2;
+            ptr_tap(app, 120, y);
+            advance_ms(st, app, 450);
+            app_voice(app, &vs, &vi, &starts, &joins);
+            st_check(st, vi == target && vs == APP_SAY_PLAYING && ra_ui_highlighted_sentence(ui) == target,
+                     "tap on sentence %d speaks it (voice %d state %d hl %d)", target, vi, vs, ra_ui_highlighted_sentence(ui));
+        }
+
+        /* Physical keys: double = next sentence, triple = back one. */
+        int at = vi;
+        st_check(st, app_key_press(app, APP_KEY_NEXT, 0) == APP_KEY_ACT_NEXT, "double click must move ahead");
+        advance_ms(st, app, 450);
+        app_voice(app, &vs, &vi, &starts, &joins);
+        st_check(st, vi == at + 1 && ra_ui_highlighted_sentence(ui) == at + 1, "next sentence (%d -> %d)", at, vi);
+        st_check(st, app_key_press(app, APP_KEY_BACK, 0) == APP_KEY_ACT_PREV, "triple click must move back");
+        advance_ms(st, app, 450);
+        app_voice(app, &vs, &vi, &starts, &joins);
+        st_check(st, vi == at, "back a sentence (%d)", vi);
+
+        /* Scroll away with a finger: follow pauses, "Now reading" returns. */
+        ptr_drag_hold(app, 120, 300, 120, 80, 11, 20, 200);
+        ui_settle(st, app);
+        st_check(st, !app_state(app)->follow, "a drag while the voice reads pauses follow");
+        lv_obj_t *follow = ra_ui_button(ui, RA_UI_BTN_FOLLOW);
+        st_check(st, follow && ra_ui_strip_follow(ui), "the state bar must offer the way back (Now reading)");
+        voc_tap_obj(app, follow);
+        ui_settle(st, app);
+        app_voice(app, &vs, &vi, &starts, &joins);
+        st_check(st, app_state(app)->follow && ra_ui_row_in_view(ui, vi), "Now reading glides back to the spoken sentence");
+
+        /* Pause in the drawer: held, highlight kept, nothing repaints. */
+        voc_drawer_tap(st, app, RA_UI_BTN_PLAY_PAUSE);
+        voc_drawer_close(st, app);
+        app_voice(app, &vs, &vi, &starts, &joins);
+        st_check(st, vs == APP_SAY_HELD && !app_state(app)->playing && ra_ui_highlighted_sentence(ui) == vi,
+                 "Pause holds the voice and keeps the highlight (state %d)", vs);
+        lv_display_add_event_cb(lv_display_get_default(), ep_invalidate_cb, LV_EVENT_INVALIDATE_AREA, NULL);
+        int idle = pol_idle_areas(st, app, 3000);
+        lv_display_remove_event_cb_with_user_data(lv_display_get_default(), ep_invalidate_cb, NULL);
+        st_check(st, idle == 0, "a held voice book never redraws (%d areas in 3 s)", idle);
+        int held_at = vi;
+        voc_drawer_tap(st, app, RA_UI_BTN_PLAY_PAUSE);
+        voc_drawer_close(st, app);
+        app_voice(app, &vs, &vi, &starts, &joins);
+        st_check(st, vs == APP_SAY_PLAYING && vi == held_at, "Play resumes the held sentence (%d)", vi);
+
+        /* Last sentence (scrolled to, tapped), then the voice reads on into
+         * the next chapter by itself. */
+        int last = ch_of(app)->sentence_count - 1;
+        ra_ui_scroll_to_sentence(ui, last);
+        ui_settle(st, app);
+        {
+            int y = RA_UI_TEXT_COL_Y + ra_ui_row_top(ui, last) - ra_ui_scroll_y(ui) + ra_ui_row_height(ui, last) / 2;
+            ptr_tap(app, 120, y);
+            advance_ms(st, app, 450);
+            app_voice(app, &vs, &vi, &starts, &joins);
+            st_check(st, vi == last && ra_ui_highlighted_sentence(ui) == last, "tap on the last sentence (%d) speaks it (%d)",
+                     last, vi);
+        }
+        int ch0 = app_chapter_index(app);
+        for(int t = 0; t < 180000 && app_chapter_index(app) == ch0; t += 100) advance_ms(st, app, 100);
+        advance_ms(st, app, 100);
+        ui_settle(st, app);
+        app_voice(app, &vs, &vi, &starts, &joins);
+        st_check(st, app_chapter_index(app) == ch0 + 1 && joins == 1 && vs == APP_SAY_PLAYING &&
+                     ra_ui_highlighted_sentence(ui) == vi && ra_ui_row_in_view(ui, vi),
+                 "chapter end reads on into chapter %d (now %d, joins %d, state %d)", ch0 + 2,
+                 app_chapter_index(app) + 1, joins, vs);
+        snprintf(shot, sizeof(shot), "41_voice_next_chapter_%s", tn);
+        st_shot(st, app, shot);
+
+        /* Library stops the voice (as the device's Library does). */
+        voc_drawer_tap(st, app, RA_UI_BTN_LIBRARY);
+        advance_ms(st, app, 600);
+        app_voice(app, &vs, &vi, &starts, &joins);
+        st_check(st, app_library_in_library(app) && app_ui(app) == NULL && vs == APP_SAY_IDLE,
+                 "Library closes the voice book and stops speech (state %d)", vs);
+        ptr_detach();
+        app_destroy(app);
+    }
+    st_step_end(st, id, fb, NULL, "voice book: library badge, play, follow, tap, keys, scroll, pause, read on");
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -8905,6 +9163,8 @@ int selftest_run(const selftest_opts_t *opts)
     step_words(&st, &base);
     /* ---------------- Phase T: F6 Classic (2012) theme ---------------- */
     step_classic(&st, &base);
+    /* ---------------- Phase T: Vocalizer books (iPod voice) ---------------- */
+    step_vocalizer(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);

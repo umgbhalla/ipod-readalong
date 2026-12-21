@@ -490,17 +490,29 @@ int ra_manifest_load(const char *package_dir, ra_manifest_t *out,
     }
     if(jstr(book, "language", &s) == 0) copy_cap(out->language, sizeof(out->language), s);
 
+    if(jstr(root, "narration", &s) == 0) {
+        if(strcmp(s, "vocalizer") != 0) {
+            set_err(err, err_cap, "manifest.json: unknown narration \"%s\"", s);
+            jfree(root); return -1;
+        }
+        out->vocalizer = 1;
+    }
     const jval_t *audio = jget(root, "audio");
     const jval_t *files = audio ? jget(audio, "files") : NULL;
-    if(files == NULL || files->type != J_ARR || files->count <= 0) {
+    if(out->vocalizer && audio != NULL) {
+        set_err(err, err_cap, "manifest.json: a vocalizer edition has no audio");
+        jfree(root); return -1;
+    }
+    if(out->vocalizer) files = NULL;
+    else if(files == NULL || files->type != J_ARR || files->count <= 0) {
         set_err(err, err_cap, "manifest.json: audio.files missing or empty");
         jfree(root); return -1;
     }
-    if(files->count > RA_PKG_MAX_AUDIO) {
+    if(files != NULL && files->count > RA_PKG_MAX_AUDIO) {
         set_err(err, err_cap, "manifest.json: too many audio files (max %d)", RA_PKG_MAX_AUDIO);
         jfree(root); return -1;
     }
-    for(int i = 0; i < files->count; i++) {
+    for(int i = 0; files != NULL && i < files->count; i++) {
         const jval_t *af = files->items[i];
         const char *aid = NULL, *afile = NULL;
         int64_t dur = 0;
@@ -528,6 +540,36 @@ int ra_manifest_load(const char *package_dir, ra_manifest_t *out,
         const jval_t *cj = chs->items[i];
         const char *id = NULL, *title = NULL, *text = NULL, *cues = NULL, *audio_id = NULL;
         int64_t order = i + 1, start = 0, end = 0, sent = -1, narr = -1;
+        if(out->vocalizer) {
+            /* Text only: id, title, text. No cues, audio, times or figures. */
+            if(cj->type != J_OBJ ||
+               jstr(cj, "id", &id) != 0 || id[0] == '\0' || strlen(id) >= RA_CHAPTER_ID_CAP ||
+               jstr(cj, "text", &text) != 0 || !safe_rel_path(text)) {
+                set_err(err, err_cap, "manifest.json: chapters[%d] needs id and a safe text path", i);
+                jfree(root); return -1;
+            }
+            if(jget(cj, "cues") || jget(cj, "audio_id") || jget(cj, "start_ms") ||
+               jget(cj, "end_ms") || jget(cj, "figures")) {
+                set_err(err, err_cap, "manifest.json: vocalizer chapters[%d] has cues, audio or figures", i);
+                jfree(root); return -1;
+            }
+            if(jstr(cj, "title", &title) != 0 || title[0] == '\0') title = id;
+            for(int k = 0; k < out->chapter_count; k++) {
+                if(strcmp(out->chapters[k].id, id) == 0) {
+                    set_err(err, err_cap, "manifest.json: duplicate chapter id '%s'", id);
+                    jfree(root); return -1;
+                }
+            }
+            (void)jint(cj, "order", &order);
+            ra_chapter_meta_t *c = &out->chapters[out->chapter_count++];
+            memset(c, 0, sizeof(*c));
+            copy_cap(c->id, sizeof(c->id), id);
+            display_sanitize(title, c->title, sizeof(c->title));
+            copy_cap(c->text, sizeof(c->text), text);
+            c->order = (int)order;
+            c->sentences = c->narrated_sentences = -1;
+            continue;
+        }
         if(cj->type != J_OBJ ||
            jstr(cj, "id", &id) != 0 || id[0] == '\0' || strlen(id) >= RA_CHAPTER_ID_CAP ||
            jstr(cj, "title", &title) != 0 ||
@@ -821,12 +863,22 @@ int ra_chapter_load_ex(const char *package_dir, const ra_chapter_meta_t *meta,
     if(package_dir == NULL || meta == NULL || out == NULL) return -1;
     memset(out, 0, sizeof(*out));
     static char fig_ids[RA_PKG_MAX_FIGURES][RA_TEXT_ID_CAP];
-    load_figs(package_dir, meta, out, fig_ids);
-    load_inline(package_dir, meta, out);
-    load_rich(package_dir, meta, out);
+    /* Text-only (vocalizer) chapter: no cues, no media span, no figures. */
+    const int text_only = meta->cues[0] == '\0' && meta->audio_id[0] == '\0';
+    if(!text_only) {
+        load_figs(package_dir, meta, out, fig_ids);
+        load_inline(package_dir, meta, out);
+        load_rich(package_dir, meta, out);
+    }
 
-    int rc = ra_chapter_init(&out->ch, meta->id, meta->title, meta->audio_id,
-                             meta->audio_duration_ms, meta->start_ms, meta->end_ms);
+    int rc = 0;
+    if(text_only) {
+        /* Same as the device (app/ra_chapter.c): no fabricated cue times. */
+        copy_cap(out->ch.id, sizeof(out->ch.id), meta->id);
+        copy_cap(out->ch.title, sizeof(out->ch.title), meta->title);
+    }
+    else rc = ra_chapter_init(&out->ch, meta->id, meta->title, meta->audio_id,
+                              meta->audio_duration_ms, meta->start_ms, meta->end_ms);
     if(rc != 0) {
         set_err(err, err_cap, "chapter %s: ra_chapter_init failed (%s)", meta->id, ra_rc_name(rc));
         return -1;
@@ -909,6 +961,8 @@ int ra_chapter_load_ex(const char *package_dir, const ra_chapter_meta_t *meta,
         fprintf(stderr, "warning: %s declares sentences=%d but text has %d sentences\n",
                 meta->id, meta->sentences, out->sentence_count);
     }
+
+    if(text_only) return 0;
 
     /* ---- cue table ---- */
     snprintf(path, sizeof(path), "%s/%s", package_dir, meta->cues);
