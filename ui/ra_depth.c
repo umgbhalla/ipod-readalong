@@ -1,5 +1,6 @@
 /* ra_depth.c — place the const component assets, see ra_depth.h. */
 #include "ra_depth.h"
+#include "ra_present.h"
 #include "lvgl_private.h"   /* lv_layer_t clip area while one cell is drawn */
 
 /* Set by ra_theme_set() (ui/ra_theme.c), so the transition tests can link
@@ -9,6 +10,41 @@ static int s_dark;
 void ra_depth_set_dark(int dark) { s_dark = dark ? 1 : 0; }
 int ra_depth_set(void) { return s_dark; }
 
+/* Blend our raw A8 cells directly in the single synchronous surface.
+ * A shadow edge can repeat a narrow tile dozens of times. Avoid the
+ * decode and dispatch for each repeat. Snapshots keep LVGL's renderer. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("O3")))
+#endif
+static bool mask_direct(lv_layer_t *l, const lv_image_dsc_t *img, int ox, int oy,
+                        lv_area_t clip, uint32_t hex, lv_opa_t opa)
+{
+    lv_display_t *d = lv_refr_get_disp_refreshing();
+    lv_draw_buf_t *b = l->draw_buf;
+    int w = img->header.w, h = img->header.h;
+    if(!d || !b || !b->data || (uintptr_t)b->data % 4 || b->header.stride % 4 ||
+       !w || !h || img->header.cf != LV_COLOR_FORMAT_A8 || img->header.flags ||
+       !img->data || img->header.stride < w || img->data_size < (uint32_t)h * img->header.stride ||
+       b != lv_display_get_buf_active(d) || b->header.cf != LV_COLOR_FORMAT_XRGB8888 ||
+       lv_display_get_render_mode(d) != LV_DISPLAY_RENDER_MODE_DIRECT ||
+       !lv_area_intersect(&clip, &clip, &l->buf_area) || ox > clip.x1 || oy > clip.y1 ||
+       !ra_present_flush_layer(l)) return false;
+    int x0 = (clip.x1 - ox) % w, iy = (clip.y1 - oy) % h;
+    for(int y = clip.y1; y <= clip.y2; y++) {
+        uint32_t *dst = (uint32_t *)b->data + (y - l->buf_area.y1) * (b->header.stride / 4)
+                        + (clip.x1 - l->buf_area.x1);
+        const uint8_t *src = img->data + iy * img->header.stride;
+        int ix = x0;
+        for(int x = 0; x <= clip.x2 - clip.x1; x++) {
+            unsigned alpha = opa >= LV_OPA_MAX ? src[ix] : LV_OPA_MIX2(opa, src[ix]);
+            if(alpha) dst[x] = 0xff000000u | ra_present_mix(hex, dst[x], alpha);
+            if(++ix == w) ix = 0;
+        }
+        if(++iy == h) iy = 0;
+    }
+    return true;
+}
+
 void ra_depth_a8(lv_layer_t *layer, const lv_image_dsc_t *img, int32_t x, int32_t y, uint32_t hex, lv_opa_t opa,
                  const lv_area_t *clip)
 {
@@ -17,6 +53,7 @@ void ra_depth_a8(lv_layer_t *layer, const lv_image_dsc_t *img, int32_t x, int32_
     lv_area_t c;
     if(!lv_area_intersect(&c, &a, &layer->_clip_area)) return;
     if(clip && !lv_area_intersect(&c, &c, clip)) return;
+    if(mask_direct(layer, img, x, y, c, hex, opa)) return;
     lv_draw_image_dsc_t d;
     lv_draw_image_dsc_init(&d);
     d.src = img;
@@ -39,6 +76,7 @@ static void tile(lv_layer_t *layer, const lv_image_dsc_t *img, int32_t x, int32_
     lv_area_t area = { x, y, x + w - 1, y + h - 1 };
     lv_area_t clip;
     if(!lv_area_intersect(&clip, &area, &layer->_clip_area)) return;
+    if(mask_direct(layer, img, ox, oy, clip, hex, opa)) return;
     lv_draw_image_dsc_t d;
     lv_draw_image_dsc_init(&d);
     d.src = img;

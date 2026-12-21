@@ -1155,19 +1155,6 @@ static void edges_delete_cb(lv_event_t *e)
     if(g) lv_memzero(g, sizeof(*g));
 }
 
-/* Finish every queued draw task of the layer, so its buffer holds what is
- * under the strip. */
-void ra_comp_flush_layer(lv_layer_t *l)
-{
-    for(int tries = 0; tries < 32; tries++) {
-        int pending = 0;
-        for(lv_draw_task_t *t = l->draw_task_head; t; t = t->next)
-            if(t->state != LV_DRAW_TASK_STATE_FINISHED) { pending = 1; break; }
-        if(!pending) return;
-        lv_draw_dispatch();
-    }
-}
-
 /* Only paper and ink pixels under the gradient change. Mix red and blue
  * in parallel. The weights sum to 256 so flat backgrounds stay flat. */
 #if defined(__GNUC__) && !defined(__clang__)
@@ -1225,7 +1212,7 @@ static int fade_direct(edges_t *g, lv_layer_t *l, const lv_area_t *a, int top)
     if(b == NULL || b->data == NULL || b->header.cf != LV_COLOR_FORMAT_XRGB8888 || (b->header.stride & 3) ||
        ((uintptr_t)b->data & 3) || !lv_area_intersect(&c, a, &l->_clip_area) || !lv_area_intersect(&c, &c, &l->buf_area))
         return 0;
-    ra_comp_flush_layer(l);
+    if(!ra_present_flush_layer(l)) return 0;
     lv_display_t *d = lv_obj_get_display(g->obj);
     lv_area_t strips[2];
     uint32_t *raw = NULL, *ink = NULL;

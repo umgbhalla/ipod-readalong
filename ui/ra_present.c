@@ -34,6 +34,20 @@ lv_draw_buf_t *ra_present_buffer(lv_display_t *d, void *surface)
     return b;
 }
 
+/* The software renderer usually finishes synchronously. If any work
+ * remains after dispatch, let LVGL queue the next draw in order. */
+bool ra_present_flush_layer(lv_layer_t *l)
+{
+    for(int tries = 0; tries < 32; tries++) {
+        int busy = 0;
+        for(lv_draw_task_t *t = l->draw_task_head; t; t = t->next)
+            if(t->state != LV_DRAW_TASK_STATE_FINISHED) { busy = 1; break; }
+        if(!busy) return true;
+        lv_draw_dispatch();
+    }
+    return false;
+}
+
 void ra_present_publish(lv_display_t *d, const lv_area_t *area)
 {
     if(!rotated(d)) return;

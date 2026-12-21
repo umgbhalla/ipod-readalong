@@ -79,8 +79,6 @@ void ra_comp_draw_ring(lv_layer_t *l, const lv_area_t *a, int radius, uint32_t h
 void ra_comp_draw_focus(lv_layer_t *l, const lv_area_t *a, int radius);
 /* Progress bar h 4: track well, fill accent up to permille, r_xs. */
 void ra_comp_draw_progress(lv_layer_t *l, const lv_area_t *a, int permille);
-/* Complete queued fills before drawing directly onto their pixels. */
-void ra_comp_flush_layer(lv_layer_t *layer);
 
 /* Paper fade over [a]: alpha 255 at the top edge (top = 1) or the bottom. */
 void ra_comp_draw_fade(lv_layer_t *l, const lv_area_t *a, int top);

@@ -9,6 +9,20 @@
 
 lv_draw_buf_t *ra_present_buffer(lv_display_t *display, void *surface);
 
+/* Finish queued LVGL fills before a direct pass reads those pixels. */
+bool ra_present_flush_layer(lv_layer_t *layer);
+
+/* Match LVGL's masked XRGB8888 fill (weights sum to 255). */
+static inline uint32_t ra_present_mix(uint32_t fg, uint32_t bg, unsigned alpha)
+{
+    if(!alpha) return bg;
+    if(alpha >= LV_OPA_MAX) return fg;
+    uint32_t inv = 255 - alpha;
+    uint32_t rb = ((fg & 0xff00ff) * alpha + (bg & 0xff00ff) * inv) >> 8;
+    uint32_t g = ((fg & 0x00ff00) * alpha + (bg & 0x00ff00) * inv) >> 8;
+    return (rb & 0xff00ff) | (g & 0x00ff00);
+}
+
 /* Copy n aligned pixels, including overlapping rows. */
 void ra_present_copy(uint32_t *out, const uint32_t *in, int n);
 

@@ -2158,16 +2158,6 @@ static void remember_glyph(lv_draw_task_t *task, lv_draw_glyph_dsc_t *glyph,
     }
 }
 
-/* Match LVGL's masked XRGB8888 glyph fill (weights sum to 255). */
-static inline uint32_t ink_mix(uint32_t fg, uint32_t bg, unsigned alpha)
-{
-    if(alpha >= LV_OPA_MAX) return fg;
-    uint32_t inv = 255 - alpha;
-    uint32_t rb = ((fg & 0xff00ff) * alpha + (bg & 0xff00ff) * inv) >> 8;
-    uint32_t g = ((fg & 0x00ff00) * alpha + (bg & 0x00ff00) * inv) >> 8;
-    return (rb & 0xff00ff) | (g & 0x00ff00);
-}
-
 typedef struct {
     uint32_t fg, bg, mix[256];
 } ink_ramp_t;
@@ -2183,7 +2173,7 @@ static const ink_ramp_t *ink_ramp(const ra_palette_t *pal, bool marked)
     if(r->fg != fg || r->bg != bg) {
         r->fg = fg;
         r->bg = bg;
-        for(unsigned a = 0; a < 256; a++) r->mix[a] = ink_mix(fg, bg, a);
+        for(unsigned a = 0; a < 256; a++) r->mix[a] = ra_present_mix(fg, bg, a);
     }
     return r;
 }
@@ -2234,7 +2224,7 @@ static bool line_pixels(ra_ui_t *ui, flow_line_t *line, lv_layer_t *layer, const
         int s = line->pc[i].s;
         colors[i] = ink_ramp(pal, s == ui->hi_now && s != ui->pressed_sentence);
     }
-    ra_comp_flush_layer(layer);
+    if(!ra_present_flush_layer(layer)) return false;
     bool whole = lv_area_is_equal(&clip, box);
     lv_area_move(&clip, -box->x1, -box->y1);
     int stride = buf->header.stride / 4;
@@ -2245,7 +2235,7 @@ static bool line_pixels(ra_ui_t *ui, flow_line_t *line, lv_layer_t *layer, const
         uint32_t *dst = (uint32_t *)buf->data + (box->y1 + y) * stride + box->x1 + x;
         const ink_ramp_t *r = colors[px->piece];
         uint32_t bg = *dst & 0xffffffu;
-        uint32_t fg = bg == r->bg ? r->mix[px->alpha] : ink_mix(r->fg, bg, px->alpha);
+        uint32_t fg = bg == r->bg ? r->mix[px->alpha] : ra_present_mix(r->fg, bg, px->alpha);
         *dst = 0xff000000u | fg;
     }
     return true;
