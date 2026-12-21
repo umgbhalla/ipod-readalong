@@ -21,16 +21,31 @@ about to draw**, not by a screen or a layout:
 | `accent_fill` / `accent_down`, square | top-lit blue (pressed rows, pressed bar buttons, accent strip states) |
 | `line`, 1 px, inside a gloss bar | the fill turns to the bar's darker edge #A4AAB2 |
 | `paper` of a panel marked `ra_skin_grouped()` | cream pinstripe tile (Settings) |
+| `RA_SKIN_SUNK`, rounded (a Classic-only pressed fill) | sunk silver (a held Search key) |
 
 Rev 4 depth bodies (docs/ux/depth-system.md) have no fill of their own, so
 they are skinned one level lower: in Classic, `ra_theme_set()` gives
 `ra_depth_set_skin()` the function `ra_skin_depth`, and `ra_depth_body` /
 `ra_depth_ledge` let it draw first. Raised segments and the figure row
 take the raised gloss with a 1 px #A4AAB2 rim, selected segments the glossy
-blue (rim #1E4A8E), pressed-selected the sunk blue, and the 8 px state bar
-ledge an 8 px silver bar (its contact shadow stays the depth asset). The
-drawer sheet, cards, band, hint, pill and wells keep the Light depth assets;
-their shadows are the Light shadows in every case.
+blue (rim #1E4A8E), pressed-selected the sunk blue, a pressed unselected
+segment or figure row the sunk silver (darker top, lit from below, rim
+#8E959F), and the 8 px state bar ledge an 8 px silver bar (its contact
+shadow stays the depth asset). A pressed row, card or bar button sinks into
+a silver well (`RA_DK_WELL8/12`: shadow under the lip, then flat #D6DADF,
+rim #9AA1AB). The L3 sheets (the drawer and the footnote sheet) take the
+cream pinstripe ground with their r12 top corners, and the drawer's
+Library / Settings row a 44 px silver bar with its darker edge
+(`ra_skin_sheet_head`). Band, hint, pill and cards at rest keep the Light
+depth assets; shadows are the Light shadows in every case.
+
+Search (built on open, `ui/ra_search.c`) asks for the Classic roles itself:
+a silver header bar with a white field, a cool grey tray, raised gloss keys
+that sink to the sunk silver when held, embossed key letters; it calls
+`ra_skin_tree` on its root when it opens and on its result rows when a
+query builds them. Every lazily built panel (Search, the footnote sheet, the
+bookmark remove prompt's rows) is hooked where it is built, and the
+selftest checks `ra_skin_missing() == 0` with each one open.
 
 Labels over a gloss body are embossed: a light line under dark text on
 silver, a dark line over white text on blue. A role is read from the draw
@@ -42,7 +57,7 @@ switch into Classic. `ra_skin_missing()` proves coverage in the selftest.
 
 ## Cost
 
-- Assets: `RA_CLASSIC_ASSET_BYTES` (14,816 B) of const RGB565 strips, 8 px wide
+- Assets: `RA_CLASSIC_ASSET_BYTES` (20,896 B) of const RGB565 strips, 8 px wide
   (pinstripe 119 x 16), ordered dither baked in. No heap, no runtime
   gradients, no `bg_grad`, no LVGL shadows (depth-system rule 2).
 - Idle: nothing. A hook runs only when LVGL redraws its object for another
@@ -60,12 +75,16 @@ switch into Classic. `ra_skin_missing()` proves coverage in the selftest.
 Every polish-spec pair holds on the flat role colours and on the worst end
 of each strip: accent 4.62 and ink_soft 4.57 on the darkest silver row
 #CDD2D8; white 4.64 on the lightest selected-blue row #3D74C8; ink_soft 5.71,
-ink_faint 3.91, line_strong 3.47 on the darker pinstripe #EEE7D7.
+ink_faint 3.91, line_strong 3.47 on the darker pinstripe #EEE7D7. Pressed strips: ink 10+ on the sunk segment's darkest row #C3C9D1,
+ink_soft 5.05 and accent 5.13 on the well #D6DADF.
 
 ## Not in this pass
 
-Not run on NanoEmu in the merge gate (it stages the default theme only); a
-separate scenario run is noted in the merge message when it exists.
+Not run on NanoEmu: the emulator gate (readalong-gate / readalong.py) has
+no way to stage a theme, so it runs the default theme only; Classic is
+proven in the mock (real LVGL pointer input, pixel probes) and costs nothing
+outside Classic. Landscape (F13) is not on main yet, so only portrait is
+shown; the hooks are keyed by fill role, not layout.
 
 Wood bookshelf Library, Now Playing-style listen screen, slide switches and
 a page curl (docs/goals.md F6 wish list) are not built. Paper grain stays

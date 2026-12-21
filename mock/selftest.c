@@ -3145,8 +3145,8 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
         lv_obj_t *nsh = ra_ui_note_sheet(ui);
         lv_area_t na = { 0, 0, 0, 0 };
         if(nsh) lv_obj_get_coords(nsh, &na);
-        st_check(st, ra_skin_missing(lv_screen_active()) == 0, "Classic footnote sheet: all hooked (%d missing)",
-                 ra_skin_missing(lv_screen_active()));
+        st_check(st, ra_skin_missing(ra_ui_root(ui)) == 0, "Classic footnote sheet and the reader under it: all hooked (%d missing)",
+                 ra_skin_missing(ra_ui_root(ui)));
         lv_refr_now(NULL);
         char p[1500];
         snprintf(p, sizeof(p), "%s/rich-classic.bmp", st->sandbox);
@@ -9097,6 +9097,10 @@ static void step_classic(st_t *st, const app_opts_t *base)
             if(k == kinds && kinds < 4) seen[kinds++] = c;
         }
         st_check(st, kinds == 2, "Settings ground is a two-tone pinstripe in Classic (%d tones in 14 px)", kinds);
+        st_check(st, th_ratio(CP->ink, 0xC3C9D1u) >= 7.0 && th_ratio(CP->ink_soft, 0xD6DADFu) >= 4.5 &&
+                         th_ratio(CP->accent, 0xD6DADFu) >= 4.5,
+                 "pressed strips keep contrast: ink on the sunk segment %.2f, ink_soft / accent on the well %.2f / %.2f",
+                 th_ratio(CP->ink, 0xC3C9D1u), th_ratio(CP->ink_soft, 0xD6DADFu), th_ratio(CP->accent, 0xD6DADFu));
         st_check(st, th_ratio(CP->ink_soft, 0xEEE7D7u) >= 4.5 && th_ratio(CP->line_strong, 0xEEE7D7u) >= 3.0,
                  "labels and segment borders keep contrast on the darker stripe (%.2f, %.2f)", th_ratio(CP->ink_soft, 0xEEE7D7u),
                  th_ratio(CP->line_strong, 0xEEE7D7u));
