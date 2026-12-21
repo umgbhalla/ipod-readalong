@@ -522,6 +522,16 @@ def align(book, windows):
     # A single short label on an otherwise silent contents or index page
     # cannot establish a chapter on the playback clock.
     anchors = Counter(sentences[i].chapter_idx for i, *_ in pairs)
+    # The contents page can repeat a chapter title verbatim. If its only
+    # reading leads directly into that chapter's prose, open the chapter.
+    for k, (i, a, b, similarity) in enumerate(pairs[:-1]):
+        j, start, *_ = pairs[k+1]
+        chapter = sentences[i].chapter_idx
+        if (anchors[chapter] == 1 and sentences[j].chapter_idx == chapter + 1
+                and sentences[j].chapter_sentence_idx == 1 and start == b + 1
+                and printed[i] == printed[j-1]):
+            pairs[k] = (j-1, a, b, similarity)
+            anchors[chapter + 1] += 1
     pairs = [p for p in pairs if len(printed[p[0]]) >= 3
              or anchors[sentences[p[0]].chapter_idx] > 1 or len(book.chapters) == 1]
     pairs = sorted(pairs + list(between_anchors(sentences, printed, spoken, windows, pairs, english)))
