@@ -60,6 +60,9 @@ typedef struct ra_setpanel ra_setpanel_t;
 
 ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs);
 void ra_setpanel_destroy(ra_setpanel_t *p);
+/* F13: build the panel again at the layout's size (ra_layout.h) after a
+ * rotation; the owner syncs the selection after. 1 when it rebuilt. */
+int ra_setpanel_layout(ra_setpanel_t *p);
 void ra_setpanel_show(ra_setpanel_t *p, int open);
 /* A playing background voice must pause before changing speed. */
 void ra_setpanel_pause_hint(ra_setpanel_t *p, int show);

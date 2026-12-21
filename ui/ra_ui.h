@@ -39,17 +39,16 @@ extern "C" {
  * Every tappable control is at least 44 x 44 with 8 px between neighbours;
  * list rows are the stated exception. */
 #define RA_UI_HEADER_H          44
-/* F13 landscape (docs/ux/landscape-spec.md Rev 3/4): 432 x 240, text page
- * 0..408, the 24 px state rail 408..432 (play-state dot, chapter progress
- * line, the now-reading glyph after browsing away). A tap on the rail opens
- * the drawer (Contents) or, while browsing away, glides back to the voice;
- * a drag left from it opens the drawer; a drag down from y < 20 opens
- * Settings; the left-edge swipe is the Library, as in portrait. */
+/* F13 landscape: 432 x 240, a first-class layout. The text page is the full
+ * width; every screen takes its rects from ui/ra_layout.h and the gestures
+ * mean the same as in portrait, in the user's frame: the left edge is
+ * Back / the Library, a pull down from y < 20 Settings, a pull up from the
+ * bottom 20 px or a tap on the state pill the drawer. */
 #define RA_UI_LAND_W            432
 #define RA_UI_LAND_H            240
-#define RA_UI_RAIL_X            408
-#define RA_UI_RAIL_W            24
 #define RA_UI_LAND_TOP_ZONE     20
+#define RA_UI_LAND_COL_X        24      /* the landscape text column, full width (F13) */
+#define RA_UI_LAND_COL_W        384
 #define RA_UI_TEXT_COL_X        16    /* text inset; the tap target spans 0..240 */
 #define RA_UI_TEXT_COL_Y        12    /* Rev 4: pure text, no top bar */
 #define RA_UI_TEXT_COL_W        208
@@ -238,12 +237,6 @@ typedef struct {
 
     /* Optional: top-bar "Library" button in on-demand chrome. */
     void (*exit_to_library)(void *ctx);
-    /* Optional (F13): the reader is in landscape and is about to show a
-     * screen that only has a portrait layout (Contents, Settings). The host
-     * rotates the display to portrait and calls ra_ui_set_layout(ui,
-     * RA_LAYOUT_PORTRAIT) before returning. NULL: the UI switches its own
-     * layout (a host whose display never rotates). */
-    void (*need_portrait)(void *ctx);
 
     /* Optional (F2): a figure marker line was tapped. slot is the chapter's
      * figure index (figure_slot[sentence] - 1, see ra_ui_open_opts_t). The
@@ -679,6 +672,9 @@ const char *ra_ui_strip_text(const ra_ui_t *ui);
 /* Icon id shown in B (ra_icons.h) or -1, and in A. */
 int ra_ui_strip_icon(const ra_ui_t *ui);
 int ra_ui_strip_a_icon(const ra_ui_t *ui);
+/* The state pill's kind (RA_PILL_* in ra_comp.h): playing, paused,
+ * browsing away (now reading), no audio. */
+int ra_ui_pill_kind(const ra_ui_t *ui);
 /* 1 while B's tap glides back to the spoken sentence (state BROWSING). */
 int ra_ui_strip_follow(const ra_ui_t *ui);
 /* Top bar Contents label ("Ch 1 · 42%", how far the view is through the
@@ -829,22 +825,15 @@ uint32_t ra_ui_theme_apply_count(const ra_ui_t *ui);
  * reading place (the spoken line while following, else the first visible
  * line, at the same relative height; a round trip with no scroll in between
  * restores the exact offset), re-measures the chapter at the new measure and
- * calls no audio API. The host rotates the display first (the logical
- * screen is then the new size). Returns 1 when the layout changed. */
+ * calls no audio API. Every panel follows (the drawer, Contents, Settings,
+ * Search, the hints, band and notices): placed or built again from the
+ * layout table, whichever is open. The host rotates the display first (the
+ * logical screen is then the new size). Returns 1 when the layout changed. */
 int ra_ui_set_layout(ra_ui_t *ui, int layout);
 int ra_ui_layout(const ra_ui_t *ui);
-/* 1 while the reader can be shown in landscape: no Contents or Settings
- * panel is open (those have portrait layouts only for now). */
-int ra_ui_landscape_ok(const ra_ui_t *ui);
 /* Rotation waits for a finger, a moving column or list, or a slide. */
 int ra_ui_busy(const ra_ui_t *ui);
-/* Rail objects (tests): the rail, its play-state dot, the now-reading glyph
- * and the chapter progress fill. */
-lv_obj_t *ra_ui_rail(const ra_ui_t *ui);
 lv_obj_t *ra_ui_text_area(const ra_ui_t *ui);
-lv_obj_t *ra_ui_rail_dot(const ra_ui_t *ui);
-lv_obj_t *ra_ui_rail_now(const ra_ui_t *ui);
-lv_obj_t *ra_ui_rail_fill(const ra_ui_t *ui);
 typedef struct {
     uint32_t layouts;        /* layout switches */
     uint32_t last_measure_ms;/* re-measure time of the last switch (LVGL ticks) */

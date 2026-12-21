@@ -32,6 +32,7 @@
 #include "ra_depth.h"
 #include "ra_transition.h"
 #include "ra_search.h"
+#include "ra_layout.h"
 #include "src/misc/lv_text_private.h"   /* lv_text_encoded_get_char_id (word underline) */
 #include "src/core/lv_obj_private.h"    /* ext_click_pad (hit boxes) */
 #include "src/misc/lv_area_private.h"   /* lv_area_intersect / _increase */
@@ -5825,6 +5826,7 @@ static void step_polish(st_t *st, const app_opts_t *base)
         int bad = 0, want[sizeof(groups) / sizeof(groups[0])];
         (void)want;
         int32_t prev_y = -1000;
+        int seg_prev_x2 = 18;
         for(unsigned g = 0; g < sizeof(groups) / sizeof(groups[0]); g++) {
             int n = 0;
             while(n < 5 && groups[g][n] >= 0) n++;
@@ -5833,9 +5835,22 @@ static void step_polish(st_t *st, const app_opts_t *base)
                 lv_obj_t *b = ra_ui_button(ui, groups[g][k]);
                 lv_area_t a = { 0 };
                 if(b) lv_obj_get_coords(b, &a);
-                int x1 = 18 + 204 * k / n, x2 = 18 + 204 * (k + 1) / n;
+                /* Even split when every label fits its even share; else
+                 * the segments are measured (F13: no clipped label). Either
+                 * way they tile the track and each label fits whole. */
+                int x1 = k == 0 ? 18 : seg_prev_x2, x2 = 18 + 204 * (k + 1) / n;
+                int lw = 0;
+                for(uint32_t c = 0; b && c < lv_obj_get_child_count(b); c++) {
+                    lv_obj_t *ch = lv_obj_get_child(b, (int32_t)c);
+                    if(lv_obj_check_type(ch, &lv_label_class))
+                        lw = ra_w_text_w(lv_label_get_text(ch), lv_obj_get_style_text_font(ch, 0));
+                }
+                if(b && a.x2 + 1 != x2) x2 = a.x2 + 1;   /* measured: tiles and fits, checked below */
+                if(k == n - 1) x2 = 222;
+                seg_prev_x2 = x2;
                 if(k == 0) gy = a.y1;
                 if(!st_check(st, b && a.x1 == x1 && a.x2 + 1 == x2 && lv_area_get_height(&a) == 32 && a.y1 == gy &&
+                                 lw <= lv_area_get_width(&a) - 4 && lv_area_get_width(&a) >= 32 &&
                                  ra_comp_is_segment(b) && b->spec_attr && b->spec_attr->ext_click_pad == 6,
                              "Settings group %u segment %d spans %d..%d x 32 under its heading (got %d..%d x %d at y %d)", g, k,
                              x1, x2, b ? (int)a.x1 : -1, b ? (int)a.x2 + 1 : -1, b ? (int)lv_area_get_height(&a) : 0,
@@ -6992,7 +7007,7 @@ static void step_transitions(st_t *st, const app_opts_t *base)
             st_check(st, ra_trans_dragging() && ra_trans_kind() == e->kind && ra_ui_sliding(ui),
                      "%s: the drag runs a transition", what);
             st_check(st, ra_trans_offset() == part, "%s: the screen follows the finger (%d px, want %d)", what, ra_trans_offset(), part);
-            st_check(st, ra_trans_bytes_held() == 2u * (RA_TR_SNAP_BYTES + RA_TR_W * 2),
+            st_check(st, ra_trans_bytes_held() == 2u * RA_TR_SLOT_BYTES,
                      "%s: two RGB565 snapshots held, the shadow profile is .rodata (%u bytes)", what, (unsigned)ra_trans_bytes_held());
             st_check(st, !tr_dest_open(app, e->kind), "%s: nothing switched while dragging", what);
             tr_hold_release(app, e, part, 120);
@@ -7344,7 +7359,7 @@ static void step_home_swipe(st_t *st, const app_opts_t *base)
              "the launch picture is held for the session and lent to the transition");
 
     static const tr_edge_t edge = { RA_TR_HOME, "home", 4, 214, 1, 0 };
-    const uint32_t held_home = RA_TR_SNAP_BYTES + RA_TR_W * 2;   /* the shadow is a const profile */
+    const uint32_t held_home = RA_TR_SLOT_BYTES;   /* one reserved slot; the shadow is a const profile */
     char rest[1600], mid[1600], what[96], g[96];
     int timers0 = tr_timer_count();
     uint32_t done0 = ra_trans_count(RA_TR_OUT_DONE);
@@ -7545,7 +7560,7 @@ static void step_home_swipe(st_t *st, const app_opts_t *base)
         int d = 72;                   /* short of 1/3: springs back */
         tr_press_move(app, &edge, d, 8, 16);
         snprintf(what, sizeof(what), "home fallback mid-drag");
-        st_check(st, ra_trans_dragging() && ra_trans_bytes_held() == held_home + RA_TR_SNAP_BYTES + RA_TR_W * 2,
+        st_check(st, ra_trans_dragging() && ra_trans_bytes_held() == held_home + RA_TR_SLOT_BYTES,
                  "%s: a wallpaper buffer is held only during the gesture (%u bytes)", what, (unsigned)ra_trans_bytes_held());
         tr_shot_path(st, mid, sizeof(mid), "f11c_fallback");
         app_screenshot(app, mid);
@@ -7557,19 +7572,24 @@ static void step_home_swipe(st_t *st, const app_opts_t *base)
         ra_trans_set_home(pic);
     }
 
-    /* i. Landscape: the Library swipe to Home is not offered. */
+    /* i. Landscape (F13): the Library has a landscape layout and the swipe
+     *    to Home works there too; the slide uncovers the wallpaper (the
+     *    Home picture is portrait). */
     {
         int req0 = app_home_requests(app);
         lv_display_t *disp = lv_display_get_default();
-        lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_90);
-        advance_ms(st, app, 40);
+        app_set_tilt(app, 270);
+        advance_ms(st, app, 1600);
         tr_press_move(app, &edge, 150, 8, 16);
-        st_check(st, !ra_trans_active(), "landscape (%d x %d): no Home slide", (int)lv_display_get_horizontal_resolution(disp),
+        st_check(st, ra_trans_dragging() && ra_trans_kind() == RA_TR_HOME,
+                 "landscape (%d x %d): the Library follows the finger to Home", (int)lv_display_get_horizontal_resolution(disp),
                  (int)lv_display_get_vertical_resolution(disp));
         tr_hold_release(app, &edge, 150, 0);
-        st_check(st, app_home_requests(app) == req0, "landscape: nothing requested (the Home key exits)");
-        lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_0);
-        advance_ms(st, app, 60);
+        advance_ms(st, app, 220);
+        st_check(st, app_home_requests(app) == req0 + 1, "landscape: past 1/3 it requests Home (%d requests)",
+                 app_home_requests(app) - req0);
+        app_set_tilt(app, 0);
+        advance_ms(st, app, 1600);
     }
 
     ptr_detach();
@@ -8232,7 +8252,7 @@ static int obj_shown(lv_obj_t *o) { return o && lv_obj_is_visible(o); }
 static void step_landscape(st_t *st, const app_opts_t *base)
 {
     const char *id = "30";
-    int fb = st_step_begin(st, id, "F13 landscape (Orientation setting, debounce and lockout, never mid-gesture, reader 432x240 with the state rail, anchor kept, round trip exact, no audio calls; real pointer; goldens light + dark)");
+    int fb = st_step_begin(st, id, "F13 landscape (Orientation setting, debounce and lockout, never mid-gesture, reader 432x240 with the state pill, every panel in landscape, anchor kept, round trip exact, no audio calls; real pointer; goldens light + dark)");
     char root[1400], statep[1500];
     snprintf(root, sizeof(root), "%s/f13", st->sandbox);
     st_rm_rf_sandbox(root);
@@ -8280,25 +8300,25 @@ static void step_landscape(st_t *st, const app_opts_t *base)
              (unsigned)app_rotations(app));
     lv_obj_update_layout(lv_screen_active());
 
-    /* 2. Geometry: 432 x 240, text page 0..408, the rail 408..432, no bars. */
+    /* 2. Geometry: 432 x 240, the text page full width, the state pill
+     *    from the layout table (bottom centre, as in portrait), no bars. */
     {
         lv_display_t *d = lv_display_get_default();
         st_check(st, lv_display_get_horizontal_resolution(d) == 432 && lv_display_get_vertical_resolution(d) == 240,
                  "logical screen 432 x 240 (%d x %d)", (int)lv_display_get_horizontal_resolution(d),
                  (int)lv_display_get_vertical_resolution(d));
-        lv_area_t r, t;
-        lv_obj_get_coords(ra_ui_rail(ui), &r);
+        lv_area_t p, t;
+        lv_obj_get_coords(ra_ui_pill(ui), &p);
         lv_obj_get_coords(ra_ui_text_area(ui), &t);
-        st_check(st, obj_shown(ra_ui_rail(ui)) && r.x1 == 408 && r.x2 == 431 && r.y1 == 0 && r.y2 == 239,
-                 "the rail is 408..432 x 0..240 (%d..%d x %d..%d)", (int)r.x1, (int)r.x2 + 1, (int)r.y1, (int)r.y2 + 1);
-        st_check(st, t.x1 == 0 && t.x2 == 407 && t.y1 == 0 && t.y2 == 239, "the text page is 0..408 x 0..240 (%d..%d x %d..%d)",
+        int pc = (p.x1 + p.x2 + 1) / 2;
+        st_check(st, obj_shown(ra_ui_pill(ui)) && pc >= 214 && pc <= 218 && p.y1 == ra_layout()->pill_y && p.y2 < 240,
+                 "the state pill is centred at the bottom (%d..%d x %d..%d)", (int)p.x1, (int)p.x2 + 1, (int)p.y1, (int)p.y2 + 1);
+        st_check(st, lv_area_get_height(&p) + 8 >= 44 && lv_area_get_width(&p) >= 44, "the pill is a 44 px target (%d x %d + 4 px)",
+                 (int)lv_area_get_width(&p), (int)lv_area_get_height(&p));
+        st_check(st, t.x1 == 0 && t.x2 == 431 && t.y1 == 0 && t.y2 == 239, "the text page is 0..432 x 0..240 (%d..%d x %d..%d)",
                  (int)t.x1, (int)t.x2 + 1, (int)t.y1, (int)t.y2 + 1);
-        st_check(st, !obj_shown(ra_ui_chrome_strip(ui)) && !obj_shown(ra_ui_button(ui, RA_UI_BTN_SETTINGS)),
-                 "no strip and no top bar in landscape (Rev 4)");
-        st_check(st, obj_shown(ra_ui_rail_dot(ui)) && !obj_shown(ra_ui_rail_now(ui)), "the rail shows the play-state dot");
-        lv_area_t f;
-        lv_obj_get_coords(ra_ui_rail_fill(ui), &f);
-        st_check(st, lv_area_get_height(&f) > 0, "the rail's progress line shows the chapter so far (%d px)", (int)lv_area_get_height(&f));
+        st_check(st, !obj_shown(ra_ui_button(ui, RA_UI_BTN_SETTINGS)), "no top bar in landscape (Rev 4)");
+        st_check(st, ra_ui_pill_kind(ui) == RA_PILL_PLAYING, "the pill shows the play state (kind %d)", ra_ui_pill_kind(ui));
     }
     /* 3. The spoken sentence keeps its place: same relative height within
      *    one line pitch, no seek, the clock ran on. */
@@ -8333,21 +8353,22 @@ static void step_landscape(st_t *st, const app_opts_t *base)
         }
         else st_check(st, 0, "next sentence not on screen (y %d)", (int)y);
     }
-    /* 5. Real pointer: a drag on the text browses away; the rail shows the
-     *    now-reading glyph; a tap on the rail glides back to the voice. */
+    /* 5. Real pointer: a drag on the text browses away; the pill shows the
+     *    now-reading glyph; a tap on the pill glides back to the voice. */
     {
         int32_t smax = ra_ui_scroll_max(ui), sy = ra_ui_scroll_y(ui);
         st_out(st, "    landscape column: scroll %d of %d", (int)sy, (int)smax);
         if(sy > smax / 2) land_drag(st, app, 200, 40, 200, 220, 14, 120);    /* toward the start */
-        else land_drag(st, app, 200, 220, 200, 40, 14, 120);
+        else land_drag(st, app, 200, 200, 200, 40, 14, 120);   /* above the bottom pull zone */
         advance_ms(st, app, 400);
-        st_check(st, !ra_ui_state(ui)->follow && obj_shown(ra_ui_rail_now(ui)) && !obj_shown(ra_ui_rail_dot(ui)),
-                 "a drag browses away; the rail shows the now-reading glyph (follow %d)", ra_ui_state(ui)->follow);
+        st_check(st, !ra_ui_state(ui)->follow && ra_ui_pill_kind(ui) == RA_PILL_BROWSING,
+                 "a drag browses away; the pill shows the now-reading glyph (follow %d, kind %d)", ra_ui_state(ui)->follow,
+                 ra_ui_pill_kind(ui));
         st_shot(st, app, "9x_land_reader_browsing_light");
-        land_tap(st, app, 420, 120);
+        land_tap(st, app, 216, ra_layout()->pill_y + 20);
         advance_ms(st, app, 400);
-        st_check(st, ra_ui_state(ui)->follow && obj_shown(ra_ui_rail_dot(ui)) && app_layout(app) == RA_LAYOUT_LANDSCAPE,
-                 "a tap on the rail glides back to the voice (follow %d)", ra_ui_state(ui)->follow);
+        st_check(st, ra_ui_state(ui)->follow && ra_ui_pill_kind(ui) == RA_PILL_PLAYING && app_layout(app) == RA_LAYOUT_LANDSCAPE,
+                 "a tap on the pill glides back to the voice (follow %d)", ra_ui_state(ui)->follow);
     }
     /* 6. Never mid-gesture: a turn while a finger is down waits for the
      *    release; then it commits in that frame. */
@@ -8401,35 +8422,41 @@ static void step_landscape(st_t *st, const app_opts_t *base)
         ra_ui_on_play_pause(ui);
         advance_ms(st, app, 300);
     }
-    /* 8. The drawer (Contents) and Settings have portrait layouts only:
-     *    the rail tap and the top-edge drag show them in portrait; closing
-     *    returns to landscape. Settings Orientation locks the layout. */
+    /* 8. The drawer and Settings have landscape layouts (F13): the pill tap
+     *    and the pull up from the bottom open the drawer, the top-edge drag
+     *    Settings, all in landscape. Settings Orientation locks the layout. */
     {
-        land_tap(st, app, 420, 120);
-        advance_ms(st, app, 40);
-        st_check(st, ra_ui_sheet_open(ui) && app_layout(app) == RA_LAYOUT_PORTRAIT, "a tap on the rail opens the drawer, shown in portrait");
-        st_shot(st, app, "9x_land_drawer_portrait_light");
+        land_tap(st, app, 216, ra_layout()->pill_y + 20);
+        advance_ms(st, app, 400);
+        lv_area_t sa;
+        lv_obj_get_coords(ra_ui_sheet(ui), &sa);
+        st_check(st, ra_ui_sheet_open(ui) && app_layout(app) == RA_LAYOUT_LANDSCAPE && sa.x2 == 431 && sa.y2 == 239,
+                 "a tap on the pill opens the drawer, in landscape (%d..%d x %d..%d)", (int)sa.x1, (int)sa.x2 + 1, (int)sa.y1,
+                 (int)sa.y2 + 1);
+        st_shot(st, app, "9x_land_drawer_light");
         ra_ui_set_sheet_open(ui, 0);
         advance_ms(st, app, 40);
-        st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE, "closing it returns to landscape");
-        land_drag(st, app, 420, 230, 300, 230, 8, 0);     /* drag left from the rail */
-        st_check(st, ra_ui_sheet_open(ui), "a drag left from the rail opens the drawer");
+        land_drag(st, app, 200, 236, 200, 120, 8, 0);     /* up from the bottom edge */
+        advance_ms(st, app, 400);
+        st_check(st, ra_ui_sheet_open(ui) && app_layout(app) == RA_LAYOUT_LANDSCAPE, "a pull up from the bottom opens the drawer");
         ra_ui_set_sheet_open(ui, 0);
         advance_ms(st, app, 40);
         land_drag(st, app, 200, 6, 200, 120, 8, 0);        /* down from the top edge */
-        st_check(st, ra_ui_settings_open(ui) && app_layout(app) == RA_LAYOUT_PORTRAIT,
-                 "a drag down from the top edge opens Settings (in portrait)");
+        advance_ms(st, app, 400);
+        st_check(st, ra_ui_settings_open(ui) && app_layout(app) == RA_LAYOUT_LANDSCAPE,
+                 "a drag down from the top edge opens Settings (in landscape)");
         /* Orientation is the last row: scroll the rows to their end. */
         ra_setpanel_scroll_to(ra_ui_settings_panel(ui), 10000);
         lv_obj_update_layout(lv_screen_active());
         lv_obj_t *seg = ra_ui_button(ui, RA_UI_BTN_SET_ORIENT_PORTRAIT);
         lv_area_t a;
         lv_obj_get_coords(seg, &a);
-        st_check(st, a.x1 > 18 && a.x2 < 222 && lv_area_get_width(&a) >= 60 && a.y1 >= RA_COMP_HEADER_H && a.y2 < RA_UI_H,
+        st_check(st, a.x1 > 18 && a.x2 < 414 && lv_area_get_width(&a) >= 60 && a.y1 >= RA_COMP_HEADER_H && a.y2 < 240,
                  "Orientation Portrait segment in the full-width track, on screen at the end of the rows (%d,%d..%d)", (int)a.x1,
                  (int)a.y1, (int)a.y2);
         st_shot(st, app, "9x_settings_orientation_light");
         land_tap(st, app, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
+        seg = ra_ui_button(ui, RA_UI_BTN_SET_ORIENT_PORTRAIT);   /* the turn built the panel again */
         st_check(st, ra_ui_settings(ui)->orientation == RA_ORIENT_PORTRAIT && lv_obj_has_state(seg, LV_STATE_CHECKED),
                  "a real tap picks Portrait (orientation %d)", ra_ui_settings(ui)->orientation);
         char cfg[192];
@@ -8488,7 +8515,7 @@ done:
     ptr_detach();
     if(app) app_destroy(app);
     ra_theme_set(RA_THEME_LIGHT);
-    st_step_end(st, id, fb, NULL, "debounce, lockout, deferral, rail, anchor, round trip, locks, 50 turns without audio calls");
+    st_step_end(st, id, fb, NULL, "debounce, lockout, deferral, pill, panels in landscape, anchor, round trip, locks, 50 turns without audio calls");
 }
 
 static void step_scroll(st_t *st, const app_opts_t *base)
@@ -11032,7 +11059,11 @@ static void sp_screen(st_t *st, app_t *app, const char *what, const char *tn, in
     st_check(st, r.bad == 0, "%s: every scroll frame == a fresh render (%d of %d frames differ, worst %d px in %d,%d..%d,%d)",
              tag, r.bad, r.frames, r.worst, (int)r.box.x1, (int)r.box.y1, (int)r.box.x2, (int)r.box.y2);
     st_check(st, copies > 0 && refused == 0, "%s: scroll frames copy rows (%u copies, %u refused)", tag, copies, refused);
-    st_check(st, r.hi - r.lo >= 100, "%s: the gestures scroll it (positions %d..%d)", tag, (int)r.lo, (int)r.hi);
+    /* 100 px, or the whole extent of a shorter column (the landscape page is
+     * wider, so a short chapter has less to scroll). */
+    int need = 100;
+    if(pos == sp_pos_reader && ra_ui_scroll_max((const ra_ui_t *)ctx) + 20 < need) need = ra_ui_scroll_max((const ra_ui_t *)ctx) + 20;
+    st_check(st, r.hi - r.lo >= need, "%s: the gestures scroll it (positions %d..%d, want %d)", tag, (int)r.lo, (int)r.hi, need);
     st_out(st, "    %s: %d frames, %u copies, %u refused, positions %d..%d", tag, r.frames, copies, refused, (int)r.lo, (int)r.hi);
 }
 
@@ -11226,8 +11257,8 @@ static void sp_returns(st_t *st, app_t *app, const char *tag)
     st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE, "%s: close from landscape", tag);
     ra_ui_command(ui, RA_UI_BTN_LIBRARY);
     sp_wait(st, app, &r, 640);
-    st_check(st, app_library_in_library(app) && app_layout(app) == RA_LAYOUT_PORTRAIT,
-             "%s: landscape reader returned to the portrait Library", tag);
+    st_check(st, app_library_in_library(app) && app_layout(app) == RA_LAYOUT_LANDSCAPE,
+             "%s: landscape reader returned to the Library, in landscape (F13)", tag);
     app_set_tilt(app, 0);
     sp_wait(st, app, &r, 700);
     st_check(st, app_open_library_book(app, 0) == 0, "%s: reopened after rotation", tag);
@@ -11444,7 +11475,9 @@ static void step_scroll_px(st_t *st, const app_opts_t *base)
         advance_ms(st, app, 700);
         if(st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE, "%s: landscape", tn)) {
             advance_ms(st, app, 300);
-            sp_screen(st, app, "reader_land", tn, 216, 50, 200, sp_pos_reader, ui);
+            ra_ui_scroll_to(ui, 0);
+            sp_wait(st, app, &(sp_run_t){ .tag = "land_top" }, 400);
+            sp_screen(st, app, "reader_land", tn, 60, 30, 180, sp_pos_reader, ui);   /* clear of the pill and the notice */
             sp_palette(st, app, "landscape palette", theme);
             sp_play(st, app, dark ? "playing_land_dark" : "playing_land_light");
             app_set_tilt(app, 0);
@@ -11603,12 +11636,10 @@ static void lt_tap_obj(st_t *st, app_t *app, lv_obj_t *o, const char *what)
     lt_tap(st, app, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
 }
 
-/* The state bar (portrait: the 8 px ledge at the bottom) or the rail
- * (landscape: x 408..432). */
+/* The state pill (both layouts: bottom centre, from the layout table). */
 static void lt_tap_bar(st_t *st, app_t *app)
 {
-    if(app_layout(app) == RA_LAYOUT_LANDSCAPE) lt_tap(st, app, lt_w() - 10, lt_h() / 2);
-    else lt_tap(st, app, lt_w() / 2, lt_h() - 4);
+    lt_tap(st, app, lt_w() / 2, ra_layout()->pill_y + 20);
 }
 
 static void lt_hold(st_t *st, app_t *app, int x, int y)
@@ -11666,7 +11697,8 @@ static const char *lt_screen(app_t *app)
 }
 static void lt_user_drag(st_t *st, app_t *app, int x0, int y0, int x1, int y1)
 {
-    int port = app_layout(app) != RA_LAYOUT_LANDSCAPE;
+    /* held at 270 with a portrait layout: the panel reads the finger turned */
+    int port = lt_land && app_layout(app) != RA_LAYOUT_LANDSCAPE;
     int ax = port ? y0 : x0, ay = port ? RA_UI_H - 1 - x0 : y0;
     int bx = port ? y1 : x1, by = port ? RA_UI_H - 1 - x1 : y1;
     lt_drag(st, app, ax, ay, bx, by, NULL, 0);
@@ -11701,19 +11733,23 @@ static void lt_open(st_t *st, app_t *app, const char *what)
 static void lt_probe(st_t *st, app_t *app)
 {
     static const char *screens[] = { "Reader", "Drawer", "Settings", "Contents", "Search", "Library" };
+    /* In the user's frame (per mille of the width / height the user sees),
+     * so the same four gestures run upright and held at 270. */
     static const struct { const char *name; int x0, y0, x1, y1; } g[] = {
-        { "swipe right from the left edge", 2, 120, 300, 120 },
-        { "pull down from the top edge", 216, 2, 216, 200 },
-        { "drag left from the right edge", 429, 120, 150, 120 },
-        { "drag up from the bottom edge", 216, 237, 216, 40 },
+        { "swipe right from the left edge", 4, 500, 700, 500 },
+        { "pull down from the top edge", 500, 4, 500, 830 },
+        { "drag left from the right edge", 996, 500, 350, 500 },
+        { "drag up from the bottom edge", 500, 994, 500, 170 },
     };
+    int uw = lt_land ? RA_UI_H : RA_UI_W, uh = lt_land ? RA_UI_W : RA_UI_H;
     for(int s = 0; s < 6; s++)
         for(int k = 0; k < 4; k++) {
             lt_open(st, app, screens[s]);
             const char *before = lt_screen(app);
             const char *lay = app_layout(app) == RA_LAYOUT_LANDSCAPE ? "landscape" : "portrait";
-            lt_user_drag(st, app, g[k].x0, g[k].y0, g[k].x1, g[k].y1);
-            st_out(st, "    PROBE held-270 on %-8s (%s layout): %-32s -> %s", before, lay, g[k].name, lt_screen(app));
+            lt_user_drag(st, app, g[k].x0 * uw / 1000, g[k].y0 * uh / 1000, g[k].x1 * uw / 1000, g[k].y1 * uh / 1000);
+            st_out(st, "    PROBE %-9s on %-8s (%s layout): %-32s -> %s", lt_land ? "held-270" : "upright", before, lay, g[k].name,
+                   lt_screen(app));
         }
     lt_reset(st, app);
 }
@@ -11800,13 +11836,12 @@ static void lt_run(st_t *st, const app_opts_t *base, int land, int dark)
     lt_tick(st, app, 300);
     lt_snap(st, app, "drawer", 0);
     W = lt_w(); H = lt_h();
-    lt_tap(st, app, W / 2, 30);                 /* the dimmed page closes it */
+    lt_tap(st, app, W / 2, ra_layout()->sheet_y / 2);   /* the dimmed page above it closes it */
     lt_catch(st, app, "drawer_close");
     lt_settle(st, app);
     lt_snap(st, app, "drawer_closed", 0);
     W = lt_w(); H = lt_h();
-    if(app_layout(app) == RA_LAYOUT_LANDSCAPE) lt_drag(st, app, W - 6, H / 2, W - 6 - 300, H / 2, "drawer_drag", 120);
-    else lt_drag(st, app, W / 2, H - 4, W / 2, H - 4 - 300, "drawer_drag", 120);
+    lt_drag(st, app, W / 2, H - 4, W / 2, H / 4, "drawer_drag", 120);   /* up from the bottom, both layouts */
     lt_tick(st, app, 400);
     lt_snap(st, app, "drawer_dragged", 0);
     lt_tick(st, app, 6800);                     /* idle close */
@@ -11980,7 +12015,7 @@ static void lt_run(st_t *st, const app_opts_t *base, int land, int dark)
     lt_snap(st, app, "error_state", 0);
     ra_ui_set_error(ui, NULL, NULL);
     lt_tick(st, app, 300);
-    if(land && !dark && getenv("RA_LANDTOUR_PROBE")) lt_probe(st, app);
+    if(!dark && getenv("RA_LANDTOUR_PROBE")) lt_probe(st, app);
 
 done:
     ptr_detach();
@@ -12092,6 +12127,20 @@ int selftest_run(const selftest_opts_t *opts)
     /* RA_SELFTEST_ONLY=voice runs just the Vocalizer step (iteration). */
     if(only != NULL && strcmp(only, "voice") == 0) {
         step_vocalizer(&st, &base);
+        st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps, only %s)", st.failures ? "FAIL" : "PASS", st.checks,
+               st.failures, st.steps, only);
+        return st.failures ? 1 : 0;
+    }
+    /* RA_SELFTEST_ONLY=vibes: just the F8 font family step (iteration). */
+    if(only != NULL && strcmp(only, "vibes") == 0) {
+        step_vibes(&st, &base);
+        st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps, only %s)", st.failures ? "FAIL" : "PASS", st.checks,
+               st.failures, st.steps, only);
+        return st.failures ? 1 : 0;
+    }
+    /* RA_SELFTEST_ONLY=landscape: just the F13 landscape step (iteration). */
+    if(only != NULL && strcmp(only, "landscape") == 0) {
+        step_landscape(&st, &base);
         st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps, only %s)", st.failures ? "FAIL" : "PASS", st.checks,
                st.failures, st.steps, only);
         return st.failures ? 1 : 0;

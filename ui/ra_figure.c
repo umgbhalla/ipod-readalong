@@ -5,6 +5,7 @@
  * No libc headers: lv_malloc_zeroed / lv_free / lv_strlcpy only.
  */
 #include "ra_figure.h"
+#include "ra_layout.h"
 #include "src/core/lv_obj_event_private.h"   /* lv_hit_test_info_t (body touch area) */
 #include "ra_theme.h"
 #include "ra_fonts.h"
@@ -44,7 +45,8 @@ struct ra_figure {
     uint16_t *view_px;
     lv_image_dsc_t view_dsc;
     int view_refused;
-    uint16_t xmap[RA_FIG_BODY_W];
+    uint16_t xmap[RA_FIG_BODY_MAX_W];
+    int w, h, bx0, by0, bw, bh, bottom_y;   /* F13: from the layout table (ra_layout.h) */
     int ox, oy;               /* scroll offset into the displayed figure     */
 
     /* drag (pan) */
@@ -129,13 +131,28 @@ static lv_obj_t *mk_box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t b
  * a faded ghost of one. The Fit control is a label. */
 /* Rev 4: no on-screen controls. Back is the swipe from the left edge,
  * zoom is the pinch, Fit and 2x the double tap: nothing to update. */
+/* F13: the viewer's rects from the layout table: 240 x 432 with the body
+ * 240 x 340 under the title, or 432 x 240 with a 416 x 196 body; the
+ * notice strip is the last 48 px either way (over the body in landscape). */
+static void geometry(ra_figure_t *f)
+{
+    const ra_layout_t *L = ra_layout();
+    f->w = L->w;
+    f->h = L->h;
+    f->bx0 = L->fig_body.x;
+    f->by0 = L->fig_body.y;
+    f->bw = L->fig_body.w;
+    f->bh = L->fig_body.h;
+    f->bottom_y = L->h - 48;
+}
+
 static void update_controls(ra_figure_t *f)
 {
     (void)f;
 }
 
-static int view_w(const ra_figure_t *f) { return f->disp_w < RA_FIG_BODY_W ? f->disp_w : RA_FIG_BODY_W; }
-static int view_h(const ra_figure_t *f) { return f->disp_h < RA_FIG_BODY_H ? f->disp_h : RA_FIG_BODY_H; }
+static int view_w(const ra_figure_t *f) { return f->disp_w < f->bw ? f->disp_w : f->bw; }
+static int view_h(const ra_figure_t *f) { return f->disp_h < f->bh ? f->disp_h : f->bh; }
 
 /* Sample the visible part of the zoomed figure into the view buffer. One pass
  * over at most 240x352 pixels with a precomputed column map: a few ms on the
@@ -168,7 +185,7 @@ static int show(ra_figure_t *f)
     if(f->img == NULL || f->dsc == NULL) return 0;
     int vw = view_w(f), vh = view_h(f);
     int native = f->disp_w == (int)f->dsc->header.w && f->disp_h == (int)f->dsc->header.h;
-    int fits = f->disp_w <= RA_FIG_BODY_W && f->disp_h <= RA_FIG_BODY_H;
+    int fits = f->disp_w <= f->bw && f->disp_h <= f->bh;
     if(f->view_px == NULL && !fits && native) {
         /* A copy a little larger than the body at 1:1: sampled view when the
          * buffer is there, else the source itself, cropped by the body. */
@@ -218,8 +235,8 @@ static int show(ra_figure_t *f)
 
 static void clamp_offsets(ra_figure_t *f)
 {
-    f->ox = clampi(f->ox, 0, f->disp_w > RA_FIG_BODY_W ? f->disp_w - RA_FIG_BODY_W : 0);
-    f->oy = clampi(f->oy, 0, f->disp_h > RA_FIG_BODY_H ? f->disp_h - RA_FIG_BODY_H : 0);
+    f->ox = clampi(f->ox, 0, f->disp_w > f->bw ? f->disp_w - f->bw : 0);
+    f->oy = clampi(f->oy, 0, f->disp_h > f->bh ? f->disp_h - f->bh : 0);
 }
 
 /* Lay the figure out at zoom z so that the figure point at fraction (fx, fy)
@@ -236,8 +253,8 @@ static void layout_at(ra_figure_t *f, int z, int fx, int fy, int bx, int by)
     f->zoom = z;
     f->disp_w = w;
     f->disp_h = h;
-    f->img_x = w < RA_FIG_BODY_W ? (RA_FIG_BODY_W - w) / 2 : 0;
-    f->img_y = h < RA_FIG_BODY_H ? (RA_FIG_BODY_H - h) / 2 : 0;
+    f->img_x = w < f->bw ? (f->bw - w) / 2 : 0;
+    f->img_y = h < f->bh ? (f->bh - h) / 2 : 0;
     f->ox = (int)(((int64_t)fx * w) >> 16) - (bx - f->img_x);
     f->oy = (int)(((int64_t)fy * h) >> 16) - (by - f->img_y);
     clamp_offsets(f);
@@ -254,8 +271,8 @@ static void layout_at(ra_figure_t *f, int z, int fx, int fy, int bx, int by)
             }
         }
         f->zoom = pz; f->disp_w = pw; f->disp_h = ph; f->ox = pox; f->oy = poy;
-        f->img_x = pw < RA_FIG_BODY_W ? (RA_FIG_BODY_W - pw) / 2 : 0;
-        f->img_y = ph < RA_FIG_BODY_H ? (RA_FIG_BODY_H - ph) / 2 : 0;
+        f->img_x = pw < f->bw ? (f->bw - pw) / 2 : 0;
+        f->img_y = ph < f->bh ? (f->bh - ph) / 2 : 0;
         fig_status(f, "figure zoom refused (no memory)");
         /* Only a zoom the reader asked for is "refused"; a first layout that
          * cannot be drawn at all says the figure does not fit in memory. */
@@ -327,7 +344,7 @@ static void body_input_cb(lv_event_t *e)
     ra_figure_t *f = lv_event_get_user_data(e);
     lv_event_code_t code = lv_event_get_code(e);
     lv_indev_t *indev = lv_indev_active();
-    lv_point_t pt = { RA_FIG_BODY_W / 2, RA_FIG_BODY_Y + RA_FIG_BODY_H / 2 };
+    lv_point_t pt = { f->bx0 + f->bw / 2, f->by0 + f->bh / 2 };
     if(indev) lv_indev_get_point(indev, &pt);
     if(code == LV_EVENT_PRESSED) {
         body_edge_swipe(f, code, pt);
@@ -398,8 +415,9 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     f->cbs = *cbs;
     f->base_w = base_w;
     f->base_h = base_h;
-    int fw = RA_FIG_BODY_W * 256 / base_w;
-    int fh = RA_FIG_BODY_H * 256 / base_h;
+    geometry(f);
+    int fw = f->bw * 256 / base_w;
+    int fh = f->bh * 256 / base_h;
     f->fit = fw < fh ? fw : fh;
     /* Packed to fit 240 x 340, so fit >= 256; an older 240 x 352 copy fits
      * just below 1:1 through the sampled view (1:1, cropped, without it). */
@@ -408,7 +426,7 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     f->max = f->fit * RA_FIG_MAX_MUL;
     f->zoom = f->fit;
 
-    f->root = mk_box(parent, 0, 0, RA_FIG_W, RA_FIG_H, p->paper);
+    f->root = mk_box(parent, 0, 0, f->w, f->h, p->paper);
     lv_obj_add_flag(f->root, LV_OBJ_FLAG_CLICKABLE);   /* swallow taps meant for the reader */
     lv_obj_add_event_cb(f->root, root_input_cb, LV_EVENT_PRESSED, f);
     lv_obj_add_event_cb(f->root, root_input_cb, LV_EVENT_PRESSING, f);
@@ -416,7 +434,7 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     lv_obj_add_event_cb(f->root, root_input_cb, LV_EVENT_PRESS_LOST, f);
 
 
-    f->body = mk_box(f->root, 0, RA_FIG_BODY_Y, RA_FIG_BODY_W, RA_FIG_BODY_H, p->paper);
+    f->body = mk_box(f->root, f->bx0, f->by0, f->bw, f->bh, p->paper);
     lv_obj_add_flag(f->body, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(f->body, LV_OBJ_FLAG_GESTURE_BUBBLE);   /* drags pan, never swipe the reader */
     lv_obj_remove_flag(f->root, LV_OBJ_FLAG_GESTURE_BUBBLE);
@@ -425,13 +443,13 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     lv_obj_add_event_cb(f->body, body_input_cb, LV_EVENT_RELEASED, f);
     lv_obj_add_event_cb(f->body, body_input_cb, LV_EVENT_PRESS_LOST, f);
 
-    f->msg_icon = ra_w_icon(f->body, (RA_FIG_BODY_W - 20) / 2, 0, RA_ICON_WARNING, 20, p->warn);
+    f->msg_icon = ra_w_icon(f->body, (f->bw - 20) / 2, 0, RA_ICON_WARNING, 20, p->warn);
     lv_obj_add_flag(f->msg_icon, LV_OBJ_FLAG_HIDDEN);
     f->msg = lv_label_create(f->body);
     lv_obj_remove_style_all(f->msg);
     /* Height follows the wrapped text (two lines of Inter 14 for the longer
      * notes); ra_figure_set_message() re-aligns it after each change. */
-    lv_obj_set_size(f->msg, RA_FIG_BODY_W - 32, LV_SIZE_CONTENT);
+    lv_obj_set_size(f->msg, f->bw - 32, LV_SIZE_CONTENT);
     lv_obj_set_style_text_font(f->msg, RA_W_FONT_UI, 0);
     lv_obj_set_style_text_color(f->msg, HEX(p->ink_soft), 0);
     lv_obj_set_style_text_align(f->msg, LV_TEXT_ALIGN_CENTER, 0);
@@ -442,7 +460,7 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     lv_obj_add_flag(f->msg, LV_OBJ_FLAG_EVENT_BUBBLE);
     f->msg_detail = lv_label_create(f->body);
     lv_obj_remove_style_all(f->msg_detail);
-    lv_obj_set_size(f->msg_detail, RA_FIG_BODY_W - 32, LV_SIZE_CONTENT);
+    lv_obj_set_size(f->msg_detail, f->bw - 32, LV_SIZE_CONTENT);
     lv_obj_set_style_text_font(f->msg_detail, RA_W_FONT_UI, 0);
     lv_obj_set_style_text_color(f->msg_detail, HEX(p->ink_soft), 0);
     lv_obj_set_style_text_align(f->msg_detail, LV_TEXT_ALIGN_CENTER, 0);
@@ -453,17 +471,18 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     /* Rev 4: no bars and no buttons (the left-edge swipe goes back, the
      * pinch zooms, the double tap toggles Fit / 2x). Below the body a
      * strip-style notice (not a target) shows for RA_FIG_NOTE_MS. */
-    int bh = RA_FIG_H - RA_FIG_BOTTOM_Y;
-    lv_obj_t *bottom = mk_box(f->root, 0, RA_FIG_BOTTOM_Y, RA_FIG_W, bh, p->paper);
+    int bh = f->h - f->bottom_y;
+    lv_obj_t *bottom = mk_box(f->root, 0, f->bottom_y, f->w, bh, p->paper);
+    lv_obj_set_style_bg_opa(bottom, LV_OPA_TRANSP, 0);   /* over the body in landscape: only the notice draws */
     lv_obj_remove_flag(bottom, LV_OBJ_FLAG_CLICKABLE);
     f->bottom = bottom;
     f->out_btn = f->out_label = f->in_btn = f->in_label = NULL;
-    f->note = mk_box(bottom, 0, 1, RA_FIG_W, bh - 1, p->surface);
-    ra_w_rule(f->note, 0, 0, RA_FIG_W);
+    f->note = mk_box(bottom, 0, 1, f->w, bh - 1, p->surface);
+    ra_w_rule(f->note, 0, 0, f->w);
     lv_obj_t *ni = ra_w_icon(f->note, 16, (bh - 1 - 20) / 2, RA_ICON_WARNING, 20, p->warn);
     (void)ni;
     int nlh = lv_font_get_line_height(RA_W_FONT_UI);
-    f->note_label = ra_w_label(f->note, 44, (bh - 1 - 2 * nlh) / 2, RA_FIG_W - 60, 2 * nlh, "", RA_W_FONT_UI, p->warn,
+    f->note_label = ra_w_label(f->note, 44, (bh - 1 - 2 * nlh) / 2, f->w - 60, 2 * nlh, "", RA_W_FONT_UI, p->warn,
                                LV_LABEL_LONG_MODE_WRAP, LV_TEXT_ALIGN_LEFT);
     lv_obj_add_flag(f->note, LV_OBJ_FLAG_HIDDEN);
     f->note_timer = lv_timer_create(note_timer_cb, RA_FIG_NOTE_MS, f);
@@ -472,7 +491,7 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     /* Title "Figure N" over the paper at the top (Inter SemiBold 20, centred
      * in 64..176), a label, not a bar: no Back or Fit beside it. */
     int th = lv_font_get_line_height(RA_W_FONT_TITLE);
-    f->title = ra_w_label(f->root, RA_W_TITLE_X, (RA_FIG_BAR_H - th) / 2, RA_W_TITLE_W, th, "", RA_W_FONT_TITLE, p->ink,
+    f->title = ra_w_label(f->root, (f->w - RA_W_TITLE_W) / 2, (RA_FIG_BAR_H - th) / 2, RA_W_TITLE_W, th, "", RA_W_FONT_TITLE, p->ink,
                           LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
     f->back_btn = f->back_label = f->fit_btn = f->fit_label = NULL;
 
@@ -587,7 +606,7 @@ void ra_figure_set_image(ra_figure_t *f, const lv_image_dsc_t *dsc)
     }
     int keep = (f->img != NULL);
     int fx = 32768, fy = 32768;
-    int bx = RA_FIG_BODY_W / 2, by = RA_FIG_BODY_H / 2;
+    int bx = f->bw / 2, by = f->bh / 2;
     if(f->img == NULL) {
         f->img = lv_image_create(f->body);
         lv_obj_remove_flag(f->img, LV_OBJ_FLAG_CLICKABLE);
@@ -634,8 +653,8 @@ int ra_figure_max_zoom(const ra_figure_t *f) { return f ? f->max : 0; }
 void ra_figure_set_zoom(ra_figure_t *f, int zoom_q8, int ax, int ay)
 {
     if(f == NULL || f->dsc == NULL) return;
-    int bx = ax < 0 ? RA_FIG_BODY_W / 2 : clampi(ax, 0, RA_FIG_BODY_W - 1);
-    int by = ax < 0 ? RA_FIG_BODY_H / 2 : clampi(ay - RA_FIG_BODY_Y, 0, RA_FIG_BODY_H - 1);
+    int bx = ax < 0 ? f->bw / 2 : clampi(ax - f->bx0, 0, f->bw - 1);
+    int by = ax < 0 ? f->bh / 2 : clampi(ay - f->by0, 0, f->bh - 1);
     int fx, fy;
     point_at(f, bx, by, &fx, &fy);
     int z = clampi(zoom_q8, f->fit, f->max);
@@ -721,7 +740,7 @@ void ra_figure_pinch(ra_figure_t *f, int phase, int x0, int y0, int x1, int y1)
         f->p_last = now;
         f->p_pending = 0;
         f->drag = 0;                    /* the pair replaces any one-finger drag */
-        point_at(f, clampi(mx, 0, RA_FIG_BODY_W - 1), clampi(my - RA_FIG_BODY_Y, 0, RA_FIG_BODY_H - 1),
+        point_at(f, clampi(mx - f->bx0, 0, f->bw - 1), clampi(my - f->by0, 0, f->bh - 1),
                  &f->p_fx, &f->p_fy);
         fig_status(f, "figure pinch");
         return;
@@ -734,8 +753,8 @@ void ra_figure_pinch(ra_figure_t *f, int phase, int x0, int y0, int x1, int y1)
     f->p_pending = 1;
     if(phase == RA_FIG_PINCH_MOVE && (uint32_t)(now - f->p_last) < RA_FIG_PINCH_MS) return;
     f->p_last = now;
-    layout_at(f, f->p_pending_z, f->p_fx, f->p_fy, clampi(mx, 0, RA_FIG_BODY_W - 1),
-              clampi(my - RA_FIG_BODY_Y, 0, RA_FIG_BODY_H - 1));
+    layout_at(f, f->p_pending_z, f->p_fx, f->p_fy, clampi(mx - f->bx0, 0, f->bw - 1),
+              clampi(my - f->by0, 0, f->bh - 1));
     f->p_pending = 0;
     if(phase == RA_FIG_PINCH_END) {
         f->pinch = 0;
@@ -762,6 +781,40 @@ void ra_figure_tap(ra_figure_t *f, int x, int y)
     f->tap_tick = now;
     f->tap_x = x;
     f->tap_y = y;
+}
+
+int ra_figure_set_layout(ra_figure_t *f)
+{
+    if(f == NULL || f->root == NULL || ra_layout()->w == f->w) return 0;
+    geometry(f);
+    lv_obj_set_size(f->root, f->w, f->h);
+    lv_obj_set_pos(f->body, f->bx0, f->by0);
+    lv_obj_set_size(f->body, f->bw, f->bh);
+    int bh = f->h - f->bottom_y;
+    lv_obj_set_pos(f->bottom, 0, f->bottom_y);
+    lv_obj_set_width(f->bottom, f->w);
+    lv_obj_set_width(f->note, f->w);
+    lv_obj_set_x(f->title, (f->w - RA_W_TITLE_W) / 2);
+    (void)bh;
+    lv_obj_set_width(f->msg, f->bw - 32);
+    lv_obj_set_width(f->msg_detail, f->bw - 32);
+    lv_obj_set_x(f->msg_icon, (f->bw - 20) / 2);
+    /* Fit again for the new body, back at Fit (as after a double tap). */
+    int fw = f->bw * 256 / f->base_w, fh = f->bh * 256 / f->base_h;
+    f->fit = fw < fh ? fw : fh;
+    if(f->fit < 192) f->fit = 192;
+    if(f->fit > 512) f->fit = 512;
+    f->max = f->fit * RA_FIG_MAX_MUL;
+    if(f->dsc) {
+        f->disp_w = f->disp_h = 0;
+        layout_at(f, f->fit, 32768, 32768, f->bw / 2, f->bh / 2);
+    }
+    if(f->msg_text[0]) {
+        char m[sizeof f->msg_text];
+        lv_strlcpy(m, f->msg_text, sizeof m);
+        ra_figure_set_message(f, m);
+    }
+    return 1;
 }
 
 lv_obj_t *ra_figure_root(const ra_figure_t *f) { return f ? f->root : NULL; }

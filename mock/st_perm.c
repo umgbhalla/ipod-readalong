@@ -432,6 +432,22 @@ static void add_bookmark(void)
     settle();
 }
 
+/* Scroll a list row into view. The lists own their gestures (ra_scroll sets
+ * LV_DIR_NONE), so lv_obj_scroll_to_view would leave them where they are. */
+static void view_row(lv_obj_t *row)
+{
+    lv_obj_t *list = lv_obj_get_parent(row);
+    lv_obj_update_layout(list);
+    int32_t y = lv_obj_get_scroll_y(list), h = lv_obj_get_height(list);
+    int32_t top = lv_obj_get_y(row), bot = top + lv_obj_get_height(row);
+    if(top >= y && bot <= y + h) return;
+    int32_t most = y + lv_obj_get_scroll_bottom(list);
+    int32_t want = bot - h;
+    if(want > most) want = most;
+    if(want < 0) want = 0;
+    lv_obj_scroll_to_y(list, want, LV_ANIM_OFF);
+}
+
 /* From the reader at rest, the screen sc as a user reaches it. */
 static int go(int sc)
 {
@@ -486,7 +502,7 @@ static int go(int sc)
             settle();
             lv_obj_t *r0 = ra_ui_button(u, RA_UI_BTN_FIGURE_ROW0);
             if(r0 == NULL) return 0;
-            lv_obj_scroll_to_view(r0, LV_ANIM_OFF);
+            view_row(r0);
             settle();
             tap_obj(r0);
             settle();
@@ -516,7 +532,7 @@ static int go(int sc)
             if(!ra_ui_drawer_open(u)) { ra_ui_set_drawer_open(u, 2); settle(); }
             lv_obj_t *br = ra_ui_button(u, RA_UI_BTN_BOOKMARK_ROW0);
             if(br == NULL) return 0;
-            lv_obj_scroll_to_view(br, LV_ANIM_OFF);
+            view_row(br);
             settle();
             lv_obj_update_layout(br);
             lv_area_t a;

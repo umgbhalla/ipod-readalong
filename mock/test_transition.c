@@ -470,7 +470,7 @@ int main(void)
     assert(ra_trans_reserve() && allocations == 2);
     for(int k = 0; k < 3; k++) {
         assert(ra_trans_begin(RA_TR_LIBRARY, screen, destination, NULL));
-        assert(allocations == 2 && ra_trans_bytes_held() == 2u * (RA_TR_SNAP_BYTES + RA_TR_W * 2));
+        assert(allocations == 2 && ra_trans_bytes_held() == 2u * RA_TR_SLOT_BYTES);
         ra_trans_drag(130);
         ra_trans_present();
         assert(ra_trans_release() == 1);

@@ -61,6 +61,7 @@ extern "C" {
 #define RA_FIG_EDGE_TRAVEL 60      /* ... travelling 60 px, at Fit: Back      */
 #define RA_FIG_SWIPE_MAX_MS 1000   /* a swipe ends within 1 s of the press    */
 #define RA_FIG_VIEW_BYTES (RA_FIG_BODY_W * RA_FIG_BODY_H * 2)
+#define RA_FIG_BODY_MAX_W 432      /* F13: the landscape body is 416 x 196 (<= VIEW_BYTES) */
 
 #define RA_FIG_DRAG_BEGIN 0
 #define RA_FIG_DRAG_MOVE  1
@@ -92,6 +93,9 @@ typedef struct ra_figure ra_figure_t;
  * "Loading figure…" until ra_figure_set_image(). */
 ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int base_w, int base_h);
 void ra_figure_destroy(ra_figure_t *f);
+/* F13: lay the viewer out again at the layout's size (ui/ra_layout.h) after
+ * a rotation, back at Fit. 1 when it changed. */
+int ra_figure_set_layout(ra_figure_t *f);
 
 /* Show a centred message instead of the image ("Loading figure…",
  * "Not enough memory for this figure", ...). NULL/"" clears it. */

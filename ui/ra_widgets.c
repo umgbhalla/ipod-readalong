@@ -1,5 +1,6 @@
 /* ra_widgets.c — shared chrome components, see ra_widgets.h. */
 #include "ra_widgets.h"
+#include "ra_layout.h"
 #include "ra_comp.h"
 #include "ra_depth.h"
 #include "src/misc/lv_text_private.h"   /* the line breaks lv_label uses */
@@ -438,10 +439,11 @@ void ra_w_icon_states(lv_obj_t *img, uint32_t normal, uint32_t active)
 
 lv_obj_t *ra_w_top_bar(lv_obj_t *parent)
 {
-    lv_obj_t *bar = ra_w_box(parent, 0, 0, 240, RA_W_BAR_H, PAL->surface, LV_OPA_COVER);
+    int w = ra_layout()->w;
+    lv_obj_t *bar = ra_w_box(parent, 0, 0, w, RA_W_BAR_H, PAL->surface, LV_OPA_COVER);
     /* The rule is a child box, not a border: an LVGL border shifts every
      * child by its width, and the hitboxes must sit at exact pixels. */
-    ra_w_rule(bar, 0, RA_W_BAR_H - 1, 240);
+    ra_w_rule(bar, 0, RA_W_BAR_H - 1, w);
     return bar;
 }
 
@@ -642,3 +644,33 @@ void ra_w_no_overscroll(lv_obj_t *list)
 {
     if(list != NULL) lv_obj_add_event_cb(list, no_overscroll_cb, LV_EVENT_SCROLL, NULL);
 }
+
+/* ---- F13: the layout table (ra_layout.h) ---------------------------------- */
+
+static const ra_layout_t k_layouts[2] = {
+    {   /* portrait 240 x 432: polish-spec 7.1, Rev 4 */
+        .land = 0, .w = 240, .h = 432, .bar_h = 44, .edge_px = 16, .top_zone = 20, .bottom_zone = 20,
+        .pill_y = 376, .toast_y = 332, .band = { 12, 352, 216, 60 },
+        .sheet_y = 72, .sheet_info = { 0, 0, 240, 140 }, .sheet_rows = { 0, 140, 240, 220 },
+        .hint = { { 16, 28, 208, 48 }, { 16, 184, 208, 48 }, { 16, 344, 208, 48 } },
+        .hint_text = { "Pull down from the top: Settings", "Swipe in from the left edge: Library",
+                       "Pull up from the bottom, or tap the status: chapter, contents, search" },
+        .key_w = 34, .key_h = 40, .key_cols = 7, .key_rows = 4, .search_status_h = 24,
+        .fig_body = { 0, 44, 240, 340 },
+    },
+    {   /* landscape 432 x 240: the same edges in the user's frame */
+        .land = 1, .w = 432, .h = 240, .bar_h = 44, .edge_px = 16, .top_zone = 20, .bottom_zone = 20,
+        .pill_y = 190, .toast_y = 146, .band = { 56, 128, 320, 60 },
+        .sheet_y = 16, .sheet_info = { 0, 0, 192, 224 }, .sheet_rows = { 192, 2, 240, 220 },
+        .hint = { { 112, 16, 208, 48 }, { 16, 96, 176, 48 }, { 208, 176, 208, 48 } },
+        .hint_text = { "Pull down from the top: Settings", "Swipe in from the left: Library",
+                       "Pull up from the bottom or tap the status: chapter, contents" },
+        .key_w = 43, .key_h = 36, .key_cols = 10, .key_rows = 3, .search_status_h = 20,
+        .fig_body = { 8, 44, 416, 196 },
+    },
+};
+static int s_layout_land;
+
+const ra_layout_t *ra_layout(void) { return &k_layouts[s_layout_land]; }
+const ra_layout_t *ra_layout_of(int land) { return &k_layouts[land ? 1 : 0]; }
+void ra_layout_set(int land) { s_layout_land = land ? 1 : 0; }

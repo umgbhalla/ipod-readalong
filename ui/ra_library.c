@@ -8,6 +8,7 @@
  * from a callback). Icons are A8 images (ui/icons), never font glyphs.
  */
 #include "ra_library.h"
+#include "ra_layout.h"
 #include "ra_theme.h"
 #include "ra_fonts.h"
 #include "ra_icons.h"
@@ -48,7 +49,14 @@
 #define COVER_OCHRE       0x80622Au
 #define COVER_TEAL        0x3F6B6Bu
 
-/* ---- Layout (root coordinates) ------------------------------------------- */
+/* ---- Layout (root coordinates) -------------------------------------------
+ * F13: the width and height come from the layout table (ui/ra_layout.h),
+ * 240 x 432 or 432 x 240; every width below follows them. A rotation builds
+ * the screen again (ra_library_set_layout). */
+#undef RA_LIB_W
+#undef RA_LIB_H
+#define RA_LIB_W              (ra_layout()->w)
+#define RA_LIB_H              (ra_layout()->h)
 #define RA_LIB_HEADER_H       44
 #define RA_LIB_LIST_Y         52     /* 8 px below the bar: the gear is never next to a row (rule 2) */
 #define RA_LIB_LIST_H         (RA_LIB_H - RA_LIB_LIST_Y)
@@ -57,11 +65,15 @@
  * under the cover, full width 16..224 (nothing beside them), the author and
  * the resume snippet, then the progress line. Cut text ends in "…". */
 #define RA_LIB_ROW_H          126    /* 125 + a 1 px rule 16..240 */
+/* Cards side by side when the screen is wide (landscape: two 216 px
+ * columns, each card the portrait card's design at that width). */
+#define RA_LIB_COLS           (RA_LIB_W >= 400 ? 2 : 1)
+#define RA_LIB_COL_W          (RA_LIB_W / RA_LIB_COLS)
 #define RA_LIB_TITLE_Y        8
 #define RA_LIB_TITLE_LINES    2      /* titles wrap to two lines, then "…" */
 #define RA_LIB_LINE_H         18     /* author, meta and snippet lines (Inter 14) */
 #define RA_LIB_WIDE_X         16     /* author and snippet: 16..224 under the cover */
-#define RA_LIB_WIDE_W         208
+#define RA_LIB_WIDE_W         (RA_LIB_COL_W - 32)
 #define RA_LIB_AUTHOR_Y       79     /* 5 px under the cover (r+12..74) */
 #define RA_LIB_SNIPPET_Y      96
 #define RA_LIB_COVER_X        16
@@ -69,14 +81,14 @@
 #define RA_LIB_COVER_W        44
 #define RA_LIB_COVER_H        62
 #define RA_LIB_TEXT_X         72
-#define RA_LIB_TEXT_W         136    /* 72..208 */
+#define RA_LIB_TEXT_W         (RA_LIB_COL_W - 104)    /* 72..208 */
 #define RA_LIB_BAR_Y          115    /* 115..117: inside the current card (r+4..r+121) */
 #define RA_UI_TARGET_GAP_LIB  8      /* rule 2 gap (RA_UI_TARGET_GAP) */
 #define RA_LIB_BAR_X          16
-#define RA_LIB_BAR_W          208    /* 16..224 */
+#define RA_LIB_BAR_W          (RA_LIB_COL_W - 32)     /* 16..224 */
 #define RA_LIB_TOAST_X        16
-#define RA_LIB_TOAST_Y        376
-#define RA_LIB_TOAST_W        208
+#define RA_LIB_TOAST_Y        (RA_LIB_H - 56)
+#define RA_LIB_TOAST_W        (RA_LIB_W - 32)
 #define RA_LIB_TOAST_H        48
 #define RA_LIB_NOTICE_MS      2000
 #define RA_LIB_TAP_SLOP       10
@@ -148,6 +160,7 @@ struct ra_library {
     lv_obj_t *bar;
     lv_obj_t *title_label;
     lv_obj_t *gear_btn;
+    lv_obj_t *back_btn;         /* F13 compact header: back to Home */
     ra_w_tap_t gear_tap;        /* section 13: a hold or a drift on the gear is no tap */
     lv_obj_t *list;
     lv_obj_t *now_row;          /* the Now reading book's own row (top slot) */
@@ -585,9 +598,9 @@ static int home_offered(const ra_library_t *ui)
     if(ui->cbs.go_home == NULL || !ui->visible || ui->covered) return 0;
     if(lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) return 0;
     lv_display_t *d = lv_obj_get_display(ui->root);
-    /* Portrait only: the launch picture and Home itself are 240 x 432. */
-    return d != NULL && lv_display_get_horizontal_resolution(d) == RA_LIB_W &&
-           lv_display_get_vertical_resolution(d) == RA_LIB_H;
+    /* Both layouts (F13): in landscape the slide uncovers the wallpaper
+     * (the Home picture is portrait, ra_trans). */
+    return d != NULL;
 }
 
 static int lib_go_home(void *ctx)
@@ -787,6 +800,15 @@ static void row_event_cb(lv_event_t *e)
     }
 }
 
+/* The header's back arrow: Home, the same request as the edge swipe. */
+static void back_cb(lv_event_t *e)
+{
+    ra_library_t *ui = lv_event_get_user_data(e);
+    if(ui == NULL || !home_offered(ui)) return;
+    library_status(ui, "home: back arrow");
+    lib_go_home(ui);
+}
+
 static void gear_cb(lv_event_t *e)
 {
     ra_library_t *ui = lv_event_get_user_data(e);
@@ -907,7 +929,8 @@ static void create_row(ra_library_t *ui, int i)
     r->ui = ui;
     r->index = i;
 
-    lv_obj_t *row = ra_w_button(ui->list, 0, ui->rows_y + i * RA_LIB_ROW_H, RA_LIB_W, RA_LIB_ROW_H);
+    lv_obj_t *row = ra_w_button(ui->list, (i % RA_LIB_COLS) * RA_LIB_COL_W, ui->rows_y + i / RA_LIB_COLS * RA_LIB_ROW_H,
+                                RA_LIB_COL_W, RA_LIB_ROW_H);
     lv_obj_set_style_bg_color(row, COL_HEX(COL_MARK_TINT), 0);
     lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
     ra_w_press_events(row);           /* the card sinks to E1 (card_cb), no flood */
@@ -967,7 +990,7 @@ static void create_row(ra_library_t *ui, int i)
     /* Pressed row (accent_fill): the track darkens and the fill turns
      * on_accent, so the progress still reads while the finger is down. */
 
-    r->chev = ra_w_icon(row, 216, RA_LIB_COVER_Y + (RA_LIB_COVER_H - 16) / 2, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
+    r->chev = ra_w_icon(row, RA_LIB_COL_W - 24, RA_LIB_COVER_Y + (RA_LIB_COVER_H - 16) / 2, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
     ra_w_icon_states(r->chev, COL_INK_SOFT, COL_INK_SOFT);
     r->lines = 0;
 }
@@ -1044,8 +1067,11 @@ static void place_row(ra_library_t *ui, int i)
     int now = ui->now_row != NULL ? ui->now_index : -1;
     int is_now = (i == now);
     int slot = is_now ? 0 : (now >= 0 && i < now) ? i + 1 : i;
-    int y = ui->rows_y + slot * RA_LIB_ROW_H;
-    if(lv_obj_get_y(r->row) != y) lv_obj_set_y(r->row, y);
+    int y = ui->rows_y + slot / RA_LIB_COLS * RA_LIB_ROW_H, x = slot % RA_LIB_COLS * RA_LIB_COL_W;
+    /* The set position, not the laid-out one (a row made this frame has no
+     * coordinates yet and read as 0: the move was skipped). */
+    if(lv_obj_get_style_y(r->row, LV_PART_MAIN) != y) lv_obj_set_y(r->row, y);
+    if(lv_obj_get_style_x(r->row, LV_PART_MAIN) != x) lv_obj_set_x(r->row, x);
     /* Rev 2 depth: the current book is a raised card (card_cb), no tint. */
     if(lv_obj_get_style_bg_opa(r->row, LV_PART_MAIN) != LV_OPA_TRANSP) lv_obj_set_style_bg_opa(r->row, LV_OPA_TRANSP, 0);
     if(is_now == lv_obj_has_flag(r->nbar, LV_OBJ_FLAG_HIDDEN)) {
@@ -1176,20 +1202,24 @@ static void update_row(ra_library_t *ui, int i)
 static void build_chrome(ra_library_t *ui)
 {
     ui->bar = ra_w_top_bar(ui->root);
-    /* The screen title sits where every screen puts it (centred 88..188,
-     * Inter SemiBold 20); the left slot is empty (nothing to go back to). */
+    /* The compact header of every list (F13): a back arrow (to Home, as
+     * the left-edge swipe), the title, the count at the right; no gear:
+     * Settings is a pull down from the top edge. */
     ui->title_label = ra_w_panel_title(ui->bar, "Library");
-    /* Rev 3/4 compact header: the title at the left, the count at the
-     * right, no gear: Settings is a pull down from the top edge. */
-    lv_obj_set_x(ui->title_label, 16);
+    lv_obj_set_x(ui->title_label, ui->cbs.go_home ? RA_LIB_HEADER_H : 16);
     lv_obj_set_style_text_align(ui->title_label, LV_TEXT_ALIGN_LEFT, 0);
+    ui->back_btn = NULL;
+    if(ui->cbs.go_home != NULL) {
+        ui->back_btn = ra_w_icon_button(ui->bar, 0, 0, RA_LIB_HEADER_H, RA_LIB_HEADER_H, RA_ICON_BACK, 20, COL_ACCENT, NULL);
+        lv_obj_add_event_cb(ui->back_btn, back_cb, LV_EVENT_CLICKED, ui);
+    }
     int lh = lv_font_get_line_height(FONT_UI);
-    ui->count_label = ra_w_label(ui->bar, 120, (RA_LIB_HEADER_H - lh) / 2, 104, lh, "", FONT_UI, COL_INK_SOFT,
+    ui->count_label = ra_w_label(ui->bar, RA_LIB_W - 120, (RA_LIB_HEADER_H - lh) / 2, 104, lh, "", FONT_UI, COL_INK_SOFT,
                                  LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_RIGHT);
     ui->gear_btn = NULL;
     if(ui->cbs.open_settings != NULL) {
         /* Hidden: kept for hosts that click it; the pull is the gesture. */
-        ui->gear_btn = ra_w_icon_button(ui->bar, 196, 0, 44, RA_LIB_HEADER_H, RA_ICON_SETTINGS, 20, COL_ACCENT, NULL);
+        ui->gear_btn = ra_w_icon_button(ui->bar, RA_LIB_W - 44, 0, 44, RA_LIB_HEADER_H, RA_ICON_SETTINGS, 20, COL_ACCENT, NULL);
         lv_obj_add_event_cb(ui->gear_btn, gear_cb, LV_EVENT_CLICKED, ui);
         lv_obj_add_flag(ui->gear_btn, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(ui->bar, LV_OBJ_FLAG_CLICKABLE);
@@ -1504,6 +1534,30 @@ void ra_library_set_notice(ra_library_t *ui, const char *msg)
 }
 
 lv_obj_t *ra_library_root(const ra_library_t *ui) { return ui ? ui->root : NULL; }
+lv_obj_t *ra_library_back_button(const ra_library_t *ui) { return ui ? ui->back_btn : NULL; }
+
+int ra_library_set_layout(ra_library_t *ui)
+{
+    if(ui == NULL || ui->root == NULL || lv_obj_get_style_width(ui->root, LV_PART_MAIN) == RA_LIB_W) return 0;
+    /* Bring what stays (the root) to the current palette and fonts first:
+     * the new children are made in them. */
+    ra_library_apply_theme(ui);
+    ra_library_apply_fonts(ui);
+    int covered = ui->covered;
+    char notice[sizeof ui->notice];
+    lv_strlcpy(notice, ui->notice, sizeof notice);
+    clear_body(ui);
+    lv_obj_clean(ui->root);
+    ui->bar = ui->list = ui->toast = ui->toast_label = ui->toast_icon = NULL;
+    ui->title_label = ui->count_label = ui->gear_btn = ui->back_btn = NULL;
+    lv_obj_set_size(ui->root, RA_LIB_W, RA_LIB_H);
+    build_chrome(ui);
+    ui->covered = 0;
+    if(covered) ra_library_set_covered(ui, 1);
+    refresh_library(ui, 0);
+    if(notice[0]) ra_library_set_notice(ui, notice);
+    return 1;
+}
 
 lv_obj_t *ra_library_row(const ra_library_t *ui, int i)
 {
@@ -1546,7 +1600,7 @@ int ra_library_overflow_px(const ra_library_t *ui)
             lv_obj_t *ch = lv_obj_get_child(row, (int32_t)c);
             int x = lv_obj_get_x(ch), y = lv_obj_get_y(ch);
             int over = over_rect(x, y, x + lv_obj_get_width(ch) - 1, y + lv_obj_get_height(ch) - 1, 0, 0,
-                                 RA_LIB_W - 1, RA_LIB_ROW_H - 1);
+                                 RA_LIB_COL_W - 1, RA_LIB_ROW_H - 1);
             if(over > worst) worst = over;
         }
     }

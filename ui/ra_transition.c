@@ -4,17 +4,22 @@
 #include "ra_depth.h"
 #include "lvgl_private.h"
 
-#define TR_STRIDE  (RA_TR_W * 2)
+/* F13: the logical screen the slides run on, 240 x 432 or 432 x 240 (the
+ * same pixels); the pool is sized for the wider stride, so one reserved
+ * pair serves both layouts. */
+static int s_w = RA_TR_W, s_h = RA_TR_H;
+#define TR_STRIDE  (s_w * 2)
+#define TR_MAX_W   RA_TR_MAX_W
 /* A column-offset sub-image is described with data_size = stride * h (LVGL
  * checks it) although its rows start up to one stride later: the slack
  * keeps that description inside the block. Rows only ever read w pixels. */
-#define TR_ALLOC   (RA_TR_SNAP_BYTES + TR_STRIDE)
+#define TR_ALLOC   RA_TR_SLOT_BYTES
 
 static void *def_alloc(uint32_t bytes) { return lv_malloc(bytes); }
 static void def_free(void *p) { lv_free(p); }
 
 static ra_trans_env_t s_env = { .alloc = def_alloc, .free = def_free };
-static const lv_area_t full = { 0, 0, RA_TR_W - 1, RA_TR_H - 1 };
+static lv_area_t full = { 0, 0, RA_TR_W - 1, RA_TR_H - 1 };
 
 static struct {
     int kind, axis, sign, dist;
@@ -94,17 +99,29 @@ static int s_sheet_top = 110;
 
 void ra_trans_set_sheet_top(int top)
 {
-    if(top >= 0 && top < RA_TR_H - 1) s_sheet_top = top;
+    if(top >= 0 && top < s_h - 1) s_sheet_top = top;
 }
 
 int ra_trans_sheet_top(void) { return s_sheet_top; }
+
+int ra_trans_set_size(int w, int h)
+{
+    if(w * h != RA_TR_W * RA_TR_H || w > TR_MAX_W || h > TR_MAX_W) return 0;
+    if(w == s_w && h == s_h) return 1;
+    if(s.ov || s.cur || s.busy) ra_trans_abort();
+    s_w = w;
+    s_h = h;
+    full.x2 = w - 1;
+    full.y2 = h - 1;
+    return 1;
+}
 
 static int is_sheet(int kind) { return kind == RA_TR_SHEET || kind == RA_TR_SHEET_DOWN; }
 
 int ra_trans_distance(int kind)
 {
-    if(is_sheet(kind)) return RA_TR_H - s_sheet_top;
-    return kind == RA_TR_LIBRARY || kind == RA_TR_ZOOM || kind == RA_TR_HOME ? RA_TR_W : RA_TR_H;
+    if(is_sheet(kind)) return s_h - s_sheet_top;
+    return kind == RA_TR_LIBRARY || kind == RA_TR_ZOOM || kind == RA_TR_HOME ? s_w : s_h;
 }
 
 static void trace(const char *tag, uint32_t a, uint32_t b)
@@ -226,13 +243,13 @@ static int render_screen(lv_obj_t *scr, uint8_t *buf)
 {
     if(s_env.at_rest) s_env.at_rest();
     lv_draw_buf_t db;
-    if(lv_draw_buf_init(&db, RA_TR_W, RA_TR_H, LV_COLOR_FORMAT_RGB565, TR_STRIDE, buf,
+    if(lv_draw_buf_init(&db, s_w, s_h, LV_COLOR_FORMAT_RGB565, TR_STRIDE, buf,
                         RA_TR_SNAP_BYTES) != LV_RESULT_OK) return 0;
     lv_obj_update_layout(scr);
     lv_area_t area;
     lv_obj_get_coords(scr, &area);
-    area.x2 = area.x1 + RA_TR_W - 1;
-    area.y2 = area.y1 + RA_TR_H - 1;
+    area.x2 = area.x1 + s_w - 1;
+    area.y2 = area.y1 + s_h - 1;
 
     lv_layer_t layer;
     lv_layer_init(&layer);
@@ -283,11 +300,11 @@ static void sub_image(lv_image_dsc_t *d, const uint8_t *buf, int start, int len)
     if(s.axis == 0) {
         d->data = buf + start * 2;
         d->header.w = len;
-        d->header.h = RA_TR_H;
+        d->header.h = s_h;
     }
     else {
         d->data = buf + start * TR_STRIDE;
-        d->header.w = RA_TR_W;
+        d->header.w = s_w;
         d->header.h = len;
     }
     d->data_size = TR_STRIDE * d->header.h;
@@ -381,11 +398,11 @@ static void blit_rect(lv_layer_t *layer, const lv_area_t *clip, const lv_area_t 
     int h = lv_area_get_height(&a);
     int stride = db->header.stride / 4;
     uint32_t *dst = (uint32_t *)db->data + (a.y1 - layer->buf_area.y1) * stride + (a.x1 - layer->buf_area.x1);
-    const uint16_t *src = (const uint16_t *)buf + (a.y1 - oy) * RA_TR_W + (a.x1 - ox);
+    const uint16_t *src = (const uint16_t *)buf + (a.y1 - oy) * s_w + (a.x1 - ox);
     if(w == 1) { /* Library shadow columns */
-        for(int y = 0; y < h; y++) dst[y * stride] = expand565(src[y * RA_TR_W]);
+        for(int y = 0; y < h; y++) dst[y * stride] = expand565(src[y * s_w]);
     }
-    else for(int y = 0; y < h; y++) blit_line(dst + y * stride, src + y * RA_TR_W, w);
+    else for(int y = 0; y < h; y++) blit_line(dst + y * stride, src + y * s_w, w);
 }
 
 static int tasks_pending(const lv_layer_t *layer)
@@ -481,8 +498,8 @@ static void zoom_rect(lv_area_t *r, const lv_area_t *base)
     int D = s.dist, e = s.dist - s.offset;     /* e: 0 in the row .. D full */
     r->x1 = base->x1 + s.zoom.x1 - s.zoom.x1 * e / D;
     r->y1 = base->y1 + s.zoom.y1 - s.zoom.y1 * e / D;
-    r->x2 = base->x1 + s.zoom.x2 + (RA_TR_W - 1 - s.zoom.x2) * e / D;
-    r->y2 = base->y1 + s.zoom.y2 + (RA_TR_H - 1 - s.zoom.y2) * e / D;
+    r->x2 = base->x1 + s.zoom.x2 + (s_w - 1 - s.zoom.x2) * e / D;
+    r->y2 = base->y1 + s.zoom.y2 + (s_h - 1 - s.zoom.y2) * e / D;
 }
 
 static int zoom_dim(void)
@@ -509,17 +526,17 @@ static void draw_zoom_direct(lv_layer_t *layer, lv_area_t base)
     lv_area_t a;
     if(!lv_area_intersect(&a, &r, clip)) return;
     make_lut(256u);
-    static uint16_t xmap[RA_TR_W];
+    static uint16_t xmap[TR_MAX_W];
     int rw = lv_area_get_width(&r), rh = lv_area_get_height(&r);
     int w = lv_area_get_width(&a);
-    for(int i = 0; i < w; i++) xmap[i] = (uint16_t)((a.x1 + i - r.x1) * RA_TR_W / rw);
+    for(int i = 0; i < w; i++) xmap[i] = (uint16_t)((a.x1 + i - r.x1) * s_w / rw);
     lv_draw_buf_t *db = layer->draw_buf;
     int stride = db->header.stride / 4;
     const uint16_t *src = (const uint16_t *)s.cur;
     for(int y = a.y1; y <= a.y2; y++) {
         uint32_t *out = (uint32_t *)db->data + (y - layer->buf_area.y1) * stride + (a.x1 - layer->buf_area.x1);
-        const uint16_t *row = src + ((y - r.y1) * RA_TR_H / rh) * RA_TR_W;
-        if(rw == RA_TR_W) blit_line(out, row + xmap[0], w);
+        const uint16_t *row = src + ((y - r.y1) * s_h / rh) * s_w;
+        if(rw == s_w) blit_line(out, row + xmap[0], w);
         else for(int i = 0; i < w; i++) out[i] = expand565(row[xmap[i]]);
     }
 }
@@ -528,7 +545,7 @@ static void draw_zoom_lvgl(lv_layer_t *layer, lv_area_t base)
 {
     lv_area_t r, area;
     zoom_rect(&r, &base);
-    sub_image(&s.img_dst, s.dst, 0, RA_TR_H);
+    sub_image(&s.img_dst, s.dst, 0, s_h);
     lv_draw_image_dsc_t id;
     lv_draw_image_dsc_init(&id);
     id.src = &s.img_dst;
@@ -547,7 +564,7 @@ static void draw_zoom_lvgl(lv_layer_t *layer, lv_area_t base)
     lv_area_t old = layer->_clip_area;
     if(!lv_area_intersect(&area, &old, &r)) return;
     layer->_clip_area = area;
-    sub_image(&s.img_cur, s.cur, 0, RA_TR_H);
+    sub_image(&s.img_cur, s.cur, 0, s_h);
     lv_draw_image_dsc_init(&id);
     id.src = &s.img_cur;
     lv_draw_image(layer, &id, &base);
@@ -571,7 +588,7 @@ static void draw_sheet_direct(lv_layer_t *layer, lv_area_t base)
     const uint8_t *page = s.kind == RA_TR_SHEET ? s.cur : s.dst;
     const uint8_t *sheet = s.kind == RA_TR_SHEET ? s.dst : s.cur;
     int o = sheet_rise(), D = s.dist;
-    int T = RA_TR_H - o;
+    int T = s_h - o;
     uint32_t kd = 256u - (uint32_t)(RA_TR_DIM_MAX_OPA * o / D) * 256u / 255u;
     lv_area_t r;
     int s0 = T - s.plen;
@@ -599,7 +616,7 @@ static void draw_sheet_lvgl(lv_layer_t *layer, lv_area_t base)
     const uint8_t *page = s.kind == RA_TR_SHEET ? s.cur : s.dst;
     const uint8_t *sheet = s.kind == RA_TR_SHEET ? s.dst : s.cur;
     int o = sheet_rise(), D = s.dist;
-    int T = RA_TR_H - o;
+    int T = s_h - o;
     lv_area_t area;
     lv_draw_image_dsc_t id;
     sub_image(&s.img_dst, page, 0, T > 0 ? T : 1);
@@ -625,7 +642,7 @@ static void draw_sheet_lvgl(lv_layer_t *layer, lv_area_t base)
     }
     if(o > 0) {
         sub_image(&s.img_cur, sheet, s_sheet_top, o);
-        span_area(&area, &base, T, RA_TR_H);
+        span_area(&area, &base, T, s_h);
         lv_draw_image_dsc_init(&id);
         id.src = &s.img_cur;
         lv_draw_image(layer, &id, &area);
@@ -750,8 +767,8 @@ static void ov_event_cb(lv_event_t *e)
 static void take_surface(lv_display_t *disp)
 {
     lv_draw_buf_t *buf = ra_present_buffer(disp, s_env.surface);
-    if(!buf || buf->header.w != RA_TR_W || buf->header.h != RA_TR_H ||
-       buf->header.stride != RA_TR_W * 4) return;
+    if(!buf || buf->header.w != s_w || buf->header.h != s_h ||
+       buf->header.stride != s_w * 4) return;
     if(lv_inv_area(disp, NULL) != LV_RESULT_OK) return;
     lv_display_enable_invalidation(disp, false);
     s.surface_display = disp;
@@ -838,7 +855,7 @@ static void init_kind(int kind)
 /* Per gesture (no reserved pair): both blocks or none. */
 static int alloc_gesture(int kind)
 {
-    s.dst_borrowed = kind == RA_TR_HOME && s_home != NULL;
+    s.dst_borrowed = kind == RA_TR_HOME && s_home != NULL && s_w == RA_TR_W;   /* Home is a portrait picture */
     s.cur = s_env.alloc(TR_ALLOC);
     s.dst = !s.cur ? NULL : s.dst_borrowed ? (uint8_t *)s_home : s_env.alloc(TR_ALLOC);
     if(s.dst != NULL) return 1;
@@ -854,7 +871,7 @@ static int alloc_snaps(int kind)
     s_st.heap_before = heap_free();
     if(ra_trans_reserved()) {
         pool_generation++;
-        s.dst_borrowed = kind == RA_TR_HOME && s_home != NULL;
+        s.dst_borrowed = kind == RA_TR_HOME && s_home != NULL && s_w == RA_TR_W;   /* Home is a portrait picture */
         s.cur = s_pool[0];
         s.dst = s.dst_borrowed ? (uint8_t *)s_home : s_pool[1];
     }
@@ -882,7 +899,7 @@ static int make_overlay(int kind, lv_obj_t *screen)
     }
     lv_obj_remove_style_all(s.ov);
     lv_obj_set_pos(s.ov, 0, 0);
-    lv_obj_set_size(s.ov, RA_TR_W, RA_TR_H);
+    lv_obj_set_size(s.ov, s_w, s_h);
     lv_obj_remove_flag(s.ov, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(s.ov, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(s.ov, LV_OBJ_FLAG_CLICK_FOCUSABLE);

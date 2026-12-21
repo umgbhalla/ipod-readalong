@@ -2,6 +2,7 @@
  * ra_search.c — full-screen in-book search (see ra_search.h).
  */
 #include "ra_search.h"
+#include "ra_layout.h"
 #include "ra_theme.h"
 #include "ra_widgets.h"
 
@@ -10,7 +11,25 @@
 #define FONT_UI  RA_W_FONT_UI
 #define FONT_ROW RA_W_FONT_ROW
 
-#define FIELD_X   8
+/* F13: every rect from the layout table (ui/ra_layout.h), read when the
+ * panel is built: portrait 240 x 432 with a 7 x 4 keyboard, landscape
+ * 432 x 240 with a 10 x 3 one. A rotation builds the panel again. */
+#undef RA_SEARCH_W
+#undef RA_SEARCH_H
+#undef RA_SEARCH_KEY_W
+#undef RA_SEARCH_KEY_H
+#undef RA_SEARCH_KEY_COLS
+#undef RA_SEARCH_KEY_ROWS
+#undef RA_SEARCH_STATUS_H
+#define RA_SEARCH_W          (ra_layout()->w)
+#define RA_SEARCH_H          (ra_layout()->h)
+#define RA_SEARCH_KEY_W      (ra_layout()->key_w)
+#define RA_SEARCH_KEY_H      (ra_layout()->key_h)
+#define RA_SEARCH_KEY_COLS   (ra_layout()->key_cols)
+#define RA_SEARCH_KEY_ROWS   (ra_layout()->key_rows)
+#define RA_SEARCH_STATUS_H   (ra_layout()->search_status_h)
+#define BACK_W    44        /* the back arrow, 44 x 44 */
+#define FIELD_X   (BACK_W)
 #define FIELD_Y   6
 #define FIELD_W   (RA_SEARCH_W - FIELD_X - 8)
 #define FIELD_H   32
@@ -20,7 +39,7 @@
 #define KEY_CAP_IN_Y 3
 #define EDGE_PX   16
 #define EDGE_TRAVEL 60
-#define KEY_COUNT (RA_SEARCH_KEY_COLS * RA_SEARCH_KEY_ROWS)
+#define KEY_COUNT 28       /* a..z, space, delete: laid out on the grid of the layout */
 #define ROW_KEY   32      /* bytes of a line kept to find it again */
 #define ROW_TEXT  160
 
@@ -321,7 +340,7 @@ static void debounce_cb(lv_timer_t *t)
 static lv_obj_t *build_key(ra_search_t *s, int k)
 {
     int col = k % RA_SEARCH_KEY_COLS, row = k / RA_SEARCH_KEY_COLS;
-    int x = 1 + col * RA_SEARCH_KEY_W, y = row * RA_SEARCH_KEY_H;
+    int x = (RA_SEARCH_W - RA_SEARCH_KEY_COLS * RA_SEARCH_KEY_W) / 2 + col * RA_SEARCH_KEY_W, y = row * RA_SEARCH_KEY_H;
     lv_obj_t *b = ra_w_button(s->kbd, x, y, RA_SEARCH_KEY_W, RA_SEARCH_KEY_H);
     lv_obj_add_flag(b, LV_OBJ_FLAG_EVENT_BUBBLE);    /* the root sees a left-edge swipe that starts on a key */
     ra_w_follow_state(b);
@@ -362,6 +381,12 @@ static lv_obj_t *build_key(ra_search_t *s, int k)
 }
 
 /* ---- chrome ---------------------------------------------------------------- */
+
+static void back_event(lv_event_t *e)
+{
+    ra_search_t *s = lv_event_get_user_data(e);
+    if(ra_w_tap_ok(&s->tap) && s->cbs.close) s->cbs.close(s->cbs.ctx);
+}
 
 static void field_event(lv_event_t *e)
 {
@@ -440,8 +465,16 @@ ra_search_t *ra_search_open(lv_obj_t *parent, const ra_search_cbs_t *cbs)
     lv_obj_t *bar = ra_w_box(s->root, 0, 0, RA_SEARCH_W, RA_SEARCH_HEADER_H, tone_header(), LV_OPA_COVER);
     lv_obj_add_flag(bar, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_flag(bar, LV_OBJ_FLAG_CLICKABLE);
-    /* Rev 4: no back arrow; the left-edge swipe closes, as on every panel. */
-    s->back = NULL;
+    /* F13: the compact header of every list, a back arrow then the field;
+     * the left-edge swipe closes too, as on every panel. */
+    s->back = ra_w_button(bar, 0, 0, BACK_W, RA_SEARCH_HEADER_H);
+    {
+        lv_obj_t *im = ra_w_icon(s->back, (BACK_W - 20) / 2, (RA_SEARCH_HEADER_H - 20) / 2, RA_ICON_BACK, 20, PAL->accent);
+        ra_w_icon_states(im, PAL->accent, PAL->on_accent);
+    }
+    ra_w_pressable(s->back, PAL->accent_fill);
+    lv_obj_add_flag(s->back, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_event_cb(s->back, back_event, LV_EVENT_CLICKED, s);
     s->field = ra_w_button(bar, FIELD_X, FIELD_Y, FIELD_W, FIELD_H);
     lv_obj_set_style_bg_color(s->field, HEX(tone_field()), 0);
     lv_obj_set_style_bg_opa(s->field, LV_OPA_COVER, 0);

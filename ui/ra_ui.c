@@ -26,6 +26,7 @@
  * snapshot overlay and its settle animation exist only during a gesture.
  */
 #include "ra_ui.h"
+#include "ra_layout.h"
 #include "ra_theme.h"
 #include "ra_fonts.h"
 #include "src/misc/lv_text_private.h"   /* same line breaks as lv_text_get_size */
@@ -143,7 +144,7 @@ typedef struct {
 #define CROW_SUB_Y     50
 #define BM_HEADER_H    36
 #define BM_CHIP_W      88     /* bookmark row: note chip target at the right */
-#define BM_TEXT_W      (RA_UI_W - 16 - BM_CHIP_W)
+#define BM_TEXT_W      (geo.w - 16 - BM_CHIP_W)
 #define BM_MARKS       RA_UI_MAX_BOOKMARKS
 /* Bookmark marks in the right margin, clear of the scroll bar: the 16 px
  * icon box 220..236 (its ink 224..233), the bar 236..239. */
@@ -155,10 +156,11 @@ typedef struct {
  * it come from one table, so a rotation is a set of pos/size writes on the
  * existing objects plus one re-measure of the chapter (docs/ux/
  * landscape-spec.md Rev 3/4 and 9.4). Portrait is polish-spec 7.1 exactly.
- * Landscape (432 x 240): text page 0..408 (text 24..384, 24 px margins),
- * the 24 px state rail 408..432, no top bar, no strip. The panels (Contents,
- * Settings) keep their portrait geometry: the host shows them in portrait
- * (ra_ui_landscape_ok). The header constants stay the portrait values. */
+ * Landscape (432 x 240): the text page is the full width (text 24..408),
+ * the state pill floats at the bottom centre as in portrait. Every panel
+ * (drawer, Contents, Settings, Search, hints, band, notices) takes its
+ * rects from the layout table (ui/ra_layout.h) and is placed or built
+ * again on a turn: no screen forces the other layout. */
 typedef struct {
     int land;
     int w, h;            /* root */
@@ -172,8 +174,9 @@ typedef struct {
 #define GEO_PORTRAIT_INIT { 0, RA_UI_W, RA_UI_H, RA_UI_W, RA_UI_TEXT_COL_Y, RA_UI_TEXT_COL_H, RA_UI_TEXT_COL_X, \
                             RA_UI_TEXT_COL_W, RA_UI_SCROLLBAR_X, RA_UI_MARK_BAR_X, RA_UI_TOP_EDGE_PX }
 static const ui_geo_t GEO_PORTRAIT = GEO_PORTRAIT_INIT;
-static const ui_geo_t GEO_LANDSCAPE = { 1, RA_UI_LAND_W, RA_UI_LAND_H, RA_UI_RAIL_X, 0, RA_UI_LAND_H, 18, 372, 404, 10,
-                                        RA_UI_LAND_TOP_ZONE };
+static const ui_geo_t GEO_LANDSCAPE = { 1, RA_UI_LAND_W, RA_UI_LAND_H, RA_UI_LAND_W, 0, RA_UI_LAND_H, RA_UI_LAND_COL_X, RA_UI_LAND_COL_W,
+                                        RA_UI_LAND_W - 4, 10, RA_UI_LAND_TOP_ZONE };
+#define LAY (ra_layout())
 static ui_geo_t geo = GEO_PORTRAIT_INIT;
 #undef RA_UI_TEXT_COL_Y
 #undef RA_UI_TEXT_COL_H
@@ -269,6 +272,7 @@ struct ra_ui {
     int follow_tap;             /* the strip tap that glided back, at follow_tap_t */
     uint32_t follow_tap_t;
     int b_icon_id, a_icon_id;
+    int pill_kind;              /* RA_PILL_* the state pill shows */
     char strip_buf[96];
 
     /* Rev 4: state bar drawing, the drawer (sheet), band, pill, hints */
@@ -317,6 +321,9 @@ struct ra_ui {
     int bm_count;
     int bm_serial;
     int bm_prompt;              /* Contents row with Delete revealed, -1 */
+    int32_t keep_list_y;        /* Contents scroll kept across a relayout, -1 */
+    int keep_bm_prompt;         /* Delete revealed kept across a relayout, -1 */
+    int keep_at_bm;             /* the list stood at Bookmarks */
     lv_timer_t *bm_prompt_timer;
     /* the last removal, while the notice offers Undo */
     ra_ui_bookmark_t undo_bm;
@@ -389,6 +396,7 @@ struct ra_ui {
         int scroll;         /* F12: this press drags the column */
         int axis;           /* F12: past the slop, the press chose its axis (once) */
         int stopped;        /* F12: this press stopped a fling: never a tap */
+        int eaten;          /* this press dismissed the first-launch hints: never a tap */
         ra_scroll_t track;
         int32_t at_press;   /* column offset when the finger went down */
     } sw;
@@ -451,9 +459,7 @@ struct ra_ui {
     int chrome_open;
     uint32_t chrome_tick;
 
-    /* F13 landscape: the state rail and the rotation memo */
-    lv_obj_t *rail, *rail_track, *rail_fill, *rail_dot, *rail_now;
-    int rail_fill_h, rail_mode;     /* drawn fill height; 0 none, 1 playing, 2 paused, 3 now reading */
+    /* F13: the rotation memo */
     int follow_hold;                /* spoken sentence a rotation placed: no glide until it changes, -1 */
     struct {
         int valid, to_land, serial;
@@ -636,7 +642,6 @@ static void strip_action(ra_ui_t *ui);
 static int search_apply(ra_ui_t *ui);
 /* A full-screen panel covers the reader: Contents, Settings or Search. */
 #define ui_panel(ui) ((ui)->drawer_open || (ui)->settings_open || (ui)->search != NULL)
-static void rail_refresh(ra_ui_t *ui);
 
 #define SLEEP_NOTICE "Sleep timer \xC2\xB7 Paused"
 #define HINT_TOAST   "Tap a sentence to hear it"
@@ -759,7 +764,7 @@ static void build_state_bar(ra_ui_t *ui)
     /* Touch 0..240 x 412..432; the ledge is drawn at 424..432 (its contact
      * shadow 418..424 stays inside this object). No press look: the
      * drawer's motion is the feedback (depth-system.md 5). */
-    ui->chrome_bottom = ra_w_box(ui->root, 0, RA_UI_STRIP_Y, RA_UI_W, RA_UI_STRIP_H, COL_PAPER, LV_OPA_TRANSP);
+    ui->chrome_bottom = ra_w_box(ui->root, 0, geo.h - RA_UI_STRIP_H, geo.w, RA_UI_STRIP_H, COL_PAPER, LV_OPA_TRANSP);
     lv_obj_add_flag(ui->chrome_bottom, LV_OBJ_FLAG_CLICKABLE);
     bubble(ui->chrome_bottom);
     wire_button(ui, ui->chrome_bottom, RA_UI_BTN_STRIP);
@@ -767,7 +772,7 @@ static void build_state_bar(ra_ui_t *ui)
      * 416): state disc, chapter % and time left; browsing: now_reading and
      * "Back". A tap opens the drawer (browsing: glides back). The paper
      * under 412 stays a pull-up/tap target as the old bar was. */
-    ui->pill = ra_comp_pill(ui->root, RA_UI_W, RA_UI_PILL_Y);
+    ui->pill = ra_comp_pill(ui->root, geo.w, LAY->pill_y);
     bubble(ui->pill);
     ui->b_btn = ui->pill;
     wire_button(ui, ui->b_btn, RA_UI_BTN_STRIP);
@@ -806,7 +811,8 @@ static lv_obj_t *sheet_row(ra_ui_t *ui, int y, int icon, int icon_px, const char
 {
     /* components.md 3.3 / 3.7: a List row on the Sheet, no rules between
      * rows; a 24 px icon at x 20, the label at x 56, the chevron at W-36. */
-    lv_obj_t *row = ra_w_button(ui->sheet, 0, y, RA_UI_W, RA_UI_SHEET_ROW_H);
+    const ra_rect_t *R = &LAY->sheet_rows;
+    lv_obj_t *row = ra_w_button(ui->sheet, R->x, R->y + y, R->w, RA_UI_SHEET_ROW_H);
     ra_w_pressable(row, COL_ACCENT_FILL);
     bubble(row);
     int lh = lv_font_get_line_height(FONT_ROW);
@@ -833,13 +839,15 @@ static uint32_t sheet_grab_color(void)
 static void build_sheet(ra_ui_t *ui)
 {
     /* The page dim at rest: 0..124 (the sheet's corners round over it). */
-    ui->scrim = ra_w_box(ui->root, 0, 0, RA_UI_W, RA_UI_SHEET_Y + 14, 0x000000, RA_DEPTH_DIM_OPA);
+    const ra_layout_t *L = LAY;
+    const ra_rect_t *I = &L->sheet_info;
+    ui->scrim = ra_w_box(ui->root, 0, 0, L->w, L->sheet_y + 14, 0x000000, RA_DEPTH_DIM_OPA);
     lv_obj_add_flag(ui->scrim, LV_OBJ_FLAG_CLICKABLE);
     bubble(ui->scrim);
     lv_obj_add_event_cb(ui->scrim, scrim_cb, LV_EVENT_CLICKED, ui);
     lv_obj_add_flag(ui->scrim, LV_OBJ_FLAG_HIDDEN);
 
-    ui->sheet = ra_w_box(ui->root, 0, RA_UI_SHEET_Y, RA_UI_W, RA_UI_SHEET_H, COL_PAPER, LV_OPA_TRANSP);
+    ui->sheet = ra_w_box(ui->root, 0, L->sheet_y, L->w, L->h - L->sheet_y, COL_PAPER, LV_OPA_TRANSP);
     lv_obj_add_flag(ui->sheet, LV_OBJ_FLAG_CLICKABLE);
     bubble(ui->sheet);
     lv_obj_add_event_cb(ui->sheet, sheet_draw_cb, LV_EVENT_DRAW_MAIN_BEGIN, ui);
@@ -847,11 +855,11 @@ static void build_sheet(ra_ui_t *ui)
     lv_obj_refresh_ext_draw_size(ui->sheet);
     int lh = lv_font_get_line_height(FONT_UI);
 
-    lv_obj_t *grab = ra_w_box(ui->sheet, 102, 8, 36, 4, sheet_grab_color(), LV_OPA_COVER);
+    lv_obj_t *grab = ra_w_box(ui->sheet, I->x + (I->w - 36) / 2, 8, 36, 4, sheet_grab_color(), LV_OPA_COVER);
     lv_obj_set_style_radius(grab, 2, 0);
     ui->sheet_grab = grab;
 
-    ra_trans_set_sheet_top(RA_UI_SHEET_Y);
+    ra_trans_set_sheet_top(L->sheet_y);
     /* Feedback 6: Library and Settings are rows like the others (24 px
      * icons), below Contents, Bookmarks and Search; each opens its screen
      * with the slide (ui_play), never a cut. */
@@ -859,22 +867,28 @@ static void build_sheet(ra_ui_t *ui)
     lv_obj_t *im;
 
     /* "Chapter N of M" (sheet y 24), the title on two lines (45 / 69). */
-    ui->sh_over = ra_w_label(ui->sheet, 20, 24, 200, lh, "", FONT_UI, COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP,
+    /* The info block: stacked over the rows in portrait, left of them in
+     * landscape (the layout table's sheet_info). */
+    const int ix = I->x + 20, iy = I->y, iw = I->w - 40;
+    ui->sh_over = ra_w_label(ui->sheet, ix, iy + 24, iw, lh, "", FONT_UI, COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP,
                              LV_TEXT_ALIGN_LEFT);
     /* The title follows the font family (ra_font_head), as screen titles do. */
-    ui->sh_title = ra_w_label(ui->sheet, 20, 45, 200, 48, "", ra_font_head, COL_INK, LV_LABEL_LONG_MODE_WRAP,
+    ui->sh_title = ra_w_label(ui->sheet, ix, iy + 45, iw, 48, "", ra_font_head, COL_INK, LV_LABEL_LONG_MODE_WRAP,
                               LV_TEXT_ALIGN_LEFT);
     lv_obj_set_style_text_line_space(ui->sh_title, 24 - lv_font_get_line_height(ra_font_head), 0);
     ui->sh_title_ch = -2;
     /* Progress 20..220 x 106..108 (sheet y), labels at 114. */
-    ui->sh_track = ra_w_box(ui->sheet, 20, 106, 200, 2, COL_TRACK_, LV_OPA_COVER);
+    ui->sh_track = ra_w_box(ui->sheet, ix, iy + 106, iw, 2, COL_TRACK_, LV_OPA_COVER);
     ui->sh_fill = ra_w_box(ui->sh_track, 0, 0, 0, 2, COL_ACCENT, LV_OPA_COVER);
-    ui->sh_pct = ra_w_label(ui->sheet, 20, 114, 100, lh, "", FONT_UI, COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP,
-                            LV_TEXT_ALIGN_LEFT);
-    ui->sh_left = ra_w_label(ui->sheet, 120, 114, 100, lh, "", FONT_UI, COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP,
-                             LV_TEXT_ALIGN_RIGHT);
+    /* "35% of book" and "0:30 left" side by side when the column has the
+     * room (portrait, 200 px), else one under the other (landscape). */
+    int two = iw < 180;
+    ui->sh_pct = ra_w_label(ui->sheet, ix, iy + 114, two ? iw : iw / 2, lh, "", FONT_UI, COL_INK_SOFT,
+                            LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
+    ui->sh_left = ra_w_label(ui->sheet, two ? ix : ix + iw / 2, iy + 114 + (two ? lh + 2 : 0), two ? iw : iw - iw / 2, lh, "",
+                             FONT_UI, COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP, two ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_RIGHT);
 
-    int ry = RA_UI_SHEET_ROW_Y - RA_UI_SHEET_Y;
+    int ry = 0;                          /* rows from the table's sheet_rows (sheet_row) */
     ui->menu_btn = sheet_row(ui, ry, RA_ICON_CONTENTS, 24, "Contents", &ui->menu_label);
     ui->menu_icon = NULL;
     ui->b_chev = ra_w_icon(ui->menu_btn, 204, 14, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
@@ -929,22 +943,23 @@ static void build_layers(ra_ui_t *ui)
 {
     int lh = lv_font_get_line_height(FONT_UI);
     /* Band 12..228 x 352..412: the last three grid rows (L4). */
-    ui->band = ra_w_box(ui->root, 12, RA_UI_BAND_Y, 216, 60, COL_PAPER, LV_OPA_TRANSP);
+    const ra_rect_t *B = &LAY->band;
+    ui->band = ra_w_box(ui->root, B->x, B->y, B->w, B->h, COL_PAPER, LV_OPA_TRANSP);
     lv_obj_add_flag(ui->band, LV_OBJ_FLAG_CLICKABLE);
     bubble(ui->band);
     ra_w_depth(ui->band, &k_band_depth);
     lv_obj_add_event_cb(ui->band, band_cb, LV_EVENT_CLICKED, ui);
     ui->band_icon = ra_w_icon(ui->band, 12, 20, RA_ICON_WARNING, 20, COL_WARN);
-    ui->band_l1 = ra_w_label(ui->band, 44, 21 - lh / 2, 164, lh, "", FONT_UI, COL_WARN, LV_LABEL_LONG_MODE_DOTS,
+    ui->band_l1 = ra_w_label(ui->band, 44, 21 - lh / 2, B->w - 52, lh, "", FONT_UI, COL_WARN, LV_LABEL_LONG_MODE_DOTS,
                              LV_TEXT_ALIGN_LEFT);
-    ui->band_l2 = ra_w_label(ui->band, 44, 41 - lh / 2, 164, lh, "", FONT_UI, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
+    ui->band_l2 = ra_w_label(ui->band, 44, 41 - lh / 2, B->w - 52, lh, "", FONT_UI, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
                              LV_TEXT_ALIGN_LEFT);
     lv_obj_add_flag(ui->band, LV_OBJ_FLAG_HIDDEN);
     ui->band_timer = lv_timer_create(band_timer_cb, RA_UI_BAND_MS, ui);
     if(ui->band_timer) lv_timer_pause(ui->band_timer);
 
     /* Notices: an L4 pill r16, 32 tall, text + 32 wide, centred, 380..412. */
-    ui->toast = ra_w_box(ui->root, 20, RA_UI_TOAST_Y, 200, 32, COL_PAPER, LV_OPA_TRANSP);
+    ui->toast = ra_w_box(ui->root, 20, LAY->toast_y, 200, 32, COL_PAPER, LV_OPA_TRANSP);
     bubble(ui->toast);
     ra_w_depth(ui->toast, &k_pill_depth);
     lv_obj_add_event_cb(ui->toast, toast_cb, LV_EVENT_CLICKED, ui);
@@ -966,17 +981,22 @@ static void build_layers(ra_ui_t *ui)
 static void build_hints(ra_ui_t *ui)
 {
     if(ui->hints || !(ui->set.hints & RA_HINT_OVERLAY)) return;
-    ui->hints = ra_w_box(ui->root, 0, 0, RA_UI_W, RA_UI_H, 0x000000, RA_DEPTH_DIM_OPA);
-    static const struct { int y; const char *t; } cards[3] = {
-        { 28, "Pull down from the top: Settings" },
-        { 184, "Swipe from the left edge: Library" },
-        { 344, "Pull up or tap the bar: chapter, contents, search" },
-    };
+    /* F13: written per layout, each card beside the edge it explains. */
+    const ra_layout_t *L = LAY;
+    ui->hints = ra_w_box(ui->root, 0, 0, L->w, L->h, 0x000000, RA_DEPTH_DIM_OPA);
     for(int i = 0; i < 3; i++) {
-        lv_obj_t *c = ra_w_box(ui->hints, 16, cards[i].y, 208, 48, COL_PAPER, LV_OPA_TRANSP);
+        const ra_rect_t *r = &L->hint[i];
+        /* Measured: the card grows to its words (never clipped), upward
+         * when it would leave the screen at the bottom. */
+        lv_point_t sz;
+        lv_text_get_size(&sz, L->hint_text[i], FONT_UI, 0, 0, r->w - 24, LV_TEXT_FLAG_NONE);
+        int h = sz.y + 12 > r->h ? sz.y + 12 : r->h, y = r->y;
+        if(y + h > L->h - 4) y = L->h - 4 - h;
+        lv_obj_t *c = ra_w_box(ui->hints, r->x, y, r->w, h, COL_PAPER, LV_OPA_TRANSP);
         ra_w_depth(c, &k_hint_depth);
         lv_obj_remove_flag(c, LV_OBJ_FLAG_CLICKABLE);
-        ra_w_label(c, 12, 6, 184, 36, cards[i].t, FONT_UI, COL_INK, LV_LABEL_LONG_MODE_WRAP, LV_TEXT_ALIGN_LEFT);
+        ra_w_label(c, 12, (h - sz.y) / 2, r->w - 24, sz.y, L->hint_text[i], FONT_UI, COL_INK, LV_LABEL_LONG_MODE_WRAP,
+                   LV_TEXT_ALIGN_LEFT);
     }
 }
 
@@ -993,10 +1013,10 @@ static void hints_seen(ra_ui_t *ui, int bits)
 
 /* The pill and its shadow sit over a solid paper inset (components 3.1).
  * Keep the full touch target, but never move a pixel of the chrome. In
- * landscape the status rail is beside the text. */
+ * landscape too (the layout table's pill). */
 static int32_t text_bottom(void)
 {
-    return geo.land ? geo.h : RA_UI_PILL_Y - ra_depth_shadows[RA_DS_E4_R20_H40].et;
+    return LAY->pill_y - ra_depth_shadows[RA_DS_E4_R20_H40].et;
 }
 
 /* The fades over the text and the scroll thumb's lane follow the layout
@@ -1053,9 +1073,9 @@ static void build_reader(ra_ui_t *ui)
     /* Over the text, under the chrome: the fades (top 24 under the inset,
      * bottom 56 above a solid foot behind the pill) with fixed alpha ramps,
      * then the scroll thumb. Neither is a target. */
-    ui->edges = ra_comp_edges(ui->root, 0, 0, RA_UI_W, RA_UI_H, RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP, RA_UI_TEXT_COL_Y,
-                              RA_UI_FADE_BOTTOM + (RA_UI_H - RA_UI_TEXT_COL_Y - RA_UI_TEXT_COL_H),
-                              RA_UI_H - RA_UI_TEXT_COL_Y - RA_UI_TEXT_COL_H);
+    ui->edges = ra_comp_edges(ui->root, 0, 0, geo.w, geo.h, RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP, RA_UI_TEXT_COL_Y,
+                              RA_UI_FADE_BOTTOM + (geo.h - RA_UI_TEXT_COL_Y - RA_UI_TEXT_COL_H),
+                              geo.h - RA_UI_TEXT_COL_Y - RA_UI_TEXT_COL_H);
     ui->sbar = ra_comp_scroll_thumb(ui->root, RA_UI_SCROLLBAR_X, RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP,
                                     text_bottom() - RA_UI_TEXT_COL_Y - RA_UI_FADE_TOP - RA_UI_FADE_BOTTOM);
     overlays_place(ui);
@@ -1065,41 +1085,10 @@ static void build_reader(ra_ui_t *ui)
     ui->press_cand = -1;
 }
 
-/* F13: the landscape state rail 408..432 (Rev 3/4): surface, a 1 px rule
- * on its left edge, a 2 px chapter progress line and the 4 x 4 play-state
- * dot at the optical centre; the now-reading glyph replaces the dot after
- * browsing away. State only: a tap opens the drawer or glides back. Hidden
- * in portrait. */
-#define RAIL_TRACK_Y   16
-#define RAIL_TRACK_H   (RA_UI_LAND_H - 2 * RAIL_TRACK_Y)
-#define RAIL_LINE_X    11
-#define RAIL_DOT_Y     110     /* optical centre: 8 px above the geometric one */
-static void rail_event_cb(lv_event_t *e);
-static void build_rail(ra_ui_t *ui)
-{
-    ui->rail = ra_w_box(ui->root, RA_UI_RAIL_X, 0, RA_UI_RAIL_W, RA_UI_LAND_H, COL_SURFACE, LV_OPA_COVER);
-    lv_obj_add_flag(ui->rail, LV_OBJ_FLAG_CLICKABLE);
-    bubble(ui->rail);
-    lv_obj_add_event_cb(ui->rail, rail_event_cb, LV_EVENT_CLICKED, ui);
-    lv_obj_t *rule = ra_w_box(ui->rail, 0, 0, 1, RA_UI_LAND_H, COL_LINE, LV_OPA_COVER);
-    lv_obj_remove_flag(rule, LV_OBJ_FLAG_CLICKABLE);
-    ui->rail_track = ra_w_box(ui->rail, RAIL_LINE_X, RAIL_TRACK_Y, 2, RAIL_TRACK_H, COL_LINE, LV_OPA_COVER);
-    ui->rail_fill = ra_w_box(ui->rail, RAIL_LINE_X, RAIL_TRACK_Y, 2, 0, COL_ACCENT, LV_OPA_COVER);
-    ui->rail_dot = ra_w_box(ui->rail, RAIL_LINE_X - 1, RAIL_DOT_Y, 4, 4, COL_INK_SOFT, LV_OPA_COVER);
-    lv_obj_set_style_radius(ui->rail_dot, 2, 0);
-    /* The dot sits on the line: a 2 px ring of surface keeps it legible. */
-    lv_obj_set_style_border_width(ui->rail_dot, 0, 0);
-    ui->rail_now = ra_w_icon(ui->rail, 2, RAIL_DOT_Y - 8, RA_ICON_NOW_READING, 20, COL_ACCENT);
-    lv_obj_add_flag(ui->rail_now, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(ui->rail, LV_OBJ_FLAG_HIDDEN);
-    ui->rail_mode = -1;
-    ui->rail_fill_h = 0;
-}
-
 /* One Contents chapter row slot (pitch 58). */
 static lv_obj_t *build_chapter_row(ra_ui_t *ui, int slot)
 {
-    lv_obj_t *row = ra_w_button(ui->chapter_list, 0, 0, RA_UI_W, CHAPTER_ROW_H);
+    lv_obj_t *row = ra_w_button(ui->chapter_list, 0, 0, geo.w, CHAPTER_ROW_H);
     lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
     lv_obj_set_style_bg_color(row, HEX(COL_MARK_TINT), 0);
     lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
@@ -1117,40 +1106,37 @@ static lv_obj_t *build_chapter_row(ra_ui_t *ui, int slot)
     ui->crow[slot].now = ra_w_icon(row, 44, CROW_SUB_Y + 1, RA_ICON_NOW_READING, 16, COL_ACCENT);
     ra_w_icon_states(ui->crow[slot].now, COL_ACCENT, COL_ON_ACCENT);
     lv_obj_add_flag(ui->crow[slot].now, LV_OBJ_FLAG_HIDDEN);
-    ui->crow[slot].title = ra_w_label(row, 44, 8, 160, 2 * lv_font_get_line_height(FONT_ROW), "", FONT_ROW, COL_INK,
+    ui->crow[slot].title = ra_w_label(row, 44, 8, geo.w - 80, 2 * lv_font_get_line_height(FONT_ROW), "", FONT_ROW, COL_INK,
                                       LV_LABEL_LONG_MODE_WRAP, LV_TEXT_ALIGN_LEFT);
     ra_w_text_states(ui->crow[slot].title, COL_INK, COL_ON_ACCENT);
     ui->crow[slot].check = ra_w_icon(row, 44, CROW_SUB_Y + 1, RA_ICON_CHECK, 16, COL_INK_SOFT);
     ra_w_icon_states(ui->crow[slot].check, COL_INK_SOFT, COL_ON_ACCENT);
     lv_obj_add_flag(ui->crow[slot].check, LV_OBJ_FLAG_HIDDEN);
-    ui->crow[slot].sub = ra_w_label(row, 44, CROW_SUB_Y, 160, lh, "", FONT_UI, COL_INK_SOFT,
+    ui->crow[slot].sub = ra_w_label(row, 44, CROW_SUB_Y, geo.w - 80, lh, "", FONT_UI, COL_INK_SOFT,
                                     LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
     ra_w_text_states(ui->crow[slot].sub, COL_INK_SOFT, COL_ON_ACCENT);
-    ui->crow[slot].chev = ra_w_icon(row, 216, (CHAPTER_ROW_H - 16) / 2, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
+    ui->crow[slot].chev = ra_w_icon(row, geo.w - 24, (CHAPTER_ROW_H - 16) / 2, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
     ra_w_icon_states(ui->crow[slot].chev, COL_INK_SOFT, COL_ON_ACCENT);
-    ra_w_rule(row, 16, CHAPTER_ROW_H - 1, RA_UI_W - 16);
+    ra_w_rule(row, 16, CHAPTER_ROW_H - 1, geo.w - 16);
     return row;
 }
 
 static void build_drawer(ra_ui_t *ui)
 {
     /* Full-screen Contents panel, opaque to touch (rule 4). */
-    ui->drawer = ra_w_box(ui->root, 0, 0, RA_UI_W, RA_UI_H, COL_PAPER, LV_OPA_COVER);
+    ui->drawer = ra_w_box(ui->root, 0, 0, geo.w, geo.h, COL_PAPER, LV_OPA_COVER);
     lv_obj_add_flag(ui->drawer, LV_OBJ_FLAG_CLICKABLE);
     bubble(ui->drawer);
-    lv_obj_t *bar = ra_w_top_bar(ui->drawer);
+    /* The compact header of every list (F13, both layouts): a back arrow,
+     * then the title. The left-edge swipe or a pull down at the top of the
+     * list closes Contents too. */
+    lv_obj_t *bar = ra_comp_header(ui->drawer, geo.w, 16, "Contents", NULL, &ui->drawer_title, NULL);
     bubble(bar);
-    ui->done_btn = ra_w_back_button(bar, "Back", NULL);
+    ui->done_btn = ra_comp_header_back(bar);
     bubble(ui->done_btn);
     wire_button(ui, ui->done_btn, RA_UI_BTN_DRAWER_DONE);
-    /* Rev 3/4: no back arrow; the left-edge swipe or a pull down at the top
-     * of the list closes Contents (the hidden button keeps the host API). */
-    lv_obj_add_flag(ui->done_btn, LV_OBJ_FLAG_HIDDEN);
-    ui->drawer_title = ra_w_panel_title(bar, "Contents");
-    lv_obj_set_x(ui->drawer_title, 16);
-    lv_obj_set_style_text_align(ui->drawer_title, LV_TEXT_ALIGN_LEFT, 0);
 
-    ui->chapter_list = ra_w_box(ui->drawer, 0, LIST_Y, RA_UI_W, RA_UI_H - LIST_Y, COL_PAPER, LV_OPA_TRANSP);
+    ui->chapter_list = ra_w_box(ui->drawer, 0, LIST_Y, geo.w, geo.h - LIST_Y, COL_PAPER, LV_OPA_TRANSP);
     ra_list_init(&ui->contents, ui->chapter_list, RA_PULL_TOP);
     bubble(ui->chapter_list);
 
@@ -1203,7 +1189,8 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
 
     ra_ui_t *ui = lv_malloc_zeroed(sizeof(*ui));
     if(ui == NULL) return NULL;
-    geo = GEO_PORTRAIT;          /* F13: built in portrait; the host sets the layout */
+    geo = ra_layout()->land ? GEO_LANDSCAPE : GEO_PORTRAIT;   /* F13: built at the host's current layout */
+    ra_trans_set_size(geo.w, geo.h);
     ui->cbs = *cbs;
     ui->built_serial = -1;
     ui->col_serial = -1;
@@ -1234,7 +1221,7 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     /* A label made without an explicit font never falls back to Montserrat. */
     lv_obj_set_style_text_font(parent, FONT_UI, 0);
 
-    ui->root = ra_w_box(parent, 0, 0, RA_UI_W, RA_UI_H, COL_PAPER, LV_OPA_COVER);
+    ui->root = ra_w_box(parent, 0, 0, geo.w, geo.h, COL_PAPER, LV_OPA_COVER);
     lv_obj_set_style_text_font(ui->root, FONT_UI, 0);
     lv_obj_add_flag(ui->root, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(ui->root, LV_OBJ_FLAG_GESTURE_BUBBLE);
@@ -1244,7 +1231,6 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     build_state_bar(ui);
     build_layers(ui);
     build_sheet(ui);
-    build_rail(ui);
     build_drawer(ui);
     ra_setpanel_cbs_t sc;
     lv_memzero(&sc, sizeof(sc));
@@ -1259,6 +1245,8 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     if(ui->back_timer) lv_timer_pause(ui->back_timer);
     ui->resumed_timer = lv_timer_create(resumed_timer_cb, RA_UI_RESUMED_MS, ui);
     if(ui->resumed_timer) lv_timer_pause(ui->resumed_timer);
+    ui->keep_list_y = -1;
+    ui->keep_bm_prompt = -1;
     ui->bm_prompt_timer = lv_timer_create(bm_prompt_timer_cb, RA_UI_BM_REVEAL_MS, ui);
     if(ui->bm_prompt_timer) lv_timer_pause(ui->bm_prompt_timer);
 
@@ -1841,7 +1829,7 @@ int ra_ui_last_sentence_on_page(const ra_chapter_t *ch, int page)
 #define VIEW_H RA_UI_TEXT_COL_H
 /* The pill's field in the view: text stops above it while a pill shows. The
  * column ends with that much paper so its last sentence can sit above it. */
-#define PILL_Y     (geo.land ? RA_UI_LAND_H - 40 : RA_UI_TOAST_Y)   /* where the pill shows */
+#define PILL_Y     (LAY->toast_y)   /* where the notice pill shows (the layout table) */
 #define PILL_FIELD (PILL_Y - RA_UI_TEXT_COL_Y - 6)
 #define COL_TAIL   (VIEW_H - PILL_FIELD)
 
@@ -2241,7 +2229,7 @@ static bool line_pixels(ra_ui_t *ui, flow_line_t *line, lv_layer_t *layer, const
             run.desc.text_length = pc->len;
             run.piece = i;
             int x = line->tx + pc->x0;
-            lv_area_t a = {x, line->ty, x + 2 * RA_UI_W, line->ty + lh - 1};
+            lv_area_t a = {x, line->ty, x + 2 * RA_UI_LAND_W, line->ty + lh - 1};
             lv_draw_label_iterate_characters(&task, &run.desc, &a, remember_glyph);
         }
         line->ink_generation = generation;
@@ -2325,7 +2313,7 @@ static void line_draw_cb(lv_event_t *e)
             d.text = L->text + pc->at;
             d.text_length = pc->len;
             d.text_local = 0;
-            lv_area_t a = { ox + pc->x0, oy, ox + pc->x0 + 2 * RA_UI_W, oy + lh - 1 };
+            lv_area_t a = { ox + pc->x0, oy, ox + pc->x0 + 2 * RA_UI_LAND_W, oy + lh - 1 };
             lv_draw_label(layer, &d, &a);
         }
     }
@@ -3562,12 +3550,12 @@ static void bind_chapter_row(ra_ui_t *ui, int i, int cur)
         lv_obj_set_y(row, i * CHAPTER_ROW_H);
         const char *t = ui->cbs.chapter_title ? ui->cbs.chapter_title(ui->cbs.ctx, i) : NULL;
         char fit[160];
-        ra_w_fit_text(fit, (int)sizeof(fit), (t && t[0]) ? t : "Untitled chapter", FONT_ROW, 160, 2);
+        ra_w_fit_text(fit, (int)sizeof(fit), (t && t[0]) ? t : "Untitled chapter", FONT_ROW, geo.w - 80, 2);
         lv_label_set_text(ui->crow[slot].title, fit);   /* "…" after the second line */
         /* A one-line title and its second line sit together, centred in
          * the row; a two-line title keeps the second line at y 50. */
         lv_point_t sz;
-        lv_text_get_size(&sz, lv_label_get_text(ui->crow[slot].title), FONT_ROW, 0, 0, 160, LV_TEXT_FLAG_NONE);
+        lv_text_get_size(&sz, lv_label_get_text(ui->crow[slot].title), FONT_ROW, 0, 0, geo.w - 80, LV_TEXT_FLAG_NONE);
         int rh = lv_font_get_line_height(FONT_ROW), lh = lv_font_get_line_height(FONT_UI);
         int one = sz.y <= rh;
         int ty = one ? (CHAPTER_ROW_H - 1 - rh - 2 - lh) / 2 : 8;
@@ -3712,7 +3700,7 @@ static void refresh_figure_rows(ra_ui_t *ui)
     if(!rows) return;
     int y = ui->chapter_btn_count * CHAPTER_ROW_H;
     int lh = lv_font_get_line_height(FONT_UI);
-    ui->fig_header = ra_w_box(ui->chapter_list, 0, y, RA_UI_W, BM_HEADER_H, COL_SURFACE, LV_OPA_COVER);
+    ui->fig_header = ra_w_box(ui->chapter_list, 0, y, geo.w, BM_HEADER_H, COL_SURFACE, LV_OPA_COVER);
     ra_w_icon(ui->fig_header, 16, 10, RA_ICON_FIGURE, 16, COL_ACCENT);
     ra_w_label(ui->fig_header, 38, (BM_HEADER_H - lh) / 2, 160, lh, "Figures", FONT_UI, COL_INK_SOFT,
                LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
@@ -3720,7 +3708,7 @@ static void refresh_figure_rows(ra_ui_t *ui)
     if(rows > CONTENTS_SLOTS)
         ui->fig_tail = ra_w_box(ui->chapter_list, 0, y + rows * BM_ROW_H - 1, 1, 1, COL_PAPER, LV_OPA_TRANSP);
     for(int i = 0; i < rows && i < CONTENTS_SLOTS; i++) {
-        lv_obj_t *row = ra_w_button(ui->chapter_list, 0, y + i * BM_ROW_H, RA_UI_W, BM_ROW_H);
+        lv_obj_t *row = ra_w_button(ui->chapter_list, 0, y + i * BM_ROW_H, geo.w, BM_ROW_H);
         lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
         lv_obj_set_style_bg_color(row, HEX(COL_PAPER), 0);
         ra_w_pressable(row, COL_ACCENT_FILL);
@@ -3733,7 +3721,7 @@ static void refresh_figure_rows(ra_ui_t *ui)
         ra_w_text_states(sub, COL_INK_SOFT, COL_ON_ACCENT);
         lv_obj_t *chev = ra_w_icon(row, 216, 21, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
         ra_w_icon_states(chev, COL_INK_SOFT, COL_ON_ACCENT);
-        ra_w_rule(row, 16, BM_ROW_H - 1, RA_UI_W - 16);
+        ra_w_rule(row, 16, BM_ROW_H - 1, geo.w - 16);
         wire_button(ui, row, RA_UI_BTN_FIGURE_ROW0 + i);
         ui->btn_ctx[RA_UI_BTN_FIGURE_ROW0 + i].id = -1;
     }
@@ -3770,7 +3758,7 @@ static void style_tag_chip(ra_ui_t *ui, int k)
 
 static void build_tag_chip(ra_ui_t *ui, lv_obj_t *row, int k)
 {
-    lv_obj_t *chip = ra_w_button(row, RA_UI_W - BM_CHIP_W, 0, BM_CHIP_W, BM_ROW_H - 1);
+    lv_obj_t *chip = ra_w_button(row, geo.w - BM_CHIP_W, 0, BM_CHIP_W, BM_ROW_H - 1);
     lv_obj_add_flag(chip, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
     ra_w_follow_state(chip);
     int lh = lv_font_get_line_height(FONT_UI);
@@ -3797,7 +3785,7 @@ static void build_tag_chip(ra_ui_t *ui, lv_obj_t *row, int k)
  * on x. */
 static void build_delete(ra_ui_t *ui, lv_obj_t *row, int k)
 {
-    lv_obj_t *del = ra_w_box(row, RA_UI_W - BM_CHIP_W, 0, BM_CHIP_W, BM_ROW_H - 1, COL_SURFACE, LV_OPA_TRANSP);
+    lv_obj_t *del = ra_w_box(row, geo.w - BM_CHIP_W, 0, BM_CHIP_W, BM_ROW_H - 1, COL_SURFACE, LV_OPA_TRANSP);
     lv_obj_remove_flag(del, LV_OBJ_FLAG_CLICKABLE);
     int lh = lv_font_get_line_height(&ra_font_ui14sb);
     lv_obj_t *pill = ra_w_box(del, 8, (BM_ROW_H - 30) / 2, BM_CHIP_W - 16, 30, COL_WARN, LV_OPA_COVER);
@@ -3842,14 +3830,14 @@ static void refresh_bookmark_rows(ra_ui_t *ui)
     if(ui->bm_count <= 0) return;
     int y = ui->chapter_btn_count * CHAPTER_ROW_H + ui->fig_section_h;
     int lh = lv_font_get_line_height(FONT_UI);
-    ui->bm_header = ra_w_box(ui->chapter_list, 0, y, RA_UI_W, BM_HEADER_H, COL_SURFACE, LV_OPA_COVER);
+    ui->bm_header = ra_w_box(ui->chapter_list, 0, y, geo.w, BM_HEADER_H, COL_SURFACE, LV_OPA_COVER);
     ra_w_icon(ui->bm_header, 16, 10, RA_ICON_BOOKMARK, 16, COL_ACCENT);
     ra_w_label(ui->bm_header, 38, (BM_HEADER_H - lh) / 2, 160, lh, "Bookmarks", FONT_UI, COL_INK_SOFT,
                LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
     y += BM_HEADER_H;
     for(int k = 0; k < ui->bm_count; k++) {
         const ra_ui_bookmark_t *bm = &ui->bm[k];
-        lv_obj_t *row = ra_w_button(ui->chapter_list, 0, y + k * BM_ROW_H, RA_UI_W, BM_ROW_H);
+        lv_obj_t *row = ra_w_button(ui->chapter_list, 0, y + k * BM_ROW_H, geo.w, BM_ROW_H);
         lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
         lv_obj_set_style_bg_color(row, HEX(COL_SURFACE), 0);
         ra_w_pressable(row, COL_ACCENT_FILL);
@@ -3868,7 +3856,7 @@ static void refresh_bookmark_rows(ra_ui_t *ui)
         ui->brow[k].chev = NULL;   /* the note chip takes the chevron's place */
         build_tag_chip(ui, row, k);
         build_delete(ui, row, k);
-        ra_w_rule(row, 16, BM_ROW_H - 1, RA_UI_W - 16);
+        ra_w_rule(row, 16, BM_ROW_H - 1, geo.w - 16);
         wire_button(ui, row, RA_UI_BTN_BOOKMARK_ROW0 + k);
         ui->bm_built_count++;
     }
@@ -4060,7 +4048,7 @@ static void render_sheet(ra_ui_t *ui, int state)
             lv_obj_set_style_text_font(ui->sh_title, ra_font_head, 0);
             lv_obj_set_style_text_line_space(ui->sh_title, 24 - lv_font_get_line_height(ra_font_head), 0);
         }
-        ra_w_fit_text(fit, (int)sizeof(fit), t ? t : ui->book_title, ra_font_head, 200, 2);
+        ra_w_fit_text(fit, (int)sizeof(fit), t ? t : ui->book_title, ra_font_head, LAY->sheet_info.w - 40, 2);
         ui_set_text(ui, ui->sh_title, fit);
     }
     /* % of the book and the time left in it (chapter lengths from the host;
@@ -4087,7 +4075,7 @@ static void render_sheet(ra_ui_t *ui, int state)
         ui_set_text(ui, ui->sh_pct, buf);
         ui_set_text(ui, ui->sh_left, "");
     }
-    int fw = 200 * book_pm / 1000;
+    int fw = (LAY->sheet_info.w - 40) * book_pm / 1000;
     if(lv_obj_get_style_width(ui->sh_fill, LV_PART_MAIN) != fw) {
         lv_obj_set_width(ui->sh_fill, fw);
         ui->stat_lv_sets++;
@@ -4138,6 +4126,7 @@ static void render_chrome(ra_ui_t *ui, int state, int icon, const char *t1, cons
         ps.left = ui->st.has_audio && ch && ch->audio_duration_ms > 0 ? left : "";
         ui->stat_lv_sets += (uint32_t)ra_comp_pill_set(ui->pill, &ps);
         ui_set_hidden(ui, ui->pill, panel || ui->sheet_open);
+        ui->pill_kind = ps.kind;
     }
     /* The pill says "Back" while browsing; nothing else at the bottom edge
      * (feedback 4: the old bar's glyph is gone). */
@@ -4194,7 +4183,7 @@ static void render_chrome(ra_ui_t *ui, int state, int icon, const char *t1, cons
         int gap = undo ? 16 : 0;
         int w = tw + gap + uw + 32;
         /* F13: in landscape centred on the text page, 8 px above its bottom. */
-        int pw = geo.land ? geo.text_w : RA_UI_W;
+        int pw = geo.w;
         if(w > pw - 24) w = pw - 24;
         int lw = w - 32 - gap - uw;
         if(lv_obj_get_style_width(ui->toast_label, LV_PART_MAIN) != lw) {
@@ -4353,9 +4342,7 @@ static void refresh_menu(ra_ui_t *ui)
  * redraws beneath it). */
 static void reader_hidden(ra_ui_t *ui, int hidden)
 {
-    /* F13: landscape shows the rail instead of the state bar. */
-    ui_set_hidden(ui, ui->chrome_bottom, hidden || geo.land);
-    ui_set_hidden(ui, ui->rail, hidden || !geo.land);
+    ui_set_hidden(ui, ui->chrome_bottom, hidden);
     lv_obj_t *nodes[2] = { ui->text_area, NULL };
     for(int i = 0; nodes[i]; i++) ui_set_hidden(ui, nodes[i], hidden);
     if(hidden) {
@@ -4432,7 +4419,6 @@ void ra_ui_refresh(ra_ui_t *ui)
 
     refresh_strip(ui);
     refresh_menu(ui);
-    rail_refresh(ui);
 
     if(ui->drawer_open) {
         int cur = current_chapter(ui);
@@ -5111,7 +5097,6 @@ static void jump_back(ra_ui_t *ui)
 
 static int ui_slides(const ra_ui_t *ui)
 {
-    if(geo.land) return 0;   /* F13: the slide snapshots are 240 x 432 */
     return ui->set.transitions == RA_TRANS_SLIDE && ra_trans_enabled();
 }
 
@@ -5324,12 +5309,10 @@ int ra_ui_close_figure(ra_ui_t *ui, ra_trans_switch_fn close, void *ctx)
 
 /* ---- The drawer (sheet) ------------------------------------------------------ */
 
-static void need_portrait(ra_ui_t *ui);
 static void sheet_show(ra_ui_t *ui, int open)
 {
     open = open ? 1 : 0;
     if(ui->sheet == NULL) return;
-    if(open) need_portrait(ui);   /* F13: the drawer has a portrait layout only */
     if(open && (ui_panel(ui))) return;
     ui->sheet_open = open;
     ui_set_hidden(ui, ui->sheet, !open);
@@ -5505,18 +5488,10 @@ static void hide_settings(ra_ui_t *ui)
     if(panel && lv_obj_get_parent(panel) != ui->root) lv_obj_set_parent(panel, ui->root);
 }
 
-static void need_portrait(ra_ui_t *ui)
-{
-    if(!geo.land) return;
-    if(ui->cbs.need_portrait) ui->cbs.need_portrait(ui->cbs.ctx);
-    if(geo.land) ra_ui_set_layout(ui, RA_LAYOUT_PORTRAIT);
-}
-
 void ra_ui_set_drawer_open(ra_ui_t *ui, int open)
 {
     if(ui == NULL || ui->drawer == NULL) return;
     open = open ? 1 : 0;
-    if(open) need_portrait(ui);
     if(open && ui->settings_open) hide_settings(ui);
     if(open && ui->sheet_open) {
         ui->sheet_open = 0;
@@ -5547,7 +5522,6 @@ void ra_ui_set_settings_open(ra_ui_t *ui, int open)
 {
     if(ui == NULL || ui->setp == NULL) return;
     open = open ? 1 : 0;
-    if(open) need_portrait(ui);
     if(open && ui->drawer_open) {
         ui->drawer_open = 0;
         lv_obj_add_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
@@ -5687,12 +5661,11 @@ int ra_ui_swipe_classify(int x0, int y0, int dx, int dy)
     if(ax >= ay) {
         /* F12: no sideways pages. Only the left-edge Library swipe. */
         if(dx > 0 && x0 < RA_UI_EDGE_PX && ax >= RA_UI_EDGE_TRAVEL) return RA_UI_SWIPE_LIBRARY;
-        /* F13 landscape: a drag left from the rail opens the drawer. */
-        if(geo.land && dx < 0 && x0 >= RA_UI_RAIL_X - RA_UI_EDGE_PX) return RA_UI_SWIPE_SHEET;
         return RA_UI_SWIPE_NONE;
     }
-    if(!geo.land && dy < 0 && y0 >= RA_UI_STRIP_Y) return RA_UI_SWIPE_SHEET;          /* Rev 4: the drawer */
-    if(dy > 0 && y0 < RA_UI_TOP_EDGE_PX) return RA_UI_SWIPE_SETTINGS;
+    /* The same edges in both layouts, in the user's frame (ra_layout.h). */
+    if(dy < 0 && y0 >= geo.h - LAY->bottom_zone) return RA_UI_SWIPE_SHEET;           /* Rev 4: the drawer */
+    if(dy > 0 && y0 < LAY->top_zone) return RA_UI_SWIPE_SETTINGS;
     return RA_UI_SWIPE_NONE;
 }
 
@@ -5775,7 +5748,7 @@ static int on_swipe(ra_ui_t *ui, int x0, int y0, int dx, int dy, int path, int l
     }
     else if(ui->sheet_open) {
         int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
-        act = (dy >= RA_UI_SWIPE_MIN_PX && ay > ax && y0 >= RA_UI_SHEET_Y) ? RA_UI_SWIPE_SHEET_CLOSE : RA_UI_SWIPE_NONE;
+        act = (dy >= RA_UI_SWIPE_MIN_PX && ay > ax && y0 >= LAY->sheet_y) ? RA_UI_SWIPE_SHEET_CLOSE : RA_UI_SWIPE_NONE;
     }
     else act = ra_ui_swipe_classify(x0, y0, dx, dy);
     if(act == RA_UI_SWIPE_NONE) {
@@ -5879,7 +5852,6 @@ static void tr_track(ra_ui_t *ui, int dx, int dy)
     int edge = ui->sw.x0 < RA_UI_EDGE_PX && dx > 0 ? RA_TR_LIBRARY : RA_TR_NONE;
     uint32_t at = ((uint32_t)ui->sw.x0 << 16) | ((uint32_t)ui->sw.y0 & 0xffffu);
     ui->sw.tr = 2;                                   /* decided now, once */
-    if(geo.land) { ra_trans_why(edge, RA_TR_WHY_PANEL, at); return; }   /* F13: snapshots are portrait; instant rules */
     if(ui->set.transitions != RA_TRANS_SLIDE) { ra_trans_why(edge, RA_TR_WHY_SETTING, at); return; }
     if(ui->sw.held || ui->sw.still || ui->sw.done) { ra_trans_why(edge, RA_TR_WHY_HELD, at); return; }
     if(ui_panel(ui) || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) {
@@ -5892,15 +5864,15 @@ static void tr_track(ra_ui_t *ui, int dx, int dy)
     int kind = RA_TR_NONE;
     if(ui->sheet_open) {
         /* Drag down on the drawer: it follows the finger back down. */
-        if(ui->sw.y0 >= RA_UI_SHEET_Y && dy > 0 && ay > ax) kind = RA_TR_SHEET_DOWN;
+        if(ui->sw.y0 >= LAY->sheet_y && dy > 0 && ay > ax) kind = RA_TR_SHEET_DOWN;
     }
     /* The edge swipe needs only to lean right: the panel's first reports
      * off the bezel are coarse and often steeper than 45 degrees (the
      * device cause of feedback 3, the swipe then decided "no slide" for
      * good and the release switched instantly). */
     else if(edge == RA_TR_LIBRARY && 2 * ax >= ay) kind = RA_TR_LIBRARY;
-    else if(ui->sw.y0 >= RA_UI_STRIP_Y && dy < 0 && ay > ax) kind = RA_TR_SHEET;
-    else if(ui->sw.y0 < RA_UI_TOP_EDGE_PX && dy > 0 && ay > ax) kind = RA_TR_SETTINGS;
+    else if(ui->sw.y0 >= geo.h - LAY->bottom_zone && dy < 0 && ay > ax) kind = RA_TR_SHEET;
+    else if(ui->sw.y0 < LAY->top_zone && dy > 0 && ay > ax) kind = RA_TR_SETTINGS;
     if(kind == RA_TR_NONE) {
         /* An edge start that is not yet clearly sideways decides later. */
         if(edge == RA_TR_LIBRARY && ax < RA_UI_EDGE_TRAVEL / 2) {
@@ -6021,7 +5993,10 @@ static void root_event_cb(lv_event_t *e)
             /* A press anywhere else ends a sentence's pressed tint that a
              * lost release (indev reset) may have left behind. */
             if(lv_event_get_target(e) != ui->text_area) set_pressed_sentence(ui, -1);
-            if(ui->hints) hints_seen(ui, RA_HINT_OVERLAY);   /* any touch, and it still acts */
+            /* Any touch dismisses the hints; a tap that did so does nothing
+             * else (no seek under the card), a swipe still acts. */
+            ui->sw.eaten = ui->hints != NULL;
+            if(ui->hints) hints_seen(ui, RA_HINT_OVERLAY);
             if(ui->sheet_open && ui->sheet_timer) lv_timer_reset(ui->sheet_timer);
             ui->sw.down = 1;
             ui->sw.done = 0;
@@ -6216,7 +6191,7 @@ static void drag_release(ra_ui_t *ui)
  * while open (no timer, no animation). */
 #define NOTE_PAD        16
 #define NOTE_TITLE_H    22
-#define NOTE_MAX_H      (RA_UI_H - 120)
+#define NOTE_MAX_H      (geo.h - 120)
 #define NOTE_RADIUS     12
 
 static void note_event_cb(lv_event_t *e)
@@ -6249,7 +6224,7 @@ static void note_build(ra_ui_t *ui)
     lv_obj_t *s = lv_obj_create(ui->root);
     lv_obj_remove_style_all(s);
     lv_obj_set_pos(s, 0, 0);
-    lv_obj_set_size(s, RA_UI_W, RA_UI_H);
+    lv_obj_set_size(s, geo.w, geo.h);
     lv_obj_set_style_bg_color(s, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(s, RA_DEPTH_DIM_OPA, 0);
     lv_obj_add_flag(s, LV_OBJ_FLAG_CLICKABLE);
@@ -6257,7 +6232,7 @@ static void note_build(ra_ui_t *ui)
     lv_obj_add_event_cb(s, note_event_cb, LV_EVENT_CLICKED, ui);
     lv_obj_t *sh = lv_obj_create(s);
     lv_obj_remove_style_all(sh);
-    lv_obj_set_width(sh, RA_UI_W);
+    lv_obj_set_width(sh, geo.w);
     lv_obj_add_event_cb(sh, note_draw_cb, LV_EVENT_DRAW_MAIN_BEGIN, ui);
     lv_obj_add_event_cb(sh, note_draw_cb, LV_EVENT_REFR_EXT_DRAW_SIZE, ui);
     lv_obj_remove_flag(sh, LV_OBJ_FLAG_SCROLLABLE);
@@ -6271,7 +6246,7 @@ static void note_build(ra_ui_t *ui)
     lv_obj_t *b = lv_label_create(sh);
     lv_obj_remove_style_all(b);
     lv_obj_set_pos(b, NOTE_PAD, 12 + NOTE_TITLE_H);
-    lv_obj_set_width(b, RA_UI_W - 2 * NOTE_PAD);
+    lv_obj_set_width(b, geo.w - 2 * NOTE_PAD);
     lv_label_set_long_mode(b, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_font(b, ra_font_body, 0);
     lv_obj_set_style_text_line_space(b, RA_UI_TEXT_LINE_SPACE, 0);
@@ -6295,7 +6270,7 @@ int ra_ui_open_note(ra_ui_t *ui, int note)
     lv_label_set_text(ui->note_body, text);
     lv_obj_set_style_text_font(ui->note_body, ra_font_body, 0);
     lv_point_t sz;
-    lv_text_get_size(&sz, text, ra_font_body, 0, RA_UI_TEXT_LINE_SPACE, RA_UI_W - 2 * NOTE_PAD, LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&sz, text, ra_font_body, 0, RA_UI_TEXT_LINE_SPACE, geo.w - 2 * NOTE_PAD, LV_TEXT_FLAG_NONE);
     int body_h = sz.y;
     int h = 12 + NOTE_TITLE_H + body_h + NOTE_PAD + 8;
     if(h > NOTE_MAX_H) {
@@ -6305,9 +6280,9 @@ int ra_ui_open_note(ra_ui_t *ui, int note)
     lv_obj_set_height(ui->note_body, body_h);
     /* Bottom by default; from the top when it would cover the marker that
      * opened it, so the note never hides the line it belongs to. */
-    ui->note_top = ui->note_from_y > RA_UI_H - h - 12;
+    ui->note_top = ui->note_from_y > geo.h - h - 12;
     lv_obj_set_height(ui->note_sheet, h);
-    lv_obj_set_pos(ui->note_sheet, 0, ui->note_top ? 0 : RA_UI_H - h);
+    lv_obj_set_pos(ui->note_sheet, 0, ui->note_top ? 0 : geo.h - h);
     lv_obj_refresh_ext_draw_size(ui->note_sheet);
     lv_obj_move_foreground(ui->note_scrim);
     lv_obj_remove_flag(ui->note_scrim, LV_OBJ_FLAG_HIDDEN);
@@ -6510,6 +6485,11 @@ static void text_area_event_cb(lv_event_t *e)
         int y = indev ? (int)ui->sw.y0 : -1;
         if(y < 0) return;
         if(take_long_tap(ui)) return;
+        if(ui->sw.eaten) {              /* that tap dismissed the hints */
+            ui->sw.eaten = 0;
+            ui_status(ui, "tap dismissed the hints");
+            return;
+        }
         if(ui->sw.stopped) {            /* that press caught a moving column */
             ui_status(ui, "tap dropped: it stopped a scroll");
             return;
@@ -6555,6 +6535,10 @@ static void btn_event_cb(lv_event_t *e)
     }
     if(take_long_tap(ui)) {                /* held 600 ms: a hold is never a tap */
         ui_status(ui, "hold on a control ignored");
+        return;
+    }
+    if(ui->sw.eaten) {                     /* the tap dismissed the hints */
+        ui->sw.eaten = 0;
         return;
     }
     ui_command(ui, id);
@@ -6770,7 +6754,6 @@ void ra_ui_open_search(ra_ui_t *ui)
 {
     if(ui == NULL || ui->search != NULL || ui->root == NULL) return;
     if(ui->sheet_open) sheet_show(ui, 0);
-    need_portrait(ui);   /* F13: Search has a portrait layout only */
     ra_search_cbs_t c;
     lv_memzero(&c, sizeof(c));
     c.ctx = ui;
@@ -7196,6 +7179,7 @@ int ra_ui_strip_state(const ra_ui_t *ui) { return ui ? ui->strip_state : 0; }
 const char *ra_ui_strip_text(const ra_ui_t *ui) { return ui ? ui->strip_buf : ""; }
 int ra_ui_strip_icon(const ra_ui_t *ui) { return ui ? ui->b_icon_id : -1; }
 int ra_ui_strip_a_icon(const ra_ui_t *ui) { return ui ? ui->a_icon_id : -1; }
+int ra_ui_pill_kind(const ra_ui_t *ui) { return ui ? ui->pill_kind : -1; }
 
 int ra_ui_strip_follow(const ra_ui_t *ui)
 {
@@ -7229,65 +7213,12 @@ int ra_ui_chapter_button_count(const ra_ui_t *ui) { return ui ? ui->chapter_btn_
 lv_obj_t *ra_ui_root(const ra_ui_t *ui) { return ui ? ui->root : NULL; }
 
 
-/* ---- F13: landscape layout and the state rail ---------------------------- */
-
-static void rail_refresh(ra_ui_t *ui)
-{
-    if(ui->rail == NULL || !geo.land) return;
-    int mode = 0;
-    if(ui->chapter != NULL && ui->st.chapter != NULL) {
-        if(ui->st.has_audio && ui->st.audio_ok && !ui->st.follow) mode = 3;   /* browsing away */
-        else mode = ui->st.playing ? 1 : 2;
-    }
-    if(mode != ui->rail_mode) {
-        ui->rail_mode = mode;
-        ui_set_hidden(ui, ui->rail_now, mode != 3);
-        ui_set_hidden(ui, ui->rail_dot, mode == 3 || mode == 0);
-        if(mode == 1 || mode == 2) ui_set_bg_color(ui, ui->rail_dot, mode == 1 ? COL_ACCENT : COL_INK_SOFT);
-    }
-    /* Chapter progress: the voice's place in the chapter's time, or the
-     * view's place in the text without audio. Written only when a pixel
-     * changes (about RAIL_TRACK_H writes per chapter). */
-    int32_t permille = 0;
-    int32_t dur = chapter_ms(ui, current_chapter(ui));
-    if(ui->st.has_audio && dur > 0) permille = (int32_t)((int64_t)ui->st.media_ms * 1000 / dur);
-    else if(ui->scroll_max > 0) permille = (int32_t)((int64_t)ui->scroll * 1000 / ui->scroll_max);
-    permille = clamp_i32(permille, 0, 1000);
-    int h = (int)((int64_t)RAIL_TRACK_H * permille / 1000);
-    if(h != ui->rail_fill_h) {
-        ui->rail_fill_h = h;
-        lv_obj_set_height(ui->rail_fill, h);
-        ui->stat_lv_sets++;
-    }
-}
-
-static void rail_event_cb(lv_event_t *e)
-{
-    ra_ui_t *ui = lv_event_get_user_data(e);
-    if(ui == NULL || !geo.land) return;
-    if(take_long_tap(ui) || ui->sw.moved >= RA_UI_TAP_SLOP || ui->sw.done) return;
-    ui->chrome_tick = lv_tick_get();
-    if(ui->rail_mode == 3) {                 /* back to the voice */
-        ui_status(ui, "rail: back to the voice");
-        ra_ui_follow(ui);
-        return;
-    }
-    ui_status(ui, "rail: drawer");
-    sheet_play(ui, 1);                       /* Rev 4: the drawer (portrait for now) */
-}
+/* ---- F13: both layouts from one table ------------------------------------- */
 
 int ra_ui_layout(const ra_ui_t *ui)
 {
     (void)ui;
     return geo.land ? RA_LAYOUT_LANDSCAPE : RA_LAYOUT_PORTRAIT;
-}
-
-int ra_ui_landscape_ok(const ra_ui_t *ui)
-{
-    /* Search is portrait only too: without it here the host turned the
-     * screen back to landscape under an open Search (a 240 px panel on a
-     * 432 px screen, the rest whatever was there before). */
-    return ui != NULL && !ui->drawer_open && !ui->settings_open && !ui->sheet_open && ui->hints == NULL && ui->search == NULL;
 }
 
 int ra_ui_busy(const ra_ui_t *ui)
@@ -7297,12 +7228,95 @@ int ra_ui_busy(const ra_ui_t *ui)
            ra_list_busy(&ui->contents) || ra_setpanel_busy(ui->setp);
 }
 
-lv_obj_t *ra_ui_rail(const ra_ui_t *ui) { return ui ? ui->rail : NULL; }
 lv_obj_t *ra_ui_text_area(const ra_ui_t *ui) { return ui ? ui->text_area : NULL; }
-lv_obj_t *ra_ui_rail_dot(const ra_ui_t *ui) { return ui ? ui->rail_dot : NULL; }
-lv_obj_t *ra_ui_rail_now(const ra_ui_t *ui) { return ui ? ui->rail_now : NULL; }
-lv_obj_t *ra_ui_rail_fill(const ra_ui_t *ui) { return ui ? ui->rail_fill : NULL; }
 const ra_ui_layout_stats_t *ra_ui_layout_stats(const ra_ui_t *ui) { return ui ? &ui->layout_stats : NULL; }
+
+/* F13: every panel at the layout's rects (ui/ra_layout.h), whichever is
+ * open stays open. Floating parts move; the panels whose rows depend on the
+ * width (drawer, Contents, Settings, Search, hints, footnote) are built
+ * again: a turn is rare, a second set of rects would be kept for ever. */
+static void relayout_panels(ra_ui_t *ui)
+{
+    const ra_layout_t *L = LAY;
+    /* The panels below are made in the current palette and fonts: bring the
+     * objects that stay to them first, so a later walk maps every one. */
+    if(ui->pal != ra_theme()) ra_ui_apply_theme(ui);
+    if(ui->fam != ra_font_family_get()) ra_ui_apply_fonts(ui);
+    /* State strip and pill, band, notices. */
+    lv_obj_set_pos(ui->chrome_bottom, 0, L->h - RA_UI_STRIP_H);
+    lv_obj_set_width(ui->chrome_bottom, L->w);
+    ra_comp_pill_place(ui->pill, L->w, L->pill_y);
+    lv_obj_set_pos(ui->band, L->band.x, L->band.y);
+    lv_obj_set_size(ui->band, L->band.w, L->band.h);
+    lv_obj_set_width(ui->band_l1, L->band.w - 52);
+    lv_obj_set_width(ui->band_l2, L->band.w - 52);
+    lv_obj_set_y(ui->toast, L->toast_y);
+
+    /* The drawer (sheet) and its dim. */
+    int sheet_was = ui->sheet_open;
+    if(ui->sheet_timer) lv_timer_delete(ui->sheet_timer);
+    ui->sheet_timer = NULL;
+    int ci = (int)lv_obj_get_index(ui->scrim), si = (int)lv_obj_get_index(ui->sheet);
+    lv_obj_delete(ui->scrim);
+    lv_obj_delete(ui->sheet);
+    build_sheet(ui);
+    lv_obj_move_to_index(ui->scrim, ci < si ? ci : si);
+    lv_obj_move_to_index(ui->sheet, ci < si ? si : ci);
+    if(sheet_was) sheet_show(ui, 1);
+
+    /* Contents: rows and sections are bound again on the next refresh. */
+    int dr = ui->drawer_open, di = (int)lv_obj_get_index(ui->drawer);
+    /* Where the list stood and the Delete shown come back once the rows bind
+     * again (ra_ui_set_layout, after its refresh). */
+    ui->keep_list_y = dr ? lv_obj_get_scroll_y(ui->chapter_list) : -1;
+    ui->keep_at_bm = 0;
+    if(dr && ui->bm_header) {
+        /* Standing at Bookmarks (as far as this height could scroll): stand
+         * at Bookmarks in the new height too. */
+        lv_obj_update_layout(ui->chapter_list);
+        int32_t y = ui->keep_list_y, most = y + lv_obj_get_scroll_bottom(ui->chapter_list);
+        int32_t at = lv_obj_get_y(ui->bm_header);
+        ui->keep_at_bm = (at < most ? at : most) == y;
+    }
+    ui->keep_bm_prompt = dr ? ui->bm_prompt : -1;
+    set_bm_prompt(ui, -1);
+    ra_list_stop(&ui->contents);
+    lv_obj_delete(ui->drawer);
+    build_drawer(ui);
+    lv_obj_move_to_index(ui->drawer, di);
+    if(dr) {
+        ui->drawer_open = 1;
+        ui->scrolled_cur = -1;
+        lv_obj_remove_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    /* Settings (the selection synced again), Search (the query typed
+     * again), the first-launch hints, the footnote sheet. */
+    if(ra_setpanel_layout(ui->setp)) ra_setpanel_sync(ui->setp, &ui->set);
+    if(ui->search) {
+        char q[64];
+        lv_strlcpy(q, ra_search_query(ui->search), sizeof q);
+        int kbd = ra_search_keyboard_shown(ui->search);
+        int idx = (int)lv_obj_get_index(ra_search_root(ui->search));
+        ra_ui_close_search(ui);
+        ra_ui_open_search(ui);
+        if(ui->search) {
+            lv_obj_move_to_index(ra_search_root(ui->search), idx);
+            for(int i = 0; q[i]; i++) ra_search_key_press(ui->search, q[i]);
+            ra_search_show_keyboard(ui->search, kbd);
+        }
+    }
+    if(ui->hints) {
+        lv_obj_delete(ui->hints);
+        ui->hints = NULL;
+        build_hints(ui);
+    }
+    if(ui->note_scrim) {
+        ui->note_open = 0;
+        lv_obj_delete(ui->note_scrim);
+        ui->note_scrim = ui->note_sheet = ui->note_title = ui->note_body = NULL;
+    }
+}
 
 int ra_ui_set_layout(ra_ui_t *ui, int layout)
 {
@@ -7352,8 +7366,11 @@ int ra_ui_set_layout(ra_ui_t *ui, int layout)
     set_pressed_sentence(ui, -1);
     uint32_t t0 = lv_tick_get();
 
-    /* 2. Geometry: pos/size writes on the existing objects. */
+    /* 2. Geometry: pos/size writes on the existing objects; the panels
+     *    follow the layout table (relayout_panels). */
     geo = land ? GEO_LANDSCAPE : GEO_PORTRAIT;
+    ra_layout_set(land);
+    ra_trans_set_size(geo.w, geo.h);
     lv_obj_set_size(ui->root, geo.w, geo.h);
     lv_obj_set_pos(ui->text_area, 0, geo.view_y);
     lv_obj_set_size(ui->text_area, geo.text_w, geo.view_h);
@@ -7370,10 +7387,7 @@ int ra_ui_set_layout(ra_ui_t *ui, int layout)
     for(int i = 0; i < BM_MARKS; i++) lv_obj_set_x(ui->bm_mark[i], BM_MARK_X);
     lv_obj_set_x(ui->mark_bar, geo.bar_x);
     overlays_place(ui);
-    /* The error band sits on the page's last grid rows (spec 2.8). */
-    if(ui->band) lv_obj_set_pos(ui->band, land ? 16 : 12, land ? RA_UI_LAND_H - 72 : RA_UI_BAND_Y);
-    ui->rail_mode = -1;
-    ui->rail_fill_h = -1;
+    relayout_panels(ui);
     ui->marks_page = -1;
     ui->highlighted = -1;
     int panel = ui->drawer_open || ui->settings_open;
@@ -7399,6 +7413,9 @@ int ra_ui_set_layout(ra_ui_t *ui, int layout)
             want = clamp_i32(want, 8, RA_UI_TEXT_COL_H - lh - 8);
             y = point - want;
         }
+        /* The anchor stood below the top edge (the page top, a gap above the
+         * first line): keep that gap, so the top of a chapter stays the top. */
+        else if(in_row == 0 && rel_before > 0) y = top - rel_before;
         else y = point;
         y = clamp_scroll(ui, y);
         if(ui->rot.valid && ui->rot.to_land == !land && ui->rot.serial == ui->chapter_serial &&
@@ -7421,6 +7438,19 @@ int ra_ui_set_layout(ra_ui_t *ui, int layout)
     ui->layout_stats.last_anchor = anchor;
     ui->layout_stats.last_rel_before = rel_before;
     ra_ui_refresh(ui);
+    if(ui->drawer_open && ui->keep_list_y >= 0) {
+        lv_obj_update_layout(ui->chapter_list);
+        int32_t room = lv_obj_get_scroll_bottom(ui->chapter_list) + lv_obj_get_scroll_y(ui->chapter_list);
+        int32_t want = clamp_i32(ui->keep_list_y, 0, room > 0 ? room : 0);
+        if(ui->keep_at_bm && ui->bm_header) want = lv_obj_get_y(ui->bm_header);   /* as sw_drawer stands there */
+        lv_obj_scroll_to_y(ui->chapter_list, want, LV_ANIM_OFF);
+        ui->scrolled_cur = current_chapter(ui);
+        ra_ui_refresh(ui);
+        int k = ui->keep_bm_prompt;
+        if(k >= 0 && k < ui->bm_built_count) set_bm_prompt(ui, k);
+    }
+    ui->keep_list_y = -1;
+    ui->keep_bm_prompt = -1;
     lv_obj_invalidate(ui->root);
     return 1;
 }

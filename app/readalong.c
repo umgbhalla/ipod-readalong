@@ -67,6 +67,7 @@ static inline int hb_speech_book(hb_speech_book_t *m) { (void)m; return 0; }
 #include "ra_rotate.h"
 #include "ra_shot.h"
 #include "ra_lv_pool.h"
+#include "ra_layout.h"
 #include "hb_heap.h"
 #if defined(__has_include)
 #if __has_include("hb_home.h")
@@ -2449,13 +2450,12 @@ static void orient_trace(int event, int value, const int32_t *raw)
     hb_trace_log("RAORIENT", ra_orient_trace_a(event, s_orient.setting, s_layout, value), ra_orient_trace_b(raw));
 }
 
-/* The layout the screen can show now: landscape only for a visible reader
- * with no panel over it. */
+/* The layout the screen shows: the committed orientation, on every screen
+ * (F13: the Library, Settings, Contents, Search and the figure viewer all
+ * have a landscape layout from ui/ra_layout.h). */
 static int layout_target(void)
 {
-    if (s_orient.layout != RA_LAYOUT_LANDSCAPE || !s_ui || s_fig || s_lib_narrating) return RA_LAYOUT_PORTRAIT;
-    if (lv_obj_has_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN) || !ra_ui_landscape_ok(s_ui)) return RA_LAYOUT_PORTRAIT;
-    return RA_LAYOUT_LANDSCAPE;
+    return s_orient.layout == RA_LAYOUT_LANDSCAPE ? RA_LAYOUT_LANDSCAPE : RA_LAYOUT_PORTRAIT;
 }
 
 /* The OS heap block for the landscape canvas, when the largest block is
@@ -2497,6 +2497,8 @@ static void orient_attach(void)
     hb_trace_log("RAROTATT", (uint32_t)ok, (uint32_t)(uintptr_t)panel);
 }
 
+static void current_settings(ra_settings_t *s);
+
 static void apply_layout(int layout)
 {
     if (layout == s_layout) return;
@@ -2522,18 +2524,21 @@ static void apply_layout(int layout)
     s_rot_retry_ms = 0;
     s_layout = layout;
     uint32_t t1 = hb_time_uptime_us();
+    ra_layout_set(layout == RA_LAYOUT_LANDSCAPE);
     if (s_ui) ra_ui_set_layout(s_ui, layout);
+    else ra_trans_set_size(ra_layout()->w, ra_layout()->h);
+    if (s_lib) ra_library_set_layout(s_lib);
+    if (ra_setpanel_layout(s_lib_set)) {
+        ra_settings_t cs;
+        current_settings(&cs);
+        ra_setpanel_sync(s_lib_set, &cs);
+    }
+    if (s_fig) ra_figure_set_layout(s_fig);
     uint32_t t2 = hb_time_uptime_us();
     /* RAROT a = angle | lead ms << 12 (0xfffff none), b = rotate us | relayout us << 16 */
     hb_trace_log("RAROT", (uint32_t)angle | ((uint32_t)(lead < 0 ? 0xfffff : lead) << 12),
                  ((t1 - t0) & 0xffffu) | ((t2 - t1) << 16));
     s_rot_draw = 1;
-}
-
-static void cb_need_portrait(void *ctx)
-{
-    (void)ctx;
-    apply_layout(RA_LAYOUT_PORTRAIT);
 }
 
 /* Auto: one accelerometer read and vote per UI frame (three words, no
@@ -3343,7 +3348,6 @@ static ra_ui_callbacks_t make_reader_cbs(void)
     cbs.search_index = cb_search_index;
     cbs.search_release = cb_search_release;
     cbs.line_text = cb_line_text;
-    cbs.need_portrait = cb_need_portrait;
     return cbs;
 }
 
@@ -3678,6 +3682,10 @@ HB_APP_ENTRY(payload_entry)
     lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_bg_color(scr, lv_color_hex(ra_theme()->paper), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    /* Every launch starts portrait, as the display does; the first turn
+     * (apply_layout) moves the layout table and the slide size. */
+    ra_layout_set(0);
+    ra_trans_set_size(RA_TR_W, RA_TR_H);
 
     scan_library();
     ra_library_cbs_t lcbs = make_library_cbs();
