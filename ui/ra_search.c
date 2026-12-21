@@ -313,6 +313,7 @@ static lv_obj_t *build_key(ra_search_t *s, int k)
     int col = k % RA_SEARCH_KEY_COLS, row = k / RA_SEARCH_KEY_COLS;
     int x = 1 + col * RA_SEARCH_KEY_W, y = row * RA_SEARCH_KEY_H;
     lv_obj_t *b = ra_w_button(s->kbd, x, y, RA_SEARCH_KEY_W, RA_SEARCH_KEY_H);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_EVENT_BUBBLE);    /* the root sees a left-edge swipe that starts on a key */
     ra_w_follow_state(b);
     lv_obj_t *cap = ra_w_box(b, KEY_CAP_IN_X, KEY_CAP_IN_Y, RA_SEARCH_KEY_W - 2 * KEY_CAP_IN_X,
                              RA_SEARCH_KEY_H - 2 * KEY_CAP_IN_Y, tone_key(), LV_OPA_COVER);
@@ -370,7 +371,9 @@ static void list_event(lv_event_t *e)
     else if(code == LV_EVENT_SCROLL) fill_kick(s);
 }
 
-/* Left-edge swipe right closes, like every other panel. */
+/* Left-edge swipe right closes, like every other panel. Every child that
+ * takes presses (header, list, rows, keyboard tray, keys) bubbles them here:
+ * under Rev 4 this swipe is the only way out, wherever it starts. */
 static void root_event(lv_event_t *e)
 {
     ra_search_t *s = lv_event_get_user_data(e);
@@ -436,6 +439,7 @@ ra_search_t *ra_search_open(lv_obj_t *parent, const ra_search_cbs_t *cbs)
     lv_obj_set_style_border_color(s->field, HEX(PAL->line_strong), 0);
     lv_obj_set_style_border_width(s->field, 2, 0);
     lv_obj_set_style_border_side(s->field, LV_BORDER_SIDE_TOP, 0);    /* inner wall: it is sunk */
+    lv_obj_add_flag(s->field, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_event_cb(s->field, field_event, LV_EVENT_CLICKED, s);
     s->field_icon = ra_w_icon(s->field, 8, (FIELD_H - 16) / 2 - 1, RA_ICON_SEARCH, 16, PAL->ink_soft);
     s->field_text = ra_w_label(s->field, 30, (FIELD_H - lh_row) / 2 - 1, FIELD_W - 38, lh_row, "", FONT_ROW,
@@ -461,6 +465,7 @@ ra_search_t *ra_search_open(lv_obj_t *parent, const ra_search_cbs_t *cbs)
     /* Keyboard: an L1 tray with a lit top line; keys raised on it. */
     s->kbd = ra_w_box(s->root, 0, RA_SEARCH_KBD_Y, RA_SEARCH_W, RA_SEARCH_KBD_H, tone_l1(), LV_OPA_COVER);
     lv_obj_add_flag(s->kbd, LV_OBJ_FLAG_CLICKABLE);                  /* gaps between keys do nothing */
+    lv_obj_add_flag(s->kbd, LV_OBJ_FLAG_EVENT_BUBBLE);               /* ...but the edge swipe still closes */
     ra_w_rule(s->kbd, 0, 0, RA_SEARCH_W);
     for(int k = 0; k < KEY_COUNT; k++) s->keys[k] = build_key(s, k);
 

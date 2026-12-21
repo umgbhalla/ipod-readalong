@@ -853,6 +853,8 @@ static void bookmark_path_for(const char *book_id, char *out, int cap)
 
 static char s_bm_buf[RA_UI_BOOKMARK_FILE_CAP];
 static void stage_export(void);
+static void flush_export(void);
+static int narrating_now(void);
 static int32_t tr_lead_ms(void);
 
 static void cb_bookmarks_changed(void *ctx)
@@ -865,6 +867,7 @@ static void cb_bookmarks_changed(void *ctx)
     if (n > 0) hb_fs_write(path, s_bm_buf, (uint32_t)n);
     hb_trace_log("RABM", (uint32_t)ra_ui_bookmark_count(s_ui), (uint32_t)(n > 0 ? n : 0));
     stage_export();
+    if (!narrating_now()) flush_export();
 }
 
 /* Search (ui/ra_search.h): search.idx in one OS heap block while the panel
@@ -935,8 +938,12 @@ static int cb_line_text(void *ctx, int ch, int line, char *buf, int cap)
 }
 
 /* Bookmarks + notes for the Mac: <package>/bookmarks.txt. Formatted here
- * (no I/O) on each change, written only when the Library closes, and only
- * with no narration of ours running or with a healthy lead. */
+ * (no I/O) on each change and written at once when our narration is not
+ * playing. While it plays the write waits for the next pause, the reader
+ * closing (Library or Home/unload) or a book opening, and even then only
+ * with a healthy lead. The flag lives in RAM, so opening a book also
+ * reconciles the file with its .bm (the source of truth): an export lost
+ * to an unload with a low lead is rewritten on the next open. */
 static char s_export_buf[RA_UI_EXPORT_CAP];
 static char s_export_path[192];
 static int s_export_len, s_export_pending;
@@ -950,6 +957,11 @@ static void stage_export(void)
     s_export_pending = 1;
 }
 
+static int narrating_now(void)
+{
+    return s_audio_active && s_was_playing && !ra_playback_background();
+}
+
 static void flush_export(void)
 {
     if (!s_export_pending) return;
@@ -961,6 +973,32 @@ static void flush_export(void)
     s_export_pending = 0;
     int ok = hb_fs_write(s_export_path, s_export_buf, (uint32_t)s_export_len);
     hb_trace_log("RAEXP", (uint32_t)s_export_len, (uint32_t)ok);
+}
+
+/* Book open (before narration starts): rewrite bookmarks.txt when it does
+ * not match the bookmarks just loaded. One stat, at most one 4 KB read
+ * into a transient OS block, freed before returning. */
+static void reconcile_export(void)
+{
+    if (!s_ui) return;
+    char path[192];
+    if (!make_path(RA_UI_EXPORT_FILE, path, sizeof path)) return;
+    int exists = hb_fs_exists(path);
+    if (ra_ui_bookmark_count(s_ui) == 0 && !exists) return;   /* never bookmarked: no file */
+    stage_export();
+    if (!s_export_pending) return;
+    int same = 0;
+    if (exists && hb_fs_size(path) == (uint32_t)s_export_len) {
+        char *old = hb_os_alloc((uint32_t)s_export_len);
+        if (old) {
+            same = hb_fs_read(path, old, (uint32_t)s_export_len) == (uint32_t)s_export_len &&
+                   memcmp(old, s_export_buf, (size_t)s_export_len) == 0;
+            hb_os_free(old);
+        }
+    }
+    if (same) { s_export_pending = 0; return; }
+    hb_trace_log("RAEXPR", (uint32_t)s_export_len, (uint32_t)exists);
+    flush_export();
 }
 
 static void load_bookmarks_for(const char *book_id)
@@ -1401,6 +1439,7 @@ static void cb_set_playing(void *ctx, int playing)
             s_was_playing = 0;
             apply_backend_snapshot();
             save_position_file("pause");
+            flush_export();                 /* a bookmark made while it played */
         }
         return;
     }
@@ -2142,6 +2181,7 @@ static void free_app_buffers(void)
     ra_trans_unload();
     fig_free_all();
     flush_slide_save();
+    flush_export();                         /* Home or unload: the reader goes */
 }
 
 /* Queued lead in ms while our own voice plays, else -1 (nothing to guard). */
@@ -2266,6 +2306,7 @@ static void cb_exit_to_library(void *ctx)
     (void)ctx;
     fig_close_now();
     if (s_current_book >= 0) save_position_file("library");
+    flush_export();                         /* the reader closes */
     uint32_t why = 0x10u | (s_audio_active ? 1u : 0u);
     if (s_audio_active) {
         ra_audio_state_t a;
@@ -2455,6 +2496,7 @@ static void open_book_index(int i, int auto_start)
     if (!has_saved && !s_be.mock) ra_ui_set_chrome_open(s_ui, 1);
     if (!has_saved && s_be.mock) ra_ui_set_chrome_open(s_ui, 0);
     load_bookmarks_for(be->id);
+    reconcile_export();
     /* Opened at a saved position: "Resumed · 12:04" for 3 s (goals F9). */
     if (has_saved && start_pos > (int32_t)m->start_ms) ra_ui_show_resumed(s_ui);
     s_last_poll_ms = hb_time_uptime_ms();

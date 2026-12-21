@@ -7980,6 +7980,38 @@ static void step_search(st_t *st, const app_opts_t *base)
             advance_ms(st, app, 100);
             st_check(st, ra_ui_search(ui) == NULL, "left-edge swipe closes search");
         }
+        /* Rev 4: the edge swipe is the only way out and the keyboard fills
+         * the bottom of the panel. A tap on a left-column key types; a
+         * left-edge swipe that starts on that key closes without typing. */
+        se_open_search(st, app);
+        s = ra_ui_search(ui);
+        if(s) {
+            se_type(app, "the");
+            advance_ms(st, app, RA_SEARCH_DEBOUNCE_MS + 100);
+            cf_tap_obj(app, ra_search_field(s), -1);
+            st_check(st, ra_search_keyboard_shown(s), "keyboard shown for the edge test");
+            const char rows[] = "aho";
+            for(int r = 0; r < 3 && ra_ui_search(ui); r++) {
+                lv_obj_t *k = ra_search_key(s, rows[r]);
+                lv_area_t ka;
+                lv_obj_get_coords(k, &ka);
+                int ky = (ka.y1 + ka.y2) / 2;
+                char want[16];
+                snprintf(want, sizeof(want), "%s%c", ra_search_query(s), rows[r]);
+                ptr_tap(app, 6, ky);
+                advance_ms(st, app, 50);
+                st_check(st, ra_ui_search(ui) && strcmp(ra_search_query(s), want) == 0,
+                         "a tap at x=6 on '%c' types it ('%s')", rows[r], ra_ui_search(ui) ? ra_search_query(s) : "-");
+                if(r < 2) continue;
+                char before[16];
+                snprintf(before, sizeof(before), "%s", ra_search_query(s));
+                SWIPE_FAST(app, 4, ky, 120, ky);
+                advance_ms(st, app, 100);
+                st_check(st, ra_ui_search(ui) == NULL, "left-edge swipe from the keyboard (y=%d) closes search (query was '%s')",
+                         ky, ra_ui_search(ui) ? ra_search_query(s) : before);
+            }
+            if(ra_ui_search(ui)) ra_ui_close_search(ui);
+        }
         /* Idle: closed search leaves nothing behind and draws nothing. */
         advance_ms(st, app, 400);
         size_t used1 = se_lv_used();
@@ -8051,23 +8083,67 @@ static void step_search(st_t *st, const app_opts_t *base)
             snprintf(bm, sizeof(bm), "%s/the-lantern-keeper.bm", statedir);
             snprintf(exp, sizeof(exp), "%s/%s", book, RA_UI_EXPORT_FILE);
             st_check(st, se_file_has(bm, "RABM2") && se_file_has(bm, " 2 She carried"), "state .bm keeps the tag (RABM2)");
-            st_check(st, app_export_pending(app) && app_exports_written(app) == 0 && access(exp, F_OK) != 0,
-                     "export staged, nothing written while reading");
+            /* Paused: each change writes bookmarks.txt at once (no
+             * narration to protect, nothing left to a later close). */
+            st_check(st, !app_export_pending(app) && app_exports_written(app) >= 1 && se_file_has(exp, "[Idea] She carried"),
+                     "not narrating: the change is written at once (%d written, pending %d)", app_exports_written(app),
+                     app_export_pending(app));
+            st_check(st, se_file_has(exp, "The Lantern Keeper") && se_file_has(exp, "Ch 1 \xC2\xB7 The Light on the Point"),
+                     "bookmarks.txt reads title, chapter and the note");
+            /* Narrating: the write waits; leaving the reader writes it. */
+            int w0 = app_exports_written(app);
+            mock_backend_set_playing(app_backend(app), 1);
+            app_poll_now(app);
+            ra_ui_set_bookmark_tag(ui, 0, RA_UI_TAG_QUOTE);
+            st_check(st, app_export_pending(app) && app_exports_written(app) == w0 && se_file_has(exp, "[Idea] She carried"),
+                     "narrating: the change waits (pending %d, written %d)", app_export_pending(app), app_exports_written(app) - w0);
             app_show_library(app);
             advance_ms(st, app, 100);
-            st_check(st, app_exports_written(app) == 0 && access(exp, F_OK) != 0, "still nothing while the Library shows");
+            st_check(st, !app_export_pending(app) && app_exports_written(app) == w0 + 1 && se_file_has(exp, "[Quote] She carried"),
+                     "the reader closes to the Library (narration on): written (%d)", app_exports_written(app) - w0);
+            /* Back to the narrating book (no reload), change, quit from
+             * the reader: the quit writes it. */
             r0 = app_library_row(app, 0);
             if(r0) cf_tap_obj(app, r0, -1);
             advance_ms(st, app, 200);
-            st_check(st, app_exports_written(app) == 1, "Library closes: bookmarks.txt written (%d)", app_exports_written(app));
-            st_check(st, se_file_has(exp, "The Lantern Keeper") && se_file_has(exp, "[Idea] She carried") &&
-                         se_file_has(exp, "Ch 1 \xC2\xB7 The Light on the Point"),
-                     "bookmarks.txt reads title, chapter and the note");
             ui = app_ui_mut(app);
-            st_check(st, ui && ra_ui_bookmarks(ui)[0].tag == RA_UI_TAG_IDEA, "the note survives a reopen");
+            st_check(st, ui && !app_library_in_library(app), "back to the narrating book");
+            if(ui) ra_ui_set_bookmark_tag(ui, 0, RA_UI_TAG_IDEA);
+            st_check(st, app_export_pending(app), "narrating again: staged (%d)", app_export_pending(app));
+            app_request_quit(app);
+            st_check(st, !app_export_pending(app) && se_file_has(exp, "[Idea] She carried"),
+                     "quit from the reader writes the staged export (pending %d)", app_export_pending(app));
         }
         ptr_detach();
         app_destroy(app);
+    }
+    /* A relaunch loses the in-RAM flag (device): opening the book rewrites
+     * a missing or stale bookmarks.txt from the .bm. */
+    {
+        char exp[1600];
+        snprintf(exp, sizeof(exp), "%s/%s", book, RA_UI_EXPORT_FILE);
+        unlink(exp);
+        app = app_create(&lo, err, sizeof(err));
+        if(st_check(st, app != NULL, "library app (relaunch): %s", err)) {
+            ptr_attach();
+            lv_timer_handler();
+            st_check(st, access(exp, F_OK) != 0, "relaunch: the export is missing");
+            lv_obj_t *r0 = app_library_row(app, 0);
+            if(r0) cf_tap_obj(app, r0, -1);
+            advance_ms(st, app, 400);
+            ra_ui_t *ui = app_ui_mut(app);
+            st_check(st, ui && ra_ui_bookmarks(ui)[0].tag == RA_UI_TAG_IDEA, "the note survives a reopen");
+            st_check(st, se_file_has(exp, "[Idea] She carried") && !app_export_pending(app),
+                     "book open rewrites the missing bookmarks.txt from the .bm");
+            int w1 = app_exports_written(app);
+            app_show_library(app);
+            r0 = app_library_row(app, 0);
+            if(r0) cf_tap_obj(app, r0, -1);
+            advance_ms(st, app, 400);
+            st_check(st, app_exports_written(app) == w1, "an up-to-date export is not rewritten (%d)", app_exports_written(app) - w1);
+            ptr_detach();
+            app_destroy(app);
+        }
     }
     st_step_end(st, id, fb, NULL, "search: keys, debounce, index hits, rows, jump, glide, keyboard hide, edge close, free on close; notes + export");
 }

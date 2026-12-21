@@ -4716,6 +4716,9 @@ def cmd_validate(args) -> int:
     gw = glyph_warning(summary["glyphs"])
     if gw:
         print("warning: %s" % gw, file=sys.stderr)
+    if summary.get("search") is None:
+        print("warning: no search index: Search on the iPod will say 'This book has no search index'; "
+              "add one with: readalong_pack.py index %s" % args.dir, file=sys.stderr)
     print(
         "valid: %s - %d chapter(s), %d/%d sentences narrated, %d cue row(s) (%d text, %d unmatched, %d gap), %d audio file(s)"
         % (

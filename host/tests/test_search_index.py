@@ -120,6 +120,39 @@ class SearchIndexTest(unittest.TestCase):
         for q in ["lantern", "the", "light point", "sto", "mara", "evening sun", "qqq"]:
             self.assertEqual(self.run_c(idx_path, q), brute(chapters, q), q)
 
+    def test_validate_warns_when_a_package_has_no_index(self):
+        """Older packages (made before search) validate but say Search will
+        be empty, and 'index' fixes them in place."""
+        import contextlib
+        import io
+        import json
+        pkg = os.path.join(self.tmp, "noindex")
+        shutil.rmtree(pkg, ignore_errors=True)
+        shutil.copytree(FIXTURE, pkg)
+        os.remove(os.path.join(pkg, hp.SEARCH_INDEX_FILE))
+        mpath = os.path.join(pkg, "manifest.json")
+        with open(mpath, encoding="utf-8") as f:
+            man = json.load(f)
+        man["book"].pop("search", None)
+        with open(mpath, "w", encoding="utf-8") as f:
+            json.dump(man, f)
+
+        class A:
+            dir = pkg
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(hp.cmd_validate(A()), 0)
+        self.assertIn("no search index", err.getvalue())
+        self.assertIn("readalong_pack.py index", err.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(hp.cmd_index(A()), 0)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(hp.cmd_validate(A()), 0)
+        self.assertNotIn("no search index", err.getvalue())
+        self.assertIsNotNone(hp.validate_package(pkg)["search"])
+
     def test_stale_index_is_rejected(self):
         tmp = os.path.join(self.tmp, "pkg")
         shutil.copytree(FIXTURE, tmp)

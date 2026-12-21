@@ -249,6 +249,8 @@ static void cb_seek(void *ctx, int32_t target_ms)
     app_poll_now(a);
 }
 
+static void mock_flush_export(app_t *a, const char *why);
+
 static void cb_set_playing(void *ctx, int playing)
 {
     app_t *a = (app_t *)ctx;
@@ -256,6 +258,7 @@ static void cb_set_playing(void *ctx, int playing)
     int now = mock_backend_set_playing(a->backend, playing);
     app_log(a, "transport: %s (MOCK clock, audio_id=%s)", now ? "play" : "pause",
             mock_backend_audio_id(a->backend));
+    if(!now) mock_flush_export(a, "pause");
     app_poll_now(a);
 }
 
@@ -372,6 +375,8 @@ static void cb_bookmarks_changed(void *ctx)
     }
     app_log(a, "bookmarks: %d saved -> %s %s", ra_ui_bookmark_count(a->ui), path, ok ? "ok" : "FAILED");
     mock_stage_export(a);
+    /* Device policy: written at once unless our narration is playing. */
+    if(a->backend == NULL || !mock_backend_playing(a->backend)) mock_flush_export(a, "change");
 }
 
 /* ---- Search -------------------------------------------------------------- */
@@ -442,7 +447,8 @@ static int cb_line_text(void *ctx, int ch, int line, char *buf, int cap)
     return ra_sx_line_of(a->lt_text, line, buf, cap);
 }
 
-/* Format the Mac export now (cheap, no I/O); the file is written later. */
+/* Format the Mac export now (cheap, no I/O). Written at once when nothing
+ * plays, else at the next pause, reader close, book open or quit. */
 static void mock_stage_export(app_t *a)
 {
     if(a == NULL || a->ui == NULL || !a->library_mode) return;
@@ -453,7 +459,7 @@ static void mock_stage_export(app_t *a)
     a->export_pending = 1;
 }
 
-/* The Library closes (a book opens from it, or the app quits there). */
+/* Write the staged export (tmp + rename). */
 static void mock_flush_export(app_t *a, const char *why)
 {
     if(a == NULL || !a->export_pending) return;
@@ -482,6 +488,27 @@ static void mock_load_bookmarks(app_t *a)
     fclose(f);
     int k = ra_ui_bookmarks_parse(a->ui, buf, (int)n);
     app_log(a, "bookmarks: %d loaded from %s", k, path);
+}
+
+/* Book open: bookmarks.txt must match the .bm just loaded (the pending flag
+ * does not survive a relaunch on the device). Rewrite it when it differs. */
+static void mock_reconcile_export(app_t *a)
+{
+    if(a == NULL || a->ui == NULL || !a->library_mode) return;
+    char path[RA_PKG_PATH_CAP + 32];
+    snprintf(path, sizeof(path), "%s/%s", a->current_package_dir, RA_UI_EXPORT_FILE);
+    FILE *f = fopen(path, "rb");
+    if(f == NULL && ra_ui_bookmark_count(a->ui) == 0) return;
+    mock_stage_export(a);
+    int same = 0;
+    if(f != NULL) {
+        char old[RA_UI_EXPORT_CAP + 1];
+        size_t n = fread(old, 1, sizeof(old), f);
+        fclose(f);
+        same = a->export_pending && n == (size_t)a->export_len && memcmp(old, a->export_buf, n) == 0;
+    }
+    if(same) a->export_pending = 0;
+    else mock_flush_export(a, "reconcile on open");
 }
 
 static void mock_current_settings(const app_t *a, ra_settings_t *s)
@@ -1428,6 +1455,7 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
             a->loaded->max_page_used_px, RA_UI_PAGE_BUDGET);
     app_log(a, "state file: %s", a->state_path);
     mock_load_bookmarks(a);
+    mock_reconcile_export(a);
     /* Opened at a saved position: say where for 3 s (goals F9, strip 5). */
     if(a->restored && start_pos > (int32_t)cm->start_ms) {
         ra_ui_show_resumed(a->ui);
@@ -1698,6 +1726,7 @@ int app_open_library_book(app_t *app, int index)
         if(app->lib) ra_library_set_notice(app->lib, RA_LIB_BROKEN_NOTICE);
         return -1;
     }
+    mock_flush_export(app, "library closes");
     if(app->lib_narrating && app->ui != NULL && index == app->current_book) {
         /* "Now reading": back to the narrating reader as it is, nothing
          * reloads (device: RAOPEN b=0x80000000). */
@@ -1709,7 +1738,6 @@ int app_open_library_book(app_t *app, int index)
         return 0;
     }
     app->lib_narrating = 0;
-    mock_flush_export(app, "library closes");
     if(app->lib_set) ra_setpanel_show(app->lib_set, 0);
     if(app->ui != NULL) app_save_position(app, "switch");
     if(app->lib) ra_library_show(app->lib, 0);
@@ -1732,6 +1760,7 @@ int app_open_library_book(app_t *app, int index)
 int app_show_library(app_t *app)
 {
     if(app == NULL || !app->library_mode || app->lib == NULL) return -1;
+    mock_flush_export(app, "reader closes");
     if(app->ui != NULL && app->backend != NULL && mock_backend_playing(app->backend) &&
        app->current_book >= 0) {
         /* Spec: narration keeps playing in the Library, which shows the book
@@ -1927,7 +1956,7 @@ void app_request_quit(app_t *app)
         app->quit_saved = 1;
         app_save_position(app, "quit");
     }
-    if(app->in_library) mock_flush_export(app, "library closes (quit)");
+    mock_flush_export(app, "quit");
     app->quit = 1;
 }
 
