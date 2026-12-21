@@ -5,6 +5,7 @@
  * play inside a switch, a lead drop and an overlay deleted mid-flight, a
  * second tap while one settles. No SDL window. */
 #include "ra_transition.h"
+#include "ra_depth.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -107,11 +108,11 @@ static void check_slide(int kind, const uint16_t *mov, const uint16_t *under, in
             src = under;
             from = u + (max - d) / RA_TR_PARALLAX_DIV;
             k -= RA_TR_DIM_MAX_OPA * (max - d) / max * 256 / 255;
-            int width = RA_TR_SHADOW_PX, f = width - (d - 1 - u);
-            if(f > 0) {
-                int a = RA_TR_SHADOW_MAX_OPA * f * f / (width * width);
-                k = k * (255 - a) / 255;
-            }
+            int plen = 0;
+            const uint8_t *prof = ra_depth_profile(kind == RA_TR_LIBRARY ? RA_DEPTH_LEFT :
+                                                   kind == RA_TR_CONTENTS ? RA_DEPTH_DOWN : RA_DEPTH_UP, 0, &plen);
+            int dist = d - 1 - u;          /* from the moving edge */
+            if(dist < plen && prof[dist]) k = k * (255 - prof[dist]) / 255;
         }
         for(int v = 0; v < W * H / max; v++) {
             uint32_t want = color(src[index_at(kind, from, v)], k);
@@ -204,7 +205,7 @@ static void run(int kind, int push, const lv_area_t *row)
     assert(ra_trans_switching() == RA_TR_NONE);
     assert(ra_trans_active() && !ra_trans_dragging());
     assert(ra_trans_kind() == (row ? RA_TR_ZOOM : kind));
-    assert(allocs == (row ? 2u : 3u));
+    assert(allocs == 2u);   /* two snapshots; the shadow profile is .rodata */
     assert(!lv_display_is_invalidation_enabled(disp));
     fill();
     /* BACK: the old screen (the first snapshot) moves; PUSH: the new one. */
@@ -331,7 +332,7 @@ int main(void)
     inner_calls = 0;
     sw_inner = inner_nested;
     assert(ra_trans_play(RA_TR_LIBRARY, RA_TR_PLAY_PUSH, lv_screen_active(), sw, NULL) == 1);
-    assert(inner_calls == 1 && ra_trans_kind() == RA_TR_LIBRARY && allocs == 3);
+    assert(inner_calls == 1 && ra_trans_kind() == RA_TR_LIBRARY && allocs == 2);
     /* A second tap while it settles: the first gives way, nothing leaks. */
     clock_us += 8000;
     ra_trans_present();
@@ -340,7 +341,7 @@ int main(void)
     uint32_t ab0 = ra_trans_count(RA_TR_OUT_ABORT);
     reset_sw();
     assert(ra_trans_play(RA_TR_SETTINGS, RA_TR_PLAY_BACK, lv_screen_active(), sw, NULL) == 1);
-    assert(ra_trans_count(RA_TR_OUT_ABORT) == ab0 + 1 && allocs == 3 && ra_trans_kind() == RA_TR_SETTINGS);
+    assert(ra_trans_count(RA_TR_OUT_ABORT) == ab0 + 1 && allocs == 2 && ra_trans_kind() == RA_TR_SETTINGS);
     /* The lead drops mid-flight: it snaps to the end, nothing held. */
     clock_us += 8000;
     ra_trans_present();

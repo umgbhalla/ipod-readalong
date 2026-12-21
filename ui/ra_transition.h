@@ -62,9 +62,11 @@ extern "C" {
 #define RA_TR_W               240
 #define RA_TR_H               432
 #define RA_TR_SNAP_BYTES      (RA_TR_W * RA_TR_H * 2)   /* one RGB565 snapshot */
-#define RA_TR_SHADOW_PX       10
-#define RA_TR_SHADOW_MAX_OPA  96      /* at the moving edge */
-#define RA_TR_DIM_MAX_OPA     110     /* destination dim while fully covered */
+/* The moving layer's shadow is the const L3 profile of the edge it shows
+ * (ui/ra_depth.h ra_depth_profile: 10 to 16 px, Light x 0.45), read per
+ * line from .rodata (docs/ux/depth-system.md 6.4). */
+#define RA_TR_SHADOW_PX       16      /* longest profile */
+#define RA_TR_DIM_MAX_OPA     64      /* covered layer x0.749 at full cover (depth-system 6.3) */
 #define RA_TR_PARALLAX_DIV    3       /* destination moves at 1/3 speed */
 #define RA_TR_SETTLE_MAX_MS   200
 #define RA_TR_SETTLE_MIN_MS   60
@@ -79,6 +81,14 @@ extern "C" {
 #define RA_TR_CONTENTS  2   /* up from the bottom strip: reader slides up over Contents */
 #define RA_TR_SETTINGS  3   /* down from the top bar: reader slides down over Settings */
 #define RA_TR_ZOOM      4   /* F11b, played only: the figure viewer grows from its row */
+/* The portrait drawer (Rev 4, depth-system 6.1): an L3 sheet rising from the
+ * bottom over the page, which dims under it by up to x0.749. The sheet's rest
+ * top is ra_trans_set_sheet_top() (110: 322 px tall). SHEET opens (finger
+ * travel = how far the sheet rose; dest = the screen with the sheet open),
+ * SHEET_DOWN closes (travel = how far it dropped; dest = the screen without
+ * it). Same snapshots, commit rule, settle and lead guard as the slides. */
+#define RA_TR_SHEET     5
+#define RA_TR_SHEET_DOWN 6
 
 /* F11b played transitions (no finger): ra_trans_play / ra_trans_zoom.
  *   RA_TR_PLAY_BACK  the current screen leaves along kind's direction and
@@ -205,6 +215,13 @@ int ra_trans_zoom(int push, const lv_area_t *row, lv_obj_t *screen, ra_trans_swi
  * (between its two snapshots), else RA_TR_NONE. The owner can defer work
  * that would only delay the first frame (a position write). */
 int ra_trans_switching(void);
+
+/* The drawer: its rest top in screen px (default 110). */
+void ra_trans_set_sheet_top(int top);
+int ra_trans_sheet_top(void);
+/* Played drawer: open (1) rises the sheet that sw(ctx) shows, close (0)
+ * drops it. Same return and guard as ra_trans_play. */
+int ra_trans_sheet(int open, lv_obj_t *screen, ra_trans_switch_fn sw, void *ctx);
 
 /* Keep the overlay above whatever the switch showed. */
 void ra_trans_raise(void);

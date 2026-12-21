@@ -18,6 +18,7 @@
  */
 #include "ra_theme.h"
 #include "ra_widgets.h"
+#include "ra_depth.h"
 
 static const ra_palette_t s_light = {
     .paper       = 0xF6F0E4u,
@@ -87,6 +88,7 @@ int ra_theme_get(void)
 void ra_theme_set(int theme)
 {
     s_theme = (theme == RA_THEME_DARK) ? RA_THEME_DARK : RA_THEME_LIGHT;
+    ra_depth_set_dark(s_theme == RA_THEME_DARK);
 }
 
 const char *ra_theme_name(int theme)

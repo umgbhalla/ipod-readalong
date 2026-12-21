@@ -72,14 +72,14 @@ LV_SRCS  := $(shell find $(LVGL_DIR)/src -name '*.c' | sort)
 LV_OBJS  := $(patsubst $(LVGL_DIR)/src/%.c,$(LVOBJ)/%.o,$(LV_SRCS))
 
 CORE_SRCS := $(REPO_DIR)/core/readalong.c
-UI_SRCS   := $(REPO_DIR)/ui/ra_setpanel.c $(REPO_DIR)/ui/ra_widgets.c $(REPO_DIR)/ui/ra_ui.c $(REPO_DIR)/ui/ra_library.c $(REPO_DIR)/ui/ra_theme.c $(REPO_DIR)/ui/ra_figure.c $(REPO_DIR)/ui/ra_inline.c $(REPO_DIR)/ui/ra_inline_map.c $(REPO_DIR)/ui/ra_transition.c $(REPO_DIR)/ui/ra_present.c
+UI_SRCS   := $(REPO_DIR)/ui/ra_setpanel.c $(REPO_DIR)/ui/ra_widgets.c $(REPO_DIR)/ui/ra_ui.c $(REPO_DIR)/ui/ra_library.c $(REPO_DIR)/ui/ra_theme.c $(REPO_DIR)/ui/ra_figure.c $(REPO_DIR)/ui/ra_inline.c $(REPO_DIR)/ui/ra_inline_map.c $(REPO_DIR)/ui/ra_transition.c $(REPO_DIR)/ui/ra_present.c $(REPO_DIR)/ui/ra_depth.c $(REPO_DIR)/ui/ra_depth_assets.c
 HOST_SRCS := $(MOCK_DIR)/mock_backend.c $(MOCK_DIR)/ra_package.c $(MOCK_DIR)/app.c \
              $(MOCK_DIR)/selftest.c $(MOCK_DIR)/main.c
 HOST_OBJS := $(patsubst $(MOCK_DIR)/%.c,$(OBJ)/%.o,$(HOST_SRCS))
 CORE_OBJS := $(OBJ)/core_readalong.o
 FONT_SRCS := $(sort $(wildcard $(REPO_DIR)/ui/fonts/*.c))
 FONT_OBJS := $(patsubst $(REPO_DIR)/ui/fonts/%.c,$(OBJ)/font_%.o,$(FONT_SRCS))
-UI_OBJS   := $(OBJ)/ui_ra_ui.o $(OBJ)/ui_ra_library.o $(OBJ)/ui_ra_theme.o $(OBJ)/ui_ra_figure.o $(OBJ)/ui_ra_inline.o $(OBJ)/ui_ra_inline_map.o $(OBJ)/ui_ra_icons.o $(OBJ)/ui_ra_widgets.o $(OBJ)/ui_ra_setpanel.o $(OBJ)/ui_ra_transition.o $(OBJ)/ui_ra_present.o $(FONT_OBJS)
+UI_OBJS   := $(OBJ)/ui_ra_ui.o $(OBJ)/ui_ra_library.o $(OBJ)/ui_ra_theme.o $(OBJ)/ui_ra_figure.o $(OBJ)/ui_ra_inline.o $(OBJ)/ui_ra_inline_map.o $(OBJ)/ui_ra_icons.o $(OBJ)/ui_ra_widgets.o $(OBJ)/ui_ra_setpanel.o $(OBJ)/ui_ra_transition.o $(OBJ)/ui_ra_present.o $(OBJ)/ui_ra_depth.o $(OBJ)/ui_ra_depth_assets.o $(FONT_OBJS)
 
 .PHONY: all clean run selftest lvgl-only print-config
 
@@ -147,6 +147,14 @@ $(OBJ)/ui_ra_transition.o: $(REPO_DIR)/ui/ra_transition.c $(REPO_DIR)/ui/ra_tran
 	@mkdir -p $(dir $@) $(DEPS)
 	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_transition.d -c $< -o $@
 
+$(OBJ)/ui_ra_depth.o: $(REPO_DIR)/ui/ra_depth.c $(REPO_DIR)/ui/ra_depth.h $(REPO_DIR)/ui/ra_depth_assets.h $(MOCK_DIR)/lv_conf.h
+	@mkdir -p $(dir $@) $(DEPS)
+	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_depth.d -c $< -o $@
+
+$(OBJ)/ui_ra_depth_assets.o: $(REPO_DIR)/ui/ra_depth_assets.c $(REPO_DIR)/ui/ra_depth_assets.h $(MOCK_DIR)/lv_conf.h
+	@mkdir -p $(dir $@) $(DEPS)
+	$(CC) $(APP_CFLAGS) -c $< -o $@
+
 $(OBJ)/ui_ra_icons.o: $(REPO_DIR)/ui/icons/ra_icons.c $(REPO_DIR)/ui/icons/ra_icons.h $(MOCK_DIR)/lv_conf.h
 	@mkdir -p $(dir $@) $(DEPS)
 	$(CC) $(APP_CFLAGS) -c $< -o $@
@@ -165,10 +173,10 @@ run: $(BIN)
 $(BUILD)/test-contents: $(OBJ)/test_contents.o $(CORE_OBJS) $(UI_OBJS) $(LVLIB)
 	$(CC) $^ -lm -o $@
 
-$(BUILD)/test-transition: $(OBJ)/test_transition.o $(OBJ)/ui_ra_transition.o $(OBJ)/ui_ra_present.o $(LVLIB)
+$(BUILD)/test-transition: $(OBJ)/test_transition.o $(OBJ)/ui_ra_transition.o $(OBJ)/ui_ra_present.o $(OBJ)/ui_ra_depth.o $(OBJ)/ui_ra_depth_assets.o $(LVLIB)
 	$(CC) $^ -lm -o $@
 
-$(BUILD)/test-slides: $(OBJ)/test_slides.o $(OBJ)/ui_ra_transition.o $(OBJ)/ui_ra_present.o $(LVLIB)
+$(BUILD)/test-slides: $(OBJ)/test_slides.o $(OBJ)/ui_ra_transition.o $(OBJ)/ui_ra_present.o $(OBJ)/ui_ra_depth.o $(OBJ)/ui_ra_depth_assets.o $(LVLIB)
 	$(CC) $^ -lm -o $@
 
 # Optional full-book replay. Use an existing segmented package, never a device.

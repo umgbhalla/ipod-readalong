@@ -2,6 +2,7 @@
  * the display back to LVGL and verify a normal redraw. No SDL window. */
 #include "ra_transition.h"
 #include "ra_present.h"
+#include "ra_depth.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,7 +76,11 @@ static void compare(int kind)
     lv_display_t *disp = lv_display_get_default();
     assert(ra_trans_begin(kind, lv_screen_active(), destination, NULL));
     assert(!lv_display_is_invalidation_enabled(disp));
-    assert(allocations == 3);
+    assert(allocations == 2);   /* the snapshots only: the shadow is .rodata */
+    int plen = 0;
+    const uint8_t *prof = ra_depth_profile(kind == RA_TR_LIBRARY ? RA_DEPTH_LEFT :
+                                           kind == RA_TR_CONTENTS ? RA_DEPTH_DOWN : RA_DEPTH_UP, 0, &plen);
+    assert(plen > 0 && plen <= RA_TR_SHADOW_PX);
     /* Every RGB565 value, solid runs, alternating pairs, odd edges. */
     for(unsigned i = 0; i < W * H; i++) {
         images[0][i] = i < 65536 ? i : i / 79;
@@ -98,11 +103,8 @@ static void compare(int kind)
             if(u < d) {
                 from = u + (max - d) / RA_TR_PARALLAX_DIV;
                 k -= RA_TR_DIM_MAX_OPA * (max - d) / max * 256 / 255;
-                int width = RA_TR_SHADOW_PX, f = width - (d - 1 - u);
-                if(f > 0) {
-                    int a = RA_TR_SHADOW_MAX_OPA * f * f / (width * width);
-                    k = k * (255 - a) / 255;
-                }
+                int dist = d - 1 - u;      /* from the moving edge */
+                if(dist < plen && prof[dist]) k = k * (255 - prof[dist]) / 255;
             }
             for(int v = 0; v < W * H / max; v++) {
                 uint16_t c = images[u < d][index_at(kind, from, v)];
@@ -116,6 +118,50 @@ static void compare(int kind)
     assert(!allocations && !ra_trans_active() && lv_display_is_invalidation_enabled(disp));
     lv_refr_now(disp);
     assert(flushes > before);
+}
+
+/* The drawer: the page dims under the rising sheet, the L3 up profile
+ * darkens the lines above its edge, the sheet shows its rows from its rest
+ * top. Every pixel at every rise, opening and closing. */
+static void compare_sheet(int kind)
+{
+    lv_display_t *disp = lv_display_get_default();
+    assert(ra_trans_begin(kind, lv_screen_active(), destination, NULL));
+    assert(allocations == 2);
+    int plen = 0;
+    const uint8_t *prof = ra_depth_profile(RA_DEPTH_UP, 0, &plen);
+    for(unsigned i = 0; i < W * H; i++) {
+        images[0][i] = i < 65536 ? i : i / 79;
+        images[1][i] = i < 65536 ? 65535 - i : i & 1 ? 0x1234 : 0xabcd;
+    }
+    int D = ra_trans_distance(kind), top = ra_trans_sheet_top();
+    assert(D == H - top);
+    const uint16_t *page = images[kind == RA_TR_SHEET ? 0 : 1], *sheet = images[kind == RA_TR_SHEET ? 1 : 0];
+    unsigned before = flushes;
+    int positions = 0;
+    for(int d = 0; d <= D; d += (d < 20 || d > D - 20) ? 1 : 7) {
+        ra_trans_drag(d);
+        ra_trans_present();
+        ra_trans_present();
+        positions++;
+        int o = kind == RA_TR_SHEET ? d : D - d, T = H - o;
+        int kd = 256 - RA_TR_DIM_MAX_OPA * o / D * 256 / 255;
+        for(int y = 0; y < H; y++) {
+            int k = kd;
+            const uint16_t *src = page + y * W;
+            if(y >= T) {
+                k = 256;
+                src = sheet + (y - T + top) * W;
+            }
+            else if(T - 1 - y < plen && prof[T - 1 - y]) k = kd * (255 - prof[T - 1 - y]) / 255;
+            for(int x = 0; x < W; x++) assert(fb[y * W + x] == color(src[x], (unsigned)k));
+        }
+    }
+    assert(flushes == before);
+    assert(ra_trans_release() == 1);
+    assert(ra_trans_last()->surface_frames == (uint32_t)positions);
+    assert(!allocations && !ra_trans_active() && lv_display_is_invalidation_enabled(disp));
+    lv_refr_now(disp);
 }
 
 /* An independent source image catches overlapping copies, including
@@ -208,6 +254,8 @@ int main(void)
     compare(RA_TR_LIBRARY);
     compare(RA_TR_CONTENTS);
     compare(RA_TR_SETTINGS);
+    compare_sheet(RA_TR_SHEET);
+    compare_sheet(RA_TR_SHEET_DOWN);
     assert(ra_trans_begin(RA_TR_SETTINGS, screen, destination, NULL));
     ra_trans_drag(90);
     ra_trans_present();
@@ -248,6 +296,6 @@ int main(void)
     ra_trans_set_env(NULL);
     lv_display_delete(disp);
     lv_deinit();
-    puts("Direct slides passed 2229 positions, lead drop, abort, delete and LVGL fallback");
+    puts("Direct slides passed 2229 positions, drawer open/close every rise, lead drop, abort, delete and LVGL fallback");
     return 0;
 }

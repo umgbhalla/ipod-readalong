@@ -1,6 +1,7 @@
 /* ra_transition.c — interactive edge-swipe transitions, see ra_transition.h. */
 #include "ra_transition.h"
 #include "ra_present.h"
+#include "ra_depth.h"
 #include "lvgl_private.h"
 
 #define TR_STRIDE  (RA_TR_W * 2)
@@ -17,8 +18,9 @@ static const lv_area_t full = { 0, 0, RA_TR_W - 1, RA_TR_H - 1 };
 
 static struct {
     int kind, axis, sign, dist;
-    uint8_t *cur, *dst, *shadow;
-    uint32_t shadow_bytes;
+    uint8_t *cur, *dst;
+    const uint8_t *prof;     /* the moving edge's L3 profile (const), nearest first */
+    int plen;
     lv_obj_t *ov;
     int offset;
     int dragging, settling, target;
@@ -32,7 +34,7 @@ static struct {
     uint32_t last_drag_us, settle_first_us;
     lv_display_t *surface_display;
     int presented;
-    lv_image_dsc_t img_dst, img_cur, img_shadow;
+    lv_image_dsc_t img_dst, img_cur;
     lv_anim_t anim;
 } s;
 
@@ -79,8 +81,20 @@ static int lead_ok(void)
     return l >= RA_TR_MIN_LEAD_MS;
 }
 
+static int s_sheet_top = 110;
+
+void ra_trans_set_sheet_top(int top)
+{
+    if(top >= 0 && top < RA_TR_H - 1) s_sheet_top = top;
+}
+
+int ra_trans_sheet_top(void) { return s_sheet_top; }
+
+static int is_sheet(int kind) { return kind == RA_TR_SHEET || kind == RA_TR_SHEET_DOWN; }
+
 int ra_trans_distance(int kind)
 {
+    if(is_sheet(kind)) return RA_TR_H - s_sheet_top;
     return kind == RA_TR_LIBRARY || kind == RA_TR_ZOOM ? RA_TR_W : RA_TR_H;
 }
 
@@ -114,8 +128,7 @@ static void free_buffers(void)
 {
     if(s.cur) s_env.free(s.cur);
     if(s.dst) s_env.free(s.dst);
-    if(s.shadow) s_env.free(s.shadow);
-    s.cur = s.dst = s.shadow = NULL;
+    s.cur = s.dst = NULL;
 }
 
 void ra_trans_unload(void)
@@ -191,33 +204,14 @@ static int render_screen(lv_obj_t *scr, uint8_t *buf)
     return 1;
 }
 
-/* The shadow strip, once per transition: RA_TR_SHADOW_PX across the axis,
- * darkest next to the moving edge, quadratic falloff. */
-static void build_shadow(void)
+/* The moving layer's shadow: the const L3 profile of the edge it shows
+ * (depth-system 6.4), nearest the edge first. No buffer, no build: each
+ * shadow line reads one byte of .rodata. */
+static void pick_profile(void)
 {
-    int S = RA_TR_SHADOW_PX;
-    int len = s.axis == 0 ? RA_TR_H : RA_TR_W;
-    for(int i = 0; i < S; i++) {
-        /* distance from the moving edge, 0 = adjacent */
-        int d = s.sign > 0 ? S - 1 - i : i;
-        int f = S - d;                                   /* S .. 1 */
-        uint8_t a = (uint8_t)(RA_TR_SHADOW_MAX_OPA * f * f / (S * S));
-        if(s.axis == 0) {
-            for(int y = 0; y < len; y++) s.shadow[y * S + i] = a;
-        }
-        else {
-            for(int x = 0; x < len; x++) s.shadow[i * len + x] = a;
-        }
-    }
-    lv_image_dsc_t *d = &s.img_shadow;
-    lv_memzero(d, sizeof(*d));
-    d->header.magic = LV_IMAGE_HEADER_MAGIC;
-    d->header.cf = LV_COLOR_FORMAT_A8;
-    d->header.w = s.axis == 0 ? S : RA_TR_W;
-    d->header.h = s.axis == 0 ? RA_TR_H : S;
-    d->header.stride = d->header.w;
-    d->data = s.shadow;
-    d->data_size = s.shadow_bytes;
+    int facing = s.kind == RA_TR_LIBRARY ? RA_DEPTH_LEFT : s.kind == RA_TR_CONTENTS ? RA_DEPTH_DOWN : RA_DEPTH_UP;
+    s.prof = ra_depth_profile(facing, ra_depth_set(), &s.plen);
+    if(s.plen > RA_TR_SHADOW_PX) s.plen = RA_TR_SHADOW_PX;
 }
 
 /* d = a view of rows or columns [start, start + len) of a snapshot. */
@@ -379,9 +373,9 @@ static void draw_direct(lv_layer_t *layer, lv_area_t base, int previous)
         int a = s.sign > 0 ? 0 : D - d;                  /* destination span on screen */
         int org = s.sign > 0 ? -lag : lag;               /* buffer = screen - org */
         int ox = base.x1 + (ax ? org : 0), oy = base.y1 + (ax ? 0 : org);
-        /* the shadow lines: RA_TR_SHADOW_PX next to the edge, inside the span */
-        int s0 = s.sign > 0 ? d - RA_TR_SHADOW_PX : D - d;
-        int s1 = s0 + RA_TR_SHADOW_PX;
+        /* the shadow lines: the profile next to the edge, inside the span */
+        int s0 = s.sign > 0 ? d - s.plen : D - d;
+        int s1 = s0 + s.plen;
         int lo = a, hi = a + d;                          /* plain dimmed part(s) */
         if(s.sign > 0) hi = s0 > lo ? s0 : lo;
         else lo = s1 < hi ? s1 : hi;
@@ -391,7 +385,7 @@ static void draw_direct(lv_layer_t *layer, lv_area_t base, int previous)
         }
         for(int i = s0; i < s1; i++) {
             if(i < a || i >= a + d) continue;
-            uint32_t sa = s.axis == 0 ? s.shadow[i - s0] : s.shadow[(i - s0) * RA_TR_W];
+            uint32_t sa = s.prof[s.sign > 0 ? s1 - 1 - i : i - s0];
             span_area(&r, &base, i, i + 1);
             blit_rect(layer, clip, &r, s.dst, ox, oy, kd * (255u - sa) / 255u);
         }
@@ -487,6 +481,84 @@ static void draw_zoom_lvgl(lv_layer_t *layer, lv_area_t base)
     layer->_clip_area = old;
 }
 
+/* ---- The drawer (RA_TR_SHEET / RA_TR_SHEET_DOWN) ----------------------------
+ * page: the screen without the sheet; sheet: with it at rest (top
+ * s_sheet_top). At rise o the sheet's top edge is at T = H - o: rows above
+ * show the page dimmed by o / dist (to x0.749), the L3 up profile darkening
+ * the lines just above T; rows from T show the sheet's rows from its rest
+ * top. The moving layer keeps its shadow; the page beneath dims. */
+static int sheet_rise(void)
+{
+    return s.kind == RA_TR_SHEET ? s.offset : s.dist - s.offset;
+}
+
+static void draw_sheet_direct(lv_layer_t *layer, lv_area_t base)
+{
+    const lv_area_t *clip = &layer->_clip_area;
+    const uint8_t *page = s.kind == RA_TR_SHEET ? s.cur : s.dst;
+    const uint8_t *sheet = s.kind == RA_TR_SHEET ? s.dst : s.cur;
+    int o = sheet_rise(), D = s.dist;
+    int T = RA_TR_H - o;
+    uint32_t kd = 256u - (uint32_t)(RA_TR_DIM_MAX_OPA * o / D) * 256u / 255u;
+    lv_area_t r;
+    int s0 = T - s.plen;
+    if(s0 < 0) s0 = 0;
+    if(s0 > 0) {
+        r = base;
+        r.y2 = base.y1 + s0 - 1;
+        blit_rect(layer, clip, &r, page, base.x1, base.y1, kd);
+    }
+    for(int y = s0; y < T; y++) {
+        uint32_t sa = s.prof[T - 1 - y];
+        r = base;
+        r.y1 = r.y2 = base.y1 + y;
+        blit_rect(layer, clip, &r, page, base.x1, base.y1, sa ? kd * (255u - sa) / 255u : kd);
+    }
+    if(o > 0) {
+        r = base;
+        r.y1 = base.y1 + T;
+        blit_rect(layer, clip, &r, sheet, base.x1, base.y1 + T - s_sheet_top, 256u);
+    }
+}
+
+static void draw_sheet_lvgl(lv_layer_t *layer, lv_area_t base)
+{
+    const uint8_t *page = s.kind == RA_TR_SHEET ? s.cur : s.dst;
+    const uint8_t *sheet = s.kind == RA_TR_SHEET ? s.dst : s.cur;
+    int o = sheet_rise(), D = s.dist;
+    int T = RA_TR_H - o;
+    lv_area_t area;
+    lv_draw_image_dsc_t id;
+    sub_image(&s.img_dst, page, 0, T > 0 ? T : 1);
+    span_area(&area, &base, 0, T > 0 ? T : 1);
+    lv_draw_image_dsc_init(&id);
+    id.src = &s.img_dst;
+    lv_draw_image(layer, &id, &area);
+    lv_draw_rect_dsc_t rd;
+    int dim = RA_TR_DIM_MAX_OPA * o / D;
+    if(dim > 0) {
+        lv_draw_rect_dsc_init(&rd);
+        rd.bg_color = lv_color_black();
+        rd.bg_opa = (lv_opa_t)dim;
+        lv_draw_rect(layer, &rd, &area);
+    }
+    for(int i = 0; i < s.plen && T - 1 - i >= 0; i++) {
+        if(s.prof[i] == 0) continue;
+        span_area(&area, &base, T - 1 - i, T - i);
+        lv_draw_rect_dsc_init(&rd);
+        rd.bg_color = lv_color_black();
+        rd.bg_opa = s.prof[i];
+        lv_draw_rect(layer, &rd, &area);
+    }
+    if(o > 0) {
+        sub_image(&s.img_cur, sheet, s_sheet_top, o);
+        span_area(&area, &base, T, RA_TR_H);
+        lv_draw_image_dsc_init(&id);
+        id.src = &s.img_cur;
+        lv_draw_image(layer, &id, &area);
+    }
+}
+
 static void draw_frame(lv_layer_t *layer)
 {
     lv_area_t base, area;
@@ -513,14 +585,15 @@ static void draw_frame(lv_layer_t *layer)
             rd.bg_opa = (lv_opa_t)dim;
             lv_draw_rect(layer, &rd, &area);
         }
-        if(d < D) {
-            int sa = s.sign > 0 ? d - RA_TR_SHADOW_PX : D - d;
-            span_area(&area, &base, sa, sa + RA_TR_SHADOW_PX);
-            lv_draw_image_dsc_t sd;
-            lv_draw_image_dsc_init(&sd);
-            sd.src = &s.img_shadow;
-            sd.recolor = lv_color_black();
-            lv_draw_image(layer, &sd, &area);
+        for(int i = 0; d < D && i < s.plen; i++) {
+            int line = s.sign > 0 ? d - 1 - i : D - d + i;
+            if(line < a || line >= a + d || s.prof[i] == 0) continue;
+            span_area(&area, &base, line, line + 1);
+            lv_draw_rect_dsc_t rd;
+            lv_draw_rect_dsc_init(&rd);
+            rd.bg_color = lv_color_black();
+            rd.bg_opa = s.prof[i];
+            lv_draw_rect(layer, &rd, &area);
         }
     }
     if(d < D) {
@@ -583,10 +656,12 @@ static void ov_event_cb(lv_event_t *e)
     uint32_t t0 = now_us();
     if(direct_ok(layer)) {
         if(s.kind == RA_TR_ZOOM) draw_zoom_direct(layer, ov);
+        else if(is_sheet(s.kind)) draw_sheet_direct(layer, ov);
         else draw_direct(layer, ov, -1);
         s_st.direct_parts++;
     }
     else if(s.kind == RA_TR_ZOOM) draw_zoom_lvgl(layer, ov);
+    else if(is_sheet(s.kind)) draw_sheet_lvgl(layer, ov);
     else draw_frame(layer);
     uint32_t dt = now_us() - t0;
     s_st.blit_us_sum += dt;
@@ -622,6 +697,7 @@ void ra_trans_present(void)
                          .buf_area = full, ._clip_area = full };
     uint32_t t = now_us();
     if(s.kind == RA_TR_ZOOM) draw_zoom_direct(&layer, full);
+    else if(is_sheet(s.kind)) draw_sheet_direct(&layer, full);
     else draw_direct(&layer, full, s.presented);
     ra_present_publish(s.surface_display, &full);
     uint32_t dt = now_us() - t;
@@ -662,21 +738,19 @@ static void init_kind(int kind)
     s.dist = ra_trans_distance(kind);
 }
 
-/* Both snapshots (and the shadow strip for slides), or refuse. */
+/* Both snapshots, or refuse. */
 static int alloc_snaps(int kind)
 {
-    s.shadow_bytes = kind == RA_TR_ZOOM ? 0u : (uint32_t)RA_TR_SHADOW_PX * (s.axis == 0 ? RA_TR_H : RA_TR_W);
     s_st.heap_before = heap_free();
     s.cur = s_env.alloc(TR_ALLOC);
     s.dst = s.cur ? s_env.alloc(TR_ALLOC) : NULL;
-    s.shadow = s.dst && s.shadow_bytes ? s_env.alloc(s.shadow_bytes) : NULL;
-    if(s.dst == NULL || (s.shadow_bytes && s.shadow == NULL)) {
+    if(s.dst == NULL) {
         free_buffers();
         s.kind = RA_TR_NONE;
         refuse(kind, RA_TR_OUT_NO_MEM);
         return 0;
     }
-    s_st.bytes = 2u * TR_ALLOC + s.shadow_bytes;
+    s_st.bytes = 2u * TR_ALLOC;
     s_st.heap_during = heap_free();
     return 1;
 }
@@ -684,7 +758,7 @@ static int alloc_snaps(int kind)
 /* The overlay on top of screen; the surface is taken when it can be. */
 static int make_overlay(int kind, lv_obj_t *screen)
 {
-    if(s.shadow) build_shadow();
+    pick_profile();
     s.ov = lv_obj_create(screen);
     if(s.ov == NULL) {
         free_buffers();
@@ -712,7 +786,7 @@ int ra_trans_begin(int kind, lv_obj_t *screen, ra_trans_dest_fn dest, void *ctx)
     lv_memzero(&s_st, sizeof(s_st));
     s_st.kind = kind;
     s_st.min_lead_ms = -1;
-    if(kind < RA_TR_LIBRARY || kind > RA_TR_SETTINGS || screen == NULL || dest == NULL) return 0;
+    if(((kind < RA_TR_LIBRARY || kind > RA_TR_SETTINGS) && !is_sheet(kind)) || screen == NULL || dest == NULL) return 0;
     if(!lead_ok()) {
         refuse(kind, RA_TR_OUT_LOW_LEAD);
         return 0;
@@ -862,7 +936,7 @@ static int play(int kind, int push, const lv_area_t *row, lv_obj_t *screen, ra_t
         return 0;
     }
     if(s.ov || s.cur) ra_trans_abort();
-    if(!s_enabled || screen == NULL || kind < RA_TR_LIBRARY || kind > RA_TR_ZOOM) {
+    if(!s_enabled || screen == NULL || kind < RA_TR_LIBRARY || kind > RA_TR_SHEET_DOWN) {
         sw(ctx);
         return 0;
     }
@@ -943,6 +1017,12 @@ int ra_trans_zoom(int push, const lv_area_t *row, lv_obj_t *screen, ra_trans_swi
     return play(RA_TR_ZOOM, push, row, screen, sw, ctx);
 }
 
+int ra_trans_sheet(int open, lv_obj_t *screen, ra_trans_switch_fn sw, void *ctx)
+{
+    /* As a completed drag: before = cur, after = dst, offset 0 -> dist. */
+    return play(open ? RA_TR_SHEET : RA_TR_SHEET_DOWN, RA_TR_PLAY_BACK, NULL, screen, sw, ctx);
+}
+
 void ra_trans_raise(void)
 {
     if(s.ov) lv_obj_move_foreground(s.ov);
@@ -967,6 +1047,5 @@ uint32_t ra_trans_bytes_held(void)
     uint32_t n = 0;
     if(s.cur) n += TR_ALLOC;
     if(s.dst) n += TR_ALLOC;
-    if(s.shadow) n += s.shadow_bytes;
     return n;
 }
