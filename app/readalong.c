@@ -93,7 +93,6 @@ static int s_chapter_index = -1;
 /* Voice books: the sentence of s_chapter_index the iPod voice is on, or was
  * on when it stopped. Saved as the book's position (no media clock). */
 static int s_voice_at;
-#define RA_VOICE_POLL_MS 125u
 static char s_root[96] = PKG_ROOT;
 static ra_ui_t *s_ui;
 static ra_library_t *s_lib;
@@ -1630,16 +1629,15 @@ static void speech_start(void *ctx, int sentence)
 static void speech_poll(void)
 {
     if (!speech.state || speech.state == HB_SAY_ENDED || speech.state == HB_SAY_FAILED) return;
-    /* Each status call takes the speech service's refill gate (speechd
-     * speech_lock), the same gate its pump needs to keep the mixer fed.
-     * Polling every frame contended with synthesis and starved the output
-     * (NanoEmu r7bd13d: 6 empty, 5 gaps). A sentence highlight needs no
-     * frame accuracy: 8 Hz while speaking or preparing, 4 Hz when held
-     * (a held voice changes only on a key at Home). */
-    static uint32_t last_poll_ms;
-    uint32_t now = hb_time_uptime_ms();
-    if (now - last_poll_ms < (speech.state == HB_SAY_HELD ? 250u : RA_VOICE_POLL_MS)) return;
-    last_poll_ms = now;
+    /* A held voice changes only on a key at Home: poll it at 4 Hz, not
+     * every frame. Speaking or preparing, every frame keeps the highlight
+     * within a frame of the hardware playhead. */
+    static uint32_t held_poll_ms;
+    if (speech.state == HB_SAY_HELD) {
+        uint32_t now = hb_time_uptime_ms();
+        if (now - held_poll_ms < 250) return;
+        held_poll_ms = now;
+    }
     hb_speech_book_t b = {.voice = {.op = HB_SAY_BOOK_STATUS}};
     if (!hb_speech_book(&b)) return;
     if (b.chapter != (unsigned)s_chapter_index) {
@@ -2884,12 +2882,12 @@ static void open_book_index(int i, int auto_start)
     ra_media_claim(1);   /* the open book owns the media key even if audio failed */
     if (s_ui) ra_ui_set_mock_badge(s_ui, s_be.mock);
     open_ui_for_chapter(start, start_pos, playing, 1);
-    if (s_pkg.vocalizer && !speaking && voice_saved > 0) {
+    if (s_pkg.vocalizer && !speaking && has_saved) {
         int count = s_view->chapter.sentence_count;
         s_voice_at = voice_saved < count ? (int)voice_saved : count - 1;
         if (s_voice_at < 0) s_voice_at = 0;
         hb_trace_log("P5RESUME", (uint32_t)start, (uint32_t)s_voice_at);
-        ra_ui_speech(s_ui, s_voice_at, 0, 0, 0);   /* the page it stopped on */
+        if (s_voice_at > 0) ra_ui_speech(s_ui, s_voice_at, 0, 0, 0);   /* the page it stopped on */
     }
     if (speaking) {
         hb_trace_log("P5ATTACH", live_voice.chapter, live_voice.voice.index);
