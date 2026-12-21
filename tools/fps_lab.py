@@ -54,6 +54,7 @@ DRAWER = ["swipe", 120, 428, 120, 61, 1450]
 EDGE = ["swipe", 2, 216, 229, 216, 1450]
 CONTENTS = ["swipe", 120, 380, 120, 120, 900]
 BACK = ["tap", 30, 22, 180]
+# The sheet's Contents row (RA_UI_SHEET_ROW_Y 288, 44 tall in ui/ra_ui.h).
 POLL = ["assert-trace", "^RA"]
 
 RUNS = {
@@ -64,7 +65,7 @@ RUNS = {
         ("left-edge slide", EDGE, [["wait", 780], POLL, ["tap", 139, 110, 180], ["wait", 1500], POLL]),
     ]),
     "B": dict(package="lab24", gestures=[
-        ("drawer open (24 ch)", DRAWER, [["wait", 780], POLL, ["tap", 120, 266, 150], ["wait", 1500], POLL]),
+        ("drawer open (24 ch)", DRAWER, [["wait", 780], POLL, ["tap", 120, 310, 150], ["wait", 1500], POLL]),
         ("Contents scroll", CONTENTS, [["wait", 2500], POLL, ["wait", 3000], POLL]),
     ]),
 }
