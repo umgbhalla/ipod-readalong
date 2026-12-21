@@ -266,8 +266,7 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
     lv_obj_set_height(p->content, content_h);
     ra_list_init(&p->list, p->body, RA_PULL_BOTTOM);
     p->list.max = content_h - (H - top);
-    /* fades over the rows (24 px under the header, 40 px at the bottom) and
-     * the scroll thumb, above the rows and below nothing else */
+    /* Fixed bottom gradient and thumb, below the header shadow. */
     p->edges = ra_comp_edges(p->root, 0, top, W, H - top, 0, 0, 40, 0);
     p->thumb = ra_comp_scroll_thumb(p->root, W - 6, top, H - top);
     p->list.header = p->header;

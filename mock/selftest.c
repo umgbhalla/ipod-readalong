@@ -7710,9 +7710,8 @@ static void sb_check_slide(st_t *st, const sb_shot_t *s, int ymax, const char *w
                 }
                 if(floor_ok) continue;
             }
-            /* the fade strips' progressive blur is redone per render band
-             * in the 16-bit snapshot: up to 20 per channel there */
-            if(!ep_near(got, want, mov ? 20 : 14)) {
+            /* RGB565 quantization in the transition snapshots. */
+            if(!ep_near(got, want, 14)) {
                 if(bad < 3) st_out(st, "    %s: (%d,%d) %s got %06x want %06x", what, x, y, mov ? "moving" : "under",
                                    (unsigned)got, (unsigned)want);
                 bad++;
@@ -9429,22 +9428,16 @@ static void step_search(st_t *st, const app_opts_t *base)
  * and turns it off. Goldens light + dark.
  * ======================================================================== */
 
-static struct { int on, areas, tall, outside; lv_area_t box; lv_obj_t *edges; } s_wd;
+static struct { int on, areas; lv_area_t view, rect[2]; } s_wd;
 
 static void wd_invalidate_cb(lv_event_t *e)
 {
     if(!s_wd.on) return;
     const lv_area_t *a = lv_event_get_param(e);
     if(a == NULL || (a->x1 == 0 && a->x2 == 0 && a->y1 == 0)) return;
-    if(a->y2 < RA_UI_TEXT_COL_Y || a->y1 >= RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H) return;   /* chrome */
-    /* a fade strip redrawn whole (its blur reads the text under it) */
-    lv_area_t st0, st1;
-    if(s_wd.edges && ra_comp_edges_strips(s_wd.edges, &st0, &st1) &&
-       (lv_area_is_in(a, &st0, 0) || lv_area_is_in(a, &st1, 0))) return;
-    if(getenv("RA_WD_DEBUG")) printf("WD area %d,%d..%d,%d\n", (int)a->x1, (int)a->y1, (int)a->x2, (int)a->y2);
+    if(!lv_area_is_on(a, &s_wd.view)) return;  /* the clock below the text updates independently */
+    if(s_wd.areas < 2) s_wd.rect[s_wd.areas] = *a;
     s_wd.areas++;
-    if(lv_area_get_height(a) > RA_UI_WORD_BAR_H) s_wd.tall++;
-    if(a->x1 < s_wd.box.x1 || a->x2 > s_wd.box.x2 || a->y1 < s_wd.box.y1 || a->y2 > s_wd.box.y2) s_wd.outside++;
 }
 
 /* Frame rate with and without the underline (step 30, 5b): rendered frames
@@ -9687,26 +9680,18 @@ static void step_words(st_t *st, const app_opts_t *base)
     /* 5. Change-driven: one word change invalidates only the two underline
      *    strips; a paused reader mid-word invalidates nothing for 1 s. */
     {
-        const char *t0 = app_loaded(app)->texts[0] ? app_loaded(app)->texts[0] : "";
         mock_backend_reanchor(mb, 5 * 300 - 150);
         advance_ms(st, app, 120);
         ui_settle(st, app);
         mock_backend_reanchor(mb, 5 * 300 - 150);
         advance_ms(st, app, 100);
         lv_refr_now(NULL);
-        lv_area_t a0, a1;
+        lv_area_t a0 = {0}, a1 = {0}, top = {0}, bottom = {0};
         ra_ui_word_area(ui, &a0);
         int w_before = ra_ui_word_index(ui);
-        memset(&s_wd, 0, sizeof(s_wd));
-        s_wd.edges = ra_ui_edges(ui);
-        /* The next word's strip: from its letter pos, on its line. */
-        uint32_t b0 = 0, b1 = 0;
-        ra_word_span(t0, 5, &b0, &b1);
-        s_wd.box = a0;
-        s_wd.box.x1 = RA_UI_TEXT_COL_X;
-        s_wd.box.x2 = RA_UI_TEXT_COL_X + RA_UI_TEXT_COL_W - 1;
-        s_wd.box.y1 -= lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE + 2;
-        s_wd.box.y2 += lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE + 2;
+        st_check(st, ra_comp_edges_fades(ra_ui_edges(ui), &top, &bottom), "reader fade bounds");
+        s_wd.view = (lv_area_t){top.x1, top.y1, bottom.x2, bottom.y2};
+        s_wd.areas = 0;
         s_wd.on = 1;
         uint64_t r0 = mono_us();
         advance_ms(st, app, 200);
@@ -9715,9 +9700,11 @@ static void step_words(st_t *st, const app_opts_t *base)
         uint64_t r1 = mono_us();
         ra_ui_word_area(ui, &a1);
         int w_after = ra_ui_word_index(ui);
-        st_check(st, w_before == 4 && w_after == 5 && s_wd.areas >= 1 && s_wd.areas <= 4 && s_wd.tall == 0 && s_wd.outside == 0,
-                 "a word change (%d -> %d) invalidates only the two underline strips: %d areas, %d taller than %d px, %d outside",
-                 w_before, w_after, s_wd.areas, s_wd.tall, RA_UI_WORD_BAR_H, s_wd.outside);
+        int first = lv_area_is_equal(&a0, &s_wd.rect[0]) ? 0 : 1;
+        st_check(st, w_before == 4 && w_after == 5 && s_wd.areas == 2 &&
+                     lv_area_is_equal(&a0, &s_wd.rect[first]) && lv_area_is_equal(&a1, &s_wd.rect[1 - first]),
+                 "a word change (%d -> %d) invalidates exactly the old and new underline strips (%d areas)",
+                 w_before, w_after, s_wd.areas);
         st_out(st, "    word change frame: %.2f ms host (advance + redraw)", (double)(r1 - r0) / 1000.0);
         mock_backend_set_playing(mb, 0);
         advance_ms(st, app, 150);
@@ -9726,9 +9713,7 @@ static void step_words(st_t *st, const app_opts_t *base)
         lv_refr_now(NULL);
         ra_ui_word_stats_t i0, i1;
         ra_ui_word_stats(ui, &i0);
-        memset(&s_wd, 0, sizeof(s_wd));
-        s_wd.edges = ra_ui_edges(ui);
-        s_wd.box = (lv_area_t){ 0, 0, RA_UI_W - 1, RA_UI_H - 1 };
+        s_wd.areas = 0;
         s_wd.on = 1;
         advance_ms(st, app, 1000);
         s_wd.on = 0;
@@ -10226,11 +10211,6 @@ static void step_vocalizer(st_t *st, const app_opts_t *base)
  *  Real pointer throughout.                                                  *
  * ========================================================================== */
 static int s_bf_fail_shots;
-/* Up to this many pixels may differ: the fades' blur clamps at the edge of
- * each area redrawn, so one area redrawn in pieces leaves a 1 px seam a
- * few levels off in the blurred text (ra_comp edges, not a toast). A
- * shadow left behind or a missing label is hundreds of pixels. */
-#define BF_SEAM_PX 8
 
 static void bf_stale_shot(st_t *st, app_t *app, const char *tag)
 {
@@ -10251,9 +10231,9 @@ static int bf_watch(st_t *st, app_t *app, int ms, const char *tag)
     for(int t = 0; t < ms; t += 10) {
         advance_ms(st, app, 10);
         if((t / 10) % 3 != 2 && t + 10 < ms) continue;
-        lv_area_t b;
+        lv_area_t b = {0};
         int n = app_fb_stale(app, &b);
-        if(n > BF_SEAM_PX && !bad) {
+        if(n != 0 && !bad) {
             bad = 1;
             st_check(st, 0, "%s: %d stale pixels at +%d ms in %d,%d..%d,%d (framebuffer != fresh render)", tag, n, t + 10,
                      (int)b.x1, (int)b.y1, (int)b.x2, (int)b.y2);
@@ -10273,9 +10253,9 @@ static void bf_hold(st_t *st, app_t *app, int x, int y, int hold_ms, const char 
     for(int t = 0; t < hold_ms; t += 30) {
         ptr_step(app, x, y, 1, 30);
         lv_timer_handler();
-        lv_area_t b;
+        lv_area_t b = {0};
         int n = app_fb_stale(app, &b);
-        if(n > BF_SEAM_PX && !bad) {
+        if(n != 0 && !bad) {
             bad = 1;
             st_check(st, 0, "%s: %d stale pixels at %d ms of the hold in %d,%d..%d,%d", tag, n, t + 30, (int)b.x1,
                      (int)b.y1, (int)b.x2, (int)b.y2);
@@ -11288,6 +11268,20 @@ static void step_scroll_px(st_t *st, const app_opts_t *base)
 
         int theme = dark ? RA_THEME_DARK : RA_THEME_LIGHT;
         sp_palette(st, app, "library palette", theme);
+        /* Before a book opens on the device the slide pair isn't reserved.
+         * Check the same frames with neither cache available. */
+        ra_trans_unload();
+        sp_run_t cold = { .tag = "library_settings" };
+        sp_drag(st, app, &cold, 120, 14, 120, 224, 18, 16, 0, 480);
+        ra_setpanel_t *p = app_library_setpanel(app);
+        if(st_check(st, p && ra_setpanel_is_open(p), "%s: pull opened Library Settings", tn)) {
+            sp_segments(st, app, p, theme);
+            sp_screen(st, app, "library_settings", tn, 195, 88, 391, sp_pos_settings, p);
+            sp_drag(st, app, &cold, 2, 210, 229, 210, 20, 16, 0, 480);
+            st_check(st, !ra_setpanel_is_open(p), "%s: back closed Library Settings", tn);
+        }
+        sp_check(st, &cold);
+        st_check(st, ra_trans_reserve(), "%s: reserved the slide pair for reader checks", tn);
         /* 1. Library */
         lv_obj_t *row0 = app_library_row(app, 0);
         if(st_check(st, row0 != NULL, "%s: Library rows", tn)) {

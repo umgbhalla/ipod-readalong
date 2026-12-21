@@ -2269,17 +2269,19 @@ static void line_draw_cb(lv_event_t *e)
         lv_area_t a = { ox + pc->x0 - RA_UI_RUN_PAD_H, oy - 1, ox + pc->x1 + RA_UI_RUN_PAD_H - 1, oy + lh };
         lv_draw_rect(layer, &r, &a);
     }
-    if(!line_pixels(ui, L, layer, &c)) for(int i = 0; i < L->np; i++) {
-        const line_piece_t *pc = &L->pc[i];
-        if(pc->len == 0) continue;
-        lv_draw_label_dsc_init(&d);
-        d.font = L->font;
-        d.color = HEX(pc->s == ui->hi_now && pc->s != ui->pressed_sentence ? COL_MARK_INK : COL_INK_BODY);
-        d.text = L->text + pc->at;
-        d.text_length = pc->len;
-        d.text_local = 0;
-        lv_area_t a = { ox + pc->x0, oy, ox + pc->x0 + 2 * RA_UI_W, oy + lh - 1 };
-        lv_draw_label(layer, &d, &a);
+    if(!line_pixels(ui, L, layer, &c)) {
+        for(int i = 0; i < L->np; i++) {
+            const line_piece_t *pc = &L->pc[i];
+            if(pc->len == 0) continue;
+            lv_draw_label_dsc_init(&d);
+            d.font = L->font;
+            d.color = HEX(pc->s == ui->hi_now && pc->s != ui->pressed_sentence ? COL_MARK_INK : COL_INK_BODY);
+            d.text = L->text + pc->at;
+            d.text_length = pc->len;
+            d.text_local = 0;
+            lv_area_t a = { ox + pc->x0, oy, ox + pc->x0 + 2 * RA_UI_W, oy + lh - 1 };
+            lv_draw_label(layer, &d, &a);
+        }
     }
     if(o == ui->word.label && ui->word.s >= 0) {
         lv_draw_rect_dsc_init(&r);

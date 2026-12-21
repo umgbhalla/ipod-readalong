@@ -21,7 +21,7 @@
  * Rows are 10 px apart, segments 8 px apart, 14 px of paper under the last.
  * The rows overflow the panel, so they scroll under the fixed top bar
  * (landscape-spec 7.2): a vertical drag that goes down on the rows moves
- * them with the finger (no momentum, no elastic); a swipe up that finds
+ * them with the shared fling and elastic return. A swipe up that finds
  * them already at the end closes the panel as before.
  * The selected segment is LV_STATE_CHECKED (accent_fill, on_accent); a sync
  * writes only the segments whose selection changed. Closing: Back, a swipe

@@ -44,6 +44,30 @@ void ra_rotate_copy(uint32_t *panel, const uint32_t *canvas, int x1, int y1, int
 
 static uint32_t now_us(void) { return R.env.now_us ? R.env.now_us() : 0; }
 
+/* LVGL owns RGB and can leave any value in X. The compositor needs
+ * opaque alpha even on a narrow partial update. Fix whole blocks using
+ * integer registers so a long sentence change can finish in one tick. */
+static void opaque(uint32_t *p, int n)
+{
+#if defined(__arm__) && defined(__thumb2__)
+    while(n >= 8) {
+        __asm__ volatile("ldmia %0, {r2-r6,r8,r10,r12}\n\t"
+                         "orr r2, r2, #0xff000000\n\t"
+                         "orr r3, r3, #0xff000000\n\t"
+                         "orr r4, r4, #0xff000000\n\t"
+                         "orr r5, r5, #0xff000000\n\t"
+                         "orr r6, r6, #0xff000000\n\t"
+                         "orr r8, r8, #0xff000000\n\t"
+                         "orr r10, r10, #0xff000000\n\t"
+                         "orr r12, r12, #0xff000000\n\t"
+                         "stmia %0!, {r2-r6,r8,r10,r12}"
+                         : "+&r"(p) : : "r2","r3","r4","r5","r6","r8","r10","r12","memory");
+        n -= 8;
+    }
+#endif
+    while(n-- > 0) *p++ |= 0xff000000u;
+}
+
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
     (void)px;
@@ -58,10 +82,10 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
     }
     else if(R.panel) {
         /* as hb_lv_surface: LVGL drew into the panel, set opaque alpha */
-        for(int32_t y = a->y1; y <= a->y2; y++) {
-            uint32_t *o = R.panel + y * RA_ROTATE_W;
-            for(int32_t x = a->x1; x <= a->x2; x++) o[x] |= 0xff000000u;
-        }
+        int w = lv_area_get_width(a);
+        uint32_t *row = R.panel + a->y1 * RA_ROTATE_W + a->x1;
+        if(w == RA_ROTATE_W) opaque(row, w * lv_area_get_height(a));
+        else for(int32_t y = a->y1; y <= a->y2; y++, row += RA_ROTATE_W) opaque(row, w);
     }
     lv_display_flush_ready(d);
 }

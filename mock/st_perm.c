@@ -927,33 +927,6 @@ static long wedge_check(const lv_area_t *s, int r, ra_elev_t pe)
     return bad;
 }
 
-/* The blurred edge strips on screen: a redraw there re-blurs its whole
- * width, so a pressed control under a strip legitimately changes pixels
- * a blur radius past its own reach. */
-static int g_nstrip;
-static lv_area_t g_strip[8];
-static void strips_of(lv_obj_t *o)
-{
-    if(o == NULL || g_nstrip >= 7 || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;
-    lv_area_t t, b;
-    if(ra_comp_edges_strips(o, &t, &b)) {
-        g_strip[g_nstrip++] = t;
-        g_strip[g_nstrip++] = b;
-    }
-    uint32_t k = lv_obj_get_child_count(o);
-    for(uint32_t i = 0; i < k; i++) strips_of(lv_obj_get_child(o, (int32_t)i));
-}
-static int in_strip(int x, int y, const lv_area_t *reach)
-{
-    for(int i = 0; i < g_nstrip; i++) {
-        const lv_area_t *s = &g_strip[i];
-        lv_area_t c;
-        if(s->y2 < s->y1 || !lv_area_intersect(&c, s, reach)) continue;
-        if(x >= s->x1 && x <= s->x2 && y >= s->y1 && y <= s->y2) return 1;
-    }
-    return 0;
-}
-
 /* Back to the rest state of sc if a gesture changed anything. */
 static void restore(int sc)
 {
@@ -1038,12 +1011,9 @@ static void press_one(const combo_t *c, int sc, int k)
         long stale = cur ? region_diff(g_P, cur, &all, 0) : 0;
         if(stale) { pc->stale++; PR->stale++; pfail(pc, c, sc, k, "pressed: incremental != clean redraw", stale); }
         long out = 0;
-        g_nstrip = 0;
-        strips_of(lv_screen_active());
         for(int y = 0; y < h; y++)
             for(int x = 0; x < w; x++) {
                 if(x >= reach.x1 && x <= reach.x2 && y >= reach.y1 && y <= reach.y2) continue;
-                if(in_strip(x, y, &reach)) continue;
                 if(px_d(g_P[y * w + x], g_R[y * w + x]) > 0) out++;
             }
         if(out) { pc->outside++; PR->outside++; pfail(pc, c, sc, k, "pressed: pixels changed outside the control's reach", out); }

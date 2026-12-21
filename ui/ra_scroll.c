@@ -121,6 +121,13 @@ int32_t ra_scroll_ease(int32_t from, int32_t to, uint32_t elapsed, uint32_t dura
 
 /* All lists use LVGL's scroll coordinates (including programmatic moves
  * and row recycling). Only the gesture integrator replaces LVGL's throw. */
+static void cancel_motion(ra_list_t *l)
+{
+    if(l->timer) lv_timer_delete(l->timer);
+    l->timer = NULL;
+    l->down = l->dragging = l->caught = l->returning = 0;
+}
+
 static void list_changed(lv_event_t *e)
 {
     ra_list_t *l = lv_event_get_user_data(e);
@@ -130,7 +137,7 @@ static void list_changed(lv_event_t *e)
     if(!dy) return;
     /* A host placement (for example, reveal the playing chapter) cancels
      * the old trajectory. Do not jump back to it on the next tick. */
-    if(!l->placing && l->timer) ra_list_stop(l);
+    if(!l->placing && l->timer) cancel_motion(l);
     const ra_trans_env_t *env = ra_trans_env();
     if(env->surface && !low_lead() && !ra_trans_active() && lv_obj_is_visible(l->view)) {
         lv_area_t view;
@@ -153,9 +160,11 @@ static void place(ra_list_t *l, int32_t pos)
 
 void ra_list_stop(ra_list_t *l)
 {
-    if(l->timer) lv_timer_delete(l->timer);
-    l->timer = NULL;
-    l->down = l->dragging = l->caught = l->returning = 0;
+    /* A panel can cover the list mid-spring. It will come back without
+     * a timer, so leave its content inside the scrollable range. */
+    bool active = ra_list_busy(l);
+    cancel_motion(l);
+    if(active) place(l, clamp(l->pos, 0, l->max));
 }
 
 bool ra_list_busy(const ra_list_t *l) { return l->down || l->timer; }
@@ -184,7 +193,6 @@ static void tick(lv_timer_t *tm)
     ra_list_t *l = lv_timer_get_user_data(tm);
     if(!lv_obj_is_visible(l->view) || ra_trans_active() || low_lead()) {
         ra_list_stop(l);
-        place(l, clamp(l->pos, 0, l->max));
         return;
     }
     uint32_t now = lv_tick_get();
@@ -217,7 +225,7 @@ bool ra_list_input(ra_list_t *l, lv_event_code_t code, lv_point_t p)
         lv_area_t a;
         lv_obj_get_coords(l->view, &a);
         if(p.x < a.x1 || p.x > a.x2 || p.y < a.y1 || p.y > a.y2) return false;
-        ra_list_stop(l);
+        cancel_motion(l);  /* catch a spring at the displayed position */
         l->max = lv_obj_get_scroll_y(l->view) + lv_obj_get_scroll_bottom(l->view);
         if(l->max <= 0) return false;
         l->caught = caught;

@@ -747,6 +747,36 @@ static void check_readable_end(void)
     assert(checked > 0);
 }
 
+static void check_list_interrupt(void)
+{
+    ra_list_t list = {0};
+    lv_obj_t *view = lv_obj_create(lv_screen_active());
+    lv_obj_set_size(view, 200, 300);
+    lv_obj_set_size(lv_obj_create(view), 130, 600);
+    ra_list_init(&list, view, RA_PULL_NONE);
+    lv_obj_update_layout(view);
+    for(int bottom = 0; bottom <= 1; bottom++) {
+        if(bottom) lv_obj_scroll_to_y(view, list.max, LV_ANIM_OFF);
+        lv_point_t p = {100, 150};
+        ra_list_input(&list, LV_EVENT_PRESSED, p);
+        p.y += bottom ? -110 : 110;
+        lv_tick_inc(16);
+        assert(ra_list_input(&list, LV_EVENT_PRESSING, p));
+        int outside = list.pos;
+        assert(bottom ? outside > list.max : outside < 0);
+        assert(ra_list_input(&list, LV_EVENT_PRESS_LOST, p));
+        assert(list.timer && list.returning);
+        /* A finger can catch the spring. Covering the list must instead
+         * leave it in range when the covering panel comes back off. */
+        ra_list_input(&list, LV_EVENT_PRESSED, p);
+        assert(!list.timer && list.caught && list.pos == outside);
+        ra_list_stop(&list);
+        assert(!ra_list_busy(&list) && list.pos == (bottom ? list.max : 0));
+        assert(lv_obj_get_scroll_y(view) == list.pos);
+    }
+    lv_obj_delete(view);
+}
+
 static void check_motion(void)
 {
     ra_scroll_t s;
@@ -808,6 +838,7 @@ int main(void)
     check_motion();
     lv_display_t *display = lv_display_create(RA_UI_W, RA_UI_H);
     assert(display);
+    check_list_interrupt();
     assert(ra_chapter_init(&chapter, "ch1", "Title", "main", 1000, 0, 1000) == 0);
     assert(ra_chapter_add_sentence(&chapter, lines[0]) == 0);
     assert(ra_chapter_add_cue(&chapter, chapter.text_id[0], 0, 1000, RA_CUE_TEXT) == 0);

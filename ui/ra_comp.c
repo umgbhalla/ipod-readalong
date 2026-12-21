@@ -1228,16 +1228,19 @@ static int fade_direct(edges_t *g, lv_layer_t *l, const lv_area_t *a, int top)
     ra_comp_flush_layer(l);
     lv_display_t *d = lv_obj_get_display(g->obj);
     lv_area_t strips[2];
-    uint32_t *raw = NULL;
+    uint32_t *raw = NULL, *ink = NULL;
     if(lv_display_get_render_mode(d) == LV_DISPLAY_RENDER_MODE_DIRECT && b == lv_display_get_buf_active(d) &&
        edge_rows(g, b, strips)) {
         raw = raw_strip(top);
-        uint32_t *ink = ink_strip(top);
+        ink = ink_strip(top);
         for(int y = c.y1; y <= c.y2; y++)
             ((uint16_t *)(ink + (y - a->y1) * saved.pitch))[0] = UINT16_MAX;
+        /* Index whole rows as we draw them. Partial glyph updates leave
+         * a marker so the next shift reindexes the complete row. */
+        if(c.x1 != a->x1 || c.x2 != a->x2) ink = NULL;
         if(lv_area_is_equal(a, &c)) saved.valid |= top ? 1 : 2;
     }
-    fade_rows(b, l->buf_area.x1, l->buf_area.y1, a, c, top, raw, (ra_panel_map_t){0}, NULL);
+    fade_rows(b, l->buf_area.x1, l->buf_area.y1, a, c, top, raw, (ra_panel_map_t){0}, ink);
     return 1;
 }
 
@@ -1275,9 +1278,17 @@ bool ra_comp_scroll(lv_obj_t *edges, lv_obj_t *obj, lv_area_t view, int32_t dy, 
         for(int i = 0; i < 2; i++) {
             lv_area_t a = strips[i];
             if(a.y2 < a.y1) continue;
-            if(ok) shift_ink(i == 0, lv_area_get_height(&a), dy);
-            fade_rows(buf, 0, 0, &a, a, i == 0, raw_strip(i == 0), panel, ink_strip(i == 0));
-            if(!panel.base) ra_present_publish(d, &a);
+            lv_area_t kept = a;
+            if(ok) {
+                shift_ink(i == 0, lv_area_get_height(&a), dy);
+                /* LVGL draws and shades the exposed band this frame. */
+                if(dy > 0) kept.y1 = LV_MAX(a.y1, view.y1 + dy);
+                if(dy < 0) kept.y2 = LV_MIN(a.y2, view.y2 + dy);
+            }
+            if(kept.y1 <= kept.y2) {
+                fade_rows(buf, 0, 0, &a, kept, i == 0, raw_strip(i == 0), panel, ink_strip(i == 0));
+                if(!panel.base) ra_present_publish(d, &kept);
+            }
             /* The rotated surface shifted shaded rows. Publish unshaded
              * pixels where those rows crossed into the clear middle. */
             if(!ok) continue;
