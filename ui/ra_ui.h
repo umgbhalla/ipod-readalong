@@ -657,6 +657,9 @@ void ra_ui_on_hold_sentence(ra_ui_t *ui, int sentence);
  * the sentence it chose, -2 for "next page", -1 for nothing. */
 int ra_ui_on_column_tap(ra_ui_t *ui, int y);
 int ra_ui_column_hit(const ra_ui_t *ui, int y);
+/* The same with the tap's x: in a side-by-side table row (F5) the cell under
+ * x (x < 0 picks the first column). */
+int ra_ui_column_hit_xy(const ra_ui_t *ui, int x, int y);
 
 /* Re-render everything from the current ra_state_t + backend labels. */
 void ra_ui_refresh(ra_ui_t *ui);
@@ -689,6 +692,8 @@ const char *ra_ui_notice_text(const ra_ui_t *ui);
 int ra_ui_chapter_button_count(const ra_ui_t *ui);
 /* F2: figure slot of sentence (-1 when it is not a marker). */
 int ra_ui_figure_slot(const ra_ui_t *ui, int sentence);
+/* Tests: the sentence a finger is pressing (its pressed tint), -1 none. */
+int ra_ui_pressed_sentence(const ra_ui_t *ui);
 /* Inline images: the page's image rows (the host feeds their pixels, see
  * ra_inline_wanted / ra_inline_deliver) and the image index of a line. */
 struct ra_inline_view *ra_ui_inline(const ra_ui_t *ui);

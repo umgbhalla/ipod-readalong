@@ -40,6 +40,7 @@ typedef struct {
     uint8_t list_depth;   /* 0 = not a list item, else 1..3 */
     uint8_t cell;         /* table cell: 1 + column (0 = not a cell) */
     uint8_t cell_row0;    /* the first cell of its table row */
+    uint16_t cell_tr;     /* table row (td=row:col), meaningful when cell != 0 */
     char marker[8];       /* list marker on the item's first line ("•", "3."), else "" */
 } ra_rich_block_t;
 
@@ -59,6 +60,15 @@ typedef struct ra_rich_map {
     uint16_t at[RA_RICH_MAX_ROWS];          /* offset of the row's block field in buf */
     uint16_t row_of[RA_MAX_SENTENCES];      /* row + 1 for a sentence, 0 = plain */
     uint16_t note_at[RA_RICH_MAX_NOTES];    /* offset of the label field in nbuf */
+    /* Layout of the bound chapter at the current body font (ra_rich_layout,
+     * ui/ra_rich.c): a table cell placed side by side has its column's left
+     * edge and width in the text column (cell_w 0 = stacked, the table is too
+     * wide) and the id of its table row (cells sharing one sit side by side);
+     * list_hang is the hanging indent of list items (marker + gap), px. */
+    uint8_t cell_x[RA_RICH_MAX_ROWS];
+    uint8_t cell_w[RA_RICH_MAX_ROWS];
+    uint16_t cell_grp[RA_RICH_MAX_ROWS];
+    uint8_t list_hang;
     char buf[RA_RICH_BUF_CAP];
     char nbuf[RA_RICH_NOTES_CAP];
 } ra_rich_map_t;

@@ -21,6 +21,7 @@ chapters/chNN.notes (docs/package-format.md, "Rich text").
 """
 from __future__ import annotations
 
+import os
 import posixpath
 import re
 import xml.etree.ElementTree as ET
@@ -363,6 +364,146 @@ def chapter_rows(scanned, lines_by_para, is_caption=None):
         rows.extend(paragraph_rows(p["text"], p.get("rich"), para, kept, lists_seen, is_caption))
         j = k + 1
     return rows
+
+
+# ---- Tables too wide for the text column -----------------------------------
+#
+# The reader lays a table's cells side by side when every column's longest
+# word fits (ui/ra_rich.c, ra_rich_layout: 208 px of label space, 12 px of
+# padding and rule per cell). A table that cannot fit that way is drawn
+# stacked, one cell under the other; for those the packers also add the
+# whole table as a figure (a "[Figure N] Table" row that opens the zoomable
+# viewer), rendered here with the book font. The estimate uses the body
+# font's widest cell (Vibes Mono 14 px: 9.1 px; Inter 16 px letters are
+# narrower) so a table the reader can place is not also a picture.
+
+TABLE_TEXT_W = 208          # RA_UI_TEXT_COL_W
+TABLE_CELL_OVER = 12        # RICH_CELL_OVER (ui/ra_ui.c)
+TABLE_MAX_COLS = 8          # RA_RICH_MAX_COLS
+TABLE_CHAR_PX = 9.1
+TABLE_WRAP_CHARS = 28
+_FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fonts", "vibes-mono")
+
+
+def table_grid(table):
+    """[[cell text]], header flags per row, for a <table> element (nested
+    tables belong to their own cell's text)."""
+    rows, header = [], []
+
+    def own_rows(el):
+        for c in el:
+            t = _local(c.tag)
+            if t == "tr":
+                yield c, _local(el.tag) == "thead"
+            elif t in ("thead", "tbody", "tfoot"):
+                yield from own_rows(c)
+
+    for tr, in_head in own_rows(table):
+        cells = []
+        is_head = in_head
+        for c in tr:
+            if _local(c.tag) not in ("td", "th"):
+                continue
+            is_head = is_head or _local(c.tag) == "th"
+            text = " ".join("".join(_text_without_refs(c)).split())
+            cells.append(text)
+        if cells:
+            rows.append(cells)
+            header.append(is_head)
+    return rows, header
+
+
+def _text_without_refs(node):
+    if node.text:
+        yield node.text
+    for c in node:
+        if not is_note_ref(c):
+            yield from _text_without_refs(c)
+        if c.tail:
+            yield c.tail
+
+
+def table_too_wide(grid, char_px=TABLE_CHAR_PX, text_w=TABLE_TEXT_W, over=TABLE_CELL_OVER):
+    """True when the reader cannot put the cells side by side."""
+    ncols = max((len(r) for r in grid), default=0)
+    if ncols < 2:
+        return False
+    if ncols > TABLE_MAX_COLS:
+        return True
+    need = 0.0
+    for c in range(ncols):
+        longest = max((len(w) for r in grid if c < len(r) for w in r[c].split()), default=1)
+        need += longest * char_px
+    return need > text_w - ncols * over
+
+
+def render_table_png(grid, header=None, size=14):
+    """PNG bytes of the table: ruled cells, header rows bold, ink on white.
+    Raises ImportError without Pillow."""
+    import io
+    import textwrap
+    from PIL import Image, ImageDraw, ImageFont
+
+    def font(bold):
+        name = "VibesMono-Bold.ttf" if bold else "VibesMono-Regular.ttf"
+        try:
+            return ImageFont.truetype(os.path.join(_FONT_DIR, name), size)
+        except OSError:
+            return ImageFont.load_default()
+
+    header = header or [False] * len(grid)
+    reg, bold = font(False), font(True)
+    ncols = max(len(r) for r in grid)
+    lines = [[textwrap.wrap(c, TABLE_WRAP_CHARS) or [""] for c in r] + [[""]] * (ncols - len(r)) for r in grid]
+    pad, lh = 5, size + 5
+    colw = [0] * ncols
+    for r, h in zip(lines, header):
+        f = bold if h else reg
+        for c, cell in enumerate(r):
+            for ln in cell:
+                colw[c] = max(colw[c], int(f.getlength(ln)) + 1)
+    roww = [max(len(cell) for cell in r) * lh for r in lines]
+    W = sum(colw) + 2 * pad * ncols + 1
+    H = sum(roww) + 2 * pad * len(lines) + 1
+    img = Image.new("L", (W, H), 255)
+    d = ImageDraw.Draw(img)
+    y = 0
+    for r, h, rh in zip(lines, header, roww):
+        x = 0
+        for c, cell in enumerate(r):
+            d.rectangle([x, y, x + colw[c] + 2 * pad, y + rh + 2 * pad], outline=96)
+            for k, ln in enumerate(cell):
+                d.text((x + pad, y + pad + k * lh), ln, fill=0, font=bold if h else reg)
+            x += colw[c] + 2 * pad
+        y += rh + 2 * pad
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    return out.getvalue()
+
+
+def table_caption(table):
+    """The table's <caption> text, else 'Table'."""
+    cap = next((c for c in table if _local(c.tag) == "caption"), None)
+    text = " ".join("".join(cap.itertext()).split()) if cap is not None else ""
+    return text or "Table"
+
+
+def wide_tables(root):
+    """[(table element, png bytes, caption)] for the too-wide tables under
+    root, in document order (outermost only). Empty without Pillow."""
+    out = []
+    for t in root.iter():
+        if _local(t.tag) != "table":
+            continue
+        grid, header = table_grid(t)
+        if not grid or not table_too_wide(grid):
+            continue
+        try:
+            png = render_table_png(grid, header)
+        except ImportError:
+            return []
+        out.append((t, png, table_caption(t)))
+    return out
 
 
 def write_chapter(pkg_dir, cid, text_rel, rows, make_text_id, mc):

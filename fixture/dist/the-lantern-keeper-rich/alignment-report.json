@@ -8,11 +8,11 @@
   "summary": {
     "chapters_packed": 2,
     "chapters_skipped": 0,
-    "sentences": 22,
-    "figure_markers": 0,
+    "sentences": 35,
+    "figure_markers": 1,
     "inline_images": 0,
     "narrated_sentences": 9,
-    "unmatched_epub_sentences": 13,
+    "unmatched_epub_sentences": 26,
     "unmatched_narration_spans": 0,
     "cue_rows": 9
   },
@@ -25,20 +25,32 @@
       "order": 1,
       "source": "OEBPS/ch01.xhtml",
       "title": "The Light on the Point",
-      "sentences": 14,
-      "figure_markers": 0,
+      "sentences": 26,
+      "figure_markers": 1,
       "inline_images": 0,
       "narrated_sentences": 5,
       "unmatched_epub": [
+        "Chapter 1The Light on the Point",
         "The Keeper’s Rules",
         "Trim the wick at dusk.",
         "Polish the glass at noon and wind the clockwork.",
         "A light that is kept is a promise that is kept.",
         "The stair had 102 steps, and every one of them was worn.",
         "Dusk",
-        "Light the lamp.",
+        "Light the lamp and wind the clockwork before the boats come in.",
         "Dawn",
-        "Put it out."
+        "Put it out.",
+        "The Log",
+        "Season",
+        "Moon",
+        "Wind",
+        "Lamp",
+        "Keeper",
+        "Spring",
+        "Waxing",
+        "Northwesterly",
+        "Trimmed",
+        "Mara"
       ],
       "narration_unmatched": [],
       "start_ms": 0,
@@ -49,11 +61,12 @@
       "order": 2,
       "source": "OEBPS/ch02.xhtml",
       "title": "A Storm on the Water",
-      "sentences": 8,
+      "sentences": 9,
       "figure_markers": 0,
       "inline_images": 0,
       "narrated_sentences": 4,
       "unmatched_epub": [
+        "Chapter 2A Storm on the Water",
         "She whispered a quiet promise to the dark and restless water.",
         "The gulls were the only ones who never thanked her.",
         "First the bell.",
@@ -65,6 +78,11 @@
     }
   ],
   "unmatched_epub": [
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Chapter 1The Light on the Point"
+    },
     {
       "chapter": "ch01",
       "source": "OEBPS/ch01.xhtml",
@@ -98,7 +116,7 @@
     {
       "chapter": "ch01",
       "source": "OEBPS/ch01.xhtml",
-      "text": "Light the lamp."
+      "text": "Light the lamp and wind the clockwork before the boats come in."
     },
     {
       "chapter": "ch01",
@@ -109,6 +127,66 @@
       "chapter": "ch01",
       "source": "OEBPS/ch01.xhtml",
       "text": "Put it out."
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "The Log"
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Season"
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Moon"
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Wind"
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Lamp"
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Keeper"
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Spring"
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Waxing"
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Northwesterly"
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Trimmed"
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Mara"
+    },
+    {
+      "chapter": "ch02",
+      "source": "OEBPS/ch02.xhtml",
+      "text": "Chapter 2A Storm on the Water"
     },
     {
       "chapter": "ch02",
@@ -140,8 +218,18 @@
     "fonts": "ra_fonts.json"
   },
   "figures": {
-    "count": 0,
-    "figures": [],
+    "count": 1,
+    "figures": [
+      {
+        "chapter": "ch01",
+        "line": "[Figure 1] Table",
+        "source": "OEBPS/ch01.xhtml#table-1",
+        "w": 240,
+        "h": 35,
+        "w2": 399,
+        "h2": 59
+      }
+    ],
     "skipped": []
   },
   "inline_images": {

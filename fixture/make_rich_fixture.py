@@ -7,11 +7,13 @@ words (so the Media Overlay cues stay the same):
 
   ch01  <em> and <strong> words, a CSS small-caps span, a footnote reference
         (span.en-ref -> notes.xhtml, a file outside the spine), a bold-only
-        heading paragraph, a bulleted list, a block quote, a superscript and a
-        two-row table
+        heading paragraph, a bulleted list, a block quote, a superscript, a
+        two-column table (side by side in the reader), an <h2> heading and a
+        five-column table too wide for the column (stacked, plus a figure)
   ch02  an italic CSS class and a numbered list
 
-then packs it with host/readalong_pack.py (EPUB 3 Media Overlays) into
+then packs it with host/readalong_pack.py --heading-lines (EPUB 3 Media
+Overlays; headings are lines, so the sidecar marks them h=N) into
 fixture/dist/the-lantern-keeper-rich (chapters/*.rich, chapters/ch01.notes).
 The narration is a relative symlink to the plain fixture's copy.
 
@@ -44,7 +46,11 @@ CH01_ADD = (
     '      <ul><li>Trim the wick at dusk.</li><li>Polish the glass at noon and wind the clockwork.</li></ul>\n'
     '      <blockquote><p>A light that is kept is a promise that is kept.</p></blockquote>\n'
     '      <p>The stair had 10<sup>2</sup> steps, and every one of them was worn.</p>\n'
-    '      <table><tr><td>Dusk</td><td>Light the lamp.</td></tr><tr><td>Dawn</td><td>Put it out.</td></tr></table>\n'
+    '      <table><tr><td>Dusk</td><td>Light the lamp and wind the clockwork before the boats come in.</td></tr>'
+    '<tr><td>Dawn</td><td>Put it out.</td></tr></table>\n'
+    '      <h2>The Log</h2>\n'
+    '      <table><tr><th>Season</th><th>Moon</th><th>Wind</th><th>Lamp</th><th>Keeper</th></tr>'
+    '<tr><td>Spring</td><td>Waxing</td><td>Northwesterly</td><td>Trimmed</td><td>Mara</td></tr></table>\n'
     '    '
 )
 CH02_ADD = (
@@ -105,7 +111,7 @@ def build(out_epub=OUT_EPUB, out_pkg=OUT_PKG):
     narration = HERE / "src" / "narration.mp3"
     cmd = [sys.executable, str(REPO / "host" / "readalong_pack.py"), "pack", "--smil",
            "--epub", str(out_epub), "--audio", str(narration), "--out", str(out_pkg),
-           "--book-id", "the-lantern-keeper-rich", "--no-audio-copy"]
+           "--book-id", "the-lantern-keeper-rich", "--no-audio-copy", "--heading-lines"]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     (out_pkg / "audio").mkdir(exist_ok=True)
     target = HERE / "dist" / "the-lantern-keeper" / "audio" / "narration.mp3"

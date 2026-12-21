@@ -20,6 +20,11 @@ Text model (shared by align and pack)
 * XHTML spine documents are read in OPF spine order (``linear="no"`` skipped).
   Scripts, styles, SVG/math, ruby annotations and headings are stripped from
   the narratable body; headings and ``<title>`` are used for chapter titles.
+  With ``--heading-lines`` (pack and align; use it for both) headings are
+  narratable lines of their own as well, as narrators read them and as
+  leaf-duet's extraction (tools/duet_pack.py) keeps them, so the F5 rich
+  sidecar can mark them h=1..3. It is opt-in because it changes the text
+  lines, text IDs and alignment of every book packed without it.
 * Remaining block elements (p, div, li, blockquote, td, ...) are paragraphs.
   Whitespace is collapsed, soft hyphens removed, HTML entities decoded.
 * ``split_sentences`` splits each paragraph after ``.``/``!``/``?``/``...``/
@@ -389,12 +394,14 @@ class ExtractedDoc:
 class _XhtmlExtractor(HTMLParser):
     """Collects paragraph text, <title>, first heading and id -> text map.
 
-    Headings are not part of the narratable body; they are used for titles.
+    Headings are used for titles; with heading_lines they are also
+    narratable paragraphs of their own.
     Elements with an ``id`` record the text of their subtree (used by SMIL).
     """
 
-    def __init__(self):
+    def __init__(self, heading_lines=False):
         super().__init__(convert_charrefs=True)
+        self.heading_lines = heading_lines
         self.title_parts = []
         self.in_title = False
         self.heading_parts = []
@@ -537,6 +544,8 @@ class _XhtmlExtractor(HTMLParser):
         if self.heading_depth > 0:
             if not self.heading_done:
                 self.heading_parts.append(data)
+            if self.heading_lines:
+                self.buf.append(data)
         else:
             self.buf.append(data)
         for rec in self.stack:
@@ -582,6 +591,9 @@ class _XhtmlExtractor(HTMLParser):
                     self.heading_parts = []
                     if h:
                         self.heading_done = h
+            if self.heading_lines:
+                self._flush_block()
+                self._pad_ids()
             return
         if tag in BLOCK_TAGS:
             self._flush_block()
@@ -595,8 +607,8 @@ class _XhtmlExtractor(HTMLParser):
                 self.heading_done = h
 
 
-def extract_xhtml(html_text: str) -> ExtractedDoc:
-    parser = _XhtmlExtractor()
+def extract_xhtml(html_text: str, heading_lines: bool = False) -> ExtractedDoc:
+    parser = _XhtmlExtractor(heading_lines)
     try:
         parser.feed(html_text)
         parser.close()
@@ -846,7 +858,39 @@ def _parse_toc_labels(zipidx: ZipIndex, manifest: dict, opf_dir: str, spine_toc:
     return labels
 
 
-def read_epub(path: str) -> EpubBook:
+def _add_wide_tables(doc, raw: bytes, src: str) -> None:
+    """F5: a table too wide for the reader's side-by-side cells becomes a
+    figure before its first paragraph (tools/epub_rich.wide_tables renders
+    it; the cells stay narratable lines). Optional: any failure (no Pillow,
+    XHTML that ElementTree cannot read) adds nothing."""
+    try:
+        tools = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        import xml.etree.ElementTree as _ET
+        import epub_rich as _er  # noqa: E402
+        root = _ET.fromstring(raw)
+        tables = _er.wide_tables(root)
+    except Exception:  # noqa: BLE001
+        return
+    start, added = 0, []
+    for k, (table, png, caption) in enumerate(tables):
+        grid, _ = _er.table_grid(table)
+        first = next((c for r in grid for c in r if c), "")
+        first_sents = [clean_text(s) for s in split_sentences(first) if clean_text(s)]
+        if not first_sents:
+            continue
+        pi = next((i for i in range(start, len(doc.paragraphs)) if doc.paragraphs[i][:1] == first_sents[:1]), None)
+        if pi is None:
+            continue
+        start = pi + 1
+        added.append({"para": pi, "src": "%s#table-%d" % (src, k + 1), "alt": "", "caption": caption,
+                      "block": True, "cont": False, "path": "%s#table-%d" % (src, k + 1), "data": png})
+    if added:
+        doc.figures = sorted(doc.figures + added, key=lambda f: f["para"])
+
+
+def read_epub(path: str, heading_lines: bool = False) -> EpubBook:
     """Parse an EPUB: container.xml -> OPF -> spine XHTML docs in reading order.
 
     Returns narratable chapters (docs with at least one sentence line) with
@@ -955,12 +999,13 @@ def read_epub(path: str) -> EpubBook:
             src = _resolve_ref(opf_dir, href, "spine document")
             raw = zipidx.read(src, "spine document")
             text = raw.decode("utf-8-sig", errors="replace")
-            doc = extract_xhtml(text)
+            doc = extract_xhtml(text, heading_lines)
             for fig in doc.figures:
                 try:
                     fig["path"] = _resolve_ref(posixpath.dirname(src), fig["src"], "image")
                 except PackError:
                     fig["path"] = None
+            _add_wide_tables(doc, raw, src)
             title = ""
             if doc.title_tag and not (book_title and normalize_text(doc.title_tag) == normalize_text(book_title)):
                 title = doc.title_tag
@@ -2998,7 +3043,7 @@ def insert_figure_markers(doc_figures, paragraphs, read_image, state: dict, warn
             state["skipped"].append({"chapter": cid, "src": f.get("src"), "reason": "unsafe or external path"})
             continue
         try:
-            data = read_image(src)
+            data = f["data"] if f.get("data") is not None else read_image(src)
         except (KeyError, OSError, PackError):
             state["skipped"].append({"chapter": cid, "src": src, "reason": "image not in EPUB"})
             continue
@@ -3019,7 +3064,7 @@ def insert_figure_markers(doc_figures, paragraphs, read_image, state: dict, warn
                 state["skipped"].append({"chapter": cid, "src": src, "reason": reason})
                 continue
             captioned = bool(f.get("caption")) or is_figure_label(f.get("alt", ""))
-            kind = classify_image(w, h, block=f.get("block", True), captioned=captioned)
+            kind = "figure" if f.get("data") is not None else classify_image(w, h, block=f.get("block", True), captioned=captioned)
         if kind == "skip":
             state["skipped"].append({"chapter": cid, "src": src, "reason": "decoration"})
             continue
@@ -3103,7 +3148,7 @@ def cmd_pack(args, *, stream=None) -> int:
     duration_ms = resolve_pack_duration(audio_path, args.duration_ms)
     audio_sha = sha256_file(audio_path)
     epub_sha = sha256_file(epub_path)
-    book = read_epub(epub_path)
+    book = read_epub(epub_path, getattr(args, "heading_lines", False))
     if not book.chapters:
         raise PackError("EPUB %s has no narratable spine chapters (no XHTML text found)" % epub_path)
 
@@ -4806,7 +4851,7 @@ def cmd_align(args) -> int:
         raise PackError("--duration-ms must be a positive integer")
     if args.min_match_ratio is None or args.min_match_ratio < 0 or args.min_match_ratio > 1:
         raise PackError("--min-match-ratio must be between 0 and 1")
-    book = read_epub(args.epub)
+    book = read_epub(args.epub, getattr(args, "heading_lines", False))
     if not book.chapters:
         raise PackError("EPUB %s has no narratable spine chapters" % args.epub)
     windows = load_transcript(args.transcript, args.format)
@@ -4854,6 +4899,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--duration-ms", type=int, default=None, help="audio duration in ms; ends are clamped and starts beyond it rejected")
     a.add_argument("--format", choices=["whisper", "storyteller", "srt", "words"], default=None, help="transcript format (default: auto-detect)")
     a.add_argument("--min-match-ratio", type=float, default=DEFAULT_MIN_MATCH_RATIO, help="fail as wrong-edition if fewer EPUB sentences match (default 0.15)")
+    a.add_argument("--heading-lines", dest="heading_lines", action="store_true", default=False, help="headings are narratable lines too, not only chapter titles (pack with the same flag)")
     a.set_defaults(func=cmd_align)
 
     pk = sub.add_parser("pack", help="build a package from ALIGNMENT.json or EPUB 3 Media Overlays")
@@ -4876,6 +4922,7 @@ def build_parser() -> argparse.ArgumentParser:
     pk.add_argument("--alignment-source", choices=list(ALIGNMENT_SOURCES), default="manual", help="manifest source.alignment value for --alignment mode (default: manual)")
     pk.add_argument("--no-figures", dest="figures", action="store_false", default=True, help="do not extract EPUB figures (no markers, no images/)")
     pk.add_argument("--no-rich", dest="rich", action="store_false", default=True, help="do not write chapters/*.rich / *.notes (F5 emphasis, headings, lists, footnotes)")
+    pk.add_argument("--heading-lines", dest="heading_lines", action="store_true", default=False, help="headings are narratable lines too, so the rich sidecar can mark them h=1..3 (use the same flag as the align run)")
     pk.add_argument("--dedupe-sentences", action="store_true", default=False, help="skip later sentences whose normalized text repeats within a chapter (recorded in the report)")
     pk.set_defaults(func=cmd_pack)
 

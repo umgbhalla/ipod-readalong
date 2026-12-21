@@ -83,6 +83,9 @@ typedef struct {
      * character index of each footnote marker in its composed text. */
     const lv_font_t *font;
     int indent, rule;
+    int x, w;        /* left in the text column and width (a side-by-side table cell) */
+    int hang;        /* list marker column (marker drawn by marker_draw_cb) */
+    char marker[8];
     int nmarks;
     uint32_t mark[RA_RICH_MAX_REFS];
     uint16_t mark_note[RA_RICH_MAX_REFS];
@@ -1096,6 +1099,10 @@ static int item_padding(int para)
     return 2 * RA_UI_SENT_PAD_V + (para ? RA_UI_PARA_EXTRA : 0);
 }
 
+/* Label space a side-by-side table cell spends besides its text: the
+ * label's side padding, the left rule and the gap after it. */
+#define RICH_CELL_OVER (2 * RA_UI_SENT_PAD_H + RA_RICH_RULE_W + RA_RICH_CELL_PAD)
+
 /* Use LVGL's line breaks without measuring every glyph a second time
  * for a maximum width we never use. Stop even inside a long item. */
 #define LINES_PER_SLICE 64
@@ -1134,6 +1141,9 @@ int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
     static const ra_pagination_t *comp_p;
     static int comp_ok;
 
+    /* F5: tables and list hangs for this font, before the first row. */
+    if(p->sentence == 0 && p->byte_offset == 0 && p->rows == 0 && p->rich != NULL)
+        ra_rich_layout((ra_rich_map_t *)p->rich, texts, ch->sentence_count, RA_UI_TEXT_COL_W, RICH_CELL_OVER);
     for(int line = 0; line < LINES_PER_SLICE && p->sentence < ch->sentence_count; line++) {
         int i = p->sentence;
         int para = para_start && para_start[i];
@@ -1152,7 +1162,8 @@ int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
                 ra_rich_row(p->rich, i, &rr);
                 font = rr.font;
                 /* The left rule is LVGL border space: it narrows the content too. */
-                attrs.max_width = RA_UI_SENT_TEXT_W - rr.indent - (rr.rule ? RA_RICH_RULE_W : 0);
+                attrs.max_width = (rr.w ? rr.w - 2 * RA_UI_SENT_PAD_H : RA_UI_SENT_TEXT_W) - rr.indent -
+                                  (rr.rule ? RA_RICH_RULE_W : 0);
                 if(rr.styled) {
                     if(p->byte_offset == 0 || comp_s != i || comp_p != p) {
                         comp_ok = ra_rich_compose(p->rich, i, shown, comp, (int)sizeof comp, NULL, NULL, NULL, 0) >= 0;
@@ -1261,6 +1272,34 @@ int ra_ui_last_sentence_on_page(const ra_chapter_t *ch, int page)
 
 static int32_t row_top(const ra_ui_t *ui, int s) { return RA_UI_COL_PAD_V + ui->row_y[s]; }
 static int row_h(const ra_ui_t *ui, int s) { return ui->chapter->sentence_h[s]; }
+
+/* F5: the table row of a side-by-side cell (0: an ordinary row). */
+static int row_grp(const ra_ui_t *ui, int s)
+{
+    if(ui->rich == NULL || !ra_rich_has(ui->rich, s)) return 0;
+    return ui->rich->cell_grp[ui->rich->row_of[s] - 1];
+}
+
+/* The band a row occupies in the column: a side-by-side cell's is its whole
+ * table row (top of the row, bottom of its tallest column), so tops and
+ * bottoms of bands never go backwards down the chapter. */
+static void row_band(const ra_ui_t *ui, int s, int32_t *top, int32_t *bot)
+{
+    int g = row_grp(ui, s);
+    if(g == 0) {
+        *top = row_top(ui, s);
+        *bot = *top + row_h(ui, s);
+        return;
+    }
+    int a = s, n = ui->chapter->sentence_count;
+    while(a > 0 && row_grp(ui, a - 1) == g) a--;
+    *top = row_top(ui, a);
+    *bot = *top;
+    for(int k = a; k < n && row_grp(ui, k) == g; k++) {
+        int32_t b = row_top(ui, k) + row_h(ui, k);
+        if(b > *bot) *bot = b;
+    }
+}
 static int row_count(const ra_ui_t *ui)
 {
     return (ui->chapter && ui->texts && ui->col_serial == ui->chapter_serial) ? ui->chapter->sentence_count : 0;
@@ -1438,6 +1477,37 @@ static void apply_highlight(ra_ui_t *ui)
     word_sync(ui);
 }
 
+static int label_index_of(const ra_ui_t *ui, int sentence);
+
+/* F5: a list item's marker, right-aligned in its hanging indent on the
+ * first line (the text wraps under the text, not under the marker). The
+ * text is the bound label's copy: nothing is allocated per draw. */
+static void marker_draw_cb(lv_event_t *e)
+{
+    ra_ui_t *ui = lv_event_get_user_data(e);
+    lv_obj_t *l = lv_event_get_current_target(e);
+    if(ui == NULL) return;
+    int i = label_index_of(ui, (int)(intptr_t)lv_obj_get_user_data(l));
+    if(i < 0) return;
+    const page_label_t *pl = &ui->page_labels[i];
+    if(pl->obj != l || !pl->marker[0] || pl->hang <= 0) return;
+    lv_area_t c, a;
+    lv_obj_get_content_coords(l, &c);
+    const lv_font_t *f = pl->font ? pl->font : ra_font_body;
+    a.x1 = c.x1 - pl->hang;
+    a.x2 = c.x1 - RA_RICH_HANG_GAP - 1;
+    a.y1 = c.y1;
+    a.y2 = c.y1 + lv_font_get_line_height(f) - 1;
+    lv_draw_label_dsc_t d;
+    lv_draw_label_dsc_init(&d);
+    d.text = pl->marker;
+    d.font = f;
+    d.color = lv_obj_get_style_text_color(l, LV_PART_MAIN);
+    d.opa = LV_OPA_COVER;
+    d.align = LV_TEXT_ALIGN_RIGHT;
+    lv_draw_label(lv_event_get_layer(e), &d, &a);
+}
+
 static lv_obj_t *mk_sentence_label(ra_ui_t *ui)
 {
     lv_obj_t *l = lv_label_create(ui->col);
@@ -1461,6 +1531,7 @@ static lv_obj_t *mk_sentence_label(ra_ui_t *ui)
     /* Synthetic CLICKED on a label (hosts, tests) taps that sentence. */
     lv_obj_add_event_cb(l, sentence_event_cb, LV_EVENT_CLICKED, ui);
     lv_obj_add_event_cb(l, word_draw_cb, LV_EVENT_DRAW_MAIN_END, ui);   /* the word underline */
+    lv_obj_add_event_cb(l, marker_draw_cb, LV_EVENT_DRAW_MAIN_END, ui); /* F5 list marker */
     return l;
 }
 
@@ -1513,6 +1584,15 @@ static void row_style(ra_ui_t *ui, page_label_t *pl, int s)
         pl->font = rr.font;
         ui->stat_lv_sets++;
     }
+    int x = s < 0 ? 0 : rr.x, w = (s < 0 || rr.w == 0) ? RA_UI_TEXT_COL_W : rr.w;
+    if(pl->x != x || pl->w != w) {
+        lv_obj_set_x(l, RA_UI_TEXT_COL_X + x);
+        lv_obj_set_width(l, w);
+        pl->x = x;
+        pl->w = w;
+    }
+    pl->hang = s < 0 ? 0 : rr.hang;
+    lv_memcpy(pl->marker, rr.marker, sizeof pl->marker);
     if(s < 0) {
         if(pl->rule) lv_obj_set_style_border_side(l, LV_BORDER_SIDE_FULL, 0);
         pl->rule = 0;
@@ -1679,7 +1759,9 @@ static int row_at(const ra_ui_t *ui, int32_t y)
     int n = row_count(ui), lo = 0, hi = n;
     while(lo < hi) {
         int mid = (lo + hi) / 2;
-        if(row_top(ui, mid) + row_h(ui, mid) <= y) lo = mid + 1;
+        int32_t t, b;
+        row_band(ui, mid, &t, &b);
+        if(b <= y) lo = mid + 1;
         else hi = mid;
     }
     return lo;
@@ -1693,7 +1775,11 @@ static void col_sync(ra_ui_t *ui)
     int32_t top = ui->scroll, bot = ui->scroll + VIEW_H;
     int first = row_at(ui, top);
     int last = first;
-    while(last < n && row_top(ui, last) < bot) last++;          /* [first, last) */
+    for(; last < n; last++) {                                     /* [first, last) */
+        int32_t t, b;
+        row_band(ui, last, &t, &b);
+        if(t >= bot) break;
+    }
     int changed = 0;
     for(int i = 0; i < ui->label_capacity; i++) {
         page_label_t *pl = &ui->page_labels[i];
@@ -1710,7 +1796,7 @@ static void col_sync(ra_ui_t *ui)
         if(pl == NULL) {
             if(ui->label_capacity >= RA_UI_MAX_LIVE_ROWS) { ui->stat_pool_full++; break; }
             pl = &ui->page_labels[ui->label_capacity++];
-            *pl = (page_label_t){ .sentence = -1, .obj = mk_sentence_label(ui) };
+            *pl = (page_label_t){ .sentence = -1, .obj = mk_sentence_label(ui), .w = RA_UI_TEXT_COL_W };
         }
         bind_row(ui, pl, s);
         changed = 1;
@@ -2122,9 +2208,34 @@ static void col_layout(ra_ui_t *ui)
         ui->st.page = page;
     }
     int32_t y = 0;
-    for(int s = 0; s < ch->sentence_count; s++) {
-        ui->row_y[s] = y;
-        y += ch->sentence_h[s] + RA_UI_SENT_GAP;
+    for(int s = 0; s < ch->sentence_count;) {
+        int g = row_grp(ui, s);
+        if(g == 0) {
+            ui->row_y[s] = y;
+            y += ch->sentence_h[s] + RA_UI_SENT_GAP;
+            s++;
+            continue;
+        }
+        /* F5: one table row. Its cells sit side by side, each column's
+         * lines stacked from the row's top; the row is as tall as its
+         * tallest column. */
+        int32_t col_y[RA_RICH_MAX_COLS + 1] = { 0 };
+        int32_t col_x[RA_RICH_MAX_COLS + 1];
+        int ncol = 0, e = s;
+        for(; e < ch->sentence_count && row_grp(ui, e) == g; e++) {
+            ra_rich_row_t rr;
+            ra_rich_row(ui->rich, e, &rr);
+            int k = 0;
+            while(k < ncol && col_x[k] != rr.x) k++;
+            if(k == ncol && ncol < RA_RICH_MAX_COLS) col_x[ncol++] = rr.x;
+            if(k >= RA_RICH_MAX_COLS) k = RA_RICH_MAX_COLS;
+            ui->row_y[e] = y + col_y[k];
+            col_y[k] += ch->sentence_h[e] + RA_UI_SENT_GAP;
+        }
+        int32_t band = 0;
+        for(int k = 0; k <= RA_RICH_MAX_COLS; k++) if(col_y[k] > band) band = col_y[k];
+        y += band;
+        s = e;
     }
     ui->row_y[ch->sentence_count] = y;
     ui->col_h = y - RA_UI_SENT_GAP + 2 * RA_UI_COL_PAD_V;
@@ -2174,7 +2285,50 @@ static int hit_ext(int h)
     return need > RA_UI_HIT_BAND ? need : RA_UI_HIT_BAND;
 }
 
+static int column_hit(const ra_ui_t *ui, int y);
+
+/* F5: in a side-by-side table row the band is the row's; the cell is the
+ * one whose column holds x (x < 0: the first column), and within that
+ * column the line nearest y. */
+static int cell_at(const ra_ui_t *ui, int head, int x, int y)
+{
+    int g = row_grp(ui, head), n = row_count(ui);
+    if(g == 0) return head;
+    lv_area_t c;
+    lv_obj_get_coords(ui->text_area, &c);
+    int rx = x < 0 ? 0 : x - c.x1 - RA_UI_TEXT_COL_X;
+    int ry = y - c.y1 + ui->scroll;
+    int colx = 0, best = head;
+    int32_t bestd = INT32_MAX;
+    for(int s = head; s < n && row_grp(ui, s) == g; s++) {
+        ra_rich_row_t rr;
+        ra_rich_row(ui->rich, s, &rr);
+        if(rx >= rr.x && rx < rr.x + rr.w) { colx = rr.x; break; }
+        if(rx >= rr.x + rr.w) colx = rr.x;          /* right of every column: the last */
+    }
+    for(int s = head; s < n && row_grp(ui, s) == g; s++) {
+        ra_rich_row_t rr;
+        ra_rich_row(ui->rich, s, &rr);
+        if(rr.x != colx) continue;
+        int32_t t = row_top(ui, s), b = t + row_h(ui, s);
+        int32_t d = ry < t ? t - ry : ry >= b ? ry - b + 1 : 0;
+        if(d < bestd) { bestd = d; best = s; }
+    }
+    return best;
+}
+
 int ra_ui_column_hit(const ra_ui_t *ui, int y)
+{
+    return ra_ui_column_hit_xy(ui, -1, y);
+}
+
+int ra_ui_column_hit_xy(const ra_ui_t *ui, int x, int y)
+{
+    int s = column_hit(ui, y);
+    return s >= 0 ? cell_at(ui, s, x, y) : s;
+}
+
+static int column_hit(const ra_ui_t *ui, int y)
 {
     if(ui == NULL || ui->label_count <= 0 || row_count(ui) <= 0) return -1;
     lv_area_t c;
@@ -2188,13 +2342,22 @@ int ra_ui_column_hit(const ra_ui_t *ui, int y)
     for(int i = 0; i < ui->label_capacity && n < HIT_MAX_BOXES; i++) {
         const page_label_t *pl = &ui->page_labels[i];
         if(pl->sentence < 0) continue;
-        int s = pl->sentence, j = n++;
+        int s = pl->sentence;
+        /* A side-by-side table row is one box (its band), under its first cell. */
+        int g = row_grp(ui, s);
+        while(g && s > 0 && row_grp(ui, s - 1) == g) s--;
+        int dup = 0;
+        for(int k = 0; k < n && !dup; k++) dup = who[k] == s;
+        if(dup) continue;
+        int j = n++;
         while(j > 0 && who[j - 1] > s) {
             box[j] = box[j - 1]; who[j] = who[j - 1]; firm[j] = firm[j - 1];
             j--;
         }
-        box[j].y1 = col_top + row_top(ui, s) - ui->scroll;
-        box[j].y2 = box[j].y1 + row_h(ui, s) - 1;
+        int32_t bt, bb;
+        row_band(ui, s, &bt, &bb);
+        box[j].y1 = col_top + bt - ui->scroll;
+        box[j].y2 = col_top + bb - ui->scroll - 1;
         firm[j] = pl->figure;     /* a figure row is a drawn 44 px control: its box is all its own */
         who[j] = s;
     }
@@ -3498,10 +3661,17 @@ void ra_ui_on_tap_sentence(ra_ui_t *ui, int sentence)
     }
 }
 
+static int column_tap(ra_ui_t *ui, int x, int y);
+
 int ra_ui_on_column_tap(ra_ui_t *ui, int y)
 {
+    return column_tap(ui, -1, y);
+}
+
+static int column_tap(ra_ui_t *ui, int x, int y)
+{
     if(ui == NULL) return -1;
-    int r = ra_ui_column_hit(ui, y);
+    int r = ra_ui_column_hit_xy(ui, x, y);
     if(r >= 0) ra_ui_on_tap_sentence(ui, r);
     else if(ui->set.hints & RA_HINT_TOAST) {      /* first tap that hits no sentence */
         hints_seen(ui, RA_HINT_TOAST);
@@ -4977,7 +5147,7 @@ int ra_ui_note_marker_point(const ra_ui_t *ui, int sentence, int k, lv_point_t *
 static int note_hit(ra_ui_t *ui, int x, int y)
 {
     if(ui->rich == NULL || ui->rich->notes == 0) return 0;
-    int s = ra_ui_column_hit(ui, y);
+    int s = ra_ui_column_hit_xy(ui, x, y);
     if(s < 0 || !ra_rich_has(ui->rich, s)) return 0;
     for(int k = 0; k < RA_RICH_MAX_REFS; k++) {
         lv_point_t p;
@@ -5028,7 +5198,7 @@ static void text_area_event_cb(lv_event_t *e)
         }
         ui->sw.at_press = ui->scroll;
         vel_push(ui, p.y);
-        if(!ui->sw.stopped) set_pressed_sentence(ui, ra_ui_column_hit(ui, (int)p.y));
+        if(!ui->sw.stopped) set_pressed_sentence(ui, ra_ui_column_hit_xy(ui, (int)p.x, (int)p.y));
     }
     else if(code == LV_EVENT_PRESSING) {
         lv_point_t p = { 0, 0 };
@@ -5068,7 +5238,7 @@ static void text_area_event_cb(lv_event_t *e)
             /* Text that moved under the finger (a follow jump) is not the
              * text that was pressed: no bookmark at all. */
             if(!press_page_changed(ui)) {
-                int s = ra_ui_column_hit(ui, (int)ui->sw.y0);
+                int s = ra_ui_column_hit_xy(ui, (int)ui->sw.x0, (int)ui->sw.y0);
                 if(s >= 0) ra_ui_on_hold_sentence(ui, s);
             }
         }
@@ -5100,7 +5270,7 @@ static void text_area_event_cb(lv_event_t *e)
             if(moved < RA_UI_TAP_SLOP) {
                 ui->sw.held = 1;
                 if(!press_page_changed(ui)) {
-                    int s = ra_ui_column_hit(ui, (int)ui->sw.y0);
+                    int s = ra_ui_column_hit_xy(ui, (int)ui->sw.x0, (int)ui->sw.y0);
                     if(s >= 0) ra_ui_on_hold_sentence(ui, s);
                 }
             }
@@ -5131,7 +5301,7 @@ static void text_area_event_cb(lv_event_t *e)
             return;
         }
         if(note_hit(ui, (int)ui->sw.x0, y)) return;
-        ra_ui_on_column_tap(ui, y);
+        column_tap(ui, (int)ui->sw.x0, y);
     }
 }
 
@@ -5521,6 +5691,7 @@ int ra_ui_scroll_percent(const ra_ui_t *ui) { return ui && ui->chapter ? scroll_
 int ra_ui_live_rows(const ra_ui_t *ui) { return ui ? ui->label_count : 0; }
 int ra_ui_live_rows_max(const ra_ui_t *ui) { return ui ? ui->stat_live_max : 0; }
 int ra_ui_row_objects(const ra_ui_t *ui) { return ui ? ui->label_capacity : 0; }
+int ra_ui_pressed_sentence(const ra_ui_t *ui) { return ui ? ui->pressed_sentence : -1; }
 int ra_ui_first_visible(const ra_ui_t *ui) { return ui && row_count(ui) > 0 ? ui->first_row : -1; }
 lv_obj_t *ra_ui_scrollbar(const ra_ui_t *ui) { return ui ? ui->sbar : NULL; }
 lv_obj_t *ra_ui_mark_bar(const ra_ui_t *ui) { return ui ? ui->mark_bar : NULL; }

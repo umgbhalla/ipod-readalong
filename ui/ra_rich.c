@@ -1,6 +1,7 @@
 /* ra_rich.c — F5 synthetic styles over the regular faces (see ra_rich.h). */
 #include "ra_rich.h"
 #include "ra_fonts.h"
+#include "src/misc/lv_text_private.h"   /* lv_text_get_width */
 #include <string.h>
 
 #define PUA_BASE   0xF0000u
@@ -254,6 +255,11 @@ const lv_font_t *ra_rich_font(const lv_font_t *base)
 
 /* ---- Rows ---------------------------------------------------------------- */
 
+static int row_ix(const ra_rich_map_t *m, int s)
+{
+    return ra_rich_has(m, s) ? m->row_of[s] - 1 : -1;
+}
+
 void ra_rich_row(const ra_rich_map_t *m, int s, ra_rich_row_t *out)
 {
     memset(out, 0, sizeof *out);
@@ -269,13 +275,164 @@ void ra_rich_row(const ra_rich_map_t *m, int s, ra_rich_row_t *out)
         if(runs || refs) { out->font = ra_rich_font(ra_font_head); out->styled = 1; }
         return;
     }
-    if(b.heading == 3 || runs || refs || b.marker[0]) {
+    if(b.heading == 3 || runs || refs) {
         out->font = ra_rich_font(ra_font_body);
         out->styled = 1;
     }
     if(b.quote) { out->indent += RA_RICH_INDENT_QUOTE; out->rule = 1; }
-    if(b.list_depth) out->indent += RA_RICH_INDENT_LIST * b.list_depth - (b.marker[0] ? 0 : 0);
-    if(b.cell) { out->indent += RA_RICH_INDENT_CELL * (b.cell - 1) + RA_RICH_INDENT_QUOTE; out->rule = 1; }
+    if(b.list_depth) {
+        /* Hanging indent: every line of the item starts after the marker
+         * column; the marker is drawn in it (not part of the text). */
+        int hang = m->list_hang > RA_RICH_INDENT_LIST ? m->list_hang : RA_RICH_INDENT_LIST;
+        out->indent += RA_RICH_INDENT_LIST * (b.list_depth - 1) + hang;
+        out->hang = hang;
+        memcpy(out->marker, b.marker, sizeof out->marker);
+    }
+    if(b.cell) {
+        int i = row_ix(m, s);
+        out->rule = 1;
+        if(i >= 0 && m->cell_w[i]) {
+            out->x = m->cell_x[i];
+            out->w = m->cell_w[i];
+            out->grp = m->cell_grp[i];
+            out->indent += RA_RICH_CELL_PAD;
+        }
+        /* Stacked (too wide): each table row reads as a record, its first
+         * cell at the quote inset and the others one step in under it. */
+        else out->indent += (b.cell > 1 ? RA_RICH_INDENT_CELL : 0) + RA_RICH_INDENT_QUOTE;
+    }
+}
+
+/* ---- Table and list layout ------------------------------------------------ */
+
+static int32_t text_w(const char *t, int len, const lv_font_t *font)
+{
+    lv_text_attributes_t a;
+    lv_text_attributes_init(&a);
+    return lv_text_get_width(t, (uint32_t)len, font, &a);
+}
+
+/* The text a row draws (composed when styled) and its font. */
+static const char *row_text(ra_rich_map_t *m, int s, const char *plain, const lv_font_t **font)
+{
+    static char comp[RA_RICH_COMPOSE_CAP];
+    ra_rich_row_t rr;
+    ra_rich_row(m, s, &rr);
+    *font = rr.font;
+    if(plain == NULL) plain = "";
+    if(rr.styled && ra_rich_compose(m, s, plain, comp, (int)sizeof comp, NULL, NULL, NULL, 0) >= 0) return comp;
+    return plain;
+}
+
+/* Widest word and whole width of a row's text. */
+static void measure(ra_rich_map_t *m, int s, const char *plain, int32_t *word, int32_t *whole)
+{
+    const lv_font_t *font;
+    const char *t = row_text(m, s, plain, &font);
+    int len = (int)strlen(t);
+    *whole = text_w(t, len, font);
+    *word = 0;
+    for(int a = 0; a < len;) {
+        int b = a;
+        while(b < len && t[b] != ' ') b++;
+        if(b > a) {
+            int32_t w = text_w(t + a, b - a, font);
+            if(w > *word) *word = w;
+        }
+        a = b + 1;
+    }
+}
+
+/* Lay out the table whose cells are sentences [a, b). */
+static void layout_table(ra_rich_map_t *m, const char *const *texts, int a, int b, int col_w, int cell_over,
+                         uint16_t *gid)
+{
+    int32_t minw[RA_RICH_MAX_COLS] = { 0 }, pref[RA_RICH_MAX_COLS] = { 0 };
+    int ncols = 0;
+    for(int s = a; s < b; s++) {
+        ra_rich_block_t bl;
+        ra_rich_block(m, s, &bl);
+        int c = bl.cell - 1;
+        if(c >= RA_RICH_MAX_COLS) return;            /* too many columns: stacked */
+        if(c + 1 > ncols) ncols = c + 1;
+        int32_t w, whole;
+        measure(m, s, texts[s], &w, &whole);
+        if(w > minw[c]) minw[c] = w;
+        if(whole > pref[c]) pref[c] = whole;
+    }
+    if(ncols < 2) return;                            /* one column: a stacked inset block */
+    int32_t avail = col_w - ncols * cell_over, smin = 0, spref = 0;
+    for(int c = 0; c < ncols; c++) {
+        if(minw[c] < 1) minw[c] = 1;                 /* an empty column still gets a sliver */
+        if(pref[c] < minw[c]) pref[c] = minw[c];
+        smin += minw[c];
+        spref += pref[c];
+    }
+    if(smin > avail) return;                         /* too wide: stacked (and a figure) */
+    int32_t w[RA_RICH_MAX_COLS];
+    if(spref <= avail) {
+        /* Everything fits on one line: share the rest evenly. */
+        for(int c = 0; c < ncols; c++) w[c] = pref[c] + (avail - spref) / ncols;
+    }
+    else {
+        /* Each column its longest word plus a share of the rest by how
+         * much more it would like. */
+        int32_t extra = avail - smin, want = spref - smin;
+        for(int c = 0; c < ncols; c++) w[c] = minw[c] + (int32_t)((int64_t)extra * (pref[c] - minw[c]) / want);
+    }
+    int32_t x = 0;
+    for(int c = 0; c < ncols; c++) {
+        int32_t lw = w[c] + cell_over;
+        if(c == ncols - 1) lw = col_w - x;           /* rounding goes to the last column */
+        w[c] = lw;
+        x += lw;
+    }
+    int tr = -1;
+    for(int s = a; s < b; s++) {
+        ra_rich_block_t bl;
+        ra_rich_block(m, s, &bl);
+        int i = row_ix(m, s), c = bl.cell - 1;
+        if(bl.cell_tr != tr) { tr = bl.cell_tr; (*gid)++; }
+        int32_t cx = 0;
+        for(int k = 0; k < c; k++) cx += w[k];
+        m->cell_x[i] = (uint8_t)cx;
+        m->cell_w[i] = (uint8_t)w[c];
+        m->cell_grp[i] = *gid;
+    }
+}
+
+void ra_rich_layout(ra_rich_map_t *m, const char *const *texts, int n, int col_w, int cell_over)
+{
+    if(m == NULL) return;
+    memset(m->cell_w, 0, sizeof m->cell_w);
+    memset(m->cell_grp, 0, sizeof m->cell_grp);
+    m->list_hang = 0;
+    if(m->rows == 0 || texts == NULL || col_w > 255) return;
+    if(n > RA_MAX_SENTENCES) n = RA_MAX_SENTENCES;
+    int32_t hang = 0;
+    uint16_t gid = 0;
+    for(int s = 0; s < n;) {
+        ra_rich_block_t b;
+        if(!ra_rich_block(m, s, &b)) { s++; continue; }
+        if(b.marker[0]) {
+            ra_rich_row_t rr;
+            ra_rich_row(m, s, &rr);
+            int32_t w = text_w(b.marker, (int)strlen(b.marker), rr.font) + RA_RICH_HANG_GAP;
+            if(w > hang) hang = w;
+        }
+        if(!b.cell) { s++; continue; }
+        /* A table: consecutive cell rows until the row number goes back. */
+        int e = s + 1, tr = b.cell_tr;
+        while(e < n) {
+            ra_rich_block_t c;
+            if(!ra_rich_block(m, e, &c) || !c.cell || c.cell_tr < tr) break;
+            tr = c.cell_tr;
+            e++;
+        }
+        layout_table(m, texts, s, e, col_w, cell_over, &gid);
+        s = e;
+    }
+    m->list_hang = (uint8_t)(hang > 120 ? 120 : hang);
 }
 
 static int put(char *out, int cap, int n, uint32_t cp)
@@ -330,12 +487,6 @@ int ra_rich_compose(const ra_rich_map_t *m, int s, const char *plain, char *out,
     uint8_t force = b.heading == 3 ? RA_RICH_BOLD : 0;
     uint8_t drop = (b.heading == 1 || b.heading == 2) ? RA_RICH_BOLD : 0;
     int n = 0, chars = 0, nm = 0;
-    if(b.marker[0]) {
-        int i = 0;
-        while(b.marker[i]) { int t = put(out, cap, n, next_cp(b.marker, &i)); if(t < 0) break; n = t; chars++; }
-        int t = put(out, cap, n, ' ');
-        if(t >= 0) { n = t; chars++; }
-    }
     int len = (int)strlen(plain), i = 0, r = 0, f = 0;
     for(;;) {
         /* footnote markers before the character at byte i */

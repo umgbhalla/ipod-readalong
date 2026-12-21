@@ -218,7 +218,7 @@ def main(argv=None):
     def image_line(rec, cid, reserved, chapter_figs, chapter_inline, unique_sentences):
         """Prepare one scanned image; return its text line or None (skipped)."""
         try:
-            data = fig_zip.read(rec["src"])
+            data = rec["data"] if rec.get("data") is not None else fig_zip.read(rec["src"])
             if rec["kind"] == "inline":
                 if len(chapter_inline) >= hp.INLINE_MAX_PER_CHAPTER:
                     raise hp.PackError("chapter limit")

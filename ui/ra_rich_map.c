@@ -24,6 +24,9 @@ void ra_rich_map_reset(ra_rich_map_t *m)
     if(m == NULL) return;
     m->rows = m->notes = 0;
     memset(m->row_of, 0, sizeof m->row_of);
+    memset(m->cell_w, 0, sizeof m->cell_w);
+    memset(m->cell_grp, 0, sizeof m->cell_grp);
+    m->list_hang = 0;
     m->buf[0] = m->nbuf[0] = 0;
 }
 
@@ -62,6 +65,9 @@ int ra_rich_map_load(ra_rich_map_t *m, const char *rich, int len)
     if(m == NULL || rich == NULL) return 0;
     m->rows = 0;
     memset(m->row_of, 0, sizeof m->row_of);
+    memset(m->cell_w, 0, sizeof m->cell_w);
+    memset(m->cell_grp, 0, sizeof m->cell_grp);
+    m->list_hang = 0;
     int n = take(m->buf, RA_RICH_BUF_CAP, rich, len);
     for(int i = 0; i < n && m->rows < RA_RICH_MAX_ROWS;) {
         char *line = m->buf + i;
@@ -170,6 +176,7 @@ int ra_rich_block(const ra_rich_map_t *m, int s, ra_rich_block_t *out)
             if(num(&q, e, &row) && q < e && *q == ':' && (q++, num(&q, e, &col))) {
                 out->cell = (uint8_t)(1 + (col > 7 ? 7 : col));
                 out->cell_row0 = col == 0;
+                out->cell_tr = (uint16_t)row;
             }
         }
         p = e + 1;

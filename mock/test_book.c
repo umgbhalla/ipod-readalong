@@ -158,7 +158,83 @@ static void refill_sleep(uint32_t delay)
  * check every row comes into view bound to a label with its whole text
  * (figure rows "Figure N", image rows no words), the bound labels never
  * overflow, and the row pool stays within RA_UI_MAX_LIVE_ROWS. */
-static int max_live, rich_rows;
+static int max_live, rich_rows, cells_side, shots_on;
+
+/* RA_SHOT_DIR: evidence of the F5 layout on a real book. The first
+ * side-by-side table row and the first list item of each chapter, scrolled
+ * to the top of the column and drawn by LVGL (lv_snapshot), as BMP. */
+static void shot(ra_ui_t *ui, int s, const char *what)
+{
+    const char *dir = getenv("RA_SHOT_DIR");
+    if (!dir || !shots_on) return;
+    ra_ui_scroll_to_sentence(ui, s);
+    lv_draw_buf_t *b = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_XRGB8888);
+    if (!b) return;
+    char path[512];
+    snprintf(path, sizeof path, "%s/ch%02d_%s_s%d.bmp", dir, current + 1, what, s);
+    FILE *f = fopen(path, "wb");
+    if (f) {
+        int w = b->header.w, h = b->header.h;
+        uint32_t size = 54u + (uint32_t)(w * h * 4);
+        uint8_t hd[54] = {'B', 'M'};
+        memcpy(hd + 2, &size, 4);
+        hd[10] = 54; hd[14] = 40;
+        int32_t nh = -h;
+        memcpy(hd + 18, &w, 4);
+        memcpy(hd + 22, &nh, 4);
+        hd[26] = 1; hd[28] = 32;
+        fwrite(hd, 1, 54, f);
+        for (int y = 0; y < h; ++y) fwrite(b->data + y * b->header.stride, 1, (size_t)w * 4, f);
+        fclose(f);
+    }
+    lv_draw_buf_destroy(b);
+}
+
+/* F5: the cells of one side-by-side table row share the row's top, sit in
+ * disjoint columns inside the text column, and the next row starts below
+ * the tallest of them. Returns the cells checked. */
+static int check_tables(ra_ui_t *ui, chapter_view_t *v)
+{
+    ra_chapter_t *ch = &v->chapter;
+    int n = 0, shot_done = 0, list_done = 0, stack_done = 0;
+    for (int s = 0; s < ch->sentence_count; ++s) {
+        ra_rich_row_t r;
+        ra_rich_row(&v->rich, s, &r);
+        if (r.marker[0] && !list_done) { shot(ui, s, "list"); list_done = 1; }
+        ra_rich_block_t b;
+        if (!r.grp && ra_rich_block(&v->rich, s, &b) && b.cell && !stack_done) {
+            /* a table too wide: stacked, after its figure row when packed with one */
+            shot(ui, s > 0 && ra_ui_figure_slot(ui, s - 1) >= 0 ? s - 1 : s, "stacked");
+            stack_done = 1;
+        }
+        if (!r.grp) continue;
+        REQUIRE(r.w > 0 && r.x >= 0 && r.x + r.w <= RA_UI_TEXT_COL_W);
+        int head = s;
+        while (head > 0) {
+            ra_rich_row_t p;
+            ra_rich_row(&v->rich, head - 1, &p);
+            if (p.grp != r.grp) break;
+            --head;
+        }
+        int32_t band_bot = 0;
+        for (int k = head; k < ch->sentence_count; ++k) {
+            ra_rich_row_t q;
+            ra_rich_row(&v->rich, k, &q);
+            if (q.grp != r.grp) {
+                REQUIRE(ra_ui_row_top(ui, k) >= band_bot);   /* the next row starts below the band */
+                break;
+            }
+            int32_t b = ra_ui_row_top(ui, k) + ra_ui_row_height(ui, k);
+            if (b > band_bot) band_bot = b;
+            if (q.x != r.x) REQUIRE(q.x >= r.x + r.w || q.x + q.w <= r.x);   /* columns never overlap */
+        }
+        REQUIRE(ra_ui_row_top(ui, s) >= ra_ui_row_top(ui, head));
+        if (r.x == 0 && s != head) REQUIRE(ra_ui_row_top(ui, s) > ra_ui_row_top(ui, head));
+        if (!shot_done) { shot(ui, head, "table"); shot_done = 1; }
+        ++n;
+    }
+    return n;
+}
 
 static int check_column(ra_ui_t *ui, chapter_view_t *v)
 {
@@ -208,6 +284,7 @@ static int check_column(ra_ui_t *ui, chapter_view_t *v)
         }
         if (y == max) break;
     }
+    cells_side += check_tables(ui, v);
     for (int i = 0; i < ch->sentence_count; ++i) {
         if (!seen[i]) fprintf(stderr, "DBG unseen ch=%d s=%d/%d h=%d top=%d max=%d fig=%d inl=%d '%.40s'\n", current + 1, i,
                               ch->sentence_count, ra_ui_row_height(ui, i), (int)ra_ui_row_top(ui, i), (int)max, v->fig_slot[i],
@@ -221,7 +298,7 @@ static void visit_book(const ra_ui_callbacks_t *callbacks)
 {
     chapter_view_t *views[] = {&primary, hb_os_alloc(sizeof primary)};
     REQUIRE(views[1]);
-    puts("font,figures,chapters,rows,max_live_rows,rich_rows_seen");
+    puts("font,figures,chapters,rows,max_live_rows,rich_rows_seen,side_by_side_cells");
     for (int font = RA_FONT_VIBES; font <= RA_FONT_INTER; ++font) {
         ra_font_family_set(font);
         for (int figures = 0; figures <= 1; ++figures) {
@@ -231,6 +308,8 @@ static void visit_book(const ra_ui_callbacks_t *callbacks)
             int rows = 0;
             max_live = 0;
             rich_rows = 0;
+            cells_side = 0;
+            shots_on = font == RA_FONT_VIBES && figures == 1;
             for (; current < book.chapter_count; ++current) {
                 chapter_view_t *v = views[current % 2];
                 chapter_begin(&load, v, &book.chapters[current]);
@@ -238,7 +317,7 @@ static void visit_book(const ra_ui_callbacks_t *callbacks)
                 while (load.phase != CH_READY) REQUIRE(step() >= 0);
                 rows += check_column(ui, v);
             }
-            printf("%d,%d,%d,%d,%d,%d\n", font, figures, book.chapter_count, rows, max_live, rich_rows);
+            printf("%d,%d,%d,%d,%d,%d,%d\n", font, figures, book.chapter_count, rows, max_live, rich_rows, cells_side);
             ra_ui_destroy(ui);
         }
     }

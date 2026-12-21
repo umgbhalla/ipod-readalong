@@ -273,8 +273,8 @@ text_id<TAB>block<TAB>runs<TAB>notes
   (h1–h6, or a short all-bold paragraph not ending in . , ;), `q` block quote
   (`<blockquote>` or a class indented at least 1.5em, not inside a list),
   `li=depth:marker` list item (marker `•` or `n.`, on its first sentence
-  only), `td=row:col` table cell (each cell a line of its own, inset by
-  column).
+  only), `td=row:col` table cell (each cell a line of its own; the
+  reader puts the cells of a table row side by side, see below).
 - `runs`: `a-b:flags` comma-separated, UTF-8 byte offsets into the
   sentence, `a < b`, on character boundaries; flags from `i` italic, `b`
   bold, `c` small caps, `p` superscript, `u` subscript.
@@ -294,8 +294,33 @@ notes and 4 KB of `.notes` per chapter. Manifest additions:
 ```
 
 The reader draws a styled sentence in the same one-label row with synthetic
-faces (docs/fonts.md), insets quotes and cells with a 2 px left rule and
-lists by 14 px a level, and puts a superscript marker after a note reference.
+faces (docs/fonts.md), insets quotes with a 2 px left rule, gives list items
+a hanging indent (the marker is drawn in a column left of the text, so
+wrapped lines and the item's later sentences start under the text; 14 px
+more per nesting level) and puts a superscript marker after a note reference.
+
+**Tables.** Consecutive `td` lines are one table (a new one starts when the
+row number goes back). The reader sizes its columns like a browser's auto
+table, from the body font at layout time: each column at least its longest
+word, the rest of the 208 px shared by how much more each column's text
+wants, 12 px of padding and rule per cell. The cells of a table row then sit
+side by side at one top (a cell with several lines stacks them in its
+column) and the next row starts below the tallest column; a tap picks the
+cell under the finger. When the longest words cannot fit side by side (or
+there are more than 8 columns) the table is drawn stacked: each table row
+as a record, its first cell at the quote inset and the others 12 px further
+in. For those tables the packers (`tools/epub_rich.py` `table_too_wide`,
+estimated at the widest body cell, 9.1 px) also render the whole table with
+the book font and add it as a figure (F2) before the table's first cell:
+the line `[Figure N] Table` (or the table's `<caption>`), which opens the
+zoomable viewer. The cells stay narratable lines, so cues do not change.
+
+**Headings in `readalong_pack.py`.** Its text model keeps headings as
+chapter titles only, so a plain pack has no heading lines to mark. Pass
+`--heading-lines` to both `align` and `pack` to keep h1–h6 as narratable
+lines as well (as `tools/duet_pack.py` does through leaf-duet), so they get
+`h=1..3` rows. It is opt-in because it changes the lines, text IDs and
+alignment of a book packed without it.
 A tap on a marker opens the note on a small L3 sheet (from the bottom, or
 from the top when the marker is low) without seeking or scrolling; any tap
 closes it.

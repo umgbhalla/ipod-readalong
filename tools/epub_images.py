@@ -84,7 +84,7 @@ def _own_mask(rbook, el, mask):
     return mask
 
 
-def scan(epub_path, rich=False):
+def scan(epub_path, rich=False, tables_too=True):
     """Return (paragraphs, images) in leaf-duet's order.
 
     paragraphs: [{"text", "section", "src"}] exactly as leaf-duet builds them.
@@ -92,7 +92,11 @@ def scan(epub_path, rich=False):
     {"masks", "block", "notes": [(pos, label, text)]}, or None when the
     styled walk does not reproduce the paragraph text exactly.
     images: [{"src", "para", "where", "word", "section"}] in reading order;
-    src is the resolved zip member."""
+    src is the resolved zip member. A table too wide for the reader's
+    side-by-side cells (epub_rich.wide_tables) is a figure record of its own
+    before the table's first paragraph: src "<file>#table-N", the rendered
+    PNG in "data", kind "figure" and caption already set (classify keeps
+    it)."""
     paragraphs, images = [], []
     n_sections = 0
     with zipfile.ZipFile(epub_path) as book:
@@ -111,6 +115,10 @@ def scan(epub_path, rich=False):
             node_para = {}
             pending = []   # images seen before the first paragraph of this file
             item_images = []
+            tables = [] if not tables_too else [
+                {"src": "%s#table-%d" % (name, k + 1), "section": n_sections, "data": png, "kind": "figure",
+                 "caption": cap, "caption_para": None, "table": t}
+                for k, (t, png, cap) in enumerate(epub_rich.wide_tables(body))]
             for node in body.iter():
                 tag = node.tag.split("}")[-1]
                 if tag == "img" and node.get("src"):
@@ -158,6 +166,20 @@ def scan(epub_path, rich=False):
                 if not _words(text):
                     continue
                 node_para[node] = len(paragraphs)
+                if tables:
+                    # the first paragraph inside a pending table (earlier
+                    # tables without a paragraph are dropped)
+                    chain, q = set(), node
+                    while q is not None:
+                        chain.add(id(q))
+                        q = parent.get(q)
+                    j = next((k for k, t in enumerate(tables) if id(t["table"]) in chain), None)
+                    if j is not None:
+                        rec = tables[j]
+                        del tables[:j + 1]
+                        del rec["table"]
+                        rec.update(para=len(paragraphs), where="before", word=None)
+                        item_images.append(rec)
                 paragraphs.append({"text": text, "section": n_sections, "src": href, "file": name,
                                    "caption_class": (node.get("class") or "").lower().startswith("caption")})
                 if rbook is not None:
@@ -201,6 +223,8 @@ def classify(paragraphs, images, image_size):
         return hp.is_figure_label(paragraphs[k]["text"]) or paragraphs[k].get("caption_class", False)
 
     for i, rec in enumerate(images):
+        if rec.get("data") is not None and rec.get("kind"):
+            continue   # a rendered table: already a figure
         try:
             rec["size"] = image_size(rec["src"])
         except Exception as exc:  # noqa: BLE001 - any decode failure skips it

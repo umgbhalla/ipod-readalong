@@ -3023,6 +3023,9 @@ static void fg_swipe_back(app_t *app)
  * of the regular face (no new font data); a footnote marker opens the note
  * sheet on a real pointer tap without moving the page or seeking, and any
  * tap closes it. Fixture: fixture/make_rich_fixture.py. */
+static uint32_t ep_pixel(const char *bmp, int x, int y);
+static int ep_near(uint32_t a, uint32_t b, int tol);
+
 static int rich_find(const ra_loaded_chapter_t *lc, const char *prefix)
 {
     for(int s = 0; lc && s < lc->ch.sentence_count; s++)
@@ -3080,11 +3083,14 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
     ra_ui_t *ui = ui_of(app);
     ra_loaded_chapter_t *lc = app_loaded(app);
     if(!st_check(st, ui != NULL && lc != NULL, "reader open")) { ptr_detach(); app_destroy(app); return; }
-    st_check(st, lc->rich.rows == 12 && lc->rich.notes == 1, "ch01 has 12 rich rows and 1 note (got %d, %d)",
+    st_check(st, lc->rich.rows == 24 && lc->rich.notes == 1, "ch01 has 24 rich rows and 1 note (got %d, %d)",
              lc->rich.rows, lc->rich.notes);
     int s_em = rich_find(lc, "Every evening"), s_sc = rich_find(lc, "She carried"), s_fn = rich_find(lc, "Its warm golden");
     int s_h = rich_find(lc, "The Keeper"), s_li = rich_find(lc, "Trim the wick"), s_q = rich_find(lc, "A light that");
     int s_sup = rich_find(lc, "The stair had"), s_td = rich_find(lc, "Light the lamp");
+    int s_dusk = rich_find(lc, "Dusk"), s_dawn = rich_find(lc, "Dawn"), s_out = rich_find(lc, "Put it out");
+    int s_li2 = rich_find(lc, "Polish the glass"), s_log = rich_find(lc, "The Log");
+    int s_season = rich_find(lc, "Season"), s_nw = rich_find(lc, "Northwesterly");
     int plain = rich_find(lc, "At the top of the tower");
     st_check(st, s_em >= 0 && s_sc >= 0 && s_fn >= 0 && s_h >= 0 && s_li >= 0 && s_q >= 0 && s_sup >= 0 && s_td >= 0 && plain >= 0,
              "fixture lines found");
@@ -3115,16 +3121,97 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
     st_check(st, w && lv_obj_get_style_text_font(w, LV_PART_MAIN) == ra_font_body && lv_label_get_text(w) == lc->texts[plain],
              "plain line keeps the body face and the borrowed text");
     st_shot(st, app, "90_rich_reader_light");
+    /* Lists: a hanging indent. The bullet is drawn in a marker column left
+     * of the text, so every line of the item (wrapped ones too) starts at
+     * the same x, after the marker. */
     w = fg_show_sentence(st, app, s_li);
-    st_check(st, w && strncmp(lv_label_get_text(w), "\xe2\x80\xa2 ", 4) == 0, "list item starts with its bullet");
-    st_check(st, w && lv_obj_get_style_pad_left(w, LV_PART_MAIN) == RA_UI_SENT_PAD_H + RA_RICH_INDENT_LIST, "list item inset");
+    int hang = lc->rich.list_hang < RA_RICH_INDENT_LIST ? RA_RICH_INDENT_LIST : lc->rich.list_hang;
+    st_check(st, w && strncmp(lv_label_get_text(w), "Trim", 4) == 0, "list item text has no bullet in it (drawn in the hang)");
+    st_check(st, w && lv_obj_get_style_pad_left(w, LV_PART_MAIN) == RA_UI_SENT_PAD_H + hang && hang >= RA_RICH_INDENT_LIST,
+             "list item hangs %d px (pad %d)", hang, w ? (int)lv_obj_get_style_pad_left(w, LV_PART_MAIN) : -1);
+    {
+        lv_obj_t *w2 = fg_show_sentence(st, app, s_li2);
+        lv_point_t p0 = { 0, 0 }, pn = { 0, 0 };
+        int len2 = w2 ? (int)strlen(lv_label_get_text(w2)) : 0;
+        if(w2) {
+            lv_obj_update_layout(w2);
+            lv_label_get_letter_pos(w2, 0, &p0);
+            lv_label_get_letter_pos(w2, (uint32_t)(len2 - 1), &pn);
+        }
+        st_check(st, w2 && pn.y > p0.y, "the long list item wraps (first y %d, last y %d)", (int)p0.y, (int)pn.y);
+        /* the wrapped line starts where the first line's text starts: both
+         * inside the content box, which begins after the hang */
+        lv_point_t pw = { 0, 0 };
+        const char *t2 = w2 ? lv_label_get_text(w2) : "";
+        int k2 = 0;
+        for(int i = 0; w2 && i < len2; i++) {
+            lv_point_t q;
+            lv_label_get_letter_pos(w2, (uint32_t)i, &q);
+            if(q.y > p0.y) { k2 = i; pw = q; break; }
+        }
+        (void)t2;
+        st_check(st, w2 && k2 > 0 && pw.x == p0.x, "wrapped list line starts under the text, not the bullet (x %d vs %d)",
+                 (int)pw.x, (int)p0.x);
+    }
     w = fg_show_sentence(st, app, s_q);
     st_check(st, w && lv_obj_get_style_pad_left(w, LV_PART_MAIN) == RA_UI_SENT_PAD_H + RA_RICH_INDENT_QUOTE &&
              lv_obj_get_style_border_side(w, LV_PART_MAIN) == LV_BORDER_SIDE_LEFT &&
              lv_obj_get_style_border_width(w, LV_PART_MAIN) == RA_RICH_RULE_W, "block quote inset with a left rule");
-    w = fg_show_sentence(st, app, s_td);
-    st_check(st, w && lv_obj_get_style_pad_left(w, LV_PART_MAIN) > RA_UI_SENT_PAD_H + RA_RICH_INDENT_QUOTE,
-             "second table column indented past the first");
+    /* Tables: a table that fits sits side by side (columns sized by their
+     * words), one band per table row; a five-column table too wide for
+     * 208 px stays stacked and has a figure row of the whole table. */
+    {
+        lv_obj_t *wd = fg_show_sentence(st, app, s_dusk), *wl = fg_show_sentence(st, app, s_td);
+        lv_obj_t *wa = fg_show_sentence(st, app, s_dawn), *wo = fg_show_sentence(st, app, s_out);
+        st_check(st, s_dusk >= 0 && s_td >= 0 && s_dawn >= 0 && s_out >= 0 && wd && wl && wa && wo, "2x2 table rows bound");
+        if(wd && wl && wa && wo) {
+            lv_obj_update_layout(wl);
+            st_check(st, ra_ui_row_top(ui, s_dusk) == ra_ui_row_top(ui, s_td) && ra_ui_row_top(ui, s_dawn) == ra_ui_row_top(ui, s_out),
+                     "cells of one table row share a top (%d/%d, %d/%d)", (int)ra_ui_row_top(ui, s_dusk),
+                     (int)ra_ui_row_top(ui, s_td), (int)ra_ui_row_top(ui, s_dawn), (int)ra_ui_row_top(ui, s_out));
+            int xd = lv_obj_get_x(wd), xl = lv_obj_get_x(wl), wdw = lv_obj_get_width(wd), wlw = lv_obj_get_width(wl);
+            st_check(st, xd == RA_UI_TEXT_COL_X && xl == xd + wdw && wdw + wlw == RA_UI_TEXT_COL_W && wdw < wlw,
+                     "columns side by side, sized by content (x %d+%d, %d+%d)", xd, wdw, xl, wlw);
+            st_check(st, lv_obj_get_x(wa) == xd && lv_obj_get_x(wo) == xl, "columns aligned across rows");
+            st_check(st, ra_ui_row_top(ui, s_dawn) >= ra_ui_row_top(ui, s_td) + ra_ui_row_height(ui, s_td),
+                     "next table row below the tallest cell of the first");
+            st_check(st, lv_obj_get_style_border_side(wl, LV_PART_MAIN) == LV_BORDER_SIDE_LEFT, "cells keep the column rule");
+            /* Real pointer: a press on each cell presses that cell. */
+            lv_area_t ad, al;
+            lv_obj_get_coords(wd, &ad);
+            lv_obj_get_coords(wl, &al);
+            ptr_step(app, (al.x1 + al.x2) / 2, (al.y1 + al.y2) / 2, 1, 0);
+            ptr_step(app, (al.x1 + al.x2) / 2, (al.y1 + al.y2) / 2, 1, 30);
+            st_check(st, ra_ui_pressed_sentence(ui) == s_td, "press on the right cell presses it (%d, want %d)",
+                     ra_ui_pressed_sentence(ui), s_td);
+            ptr_step(app, (al.x1 + al.x2) / 2, (al.y1 + al.y2) / 2, 0, 30);
+            advance_ms(st, app, 50);
+            ptr_step(app, (ad.x1 + ad.x2) / 2, (al.y1 + al.y2) / 2, 1, 0);
+            ptr_step(app, (ad.x1 + ad.x2) / 2, (al.y1 + al.y2) / 2, 1, 30);
+            st_check(st, ra_ui_pressed_sentence(ui) == s_dusk, "press beside 'Dusk' (same band, left column) presses it (%d, want %d)",
+                     ra_ui_pressed_sentence(ui), s_dusk);
+            ptr_step(app, (ad.x1 + ad.x2) / 2, (al.y1 + al.y2) / 2, 0, 30);
+            advance_ms(st, app, 50);
+            st_check(st, ra_ui_column_hit_xy(ui, al.x1 + 4, (al.y1 + al.y2) / 2) == s_td &&
+                     ra_ui_column_hit_xy(ui, ad.x1 + 4, (al.y1 + al.y2) / 2) == s_dusk, "hit test picks the cell by x");
+        }
+        ra_ui_scroll_to_sentence(ui, s_dusk);
+        advance_ms(st, app, 50);
+        st_shot(st, app, "92_rich_table_light");
+        lv_obj_t *ws = fg_show_sentence(st, app, s_season), *wn = fg_show_sentence(st, app, s_nw);
+        st_check(st, ws && wn && lv_obj_get_width(ws) == RA_UI_TEXT_COL_W && lv_obj_get_x(ws) == RA_UI_TEXT_COL_X &&
+                 ra_ui_row_top(ui, s_nw) > ra_ui_row_top(ui, s_season),
+                 "too-wide table stays stacked (full width, one cell under the other)");
+        st_check(st, wn && lv_obj_get_style_pad_left(wn, LV_PART_MAIN) > RA_UI_SENT_PAD_H + RA_RICH_INDENT_QUOTE,
+                 "stacked cell inset by its column");
+        st_check(st, s_season > 0 && ra_ui_figure_slot(ui, s_season - 1) >= 0, "a figure row of the whole table before it");
+        st_check(st, s_log >= 0 && ra_ui_sentence_widget(ui, s_log) != NULL &&
+                 lv_obj_get_style_text_font(ra_ui_sentence_widget(ui, s_log), LV_PART_MAIN) == ra_font_head,
+                 "<h2> from the host packer drawn as a heading");
+        ra_ui_scroll_to_sentence(ui, s_log);
+        advance_ms(st, app, 50);
+        st_shot(st, app, "92_rich_wide_table_light");
+    }
     w = fg_show_sentence(st, app, s_h);
     st_check(st, w && rich_first_cp(lv_label_get_text(w)) == ra_rich_encode('T', RA_RICH_BOLD), "bold-only paragraph is a bold heading");
     int fits = 1;
@@ -3139,6 +3226,23 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
     st_check(st, ra_ui_layout_overflow_px(ui) == 0, "no overflow (%d)", ra_ui_layout_overflow_px(ui));
     fg_show_sentence(st, app, s_q);
     st_shot(st, app, "90_rich_blocks_light");
+    {
+        /* The bullet is ink in the hang, left of the text (not in the text). */
+        lv_obj_t *wl = ra_ui_sentence_widget(ui, s_li);
+        int ink = 0;
+        if(wl && st->o->evidence_dir) {
+            char bmp[1400];
+            snprintf(bmp, sizeof bmp, "%s/90_rich_blocks_light.bmp", st->o->evidence_dir);
+            lv_area_t c;
+            lv_obj_get_content_coords(wl, &c);
+            int lh = lv_font_get_line_height(lv_obj_get_style_text_font(wl, LV_PART_MAIN));
+            uint32_t paper = ep_pixel(bmp, c.x1 - hang - 1, c.y1 + lh / 2);
+            for(int y = c.y1; y < c.y1 + lh && y < RA_UI_H; y++)
+                for(int x = c.x1 - hang; x < c.x1 - RA_RICH_HANG_GAP; x++)
+                    if(y >= 0 && x >= 0 && !ep_near(ep_pixel(bmp, x, y), paper, 40)) ink++;
+        }
+        st_check(st, ink >= 4, "list bullet drawn in the hang (%d ink px)", ink);
+    }
 
     /* 3. Footnote: a real pointer tap on the marker opens the sheet. */
     lv_obj_t *fw = fg_show_sentence(st, app, s_fn);
@@ -3207,6 +3311,12 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
     st_shot(st, app, "90_rich_reader_dark");
     fg_show_sentence(st, app, s_q);
     st_shot(st, app, "90_rich_blocks_dark");
+    ra_ui_scroll_to_sentence(ui, s_dusk);
+    advance_ms(st, app, 50);
+    st_shot(st, app, "92_rich_table_dark");
+    ra_ui_scroll_to_sentence(ui, s_log);
+    advance_ms(st, app, 50);
+    st_shot(st, app, "92_rich_wide_table_dark");
     ra_theme_set(RA_THEME_CLASSIC);
     ra_ui_apply_theme(ui);
     advance_ms(st, app, 50);
@@ -3237,9 +3347,16 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
     lc = app_loaded(app);
     int s_it = rich_find(lc, "The gulls"), s_n1 = rich_find(lc, "First the bell"), s_n2 = rich_find(lc, "Then the lamp");
     lv_obj_t *a1 = s_n1 >= 0 ? fg_show_sentence(st, app, s_n1) : NULL;
-    st_check(st, a1 && strncmp(lv_label_get_text(a1), "1. ", 3) == 0, "numbered list '1. '");
-    lv_obj_t *a2 = s_n2 >= 0 ? fg_show_sentence(st, app, s_n2) : NULL;
-    st_check(st, a2 && strncmp(lv_label_get_text(a2), "2. ", 3) == 0, "numbered list '2. '");
+    {
+        ra_rich_row_t r1, r2;
+        ra_rich_row(&lc->rich, s_n1, &r1);
+        ra_rich_row(&lc->rich, s_n2, &r2);
+        st_check(st, a1 && strncmp(lv_label_get_text(a1), "First", 5) == 0 && strcmp(r1.marker, "1.") == 0,
+                 "numbered list '1.' in the hang");
+        lv_obj_t *a2 = s_n2 >= 0 ? fg_show_sentence(st, app, s_n2) : NULL;
+        st_check(st, a2 && strcmp(r2.marker, "2.") == 0 && r1.hang == r2.hang && r1.indent == r2.indent,
+                 "numbered list '2.': same hang, text aligned");
+    }
     lv_obj_t *ai = s_it >= 0 ? fg_show_sentence(st, app, s_it) : NULL;
     st_check(st, ai && rich_first_cp(lv_label_get_text(ai)) == ra_rich_encode('T', RA_RICH_ITALIC), "CSS italic class");
     st_check(st, ra_ui_note_open(ui) == 0, "chapter change leaves no sheet");
