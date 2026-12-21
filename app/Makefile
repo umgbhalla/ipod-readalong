@@ -6,6 +6,16 @@ EXTRA_CFLAGS += -DRA_REFILL_WORKER
 # The device build runs from NanoApps/apps/readalong (see build_nanoapp.sh).
 # In this repo only the host test target is usable: make -C app test-host
 ifeq ($(filter test-host,$(MAKECMDGOALS)),)
+# LVGL's optional validity check walks the whole widget tree for each
+# getter and setter. Retain null and class checks. Build this configuration
+# in the app's own clean directory, never the shared NanoApps archive.
+# Set RA_LV_TREE_CHECKS=1 to use the SDK's full checks, as in the mock.
+RA_LV_TREE_CHECKS ?= 0
+ifeq ($(RA_LV_TREE_CHECKS),0)
+override LVGL_BUILD := $(CURDIR)/build/lvgl$(if $(filter 1,$(LV_PERF)),_perf)
+EXTRA_CFLAGS += -DLV_USE_CHECK_OBJ_VALIDITY=0
+endif
+
 # Keep the SDK, UI and fallback decoder in soft-float Thumb mode. The
 # scheduler saves d0-d15. It can handle lazy FP faults in ARM state only.
 RA_ARM_VFP ?= 1
