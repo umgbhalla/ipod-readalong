@@ -11,7 +11,7 @@ const ra_skin_stats_t *ra_skin_stats(void) { return &s_stats; }
 static int eq(lv_color_t c, uint32_t hex) { return lv_color_eq(c, lv_color_hex(hex)); }
 
 /* Role of a background colour in any palette (the walk runs in any theme). */
-enum { R_NONE, R_SURFACE, R_ACCENT, R_DOWN, R_LINE, R_GROUPED };
+enum { R_NONE, R_SURFACE, R_ACCENT, R_DOWN, R_LINE, R_GROUPED, R_SUNK };
 #define GROUPED_FLAG LV_OBJ_FLAG_USER_1   /* ra_skin_grouped(): a panel ground */
 
 void ra_skin_grouped(lv_obj_t *obj)
@@ -22,6 +22,7 @@ void ra_skin_grouped(lv_obj_t *obj)
 }
 static int role_any(lv_color_t c)
 {
+    if(eq(c, RA_SKIN_SUNK)) return R_SUNK;
     for(int t = 0; t < 3; t++) {
         const ra_palette_t *p = ra_theme_palette(t);
         if(eq(c, p->surface)) return R_SURFACE;
@@ -34,6 +35,7 @@ static int role_any(lv_color_t c)
 
 static int role_now(lv_color_t c)
 {
+    if(eq(c, RA_SKIN_SUNK)) return R_SUNK;
     const ra_palette_t *p = ra_theme();
     if(eq(c, p->surface)) return R_SURFACE;
     if(eq(c, p->accent_fill)) return R_ACCENT;
@@ -64,7 +66,12 @@ static void body_cb(lv_event_t *e)
     lv_area_t a, oc;
     lv_draw_task_get_area(t, &a);
     lv_obj_get_coords(o, &oc);
-    if(a.y1 != oc.y1 || a.y2 != oc.y2 || a.x1 < oc.x1 || a.x2 > oc.x2) return;   /* the body's own fill */
+    /* The body's own fill: LVGL pulls it in by 1 px on a side with an
+     * opaque border wider than 1 px (a key's ledge), so allow that and
+     * draw the strip over the whole body (the border lands on top). */
+    if(a.y1 - oc.y1 > 1 || oc.y2 - a.y2 > 1 || a.y1 < oc.y1 || a.y2 > oc.y2 || a.x1 < oc.x1 || a.x2 > oc.x2) return;
+    if(a.x1 - oc.x1 <= 1 && oc.x2 - a.x2 <= 1) { a.y1 = oc.y1; a.y2 = oc.y2; }
+    else if(a.y1 != oc.y1 || a.y2 != oc.y2) return;
     int role = role_now(f->color);
     if(role == R_NONE && lv_obj_has_flag(o, GROUPED_FLAG) && lv_color_eq(f->color, lv_color_hex(ra_theme()->paper)))
         role = R_GROUPED;
@@ -81,6 +88,7 @@ static void body_cb(lv_event_t *e)
     int radius = f->radius;
     int kind;
     if(role == R_GROUPED) kind = RA_CK_PIN;
+    else if(role == R_SUNK) kind = RA_CK_SEG_DOWN;
     else if(role == R_SURFACE) kind = radius > 0 ? RA_CK_SEG : RA_CK_BAR;
     else if(radius > 0) kind = role == R_ACCENT ? RA_CK_ACC : RA_CK_ACC_DOWN;
     else kind = RA_CK_PRESS;
@@ -100,6 +108,63 @@ static void body_cb(lv_event_t *e)
     s_stats.bodies++;
 }
 
+/* A tile or strip over area with only its top corners rounded (radius r):
+ * the image runs r px past the bottom, cut there by the clip. */
+static void top_rounded(lv_layer_t *layer, const lv_area_t *area, const lv_image_dsc_t *tex, int r)
+{
+    lv_area_t clip_was = layer->_clip_area, clip;
+    clip.x1 = LV_MAX(clip_was.x1, area->x1);
+    clip.y1 = LV_MAX(clip_was.y1, area->y1);
+    clip.x2 = LV_MIN(clip_was.x2, area->x2);
+    clip.y2 = LV_MIN(clip_was.y2, area->y2);
+    if(clip.x1 > clip.x2 || clip.y1 > clip.y2) return;
+    layer->_clip_area = clip;
+    lv_area_t img = *area;
+    img.y2 += r;
+    lv_draw_image_dsc_t d;
+    lv_draw_image_dsc_init(&d);
+    d.src = tex;
+    d.tile = 1;
+    d.image_area = img;
+    d.clip_radius = r;
+    lv_draw_image(layer, &d, &img);
+    layer->_clip_area = clip_was;
+}
+
+/* The L3 sheet body (drawer, footnote) in Classic: the cream pinstripe
+ * ground of a grouped panel, top corners r12 as the Light asset. */
+static int sheet_ground(lv_layer_t *layer, const lv_area_t *area)
+{
+    const lv_image_dsc_t *tex = ra_classic_tex(RA_CK_PIN, 0);
+    if(tex == NULL) return 0;
+    top_rounded(layer, area, tex, RA_SKIN_SHEET_R);
+    s_stats.bodies++;
+    s_stats.sheets++;
+    return 1;
+}
+
+int ra_skin_sheet_head(lv_layer_t *layer, const lv_area_t *sheet, int h)
+{
+    if(layer == NULL || sheet == NULL || ra_theme_get() != RA_THEME_CLASSIC) return 0;
+    const lv_image_dsc_t *tex = ra_classic_tex(RA_CK_BAR, h);
+    if(tex == NULL) {
+        s_stats.missing_h++;
+        s_stats.last_missing_h = (unsigned)h;
+        return 0;
+    }
+    lv_area_t a = { sheet->x1, sheet->y1, sheet->x2, sheet->y1 + h - 1 };
+    top_rounded(layer, &a, tex, RA_SKIN_SHEET_R);
+    lv_area_t edge = { sheet->x1, a.y2, sheet->x2, a.y2 };     /* the bar's darker edge */
+    lv_draw_fill_dsc_t f;
+    lv_draw_fill_dsc_init(&f);
+    f.color = lv_color_hex(0xA4AAB2);
+    f.opa = LV_OPA_COVER;
+    lv_draw_fill(layer, &f, &edge);
+    s_stats.bodies++;
+    s_stats.rules++;
+    return 1;
+}
+
 /* The depth layer's bodies in Classic: the same strips, placed where
  * ra_depth_body would place its Light 9-slice, plus a 1 px rim (the Light
  * asset bakes its own border; the strips have none). */
@@ -108,8 +173,11 @@ int ra_skin_depth(lv_layer_t *layer, const lv_area_t *area, int kind)
     if(layer == NULL || area == NULL || ra_theme_get() != RA_THEME_CLASSIC) return 0;
     int ck, radius = 6;
     uint32_t rim;
+    if(kind == RA_DK_SHEET) return sheet_ground(layer, area);
     if(kind >= RA_DEPTH_SKIN_LEDGE) { ck = RA_CK_BAR; radius = 0; rim = 0; }
     else if(kind == RA_DK_SEG_RAISED || kind == RA_DK_FIG_ROW) { ck = RA_CK_SEG; rim = 0xA4AAB2; }
+    else if(kind == RA_DK_SEG_PRESS) { ck = RA_CK_SEG_DOWN; rim = 0x8E959F; }
+    else if(kind == RA_DK_WELL8 || kind == RA_DK_WELL12) { ck = RA_CK_WELL; rim = 0x9AA1AB; radius = kind == RA_DK_WELL12 ? 12 : 8; }
     else if(kind == RA_DK_SEG_ACCENT) { ck = RA_CK_ACC; rim = 0x1E4A8E; }
     else if(kind == RA_DK_SEG_ACCENT_DOWN) { ck = RA_CK_ACC_DOWN; rim = 0x163A72; }
     else return 0;
@@ -166,7 +234,7 @@ static void emboss_cb(lv_event_t *e)
     lv_obj_init_draw_label_dsc(l, LV_PART_MAIN, &d);
     lv_area_t a;
     lv_obj_get_content_coords(l, &a);
-    if(g == R_SURFACE) {
+    if(g == R_SURFACE || g == R_SUNK) {
         /* Engraved into the silver: a light line under the letters. */
         d.color = lv_color_hex(0xFFFFFF);
         d.opa = (lv_opa_t)((d.opa * 210) >> 8);

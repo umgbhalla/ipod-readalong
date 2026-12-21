@@ -3003,6 +3003,8 @@ static uint32_t rich_first_cp(const char *t)
     return u[0];
 }
 
+static uint32_t ep_pixel(const char *bmp, int x, int y);
+
 static void step_rich_text(st_t *st, const app_opts_t *base)
 {
     const char *id = "29";
@@ -3135,6 +3137,34 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
         st_check(st, ra_depth_set() == 1, "dark: the sheet draws the dark depth assets");
     }
     st_shot(st, app, "91_rich_note_dark");
+    {
+        /* F6 Classic: the footnote sheet is an L3 sheet on the pinstripe ground. */
+        ra_theme_set(RA_THEME_CLASSIC);
+        ra_ui_apply_theme(ui);
+        advance_ms(st, app, 50);
+        lv_obj_t *nsh = ra_ui_note_sheet(ui);
+        lv_area_t na = { 0, 0, 0, 0 };
+        if(nsh) lv_obj_get_coords(nsh, &na);
+        st_check(st, ra_skin_missing(lv_screen_active()) == 0, "Classic footnote sheet: all hooked (%d missing)",
+                 ra_skin_missing(lv_screen_active()));
+        lv_refr_now(NULL);
+        char p[1500];
+        snprintf(p, sizeof(p), "%s/rich-classic.bmp", st->sandbox);
+        app_screenshot(app, p);
+        int kinds = 0;
+        uint32_t seen[6] = { 0 };
+        for(int x = 0; x < 14; x++) {
+            uint32_t c = ep_pixel(p, x, (int)na.y2 - 4);
+            int k = 0;
+            while(k < kinds && seen[k] != c) k++;
+            if(k == kinds && kinds < 6) seen[kinds++] = c;
+        }
+        st_check(st, nsh && kinds == 2, "Classic footnote sheet ground is the two-tone pinstripe (%d tones)", kinds);
+        st_shot(st, app, "91_rich_note_classic");
+        ra_theme_set(RA_THEME_DARK);
+        ra_ui_apply_theme(ui);
+        advance_ms(st, app, 50);
+    }
     ptr_tap(app, 120, 120);
     advance_ms(st, app, 50);
     st_check(st, ra_ui_note_open(ui) == 0, "a tap on the dimmed page closes the sheet");
@@ -8860,6 +8890,136 @@ static int cl_ledge_gloss(st_t *st, app_t *app)
     return cl_luma(ep_pixel(p, 4, RA_UI_BAR_Y + 1)) - cl_luma(ep_pixel(p, 4, RA_UI_BAR_Y + RA_UI_BAR_H - 1));
 }
 
+/* Hold a real press at (x, y), grab the frame, shoot it, then drop the
+ * press without a click. Returns the luma of rows ya and yb at x. */
+static void cl_held_lumas(st_t *st, app_t *app, int x, int y, int px, int ya, int yb, const char *name, int *la, int *lb)
+{
+    char p[1500];
+    ptr_step(app, x, y, 1, 0);
+    ptr_step(app, x, y, 1, 30);
+    lv_timer_handler();
+    lv_refr_now(NULL);
+    snprintf(p, sizeof(p), "%s/classic-held.bmp", st->sandbox);
+    app_screenshot(app, p);
+    *la = cl_luma(ep_pixel(p, px, ya));
+    *lb = cl_luma(ep_pixel(p, px, yb));
+    st_shot(st, app, name);
+    lv_indev_reset(s_ptr, NULL);
+    pol_clear_pressed(lv_screen_active());
+    ptr_step(app, x, y, 0, 30);
+    lv_timer_handler();
+}
+
+/* Distinct colours along row y from x0 for n px (a pinstripe shows 2). */
+static int cl_tones(st_t *st, app_t *app, int x0, int y, int n)
+{
+    char p[1500];
+    cl_grab(st, app, p, sizeof(p));
+    int kinds = 0;
+    uint32_t seen[6] = { 0 };
+    for(int x = x0; x < x0 + n; x++) {
+        uint32_t c = ep_pixel(p, x, y);
+        int k = 0;
+        while(k < kinds && seen[k] != c) k++;
+        if(k == kinds && kinds < 6) seen[kinds++] = c;
+    }
+    return kinds;
+}
+
+/* Rows ya and yb at x of the current frame (luma). */
+static void cl_lumas(st_t *st, app_t *app, int x, int ya, int yb, int *la, int *lb)
+{
+    char p[1500];
+    cl_grab(st, app, p, sizeof(p));
+    *la = cl_luma(ep_pixel(p, x, ya));
+    *lb = cl_luma(ep_pixel(p, x, yb));
+}
+
+/* F6 on the lazily built panels: Search (bar, field, keys, a held key,
+ * result rows), opened and closed by real pointer input. */
+static void cl_search(st_t *st, app_t *app)
+{
+    ra_ui_t *ui = ui_of(app);
+    se_open_search(st, app);
+    struct ra_search *s = ra_ui_search(ui);
+    if(!st_check(st, s != NULL, "Classic: Search opens from the drawer")) return;
+    advance_ms(st, app, 40);
+    st_check(st, ra_skin_missing(lv_screen_active()) == 0, "Classic Search: every gloss body and label is hooked (%d missing)",
+             ra_skin_missing(lv_screen_active()));
+    st_shot(st, app, "c10_classic_search_empty");
+    int gloss = cl_bar_gloss(st, app);
+    st_check(st, gloss >= 20, "Classic Search header is the silver gloss bar (top - bottom luma %d >= 20)", gloss);
+    lv_obj_t *ka = ra_search_key(s, 'a');
+    lv_obj_t *cap = ka ? lv_obj_get_child(ka, 0) : NULL;
+    if(st_check(st, cap != NULL, "Search key 'a' has a cap")) {
+        lv_area_t c;
+        lv_obj_get_coords(cap, &c);
+        int top, bot;
+        cl_lumas(st, app, c.x1 + 3, c.y1 + 2, c.y2 - 4, &top, &bot);
+        st_check(st, top - bot >= 12, "Classic key cap is a raised gloss, lit at the top (luma %d over %d)", top, bot);
+        lv_area_t k;
+        lv_obj_get_coords(ka, &k);
+        cl_held_lumas(st, app, (k.x1 + k.x2) / 2, (k.y1 + k.y2) / 2, c.x1 + 3, c.y1 + 2, c.y2 - 4, "c12_classic_search_key_held", &top,
+                      &bot);
+        st_check(st, bot - top >= 12, "a held Classic key sinks: darker at the top, lit from below (luma %d over %d)", top, bot);
+        st_check(st, lv_strcmp(ra_search_query(s), "") == 0, "the held-and-dropped key typed nothing ('%s')", ra_search_query(s));
+    }
+    se_type(app, "lantern");
+    advance_ms(st, app, RA_SEARCH_DEBOUNCE_MS + 120);
+    st_check(st, ra_search_row(s, 0) != NULL, "Classic Search lists results for 'lantern' ('%s')", ra_search_status(s));
+    st_check(st, ra_skin_missing(lv_screen_active()) == 0, "Classic Search results: all hooked (%d missing)",
+             ra_skin_missing(lv_screen_active()));
+    st_shot(st, app, "c11_classic_search_results");
+    int areas = pol_idle_areas(st, app, 1000);
+    st_check(st, areas == 0, "Classic Search idle: %d invalidated areas over 1 s (want 0)", areas);
+    SWIPE_FAST(app, 4, 200, 160, 200);               /* the left-edge swipe closes Search */
+    advance_ms(st, app, 100);
+    st_check(st, ra_ui_search(ui) == NULL, "the left-edge swipe closes Classic Search");
+}
+
+/* F6: the "Remove bookmark?" prompt on a Contents row, made by real holds. */
+static void cl_remove_prompt(st_t *st, app_t *app)
+{
+    ra_ui_t *ui = ui_of(app);
+    ra_ui_set_bookmarks(ui, NULL, 0);
+    ra_ui_follow(ui);
+    advance_ms(st, app, 40);
+    lv_obj_t *sw = ra_ui_sentence_widget(ui, ra_ui_highlighted_sentence(ui) >= 0 ? ra_ui_highlighted_sentence(ui) : 0);
+    lv_area_t sa;
+    if(sw) lv_obj_get_coords(sw, &sa);
+    int sy = sw ? (sa.y1 + sa.y2) / 2 : 120, t = 0;
+    ptr_step(app, 120, sy, 1, 0);
+    while(t + 33 < RA_UI_LONG_PRESS_MS) { ptr_step(app, 120, sy, 1, 33); t += 33; }
+    ptr_step(app, 120, sy, 0, 33);
+    lv_timer_handler();
+    if(!st_check(st, ra_ui_bookmark_count(ui) == 1, "Classic: a held sentence bookmarks (%d)", ra_ui_bookmark_count(ui))) return;
+    ra_ui_clear_notice(ui);
+    ra_ui_set_drawer_open(ui, 1);
+    advance_ms(st, app, 400);
+    lv_obj_t *br = ra_ui_button(ui, RA_UI_BTN_BOOKMARK_ROW0);
+    if(st_check(st, br != NULL, "Classic Contents lists the bookmark")) {
+        lv_obj_scroll_to_view(br, LV_ANIM_OFF);
+        lv_obj_update_layout(br);
+        lv_area_t ba;
+        lv_obj_get_coords(br, &ba);
+        int by = (ba.y1 + ba.y2) / 2;
+        t = 0;
+        ptr_step(app, 120, by, 1, 0);
+        while(t + 33 < RA_UI_LONG_PRESS_MS) { ptr_step(app, 120, by, 1, 33); t += 33; }
+        ptr_step(app, 120, by, 0, 33);
+        lv_timer_handler();
+        st_check(st, ra_ui_bookmark_prompt(ui) == 0, "Classic: a held bookmark row asks to remove (prompt %d)", ra_ui_bookmark_prompt(ui));
+        st_check(st, ra_skin_missing(lv_screen_active()) == 0, "Classic remove prompt: all hooked (%d missing)",
+                 ra_skin_missing(lv_screen_active()));
+        advance_ms(st, app, 40);
+        st_shot(st, app, "c4b_classic_remove_prompt");
+    }
+    ra_ui_set_drawer_open(ui, 0);
+    ra_ui_set_bookmarks(ui, NULL, 0);
+    ra_ui_clear_notice(ui);
+    advance_ms(st, app, 400);
+}
+
 static void step_classic(st_t *st, const app_opts_t *base)
 {
     const char *id = "30";
@@ -8974,6 +9134,16 @@ static void step_classic(st_t *st, const app_opts_t *base)
     if(st_check(st, ra_ui_sheet_open(ui), "Classic: a drag up from the state bar opens the drawer")) {
         st_check(st, ra_skin_missing(ra_ui_root(ui)) == 0, "drawer: all hooked (%d missing)", ra_skin_missing(ra_ui_root(ui)));
         st_shot(st, app, "c3b_classic_drawer");
+        {
+            /* The drawer in Classic: a silver bar over its Library / Settings
+             * row (x 150: between the two), pinstriped ground below. */
+            int top, bot;
+            cl_lumas(st, app, 150, RA_UI_SHEET_Y + 2, RA_UI_SHEET_Y + 41, &top, &bot);
+            st_check(st, top - bot >= 20, "Classic drawer: its top row is a silver gloss bar (luma %d over %d)", top, bot);
+            int kinds = cl_tones(st, app, 0, RA_UI_SHEET_ROW_Y + 10, 14);
+            st_check(st, kinds == 2, "Classic drawer ground is the two-tone pinstripe (%d tones in 14 px)", kinds);
+            st_check(st, ra_skin_stats()->sheets > 0, "the sheet body took the Classic skin (%u)", ra_skin_stats()->sheets);
+        }
         ptr_tap(app, 120, 310);                        /* the Contents row */
         advance_ms(st, app, 400);
     }
@@ -8988,7 +9158,9 @@ static void step_classic(st_t *st, const app_opts_t *base)
             advance_ms(st, app, 40);
             lv_area_t a;
             lv_obj_get_coords(r0, &a);
-            pol_pressed_shot(st, app, 120, (a.y1 + a.y2) / 2, "c5_classic_contents_pressed_figure");
+            int top, bot;
+            cl_held_lumas(st, app, 120, (a.y1 + a.y2) / 2, a.x1 + 16, a.y1 + 6, a.y2 - 6, "c5_classic_contents_pressed_figure", &top, &bot);
+            st_check(st, bot - top >= 12, "a held Classic figure row sinks into a silver well, shadowed under its lip (luma %d over %d)", top, bot);
             cf_tap_obj(app, r0, -1);
             fg_wait_loaded(st, app, 2000);
             advance_ms(st, app, 40);
@@ -9007,6 +9179,8 @@ static void step_classic(st_t *st, const app_opts_t *base)
     if(ra_ui_drawer_open(ui)) do_click(st, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), "Contents Back");
     advance_ms(st, app, 400);
     st_check(st, !ra_ui_drawer_open(ui), "Contents closed again");
+    cl_search(st, app);
+    cl_remove_prompt(st, app);
 
     /* 4. Reader Settings: back to Light and to Classic again, by taps. */
     advance_ms(st, app, 400);
@@ -9018,7 +9192,13 @@ static void step_classic(st_t *st, const app_opts_t *base)
         if(dk) {
             lv_area_t a;
             lv_obj_get_coords(dk, &a);
-            pol_pressed_shot(st, app, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, "c8_classic_pressed_segment");
+            int top, bot, rtop, rbot;
+            cl_lumas(st, app, a.x1 + 8, a.y1 + 2, a.y2 - 3, &rtop, &rbot);
+            st_check(st, rtop - rbot >= 12, "Classic: an unselected segment is a raised gloss (luma %d over %d)", rtop, rbot);
+            cl_held_lumas(st, app, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, a.x1 + 8, a.y1 + 2, a.y2 - 3, "c8_classic_pressed_segment",
+                          &top, &bot);
+            st_check(st, bot - top >= 12, "a held Classic segment sinks: darker at the top, lit from below (luma %d over %d)", top,
+                     bot);
         }
         uint32_t applies = ra_ui_theme_apply_count(ui);
         cf_tap_obj(app, ra_ui_button(ui, RA_UI_BTN_SET_LIGHT), -1);
@@ -9383,8 +9563,9 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* RA_SELFTEST_ONLY=search|slides: just that phase (quick iteration). */
     const char *only = getenv("RA_SELFTEST_ONLY");
-    if(only != NULL && (strcmp(only, "search") == 0 || strcmp(only, "slides") == 0)) {
+    if(only != NULL && (strcmp(only, "search") == 0 || strcmp(only, "slides") == 0 || strcmp(only, "classic") == 0)) {
         if(strcmp(only, "slides") == 0) step_slides_everywhere(&st, &base);
+        else if(strcmp(only, "classic") == 0) step_classic(&st, &base);
         else step_search(&st, &base);
         st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps)", st.failures ? "FAIL" : "PASS", st.checks, st.failures, st.steps);
         return st.failures ? 1 : 0;

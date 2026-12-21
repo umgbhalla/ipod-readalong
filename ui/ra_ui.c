@@ -672,6 +672,7 @@ static void sheet_draw_cb(lv_event_t *e)
     lv_area_t p = { a.x1, a.y1 - 10, a.x2, a.y1 - 1 };
     ra_depth_edge(layer, &p, RA_DE_L3_UP);
     ra_depth_body(layer, &a, RA_DK_SHEET);
+    ra_skin_sheet_head(layer, &a, 44);           /* F6 Classic: the Library / Settings row is a silver bar */
 }
 
 static lv_obj_t *sheet_row(ra_ui_t *ui, int y, int icon, int icon_px, const char *text, lv_obj_t **out_label)
@@ -4664,6 +4665,7 @@ static void note_build(ra_ui_t *ui)
     ui->note_sheet = sh;
     ui->note_title = t;
     ui->note_body = b;
+    ra_skin_tree(s);             /* F6: built on first use, so hooked here (no-op outside Classic) */
 }
 
 int ra_ui_open_note(ra_ui_t *ui, int note)

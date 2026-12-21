@@ -105,6 +105,23 @@ def acc_down(h):
     return rows
 
 
+# Pressed raised segment, figure row or key (not selected): the button sinks
+# into a darker silver, an inner shadow under its top edge, lit from below
+# (the gloss inverted). Dark ink keeps >= 7:1 on its darkest row #C3C9D1.
+def seg_down(h):
+    rows = two_tone(h, 0xA9B0BA, 0xC3C9D1, 0xCBD0D7, 0xD3D7DD, 0xDDE0E5)
+    rows[1] = lerp(0xA9B0BA, 0xC3C9D1, 0.5)
+    return rows
+
+
+# A pressed row, card or bar button that sinks into a well (depth-system
+# section 5) in Classic: a darker top under the lip, then a flat light silver
+# (#D6DADF: ink_soft 5.05, accent 5.13). Top-shadowed then flat, so one tall
+# strip serves any height.
+def well(h):
+    return top_lit(h, 0xA9B0BA, 0xC6CCD3, 0xD6DADF, 8)
+
+
 # Pressed row / pressed bar button: top-lit blue, gradient over 44 px then flat.
 def press(h):
     return top_lit(h, 0x5B8AD4, 0x3D74C8, 0x1E56AE, 44)
@@ -124,10 +141,12 @@ def pin():
 SETS = [
     # kind, maker, heights
     ("BAR", bar, [8, 36, 44, 48]),   # 8: the Rev 4 state bar ledge
-    ("SEG", seg, [36, 40, 44]),
+    ("SEG", seg, [34, 36, 40, 44]),   # 34: a Search key cap
     ("ACC", acc, [36, 40, 44]),
     ("ACC_DOWN", acc_down, [36, 40, 44]),
     ("PRESS", press, [192]),
+    ("SEG_DOWN", seg_down, [34, 36, 40, 44]),
+    ("WELL", well, [192]),
 ]
 
 
@@ -188,10 +207,10 @@ def emit_c(textures):
     o.append("    for(unsigned i = 0; i < sizeof(k_table) / sizeof(k_table[0]); i++) {")
     o.append("        if(k_table[i].kind != kind) continue;")
     o.append("        if(k_table[i].h == h) return k_table[i].img;")
-    o.append("        if((kind == RA_CK_PRESS || kind == RA_CK_PIN) && k_table[i].h >= h) tall = k_table[i].img;")
+    o.append("        if((kind == RA_CK_PRESS || kind == RA_CK_WELL || kind == RA_CK_PIN) && k_table[i].h >= h) tall = k_table[i].img;")
     o.append("        if(kind == RA_CK_PIN) return k_table[i].img;   /* a tile, any height */")
     o.append("    }")
-    o.append("    return tall;   /* PRESS is top-lit then flat: one tall strip serves any height */")
+    o.append("    return tall;   /* PRESS and WELL are top-lit then flat: one tall strip serves any height */")
     o.append("}")
     o.append("")
     o.append("int ra_classic_is_tex(const void *src)")
@@ -226,7 +245,7 @@ enum {{
 
 /* The strip of kind for a body h px tall: exact heights for the two-tone
  * gloss kinds (NULL when that height was not made: the body stays flat),
- * the shortest strip at least h tall for RA_CK_PRESS, and the 7 x 8
+ * the shortest strip at least h tall for RA_CK_PRESS and RA_CK_WELL, and the 7 x 8
  * pinstripe tile for RA_CK_PIN (any height). */
 const lv_image_dsc_t *ra_classic_tex(int kind, int h);
 int ra_classic_is_tex(const void *src);
