@@ -263,6 +263,10 @@ int ra_ui_drawer_open(const ra_ui_t *ui);
 /* Settings panel (full screen, no animation). */
 void ra_ui_set_settings_open(ra_ui_t *ui, int open);
 int ra_ui_settings_open(const ra_ui_t *ui);
+/* Reuse the panel over the Library while the reader is hidden. The
+ * reader keeps ownership, including when a book closes with it open. */
+void ra_ui_show_library_settings(ra_ui_t *ui);
+struct ra_setpanel *ra_ui_settings_panel(const ra_ui_t *ui);
 /* Seed the panel from the host's settings.cfg (no callback fired). */
 void ra_ui_set_settings(ra_ui_t *ui, const ra_settings_t *s);
 const ra_settings_t *ra_ui_settings(const ra_ui_t *ui);

@@ -2225,14 +2225,19 @@ lv_obj_t *ra_ui_chrome_library(const ra_ui_t *ui)
     return ui ? ui->chrome_library_btn : NULL;
 }
 
+static void hide_settings(ra_ui_t *ui)
+{
+    ui->settings_open = 0;
+    ra_setpanel_show(ui->setp, 0);
+    lv_obj_t *panel = ra_setpanel_root(ui->setp);
+    if(panel && lv_obj_get_parent(panel) != ui->root) lv_obj_set_parent(panel, ui->root);
+}
+
 void ra_ui_set_drawer_open(ra_ui_t *ui, int open)
 {
     if(ui == NULL || ui->drawer == NULL) return;
     open = open ? 1 : 0;
-    if(open && ui->settings_open) {
-        ui->settings_open = 0;
-        ra_setpanel_show(ui->setp, 0);
-    }
+    if(open && ui->settings_open) hide_settings(ui);
     ui->drawer_open = open;
     ui->scrolled_cur = -1;
     if(!open) set_bm_prompt(ui, -1);
@@ -2262,12 +2267,13 @@ void ra_ui_set_settings_open(ra_ui_t *ui, int open)
         lv_obj_add_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
     }
     if(ui->settings_open == open) return;
-    ui->settings_open = open;
-    ra_setpanel_show(ui->setp, open);
     if(open) {
+        ui->settings_open = 1;
+        ra_setpanel_show(ui->setp, 1);
         ra_setpanel_sync(ui->setp, &ui->set);
         ra_edge_to_front(ui->edge);
     }
+    else hide_settings(ui);
     ui_status(ui, open ? "settings open" : "settings close");
     ra_ui_refresh(ui);
 }
@@ -2275,6 +2281,20 @@ void ra_ui_set_settings_open(ra_ui_t *ui, int open)
 int ra_ui_settings_open(const ra_ui_t *ui)
 {
     return ui ? ui->settings_open : 0;
+}
+
+void ra_ui_show_library_settings(ra_ui_t *ui)
+{
+    if(!ui || !ui->setp || ui->settings_open || !lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) return;
+    /* Only the panel leaves the hidden tree. Keep the book hidden and
+     * preserve the Library's scroll position across a close or swipe. */
+    lv_obj_set_parent(ra_setpanel_root(ui->setp), lv_obj_get_parent(ui->root));
+    ra_ui_set_settings_open(ui, 1);
+}
+
+struct ra_setpanel *ra_ui_settings_panel(const ra_ui_t *ui)
+{
+    return ui ? ui->setp : NULL;
 }
 
 void ra_ui_set_settings(ra_ui_t *ui, const ra_settings_t *s)

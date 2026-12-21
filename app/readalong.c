@@ -1584,6 +1584,11 @@ static void lib_set_close(void *ctx)
 static void lib_open_settings(void *ctx)
 {
     (void)ctx;
+    if (s_lib_narrating && s_ui) {
+        /* Building another LVGL panel here can drain the entire queue. */
+        ra_ui_show_library_settings(s_ui);
+        return;
+    }
     if (!s_lib_set) {
         ra_setpanel_cbs_t pc;
         memset(&pc, 0, sizeof pc);
@@ -1595,6 +1600,7 @@ static void lib_open_settings(void *ctx)
     ra_settings_t s;
     current_settings(&s);
     ra_setpanel_apply_theme(s_lib_set);
+    ra_setpanel_apply_fonts(s_lib_set);
     ra_setpanel_sync(s_lib_set, &s);
     lv_obj_move_to_index(ra_setpanel_root(s_lib_set), -1);
     ra_setpanel_show(s_lib_set, 1);
@@ -1619,7 +1625,11 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
         lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(ra_theme()->paper), 0);
     }
     if (what == RA_UI_SET_SPEED) apply_speed();
-    /* The hidden Library applies both the palette and font on entry. */
+    /* The Library can be visible behind the reader's Settings panel. */
+    if (s_lib_narrating && s_lib) {
+        if (what == RA_UI_SET_THEME) ra_library_apply_theme(s_lib);
+        if (what == RA_UI_SET_FONT) ra_library_apply_fonts(s_lib);
+    }
     if (what == RA_UI_SET_FONT)
         hb_trace_log("RAFAM", (uint32_t)ra_font_family_get() | 0x100u, (uint32_t)n);
     hb_trace_log("RASET", (uint32_t)what | ((uint32_t)s->theme << 4) | ((uint32_t)s->speed << 8) |

@@ -318,7 +318,7 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
     a->sleep_min = s->sleep_min;
     if(a->backend) mock_backend_set_speed(a->backend, ra_speed_permille(a->speed));
     if(what == RA_UI_SET_THEME && a->lib) ra_library_apply_theme(a->lib);
-    /* RA_UI_SET_FONT: the Library restyles on its next show (refresh). */
+    if(what == RA_UI_SET_FONT && a->lib_narrating) ra_library_apply_fonts(a->lib);
     int ok = mock_save_settings(a);
     app_log(a, "settings: theme=%s figures=%s speed=%d%% sleep=%d (what=%d) -> %s %s",
             ra_theme_name(ra_theme_get()), a->figures_on ? "on" : "off", ra_speed_permille(a->speed) / 10,
@@ -1234,6 +1234,10 @@ static void lib_cb_open_settings(void *ctx)
 {
     app_t *a = (app_t *)ctx;
     if(a == NULL) return;
+    if(a->lib_narrating && a->ui) {
+        ra_ui_show_library_settings(a->ui);
+        return;
+    }
     if(a->lib_set == NULL) {
         ra_setpanel_cbs_t pc;
         memset(&pc, 0, sizeof(pc));
@@ -1246,6 +1250,7 @@ static void lib_cb_open_settings(void *ctx)
     ra_settings_t s;
     mock_current_settings(a, &s);
     ra_setpanel_apply_theme(a->lib_set);
+    ra_setpanel_apply_fonts(a->lib_set);
     ra_setpanel_sync(a->lib_set, &s);
     lv_obj_move_to_index(ra_setpanel_root(a->lib_set), -1);
     ra_setpanel_show(a->lib_set, 1);
@@ -1264,7 +1269,8 @@ lv_obj_t *app_library_settings_button(const app_t *app)
 
 ra_setpanel_t *app_library_setpanel(const app_t *app)
 {
-    return app ? app->lib_set : NULL;
+    if(!app) return NULL;
+    return app->lib_narrating && ra_ui_settings_open(app->ui) ? ra_ui_settings_panel(app->ui) : app->lib_set;
 }
 
 const ra_library_t *app_library(const app_t *app)

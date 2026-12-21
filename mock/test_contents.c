@@ -1,6 +1,7 @@
 /* Exercise real LVGL layout, scrolling and clicks without an SDL window. */
 #include "ra_ui.h"
 #include "ra_library.h"
+#include "ra_setpanel.h"
 #include "ra_theme.h"
 #include "ra_fonts.h"
 #include "ra_widgets.h"
@@ -402,6 +403,48 @@ static int child_text(lv_obj_t *parent, const char *s)
     return 0;
 }
 
+static void check_library_settings(void)
+{
+    lv_obj_t *screen = lv_screen_active();
+    uint32_t children = lv_obj_get_child_count(screen);
+    ra_ui_callbacks_t cb = {0};
+    ra_ui_t *ui = ra_ui_create(screen, &cb);
+    lv_obj_t *reader = ra_ui_root(ui);
+    ra_setpanel_t *panel = ra_ui_settings_panel(ui);
+    lv_obj_t *root = ra_setpanel_root(panel);
+    assert(lv_obj_get_parent(root) == reader);
+    ra_ui_show_library_settings(ui);
+    assert(!ra_ui_settings_open(ui));  /* Only a hidden reader can lend it. */
+    lv_obj_add_flag(reader, LV_OBJ_FLAG_HIDDEN);
+    int original = ra_theme_get();
+    for(int i = 0; i < 6; i++) {
+        ra_ui_show_library_settings(ui);
+        assert(ra_ui_settings_open(ui) && lv_obj_get_parent(root) == screen);
+        lv_obj_update_layout(screen);
+        assert(lv_obj_is_visible(root) && !lv_obj_is_visible(reader));
+        int next = ra_theme_get() == RA_THEME_LIGHT ? RA_THEME_DARK : RA_THEME_LIGHT;
+        lv_obj_send_event(ra_setpanel_segment(panel, next == RA_THEME_DARK ? 1 : 0), LV_EVENT_CLICKED, NULL);
+        assert(ra_theme_get() == next && ra_ui_settings(ui)->theme == next);
+        lv_obj_send_event(ra_setpanel_back(panel), LV_EVENT_CLICKED, NULL);
+        assert(!ra_ui_settings_open(ui) && lv_obj_get_parent(root) == reader);
+        assert(!lv_obj_is_visible(reader) && !lv_obj_is_visible(root));
+    }
+    assert(ra_theme_get() == original && ra_ui_settings_panel(ui) == panel);
+    ra_ui_show_library_settings(ui);
+    ra_ui_set_drawer_open(ui, 1);
+    assert(lv_obj_get_parent(root) == reader && !ra_ui_settings_open(ui));
+    ra_ui_set_drawer_open(ui, 0);
+    lv_obj_remove_flag(reader, LV_OBJ_FLAG_HIDDEN);
+    ra_ui_set_settings_open(ui, 1);
+    lv_obj_update_layout(screen);
+    assert(lv_obj_get_parent(root) == reader && lv_obj_is_visible(root));
+    ra_ui_set_settings_open(ui, 0);
+    lv_obj_add_flag(reader, LV_OBJ_FLAG_HIDDEN);
+    ra_ui_show_library_settings(ui);
+    ra_ui_destroy(ui);    /* Exit while the Library has the panel. */
+    assert(lv_obj_get_child_count(screen) == children);
+}
+
 static void check_library_playback(lv_display_t *display)
 {
     ra_library_cbs_t cb = {.book_count = lib_count, .book_title = book_title, .book_state = book_status,
@@ -480,6 +523,7 @@ int main(void)
     check_book(2);
     check_pages();
     check_library_playback(display);
+    check_library_settings();
     check_line_count(RA_FONT_VIBES);
     check_line_count(RA_FONT_INTER);
     check_continuations(RA_FONT_VIBES);
