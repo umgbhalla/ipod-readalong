@@ -12,6 +12,7 @@ ReadAlong after it registers apps. `.mock_clock` enables the clearly-labelled
 demo clock inside the app (emulator has no playable stock audio for this).
 """
 import argparse
+import os
 import json
 import shutil
 import zipfile
@@ -37,6 +38,11 @@ def main():
     ap.add_argument("--no-mock", action="store_true")
     ap.add_argument("--no-autolaunch", action="store_true")
     ap.add_argument("--no-autoopen", action="store_true")
+    # The emulator gate calls this script without flags: RA_STAGE_THEME in
+    # the environment stages a theme the same way (settings.cfg, as the app
+    # writes it), so a run can prove a theme on the emulator (F6 Classic).
+    ap.add_argument("--theme", choices=("light", "dark", "classic"),
+                    default=os.environ.get("RA_STAGE_THEME") or None)
     args = ap.parse_args()
 
     if args.out.exists():
@@ -73,6 +79,8 @@ def main():
     pkg_dst = lib_root / "books" / book_id
     copy_tree(args.package, pkg_dst)
     (lib_root / "state").mkdir(parents=True, exist_ok=True)
+    if args.theme:
+        (lib_root / "state" / "settings.cfg").write_text(f"theme={args.theme}\n")
     if not args.no_mock:
         (lib_root / ".mock_clock").write_text("emulator demo clock only\n")
     if not args.no_autoopen:
@@ -84,7 +92,8 @@ def main():
     print(f"book package: {pkg_dst}")
     print("autolaunch:", "off" if args.no_autolaunch else args.sbid,
           "| demo clock:", "off" if args.no_mock else "on",
-          "| autoopen:", "off" if args.no_autoopen else "on")
+          "| autoopen:", "off" if args.no_autoopen else "on",
+          "| theme:", args.theme or "default")
 
 
 if __name__ == "__main__":

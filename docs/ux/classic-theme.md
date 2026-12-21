@@ -80,11 +80,24 @@ ink_soft 5.05 and accent 5.13 on the well #D6DADF.
 
 ## Not in this pass
 
-Not run on NanoEmu: the emulator gate (readalong-gate / readalong.py) has
-no way to stage a theme, so it runs the default theme only; Classic is
-proven in the mock (real LVGL pointer input, pixel probes) and costs nothing
-outside Classic. Landscape (F13) is not on main yet, so only portrait is
-shown; the hooks are keyed by fill role, not layout.
+NanoEmu: `emulator-bootstrap/stage_demo.py --theme classic` (or
+`RA_STAGE_THEME=classic` in the environment, which readalong.py passes
+through) stages `state/settings.cfg` the way the app writes it. A Classic
+run of the gate's opening + 51.5 s of narration on the fixture
+(`trochia run -- env RA_STAGE_THEME=classic python3 readalong.py ...`)
+traced RATHEME 2, min lead 641 ms, 0 underruns, 0 starves, EOF, clean WAV
+(2147328 frames, no issues). The merge gate itself (readalong-gate) still
+stages the default theme. Host soak in Classic: `RA_THEME=classic tools/gate
+soak` (fixture lead 567 ms, Thinking in Systems lead 552 ms, 0 underruns).
+
+Transitions: the skin queues its strips from LV_EVENT_DRAW_TASK_ADDED, which
+LVGL does not dispatch at once; ra_transition's direct_ok runs what is
+runnable before choosing the direct blit, so Classic slides and the figure
+zoom take the same direct path as Light/Dark (selftest step 29 checks every
+overlay draw in all three themes).
+
+Landscape (F13) is not on main yet, so only portrait is shown; the hooks
+are keyed by fill role, not layout.
 
 Wood bookshelf Library, Now Playing-style listen screen, slide switches and
 a page curl (docs/goals.md F6 wish list) are not built. Paper grain stays
