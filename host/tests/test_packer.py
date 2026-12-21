@@ -1539,7 +1539,10 @@ class ValidateRulesTests(PackerTestBase):
         pkg = self.copy_pkg(self.pkg, "mut-" + name)
         mutate(pkg)
         rc, so, se = run_cli("validate", pkg)
-        self.assert_fails(rc, se, *needles)
+        # A ResourceWarning may include the name of the mutation directory.
+        # Only the validator's diagnostic can establish which check fired.
+        errors = "\n".join(line for line in se.splitlines() if line.startswith("error:"))
+        self.assert_fails(rc, errors, *needles)
         return se
 
     def edit_manifest(self, pkg, fn):
@@ -1643,7 +1646,7 @@ class ValidateRulesTests(PackerTestBase):
     def test_chapter_ranges(self):
         self.mutate_and_validate("range-neg", lambda p: self.edit_manifest(p, lambda m: m["chapters"][0].__setitem__("start_ms", -1)), "negative chapter range")
         self.mutate_and_validate("range-end-neg", lambda p: self.edit_manifest(p, lambda m: m["chapters"][0].__setitem__("end_ms", -5)), "negative chapter range", "backwards")
-        self.mutate_and_validate("range-backwards", lambda p: self.edit_manifest(p, lambda m: m["chapters"][0].__setitem__("end_ms", 100)), "does not contain", "backwards")
+        self.mutate_and_validate("range-backwards", lambda p: self.edit_manifest(p, lambda m: m["chapters"][1].__setitem__("end_ms", 100)), "backwards chapter range")
         self.mutate_and_validate("range-outside", lambda p: self.edit_manifest(p, lambda m: m["chapters"][1].__setitem__("end_ms", DURATION + 1)), "exceeds audio")
         self.mutate_and_validate("range-contain", lambda p: self.edit_manifest(p, lambda m: m["chapters"][1].__setitem__("start_ms", 10500)), "outside chapter range")
         # overlapping chapter ranges (ch01 end 29000 > ch02 start 28000; all cues stay contained)
@@ -1723,9 +1726,9 @@ class ValidateRulesTests(PackerTestBase):
         # overlapping rows (second row starts before first row's end)
         def overlap(t):
             lines = t.splitlines()
-            cols = lines[2].split("\t")
-            cols[1] = "800"  # row 1 ends at 3200 if text row, but line 0 is unmatched 0..900 -> use 800
-            lines[2] = "\t".join(cols)
+            cols = lines[1].split("\t")
+            cols[1] = "800"  # Row zero spans 0..900. Keep starts sorted.
+            lines[1] = "\t".join(cols)
             return "\n".join(lines) + "\n"
         self.mutate_and_validate("cue-overlap", lambda p: self.edit_cues(p, "ch01", overlap), "overlap")
         # unsorted rows (a later-starting row placed first)

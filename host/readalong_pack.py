@@ -3437,7 +3437,8 @@ def _validate_chapter_figures(pkg_dir: str, ch: dict, cctx: str, cid: str, sent_
     if not os.path.isfile(fpath):
         raise PackError("%s: figures file not found: %r" % (cctx, rel))
     try:
-        ftext = open(fpath, "rb").read().decode("utf-8")
+        with open(fpath, "rb") as f:
+            ftext = f.read().decode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise PackError("%s: cannot read figures file %r: %s" % (cctx, rel, exc))
     if "\r" in ftext:
@@ -3505,7 +3506,8 @@ def _validate_chapter_inline(pkg_dir: str, ch: dict, cctx: str, cid: str, sent_l
     parts = check_safe_rel_path(rel, cctx + " inline_images")
     fpath = os.path.join(pkg_dir, *parts)
     try:
-        ftext = open(fpath, "rb").read().decode("utf-8")
+        with open(fpath, "rb") as f:
+            ftext = f.read().decode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise PackError("%s: cannot read inline image file %r: %s" % (cctx, rel, exc))
     if "\r" in ftext:
@@ -3738,7 +3740,8 @@ def validate_package(pkg_dir: str) -> dict:
         if not os.path.isfile(cpath):
             raise PackError("%s: cue file not found: %r" % (cctx, ch["cues"]))
         try:
-            tbytes = open(tpath, "rb").read()
+            with open(tpath, "rb") as f:
+                tbytes = f.read()
             ttext = tbytes.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise PackError("%s: text file %r is not valid UTF-8: %s" % (cctx, ch["text"], exc))
@@ -3768,7 +3771,8 @@ def validate_package(pkg_dir: str) -> dict:
 
         # cue file
         try:
-            cbytes = open(cpath, "rb").read()
+            with open(cpath, "rb") as f:
+                cbytes = f.read()
             ctext = cbytes.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise PackError("%s: cue file %r is not valid UTF-8: %s" % (cctx, ch["cues"], exc))
