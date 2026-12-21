@@ -15,7 +15,7 @@ you created. No device action by agents, firmware changes or resident writes.
 
 ## What has been measured
 
-The [P8 app](P8.md) at 65912c9 uses the P2 key ring and the optional
+The [P8 app](P8.md) at 4d9617b uses the P2 key ring and the optional
 service directory in NanoApps-platform cb6b6cc. Guest ZIP SHA-256
 `d9b4e09db97efbd6194464a90f87dba458cc2dc2ed52889c141bbbe22ae52bbb`.
 It passed Home, Quiz, a hidden chapter crossing, fresh attachment
