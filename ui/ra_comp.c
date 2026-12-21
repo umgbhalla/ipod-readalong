@@ -326,6 +326,11 @@ static void body_cb(lv_event_t *e)
     ra_elev_t el = (ra_elev_t)SP_E(s);
     int r = SP_R(s), flags = SP_FLAGS(s);
     uint8_t corners = SP_CORNERS(s);
+    if(lv_event_get_code(e) == LV_EVENT_STATE_CHANGED) {
+        /* Drawn from the state, not from a style: redraw on any change. */
+        lv_obj_invalidate(o);
+        return;
+    }
     if(lv_event_get_code(e) == LV_EVENT_REFR_EXT_DRAW_SIZE) {
         int32_t ext = ra_comp_reach(el, r, corners, lv_obj_get_height(o));
         if(ext < 4) ext = 4;                     /* the focus ring */
@@ -375,6 +380,7 @@ static lv_obj_t *body_obj(lv_obj_t *parent, int x, int y, int w, int h, uintptr_
     lv_obj_set_size(o, w, h);
     lv_obj_add_event_cb(o, body_cb, LV_EVENT_DRAW_MAIN_BEGIN, (void *)spec);
     lv_obj_add_event_cb(o, body_cb, LV_EVENT_REFR_EXT_DRAW_SIZE, (void *)spec);
+    lv_obj_add_event_cb(o, body_cb, LV_EVENT_STATE_CHANGED, (void *)spec);
     lv_obj_refresh_ext_draw_size(o);
     if(clickable) {
         lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
@@ -390,6 +396,7 @@ void ra_comp_paint(lv_obj_t *o, ra_elev_t e, int radius, ra_color_t fill_role, u
     uintptr_t spec = pack(e, radius, fill_role, corners, flags);
     lv_obj_add_event_cb(o, body_cb, LV_EVENT_DRAW_MAIN_BEGIN, (void *)spec);
     lv_obj_add_event_cb(o, body_cb, LV_EVENT_REFR_EXT_DRAW_SIZE, (void *)spec);
+    lv_obj_add_event_cb(o, body_cb, LV_EVENT_STATE_CHANGED, (void *)spec);
     lv_obj_refresh_ext_draw_size(o);
 }
 
@@ -971,7 +978,6 @@ typedef struct {
 static edges_t s_edges[EDGES_MAX];
 static ra_comp_blur_stats_t s_blur;
 static uint32_t (*s_clock_us)(void);
-static lv_display_t *s_hooked;
 
 void ra_comp_set_clock_us(uint32_t (*clock_us)(void)) { s_clock_us = clock_us; }
 const ra_comp_blur_stats_t *ra_comp_blur_stats(void) { return &s_blur; }
@@ -1194,9 +1200,13 @@ lv_obj_t *ra_comp_edges(lv_obj_t *parent, int x, int y, int w, int h, int top, i
     lv_obj_add_event_cb(o, edges_cb, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
     lv_obj_add_event_cb(o, edges_delete_cb, LV_EVENT_DELETE, NULL);
     lv_display_t *d = lv_obj_get_display(o);
-    if(d && s_hooked != d) {
+    if(d) {
+        /* Once per display, checked on the display itself: a pointer kept
+         * from an earlier display (same address after a delete and create)
+         * left a new one without the hook, and every partial redraw in a
+         * strip then blurred only its own rows. */
+        lv_display_remove_event_cb_with_user_data(d, inv_hook, NULL);
         lv_display_add_event_cb(d, inv_hook, LV_EVENT_INVALIDATE_AREA, NULL);
-        s_hooked = d;
     }
     return o;
 }

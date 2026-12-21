@@ -76,7 +76,7 @@ LV_OBJS  := $(patsubst $(LVGL_DIR)/src/%.c,$(LVOBJ)/%.o,$(LV_SRCS))
 CORE_SRCS := $(REPO_DIR)/core/readalong.c
 UI_SRCS   := $(REPO_DIR)/ui/ra_setpanel.c $(REPO_DIR)/ui/ra_widgets.c $(REPO_DIR)/ui/ra_ui.c $(REPO_DIR)/ui/ra_library.c $(REPO_DIR)/ui/ra_theme.c $(REPO_DIR)/ui/ra_figure.c $(REPO_DIR)/ui/ra_inline.c $(REPO_DIR)/ui/ra_inline_map.c $(REPO_DIR)/ui/ra_rich_map.c $(REPO_DIR)/ui/ra_rich.c $(REPO_DIR)/ui/ra_transition.c $(REPO_DIR)/ui/ra_present.c $(REPO_DIR)/ui/ra_depth.c $(REPO_DIR)/ui/ra_depth_assets.c $(REPO_DIR)/ui/ra_comp.c $(REPO_DIR)/ui/ra_search.c $(REPO_DIR)/ui/ra_search_idx.c $(REPO_DIR)/ui/ra_skin.c $(REPO_DIR)/ui/classic/ra_classic_assets.c $(REPO_DIR)/ui/ra_orient.c $(REPO_DIR)/ui/ra_rotate.c
 HOST_SRCS := $(MOCK_DIR)/mock_backend.c $(MOCK_DIR)/ra_package.c $(MOCK_DIR)/app.c \
-             $(MOCK_DIR)/selftest.c $(MOCK_DIR)/main.c
+             $(MOCK_DIR)/selftest.c $(MOCK_DIR)/st_perm.c $(MOCK_DIR)/main.c
 HOST_OBJS := $(patsubst $(MOCK_DIR)/%.c,$(OBJ)/%.o,$(HOST_SRCS))
 CORE_OBJS := $(OBJ)/core_readalong.o
 FONT_SRCS := $(sort $(wildcard $(REPO_DIR)/ui/fonts/*.c))

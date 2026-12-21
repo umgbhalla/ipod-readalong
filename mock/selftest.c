@@ -37,6 +37,7 @@
 #include "src/misc/lv_area_private.h"   /* lv_area_intersect / _increase */
 #include "ra_skin.h"
 #include "ra_classic_assets.h"
+#include "st_perm.h"
 
 #include <math.h>
 
@@ -11294,6 +11295,36 @@ static void step_toast_pixels(st_t *st, const app_opts_t *base)
     st_step_end(st, id, fb, NULL, "toast pixels + bookmark remove");
 }
 
+/* Step 41: the permutation sweep (mock/st_perm.c). Every theme x accent x
+ * font x orientation, every screen, every live switch, drawn as the nano
+ * draws (direct surface), each state against a full clean redraw (stale
+ * pixels, seams) and the same screen built fresh (colours left behind). */
+static st_t *s_perm_st;
+static void perm_log(const char *line) { st_out(s_perm_st, "%s", line); }
+static void step_perm(st_t *st)
+{
+    const char *id = "41";
+    int fb = st_step_begin(st, id, "permutation sweep: theme x accent x font x orientation x screen x live switch, "
+                                   "direct surface vs clean redraw and fresh build");
+    if(st->o->figures_package_dir == NULL || access(st->o->figures_package_dir, F_OK) != 0) {
+        st_check(st, 0, "figures fixture missing for the permutation sweep");
+        st_step_end(st, id, fb, NULL, "no figures fixture");
+        return;
+    }
+    const char *full = getenv("RA_PERM_FULL");
+    perm_opts_t po = { st->o->figures_package_dir, st->sandbox, st->o->evidence_dir, full != NULL && full[0] == '1', perm_log };
+    perm_result_t pr;
+    s_perm_st = st;
+    uint64_t t0 = mono_us();
+    perm_sweep(&po, &pr);
+    st_check(st, pr.setup_fail == 0, "sweep: every screen reached in every combination (%d misses)", pr.setup_fail);
+    st_check(st, pr.dirty == 0, "sweep: no stale pixel against a full redraw (%d of %d states differ, worst %ld px)", pr.dirty,
+             pr.cases, pr.worst_px);
+    st_check(st, pr.stale_style == 0, "sweep: a live switch draws what a fresh build draws (%d states differ)", pr.stale_style);
+    st_step_end(st, id, fb, NULL, "%d states, %d stale, %d wrong after a switch, %.1f s", pr.cases, pr.dirty, pr.stale_style,
+                (double)(mono_us() - t0) / 1e6);
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -11344,8 +11375,15 @@ int selftest_run(const selftest_opts_t *opts)
     base.create_ui = 1;
     base.quiet = 0;
 
-    /* RA_SELFTEST_ONLY=search|slides|classic|home: just that phase (quick iteration). */
+    /* RA_SELFTEST_ONLY=perm: just the permutation sweep (RA_PERM_FULL=1: every combination). */
     const char *only = getenv("RA_SELFTEST_ONLY");
+    if(only != NULL && strcmp(only, "perm") == 0) {
+        step_perm(&st);
+        st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps, only %s)", st.failures ? "FAIL" : "PASS", st.checks,
+               st.failures, st.steps, only);
+        return st.failures ? 1 : 0;
+    }
+    /* RA_SELFTEST_ONLY=search|slides|classic|home: just that phase (quick iteration). */
     if(only != NULL && (strcmp(only, "search") == 0 || strcmp(only, "slides") == 0 || strcmp(only, "classic") == 0 ||
                          strcmp(only, "home") == 0)) {
         if(strcmp(only, "slides") == 0) step_slides_everywhere(&st, &base);
@@ -11485,6 +11523,8 @@ int selftest_run(const selftest_opts_t *opts)
     step_landscape(&st, &base);
     /* ---------------- Phase T: toasts on the device framebuffer, bookmark removal ---------------- */
     step_toast_pixels(&st, &base);
+    /* ---------------- Phase V: permutation sweep (artifacts) ---------------- */
+    step_perm(&st);
 
 
     /* ---------------- Summary ---------------- */

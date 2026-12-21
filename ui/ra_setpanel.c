@@ -223,6 +223,7 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
     const ra_palette_t *c = p->pal;
 
     p->root = ra_comp_page(parent, 0, 0, 240, 432);
+    ra_theme_own(p->root);          /* ra_setpanel_apply_theme restyles it, never an ancestor's walk */
     /* Opaque to touch: nothing under the panel can be hit (rule 4). */
     lv_obj_add_flag(p->root, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(p->root, LV_OBJ_FLAG_GESTURE_BUBBLE);

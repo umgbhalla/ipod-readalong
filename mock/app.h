@@ -107,6 +107,19 @@ int app_fb_stale(app_t *app, lv_area_t *box);
 /* opts.direct: the framebuffer's XRGB8888 pixels after a refresh (NULL when
  * not direct); *w, *h its logical size, *stride in pixels. */
 const uint32_t *app_fb_pixels(app_t *app, int *w, int *h, int *stride);
+/* opts.direct (headless): the framebuffer LVGL draws into, without a
+ * refresh; *w, *h its logical size now (432 x 240 in landscape), stride w. */
+uint32_t *app_surface(const app_t *app, int *w, int *h);
+/* Pin the clock hour Theme Auto reads (-1: the host clock / RA_MOCK_HOUR)
+ * and apply a crossing now, as the 30 s clock look would. */
+void app_set_clock_hour(app_t *app, int hour);
+/* A Settings choice from wherever the user is: the reader's path when a
+ * reader is shown, else the Library's. */
+void app_choose_setting(app_t *app, int what, int value);
+/* What the device does after every LVGL pump (app/readalong.c after_frame):
+ * finish a scroll-by-copy band and draw a pending slide frame. */
+void app_frame_done(app_t *app);
+
 /* F11c: Home requests the Library swipe made, and whether a Home picture
  * was loaded. */
 int app_home_requests(const app_t *app);
