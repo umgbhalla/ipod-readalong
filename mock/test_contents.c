@@ -338,7 +338,7 @@ static void check_continuations(int family)
     ra_ui_destroy(ui);
 }
 
-static int lib_chapter, lib_playing, lib_progress, lib_reads, lib_invalidations;
+static int lib_chapter, lib_playing, lib_progress, lib_reads, lib_other_reads, lib_invalidations;
 static int lib_count(void *ctx) { return RA_LIB_MAX_BOOKS; }
 static int lib_now(void *ctx, int *chapter, int *playing)
 {
@@ -352,7 +352,12 @@ static int book_status(void *ctx, int i)
     if(i) return RA_LIB_STATE_NEW;
     return lib_progress < 1000 ? RA_LIB_STATE_READING : RA_LIB_STATE_FINISHED;
 }
-static const char *book_title(void *ctx, int i) { lib_reads++; return "Book"; }
+static const char *book_title(void *ctx, int i)
+{
+    lib_reads++;
+    if(i) lib_other_reads++;
+    return "Book";
+}
 static void invalidated(lv_event_t *e) { lib_invalidations++; }
 
 static int child_text(lv_obj_t *parent, const char *s)
@@ -373,7 +378,7 @@ static void check_library_playback(lv_display_t *display)
     ra_library_t *lib = ra_library_create(lv_screen_active(), &cb);
     lv_obj_t *now = ra_library_now_row(lib);
     lv_obj_t *row = ra_library_row(lib, 0);
-    assert(now && row && child_text(now, "Ch 1 · Playing") && child_text(row, "13%"));
+    assert(now && row && child_text(now, "Ch 1 · Playing") && lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN));
     lv_obj_update_layout(ra_library_root(lib));
     int objects = ra_library_object_count(lib);
     lv_display_add_event_cb(display, invalidated, LV_EVENT_INVALIDATE_AREA, NULL);
@@ -387,7 +392,7 @@ static void check_library_playback(lv_display_t *display)
     assert(ra_library_update_playback(lib) && child_text(now, "Ch 2 · Paused"));
     assert(!lib_reads);
     lib_progress = 510;
-    assert(ra_library_update_playback(lib) && child_text(row, "51%"));
+    assert(!ra_library_update_playback(lib) && lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN));
     assert(!lib_reads);
     lib_invalidations = 0;
     lib_progress = 511;
@@ -397,8 +402,9 @@ static void check_library_playback(lv_display_t *display)
     ra_library_show(lib, 0);
     lib_playing = 1;
     assert(!ra_library_update_playback(lib) && child_text(now, "Ch 2 · Paused"));
-    ra_library_show(lib, 1);
-    assert(child_text(now, "Ch 2 · Playing"));
+    lib_other_reads = 0;
+    ra_library_show_playback(lib);
+    assert(child_text(now, "Ch 2 · Playing") && !lib_other_reads);
     lv_obj_add_state(now, LV_STATE_PRESSED);
     lib_progress = 1000;
     assert(!ra_library_update_playback(lib) && ra_library_now_row(lib) == now);
@@ -407,6 +413,19 @@ static void check_library_playback(lv_display_t *display)
     assert(ra_library_row(lib, 0) == row && child_text(row, "Finished"));
     assert(!ra_library_update_playback(lib));
     assert(!ra_library_overflow_px(lib) && ra_library_row_count(lib) == RA_LIB_MAX_BOOKS);
+    /* First entry during playback must make room for Now reading without
+     * reading the other eleven books again. A regular show scans them. */
+    assert(!lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN) && lv_obj_get_y(row) == 0);
+    ra_library_show(lib, 0);
+    lib_progress = 425;
+    lib_other_reads = 0;
+    ra_library_show_playback(lib);
+    assert(!lib_other_reads && ra_library_now_row(lib));
+    assert(lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN) && lv_obj_get_y(ra_library_row(lib, 1)) == 58);
+    assert(lv_obj_get_y(ra_library_row(lib, 11)) == 58 + 10 * 88);
+    ra_library_show(lib, 0);
+    ra_library_show(lib, 1);
+    assert(lib_other_reads && !ra_library_overflow_px(lib));
     lv_display_remove_event_cb_with_user_data(display, invalidated, NULL);
     ra_library_destroy(lib);
     puts("Library playback passed chapter, pause, progress, idle invalidations and EOF");

@@ -124,12 +124,15 @@ void ra_library_destroy(ra_library_t *ui);
 void ra_library_refresh(ra_library_t *ui);
 
 /* Poll the loaded book while its reader is hidden. Return 1 only when
- * the visible row or its saved progress changed. */
+ * the visible Now reading row changed. */
 int ra_library_update_playback(ra_library_t *ui);
 
 /* Show (visible != 0) or hide the root. Entering from hidden resets the list
  * scroll to the top and hiding clears any transient notice. */
 void ra_library_show(ra_library_t *ui, int visible);
+/* Show over the narrating reader when there has been no catalog scan
+ * and only the playing book's saved position can have changed. */
+void ra_library_show_playback(ra_library_t *ui);
 
 /* Root container (240x432). */
 lv_obj_t *ra_library_root(const ra_library_t *ui);

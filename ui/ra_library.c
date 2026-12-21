@@ -106,7 +106,7 @@ struct ra_library {
     lv_obj_t *now_title;
     lv_obj_t *now_sub;
     int now_index;
-    int now_chapter, now_playing, now_progress, now_state;
+    int now_chapter, now_playing;
     int rows_y;
 
     lv_obj_t *toast;
@@ -644,16 +644,6 @@ static void update_row(ra_library_t *ui, int i)
 {
     ra_library_row_t *r = &ui->rows[i];
     if(r->row == NULL) return;
-    /* The book in the Now reading row is not listed again below it: one
-     * row per book, the rows after it move up one slot. */
-    int now = ui->now_row != NULL ? ui->now_index : -1;
-    int hide = (i == now);
-    if(hide != lv_obj_has_flag(r->row, LV_OBJ_FLAG_HIDDEN)) {
-        if(hide) lv_obj_add_flag(r->row, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_remove_flag(r->row, LV_OBJ_FLAG_HIDDEN);
-    }
-    int slot = (now >= 0 && i > now) ? i - 1 : i;
-    if(lv_obj_get_y(r->row) != ui->rows_y + slot * RA_LIB_ROW_H) lv_obj_set_y(r->row, ui->rows_y + slot * RA_LIB_ROW_H);
 
     int state = read_state(ui, i);
     int prog = read_progress(ui, i);
@@ -875,11 +865,7 @@ int ra_library_apply_fonts(ra_library_t *ui)
     lv_obj_set_y(ui->title_label, (RA_LIB_HEADER_H - lh) / 2);
     for(int i = 0; i < ui->built_rows; i++) {
         lv_obj_set_style_text_font(ui->rows[i].cover_mono, ra_font_head, 0);
-        if(i % 3 == 2) {
-            ra_w_yield();
-            lv_obj_update_layout(ui->root);
-            ra_w_yield();
-        }
+        if(i % 3 == 2) ra_w_yield();
     }
     lv_display_enable_invalidation(display, true);
     lv_obj_invalidate(ui->root);
@@ -902,7 +888,7 @@ static int now_book(ra_library_t *ui, int n, int *chapter, int *playing)
     return idx >= 0 && idx < n ? idx : -1;
 }
 
-static void refresh_body(ra_library_t *ui)
+static void refresh_body(ra_library_t *ui, int same_catalog)
 {
     int n = read_count(ui);
     if(n <= 0) {
@@ -917,6 +903,11 @@ static void refresh_body(ra_library_t *ui)
     /* Now reading row: only while a book is loaded mid-book. */
     int chapter = -1, playing = 0;
     int idx = now_book(ui, n, &chapter, &playing);
+    /* The device can return to the loaded book without rescanning.
+     * A new book or a last-read snippet can also change a second row. */
+    int current = idx >= 0 ? idx : ui->now_index;
+    int only_current = same_catalog && n == ui->built_rows && current >= 0 &&
+                       (ui->now_index < 0 || ui->now_index == current) && !ui->cbs.book_last_read;
     if(idx >= 0 && ui->now_row == NULL) build_now_row(ui);
     if(idx < 0 && ui->now_row != NULL) {
         lv_obj_delete(ui->now_row);
@@ -929,31 +920,48 @@ static void refresh_body(ra_library_t *ui)
         copy_font_safe(t, sizeof(t), read_title(ui, idx));
         lv_label_set_text(ui->now_title, t);
         set_now_status(ui, chapter, playing);
-        ui->now_progress = read_progress(ui, idx);
-        ui->now_state = read_state(ui, idx);
     }
 
     ensure_rows(ui, n);
     for(int i = 0; i < n; i++) {
-        update_row(ui, i);
-        if(i % 3 == 2) {
-            ra_w_yield();
-            lv_obj_update_layout(ui->root);
-            ra_w_yield();
+        /* The Now reading row replaces the ordinary entry for this book.
+         * Its neighbours only move, and keep their covers and labels. */
+        lv_obj_t *row = ui->rows[i].row;
+        if(i == idx) {
+            if(!lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN)) lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
         }
+        else {
+            if(lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN)) lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
+            int slot = (idx >= 0 && i > idx) ? i - 1 : i;
+            int y = ui->rows_y + slot * RA_LIB_ROW_H;
+            if(lv_obj_get_y(row) != y) lv_obj_set_y(row, y);
+            if(!only_current || i == current) update_row(ui, i);
+        }
+        if(i % 3 == 2) ra_w_yield();
+    }
+    /* Resolve new cover fonts and all row positions together. */
+    if(same_catalog || n >= 3) {
+        if(n % 3) ra_w_yield();
+        lv_obj_update_layout(ui->root);
+        ra_w_yield();
     }
 }
 
-void ra_library_refresh(ra_library_t *ui)
+static void refresh_library(ra_library_t *ui, int same_catalog)
 {
     if(ui == NULL || ui->root == NULL) return;
     lv_display_t *display = lv_obj_get_display(ui->root);
     lv_display_enable_invalidation(display, false);
     ra_library_apply_theme(ui);
     ra_library_apply_fonts(ui);
-    refresh_body(ui);
+    refresh_body(ui, same_catalog);
     lv_display_enable_invalidation(display, true);
     lv_obj_invalidate(ui->root);
+}
+
+void ra_library_refresh(ra_library_t *ui)
+{
+    refresh_library(ui, 0);
 }
 
 int ra_library_update_playback(ra_library_t *ui)
@@ -965,45 +973,15 @@ int ra_library_update_playback(ra_library_t *ui)
         /* At EOF the list moves up by one row. Don't move a different
          * book under the finger during a press on Now reading. */
         if(ui->now_row && lv_obj_has_state(ui->now_row, LV_STATE_PRESSED)) return 0;
-        ra_library_refresh(ui);
+        refresh_library(ui, 1);
         return 1;
     }
-    if(idx < 0) return 0;
-    int changed = 0;
-    if(chapter != ui->now_chapter || playing != ui->now_playing) {
-        set_now_status(ui, chapter, playing);
-        changed = 1;
-    }
-    int progress = read_progress(ui, idx), state = read_state(ui, idx);
-    if(state != ui->now_state) {
-        ui->now_state = state;
-        ui->now_progress = progress;
-        update_row(ui, idx);
-        changed = 1;
-    }
-    else if(progress != ui->now_progress && state == RA_LIB_STATE_READING) {
-        /* On autosave the cover, title, badge and styles are unchanged.
-         * Reapplying them can stall the 2x decoder for a whole row layout. */
-        ra_library_row_t *r = &ui->rows[idx];
-        char meta[64];
-        uint32_t color;
-        int icon;
-        compute_meta(state, progress, read_raw_meta(ui, idx), meta, sizeof(meta), &color, &icon);
-        if(lv_strcmp(lv_label_get_text(r->meta), meta) != 0) {
-            lv_label_set_text(r->meta, meta);
-            changed = 1;
-        }
-        int width = RA_LIB_BAR_W * progress / 1000;
-        if(width != RA_LIB_BAR_W * ui->now_progress / 1000) {
-            lv_obj_set_width(r->fill, width);
-            changed = 1;
-        }
-        ui->now_progress = progress;
-    }
-    return changed;
+    if(idx < 0 || (chapter == ui->now_chapter && playing == ui->now_playing)) return 0;
+    set_now_status(ui, chapter, playing);
+    return 1;
 }
 
-void ra_library_show(ra_library_t *ui, int visible)
+static void show_library(ra_library_t *ui, int visible, int same_catalog)
 {
     if(ui == NULL || ui->root == NULL) return;
     if(visible) {
@@ -1011,10 +989,8 @@ void ra_library_show(ra_library_t *ui, int visible)
         lv_obj_remove_flag(ui->root, LV_OBJ_FLAG_HIDDEN);
         ui->visible = 1;
         if(was_hidden && ui->list != NULL) lv_obj_scroll_to_y(ui->list, 0, LV_ANIM_OFF);
-        /* No marquee on entry: titles end in dots and stay still (rule 1;
-         * a moving title also made the goldens differ by timing). A
-         * long-press on a row still runs the one-shot marquee on request. */
-        if(was_hidden) ra_library_refresh(ui);
+        /* The list stays still on entry. Long press for a one-shot marquee. */
+        if(was_hidden) refresh_library(ui, same_catalog);
     }
     else {
         marquee_stop(ui);
@@ -1024,6 +1000,16 @@ void ra_library_show(ra_library_t *ui, int visible)
         ui->notice[0] = '\0';
         if(ui->notice_timer != NULL) lv_timer_pause(ui->notice_timer);
     }
+}
+
+void ra_library_show(ra_library_t *ui, int visible)
+{
+    show_library(ui, visible, 0);
+}
+
+void ra_library_show_playback(ra_library_t *ui)
+{
+    show_library(ui, 1, 1);
 }
 
 void ra_library_set_notice(ra_library_t *ui, const char *msg)

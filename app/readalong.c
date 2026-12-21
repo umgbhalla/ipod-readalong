@@ -1706,7 +1706,8 @@ static void show_library_screen(void)
 {
     if (s_ui) lv_obj_add_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN);
     if (s_lib) {
-        ra_library_show(s_lib, 1);  /* refreshes once when shown */
+        if (s_lib_narrating) ra_library_show_playback(s_lib);
+        else ra_library_show(s_lib, 1);
     }
 }
 
