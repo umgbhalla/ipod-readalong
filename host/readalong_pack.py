@@ -141,7 +141,7 @@ import sys
 import unicodedata
 import urllib.parse
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from html.parser import HTMLParser
@@ -1952,7 +1952,7 @@ def _read_json(path: str, what: str):
         raise PackError("cannot read %s %s: %s" % (what, path, exc))
 
 
-def load_alignment_file(path: str) -> list:
+def load_alignment_file(path: str, *, allow_repeats=False) -> list:
     """Load and structurally validate ALIGNMENT.json. Checks ordering,
     non-overlap, backwards timestamps, duplicates and non-negative times.
     Returns a list of chapter dicts."""
@@ -2060,7 +2060,7 @@ def load_alignment_file(path: str) -> list:
                 )
         seen_tids = set()
         for c in cues:
-            if c["text_id"] in seen_tids:
+            if not allow_repeats and c["text_id"] in seen_tids:
                 raise PackError(
                     "%s: duplicate text_id %r in alignment cues (a sentence may be mapped at most once)"
                     % (ctx, c["text_id"])
@@ -2891,7 +2891,7 @@ def cmd_pack(args, *, stream=None) -> int:
         align_source = args.alignment_source or "manual"
         if align_source not in ALIGNMENT_SOURCES:
             raise PackError("invalid --alignment-source %r" % align_source)
-        align_list = load_alignment_file(args.alignment)
+        align_list = load_alignment_file(args.alignment, allow_repeats=getattr(args, "dedupe_sentences", False))
         align_by_source = {c["source"]: c for c in align_list}
         book_sources = {ch.source for ch in book.chapters}
         for src in align_by_source:
@@ -2966,6 +2966,7 @@ def cmd_pack(args, *, stream=None) -> int:
                     % (cid, len(duplicate_sentences))
                 )
         sent_ids = [make_text_id(cid, s) for s in sentences]
+        repeat_slots = Counter(make_text_id(cid, s) for s in duplicate_sentences)
         id_to_idx = {}
         for idx, sid in enumerate(sent_ids):
             if sid in id_to_idx:
@@ -3018,7 +3019,9 @@ def cmd_pack(args, *, stream=None) -> int:
                 )
             if kind == "text":
                 if tid in seen_text:
-                    raise PackError("chapter %s: duplicate text cue for %s" % (cid, tid))
+                    if not repeat_slots[tid]:
+                        raise PackError("chapter %s: duplicate text cue for %s" % (cid, tid))
+                    repeat_slots[tid] -= 1
                 seen_text.add(tid)
             prev = (tid, s, e)
         ch_start = rows[0][1] if rows else 0

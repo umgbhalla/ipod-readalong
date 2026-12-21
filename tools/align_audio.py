@@ -299,6 +299,31 @@ def spoken_list_items(sentences, printed, spoken):
     return confirmed
 
 
+def repeated_readings(sentences, repeated, spoken, windows, pairs):
+    """Require each repeat to touch a known neighbour at its own location."""
+    ranges = {i: (a, b) for i, a, b, _ in pairs}
+    used = {j for a, b in ranges.values() for j in range(a, b+1)}
+    found = {}
+    for i, words in repeated.items():
+        neighbours = set()
+        for k in (i - 1, i + 1):
+            if k in ranges and sentences[k].chapter_idx == sentences[i].chapter_idx:
+                a, b = ranges[k]
+                j = b+1 if k < i else a-1
+                if 0 <= j < len(windows):
+                    gap = (windows[j].start_ms - windows[b].end_ms if k < i else
+                           windows[a].start_ms - windows[j].end_ms)
+                    if gap <= hp.PAUSE_SPLIT_MS:
+                        neighbours.add(j)
+        matches = [j for j in neighbours if j not in used and spoken[j] == words]
+        if len(matches) == 1:
+            found[i] = matches[0]
+    claims = Counter(found.values())
+    for i, j in found.items():
+        if claims[j] == 1:
+            yield i, j, j, 1.
+
+
 def align(book, windows):
     sentences = hp.build_align_sentences(book)
     if not sentences:
@@ -318,18 +343,26 @@ def align(book, windows):
 
     spoken_labels = {(a, b) for words in spoken for a, b in zip(words, words[1:])
                      if a in ("figure", "figures", "fig", "figs", "table", "tables")}
+    repeated = {}
     for s in sentences:
         text = narration_text(s.text, spoken_labels) if english else s.text
-        reason = excluded(text, english) or ("repeated_text" if seen[s.text_id] > 1 else None)
+        reason = excluded(text, english)
+        words = [] if reason else spoken_words(text, english)
+        if not reason and seen[s.text_id] > 1:
+            reason = "repeated_text"
+            if len(words) >= 2:
+                repeated[s.index] = words
+            else:
+                words = []
         if reason:
             reasons[s.text_id] = reason
-        printed.append([] if reason else spoken_words(text, english))
+        printed.append(words)
 
     labels = spoken_list_items(sentences, printed, spoken) if english else {}
     windows, spoken = sentence_windows(printed, windows, spoken, english)
     # Keep detached numbers out of the global match. The same number may
     # occur in different chapters or in unrelated technical prose.
-    for i in labels:
+    for i in labels.keys() | repeated.keys():
         printed[i] = []
 
     def numbers(tokens):
@@ -364,11 +397,12 @@ def align(book, windows):
     pairs = sorted(pairs + list(between_anchors(sentences, printed, spoken, windows, pairs, numbers)))
     asides = list(exact_asides(sentences, printed, spoken, pairs, windows))
     pairs.extend(asides)
+    pairs.extend(list(repeated_readings(sentences, repeated, spoken, windows, pairs)))
     starts = {i: a for i, a, _, _ in pairs}
     used = {j for _, a, b, _ in pairs for j in range(a, b+1)}
     for i, words in labels.items():
         j = starts.get(i+1, 0)
-        if (seen[sentences[i].text_id] == 1 and j > 0 and j-1 not in used
+        if (j > 0 and j-1 not in used
                 and windows[j].start_ms - windows[j-1].end_ms <= hp.PAUSE_SPLIT_MS
                 and spoken[j-1] == words and spoken[j][:3] == printed[i+1][:3]):
             pairs.append((i, j-1, j-1, 1.))
@@ -379,14 +413,21 @@ def align(book, windows):
     return alignment, reasons, repeats, stats
 
 
-def score(alignment, reasons, reference=None, tolerance_ms=500, duplicates=0):
+def score(alignment, reasons, reference=None, tolerance_ms=500, duplicates=None):
     """Count every printed sentence, including silent and repeated prose."""
-    rows = {q["text_id"]: q for ch in alignment["chapters"] for q in ch["cues"]}
+    cues = [q for ch in alignment["chapters"] for q in ch["cues"]]
+    rows = {q["text_id"]: q for q in cues}
+    if duplicates is None:
+        printed = len(cues) + sum(len(ch.get("unmatched_epub", [])) for ch in alignment["chapters"])
+        duplicates = max(0, printed - len(reasons))
     if reference is not None and (not reference or set(reference) - set(reasons)):
         raise hp.PackError("empty timing reference or text IDs from another edition")
     failures = Counter()
-    if duplicates:
-        failures["repeated_text"] += duplicates
+    # One printed occurrence per independent clock. A single-interval
+    # reference cannot certify a second reading.
+    timed_repeats = len(cues) - len(rows) if reference is None else 0
+    if duplicates > timed_repeats:
+        failures["repeated_text"] += duplicates - timed_repeats
     for tid, reason in reasons.items():
         if tid not in rows:
             failures[reason] += 1
