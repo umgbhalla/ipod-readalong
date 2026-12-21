@@ -20,7 +20,7 @@ if [ -z "$APP" ]; then
     # dist/ReadAlong.zip is tracked: put the release package back afterwards.
     CLEAN=0
     git -C "$REPO" diff --quiet -- dist/ReadAlong.zip 2>/dev/null && CLEAN=1
-    RA_TR_PROFILE=1 RA_JOBS=1 nice -n 15 "$REPO/app/build_nanoapp.sh" >"${TMPDIR:-/tmp}/fps_lab_build.log" 2>&1 \
+    RA_TR_PROFILE=1 JOBS=1 nice -n 15 "$REPO/app/build_nanoapp.sh" >"${TMPDIR:-/tmp}/fps_lab_build.log" 2>&1 \
         || { tail -20 "${TMPDIR:-/tmp}/fps_lab_build.log"; exit 1; }
     mkdir -p "$OUT"
     cp "$REPO/dist/ReadAlong.zip" "$OUT/ReadAlong-profile.zip"
