@@ -314,8 +314,9 @@ static uint32_t next_cp(const char *s, int *i)
     return cp;
 }
 
-int ra_rich_compose(const ra_rich_map_t *m, int s, const char *plain, char *out, int cap,
-                    uint32_t *marks, uint16_t *refs_out, int *mark_count, int mark_cap)
+static int compose(const ra_rich_map_t *m, int s, const char *plain, char *out, int cap,
+                   uint32_t *marks, uint16_t *refs_out, int *mark_count, int mark_cap,
+                   uint16_t *cmap, int cmap_cap, uint16_t *mark_at)
 {
     if(mark_count) *mark_count = 0;
     if(out == NULL || cap <= 0) return 0;
@@ -345,7 +346,12 @@ int ra_rich_compose(const ra_rich_map_t *m, int s, const char *plain, char *out,
             if(!ra_rich_note(m, refs[f].note, &label, NULL)) label = NULL;
             int j = 0, k = 0;
             if(label == NULL) { lv_snprintf(num, sizeof num, "%d", refs[f].note); label = num; }
-            if(marks && nm < mark_cap) { marks[nm] = (uint32_t)chars; if(refs_out) refs_out[nm] = refs[f].note; nm++; }
+            if(marks && nm < mark_cap) {
+                marks[nm] = (uint32_t)chars;
+                if(refs_out) refs_out[nm] = refs[f].note;
+                if(mark_at) mark_at[nm] = (uint16_t)n;
+                nm++;
+            }
             while(label[j] && label[j] != '\t' && k < 4) {
                 uint32_t cp = next_cp(label, &j);
                 int t = put(out, cap, n, ra_rich_encode(cp, RA_RICH_SUP));
@@ -354,7 +360,14 @@ int ra_rich_compose(const ra_rich_map_t *m, int s, const char *plain, char *out,
             }
             f++;
         }
+        if(cmap) {
+            /* Byte i of the plain line starts here (after any marker that
+             * stands before it, so a marker stays with the word it follows). */
+            if(i + 1 > cmap_cap || n > 0xFFFF) { out[0] = 0; if(mark_count) *mark_count = 0; return -1; }
+            cmap[i] = (uint16_t)n;
+        }
         if(i >= len) break;
+        int i0 = i;
         while(r < nr && runs[r].b <= i) r++;
         uint8_t fl = force;
         if(r < nr && runs[r].a <= i && i < runs[r].b) fl |= runs[r].flags;
@@ -369,8 +382,24 @@ int ra_rich_compose(const ra_rich_map_t *m, int s, const char *plain, char *out,
         }
         n = t;
         chars++;
+        if(cmap) for(int k = i0 + 1; k < i && k < cmap_cap; k++) cmap[k] = cmap[i0];   /* continuation bytes */
     }
     out[n] = 0;
     if(mark_count) *mark_count = nm;
     return n;
+}
+
+int ra_rich_compose(const ra_rich_map_t *m, int s, const char *plain, char *out, int cap,
+                    uint32_t *marks, uint16_t *refs_out, int *mark_count, int mark_cap)
+{
+    return compose(m, s, plain, out, cap, marks, refs_out, mark_count, mark_cap, NULL, 0, NULL);
+}
+
+int ra_rich_compose_map(const ra_rich_map_t *m, int s, const char *plain, char *out, int cap,
+                        uint16_t *cmap, int cmap_cap, uint16_t *mark_at, uint16_t *refs_out,
+                        int *mark_count, int mark_cap)
+{
+    static uint32_t chars[RA_RICH_MAX_REFS];
+    if(mark_cap > RA_RICH_MAX_REFS) mark_cap = RA_RICH_MAX_REFS;
+    return compose(m, s, plain, out, cap, mark_at ? chars : NULL, refs_out, mark_count, mark_cap, cmap, cmap_cap, mark_at);
 }

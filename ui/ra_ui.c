@@ -79,6 +79,7 @@ typedef struct {
     int figure;      /* F2 marker row: never highlighted, opens the viewer */
     int h;           /* height set on the label (the row's measured height) */
     int img;         /* inline image row (an empty label holds the image) */
+    int y;           /* column top it was placed at */
     /* F5 rich rows: the label's font, inset and rule as bound, and the
      * character index of each footnote marker in its composed text. */
     const lv_font_t *font;
@@ -87,6 +88,34 @@ typedef struct {
     uint32_t mark[RA_RICH_MAX_REFS];
     uint16_t mark_note[RA_RICH_MAX_REFS];
 } page_label_t;
+
+/* One pooled line of flowed book text (paragraph flow): the item it shows,
+ * its own copy of the line's (composed) bytes as pieces, one per sentence
+ * on the line, and where each piece's glyph run starts and ends. The line
+ * draws itself (line_draw_cb): the tint behind the spoken (or pressed)
+ * sentence's run, the text in runs, the word underline. */
+#define LINE_TEXT_CAP   232
+#define LINE_PIECES     16
+#define LINE_MARKS      4
+typedef struct {
+    int16_t s;              /* sentence */
+    uint8_t at, len;        /* bytes in text[] (NUL terminated) */
+    int16_t x0, x1;         /* glyph run in px from the text origin (x1: no trailing space) */
+    uint16_t p0, p1;        /* plain-text bytes of the sentence it shows */
+} line_piece_t;
+typedef struct {
+    int item;               /* column item shown, -1 free (hidden) */
+    lv_obj_t *obj;
+    const lv_font_t *font;
+    int16_t tx, ty;         /* text origin in the object */
+    int16_t h, y;           /* as placed */
+    int16_t rule_h;         /* left rule (quotes, cells): its height, 0 none */
+    int16_t drawn_hi, drawn_press;   /* highlight state last drawn (change-driven) */
+    uint8_t np, nm;
+    line_piece_t pc[LINE_PIECES];
+    struct { int16_t s, x; uint16_t note; } mk[LINE_MARKS];
+    char text[LINE_TEXT_CAP];
+} flow_line_t;
 
 /* Motion modes of the column (one timer, only while something moves). */
 #define MO_NONE  0
@@ -289,9 +318,16 @@ struct ra_ui {
     int label_count;            /* rows bound now */
     int label_capacity;         /* labels created (the pool) */
     page_label_t page_labels[RA_UI_MAX_LIVE_ROWS];
+    /* Paragraph flow: pooled text lines, the items' column tops */
+    flow_line_t *lines[RA_UI_MAX_LIVE_LINES];
+    int line_capacity;          /* lines created (the pool) */
+    int line_live;              /* lines bound now */
+    int32_t *item_y;            /* item k's top (gaps included), item_y[count] the end */
+    int item_y_cap;
+    int hi_now;                 /* the sentence the lines tint (-1 none) */
+    uint32_t stat_line_redraws; /* lines invalidated for a highlight change */
     int highlighted;
     /* F12 column */
-    int32_t row_y[RA_MAX_SENTENCES + 1];   /* item tops in the column, gaps included */
     int32_t col_h, scroll, scroll_max;
     int col_serial, layout_serial;
     int first_row;
@@ -1015,6 +1051,7 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     ui->scroll_stats.min_lead_ever_ms = -1;
     ui->scroll_stats.min_lead_ms = -1;
     ui->highlighted = -1;
+    ui->hi_now = -1;
     ui->scrolled_cur = -1;
     ui->chapter_btn_count = 0;
     ui->loading_ch = -1;
@@ -1080,6 +1117,10 @@ void ra_ui_destroy(ra_ui_t *ui)
     }
     ra_inline_view_destroy(ui->inl);
     ui->inl = NULL;
+    for(int i = 0; i < ui->line_capacity; i++) lv_free(ui->lines[i]);
+    ui->line_capacity = 0;
+    lv_free(ui->item_y);
+    ui->item_y = NULL;
     if(ui->search) {
         ra_search_close(ui->search);
         ui->search = NULL;
@@ -1116,38 +1157,79 @@ static int32_t rag_width(const char *s, uint32_t len, void *ctx)
     return lv_text_get_width(s, len, (const lv_font_t *)ctx, &a);
 }
 
-/* Once a plain sentence's lines are counted: where its rows break, kept as
- * line lengths. Same line count, so the row height does not change. 1 when
- * it measured the row. */
-static int rag_plan(ra_pagination_t *p, int s, const char *text, const lv_font_t *font, int32_t max_w, int rows)
-{
-    p->brk_count[s] = 0;
-    if(!s_rag || rows < 2 || rows > RA_RAG_MAX_LINES || !text) return 0;
-    uint16_t br[RA_RAG_MAX_LINES];
-    int n = ra_rag_breaks(text, max_w, rows, rag_width, (void *)font, br);
-    if(n <= 0 || p->brk_used + n > RA_MAX_LINE_BREAKS) return 1;
-    uint16_t at = 0;
-    for(int j = 0; j < n; j++) {
-        if(br[j] - at > 255) return 1;
-        p->brk_len[p->brk_used + j] = (uint8_t)(br[j] - at);
-        at = (uint16_t)(br[j] + 1);
-    }
-    p->brk_first[s] = p->brk_used;
-    p->brk_count[s] = (uint8_t)n;
-    p->brk_used = (uint16_t)(p->brk_used + n);
-    return 1;
-}
-
 /* Use LVGL's line breaks without measuring every glyph a second time
- * for a maximum width we never use. Stop even inside a long item. */
+ * for a maximum width we never use. Stop between blocks once a slice has
+ * laid out this many lines. */
 #define LINES_PER_SLICE 64
 
-/* F12: one continuous column per chapter. Each item (a whole sentence, a
- * figure row, an inline image row) is one row whose height is measured
- * here with the label's own line breaking (lv_text_get_next_line at the
- * text width), so a bound label never relays out. The page map the core
- * still keeps (follow, positions) groups whole items into screen-sized
- * chunks; nothing is split any more (page_offset stays 0). */
+/* ---- Paragraph flow -------------------------------------------------------
+ * Book text reads like a book: the sentences of one paragraph run together
+ * line after line (paragraph spacing between paragraphs, from the package's
+ * blank lines), and the spoken sentence is a tint behind exactly its glyph
+ * runs, which may start and end mid-line. A "block" is the unit that is laid
+ * out at once: the sentences of a paragraph that share one style (font,
+ * inset, left rule). Headings, list items, table cells, a style change and
+ * figure or image rows start blocks of their own.
+ *
+ * The layout pass joins a block's sentences with single spaces (the F5
+ * styled ones composed, so italic, bold and footnote markers measure as
+ * drawn), finds LVGL's own line count for it and then asks Good Rag for the
+ * same count of balanced breaks over the whole paragraph (never more lines
+ * than the greedy wrap). Each line becomes one column item: the sentence
+ * and plain-text byte it starts at, its height. A bound line copies only
+ * its own bytes; nothing is measured per frame. */
+#define FLOW_CAP     8192              /* one block's composed text */
+#define FLOW_SENTS   128               /* sentences in one block */
+#define FLOW_LINES   512               /* lines in one block */
+#define CMAP_CAP     2048              /* plain bytes of a styled sentence mapped */
+
+typedef struct {
+    const lv_font_t *base;             /* the face before the F5 wrapper */
+    int16_t indent, rule, heading;
+    uint8_t styled, marker, cell;
+} flow_style_t;
+
+static void flow_style(const ra_rich_map_t *rich, int s, flow_style_t *fs)
+{
+    ra_rich_row_t rr;
+    lv_memzero(fs, sizeof *fs);
+    ra_rich_row(rich, s, &rr);
+    fs->base = rr.font == ra_rich_font(ra_font_body) ? ra_font_body :
+               rr.font == ra_rich_font(ra_font_head) ? ra_font_head : rr.font;
+    fs->indent = (int16_t)rr.indent;
+    fs->rule = (int16_t)rr.rule;
+    fs->styled = (uint8_t)rr.styled;
+    if(ra_rich_has(rich, s)) {
+        ra_rich_block_t b;
+        ra_rich_block(rich, s, &b);
+        fs->heading = b.heading;
+        fs->marker = b.marker[0] != 0;
+        fs->cell = b.cell != 0;
+    }
+}
+
+/* Row-of-its-own items (a figure marker or an inline image). */
+static int block_row_h(const ra_pagination_t *p, const uint8_t *para_start, int s)
+{
+    int para = para_start && para_start[s];
+    int img_h = ra_inline_row_h(p->inline_map, s);
+    if(img_h) return img_h + item_padding(para);
+    if(p->figure_slot && p->figure_slot[s]) return RA_UI_FIG_ROW_H;
+    return 0;
+}
+
+/* Sentence b continues sentence a's block. */
+static int flow_joins(const ra_pagination_t *p, const uint8_t *para_start, int a, int b)
+{
+    if(para_start && para_start[b]) return 0;
+    if(block_row_h(p, para_start, a) || block_row_h(p, para_start, b)) return 0;
+    flow_style_t fa, fb;
+    flow_style(p->rich, a, &fa);
+    flow_style(p->rich, b, &fb);
+    if(fb.marker || fa.cell || fb.cell) return 0;
+    return fa.base == fb.base && fa.indent == fb.indent && fa.rule == fb.rule && fa.heading == fb.heading;
+}
+
 static int new_page(ra_pagination_t *p)
 {
     if(p->used_px > p->max_px) p->max_px = p->used_px;
@@ -1159,89 +1241,189 @@ static int new_page(ra_pagination_t *p)
     return 0;
 }
 
+/* Append a column item; its page is the core's page map (screen-sized
+ * chunks of whole items, for follow bookkeeping and positions). */
+static int put_item(ra_pagination_t *p, int s, uint32_t off, int h, uint8_t flags, uint16_t *page)
+{
+    if(p->line_count >= RA_MAX_LINES) return RA_ERR_FULL;
+    if(h <= 0 || h > 255 || off > 0xFFFF) return RA_ERR_ARG;
+    if(p->used_px && p->used_px + h > RA_UI_PAGE_BUDGET + RA_UI_SENT_GAP) {
+        int rc = new_page(p);
+        if(rc < 0) return rc;
+    }
+    if(p->page >= INT16_MAX) return RA_ERR_FULL;
+    int k = p->line_count++;
+    p->line_s[k] = (uint16_t)s;
+    p->line_off[k] = (uint16_t)off;
+    p->line_h[k] = (uint8_t)h;
+    p->line_flags[k] = flags;
+    p->used_px += h;
+    if(p->used_px > p->max_px) p->max_px = p->used_px;
+    p->col_y += h;
+    if(page) *page = (uint16_t)p->page;
+    return 0;
+}
+
+/* Lay out one block of sentences [i, j): its lines become column items.
+ * Returns the lines laid out (charged to the slice) or a negative error. */
+static int flow_block(ra_pagination_t *p, const char *const *texts, const uint8_t *para_start, int i, int *pj)
+{
+    int j = *pj;
+    static char pb[FLOW_CAP];
+    static char comp[RA_RICH_COMPOSE_CAP];
+    static uint16_t cmap[CMAP_CAP];
+    static uint16_t cst[FLOW_SENTS + 1], clen[FLOW_SENTS];
+    static uint8_t styled[FLOW_SENTS];
+    static uint32_t starts[FLOW_LINES];
+    static int32_t ly[FLOW_LINES + 1];
+    static uint16_t lpage[FLOW_LINES];
+    flow_style_t fs;
+    flow_style(p->rich, i, &fs);
+    int para = para_start && para_start[i];
+    /* The block's text: composed sentences joined by single spaces. */
+    uint32_t n = 0;
+    int any_styled = 0, k;
+    for(k = 0; k < j - i; k++) {
+        int s = i + k;
+        const char *t = texts[s] ? texts[s] : "";
+        const char *src = t;
+        uint32_t len = (uint32_t)lv_strlen(t);
+        styled[k] = 0;
+        if(ra_rich_has(p->rich, s)) {
+            ra_rich_row_t rr;
+            ra_rich_row(p->rich, s, &rr);
+            if(rr.styled) {
+                int c = ra_rich_compose(p->rich, s, t, comp, (int)sizeof comp, NULL, NULL, NULL, 0);
+                if(c >= 0 && len + 1 <= CMAP_CAP) { src = comp; len = (uint32_t)c; styled[k] = 1; }
+            }
+        }
+        if(n + (k ? 1 : 0) + len + 1 > FLOW_CAP) {
+            if(k == 0) return RA_ERR_ARG;
+            break;                           /* the rest starts a block of its own */
+        }
+        if(k) pb[n++] = ' ';
+        cst[k] = (uint16_t)n;
+        clen[k] = (uint16_t)len;
+        lv_memcpy(pb + n, src, len);
+        n += len;
+        any_styled |= styled[k];
+    }
+    pb[n] = 0;
+    j = i + k;
+    *pj = j;
+    cst[k] = (uint16_t)(n + 1);
+    const lv_font_t *font = any_styled ? ra_rich_font(fs.base) : fs.base;
+    int32_t max_w = RA_UI_SENT_TEXT_W - fs.indent - (fs.rule ? RA_RICH_RULE_W : 0);
+    /* LVGL's own (greedy) lines. */
+    lv_text_attributes_t at;
+    lv_text_attributes_init(&at);
+    at.max_width = max_w;
+    int nl = 0;
+    uint32_t pos = 0;
+    if(n == 0) starts[nl++] = 0;
+    while(pos < n) {
+        if(nl >= FLOW_LINES) return RA_ERR_FULL;
+        starts[nl++] = pos;
+        uint32_t m = lv_text_get_next_line(pb + pos, n - pos, font, NULL, &at);
+        if(m == 0) return RA_ERR_ARG;
+        pos += m;
+    }
+    int charged = nl;
+    /* Good Rag: the same count of balanced breaks over the whole block. */
+    if(s_rag && nl >= 2 && nl <= RA_RAG_MAX_LINES) {
+        uint16_t br[RA_RAG_MAX_LINES];
+        if(ra_rag_breaks(pb, max_w, nl, rag_width, (void *)font, br) == nl - 1) {
+            for(int t = 0; t + 1 < nl; t++) starts[t + 1] = (uint32_t)br[t] + 1;
+        }
+        charged += nl;                      /* it measured the block's words once more */
+    }
+    /* Items: each line starts in a sentence at a plain-text byte. */
+    int lh = lv_font_get_line_height(font), pitch = lh + RA_UI_TEXT_LINE_SPACE;
+    int pad_top = RA_UI_SENT_PAD_V + (para ? RA_UI_PARA_EXTRA : 0);
+    int ks = 0, mapped = -1;
+    ly[0] = p->col_y;
+    for(int t = 0; t < nl; t++) {
+        uint32_t c = starts[t];
+        while(ks + 1 < j - i && cst[ks + 1] <= c) ks++;
+        uint32_t off;
+        if(c >= (uint32_t)cst[ks] + clen[ks] && ks + 1 < j - i) { ks++; off = 0; }   /* the joining space */
+        else if(!styled[ks]) off = c - cst[ks];
+        else {
+            int s = i + ks;
+            if(mapped != s) {
+                if(ra_rich_compose_map(p->rich, s, texts[s], comp, (int)sizeof comp, cmap, CMAP_CAP,
+                                       NULL, NULL, NULL, 0) < 0) return RA_ERR_ARG;
+                mapped = s;
+            }
+            uint32_t rel = c - cst[ks], len = (uint32_t)lv_strlen(texts[s]);
+            off = 0;
+            while(off < len && cmap[off + 1] <= rel) off++;
+            while(off > 0 && off < len && (texts[s][off] & 0xC0) == 0x80) off--;   /* a character start */
+        }
+        int last = t == nl - 1;
+        int h = (t == 0 ? pad_top : 0) + (last ? lh + RA_UI_SENT_PAD_V + RA_UI_SENT_GAP : pitch);
+        uint8_t fl = (uint8_t)((t == 0 ? RA_LINE_FIRST : 0) | (last ? RA_LINE_LAST : 0) | (t == 0 && para ? RA_LINE_PARA : 0));
+        int rc = put_item(p, i + ks, off, h, fl, &lpage[t]);
+        if(rc < 0) return rc;
+        ly[t + 1] = p->col_y;
+    }
+    /* Each sentence: the page of the line it starts on and the height of the
+     * box from its first line's top to its last line's bottom. Its first
+     * line is the last one starting at or before its byte 0, its last line
+     * the last one starting in it or before it. */
+    const uint16_t *ls = p->line_s + (p->line_count - nl), *lo = p->line_off + (p->line_count - nl);
+    int tf = 0, tl = 0;
+    for(int s = i; s < j; s++) {
+        while(tf + 1 < nl && (ls[tf + 1] < s || (ls[tf + 1] == s && lo[tf + 1] == 0))) tf++;
+        if(tl < tf) tl = tf;
+        while(tl + 1 < nl && ls[tl + 1] <= s) tl++;
+        p->starts[s] = lpage[tf];
+        p->heights[s] = (uint32_t)(ly[tl + 1] - ly[tf] - (tl == nl - 1 ? RA_UI_SENT_GAP : 0));
+    }
+    return charged;
+}
+
+/* F12 + paragraph flow: one continuous column per chapter, laid out as
+ * column items (ra_chapter_t.line_*): the lines of flowed text blocks and
+ * the rows of figures and inline images. Item heights come from the same
+ * LVGL metrics the reader draws with, so a bound line never relays out. */
 int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
                         const uint8_t *para_start, ra_pagination_t *p)
 {
     if(!ch || !texts || !p || ch->sentence_count <= 0 || ch->sentence_count > RA_MAX_SENTENCES)
         return RA_ERR_ARG;
-    lv_text_attributes_t attrs;
-    lv_text_attributes_init(&attrs);
-    attrs.line_space = RA_UI_TEXT_LINE_SPACE;
-    attrs.max_width = RA_UI_SENT_TEXT_W;
-    int pitch = lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE;
-    /* F5: a styled row is measured as it is drawn: its composed text, its
-     * font and its inset (one composed row at a time, kept across slices). */
-    static char comp[RA_RICH_COMPOSE_CAP];
-    static int comp_s = -1;
-    static const ra_pagination_t *comp_p;
-    static int comp_ok;
-
-    for(int line = 0; line < LINES_PER_SLICE && p->sentence < ch->sentence_count; line++) {
+    for(int lines = 0; lines < LINES_PER_SLICE && p->sentence < ch->sentence_count;) {
         int i = p->sentence;
-        int para = para_start && para_start[i];
-        int h;
-        int img_h = ra_inline_row_h(p->inline_map, i);
-        if(img_h) h = img_h + item_padding(para);
-        /* A figure row is one fixed 44 px item (7.1): "Figure N" on one
-         * line between the figure icon and a chevron. */
-        else if(p->figure_slot && p->figure_slot[i]) h = RA_UI_FIG_ROW_H;
-        else {
-            const char *shown = texts[i];
-            const lv_font_t *font = ra_font_body;
-            attrs.max_width = RA_UI_SENT_TEXT_W;
-            if(ra_rich_has(p->rich, i)) {
-                ra_rich_row_t rr;
-                ra_rich_row(p->rich, i, &rr);
-                font = rr.font;
-                /* The left rule is LVGL border space: it narrows the content too. */
-                attrs.max_width = RA_UI_SENT_TEXT_W - rr.indent - (rr.rule ? RA_RICH_RULE_W : 0);
-                if(rr.styled) {
-                    if(p->byte_offset == 0 || comp_s != i || comp_p != p) {
-                        comp_ok = ra_rich_compose(p->rich, i, shown, comp, (int)sizeof comp, NULL, NULL, NULL, 0) >= 0;
-                        comp_s = i;
-                        comp_p = p;
-                    }
-                    if(comp_ok) shown = comp;
-                }
-            }
-            pitch = lv_font_get_line_height(font) + RA_UI_TEXT_LINE_SPACE;
-            const char *text = shown ? shown + p->byte_offset : "";
-            p->rows++;
-            if(*text) {
-                uint32_t n = lv_text_get_next_line(text, LV_TEXT_LEN_MAX, font, NULL, &attrs);
-                if(!n) return RA_ERR_ARG;
-                p->byte_offset += n;
-                if(text[n]) continue;                      /* more lines of this item */
-                if(text[n - 1] == '\n' || text[n - 1] == '\r') p->rows++;
-            }
-            h = p->rows * pitch - RA_UI_TEXT_LINE_SPACE + item_padding(para);
-            /* Balancing measures the row's words once more: charge the
-             * slice that many lines again. */
-            if(shown == texts[i] && !ra_rich_has(p->rich, i)) line += rag_plan(p, i, shown, font, attrs.max_width, p->rows) * p->rows;
-            else p->brk_count[i] = 0;
-        }
-        p->heights[i] = (uint32_t)h;
-        if(p->used_px && p->used_px + RA_UI_SENT_GAP + h > RA_UI_PAGE_BUDGET) {
-            int rc = new_page(p);
+        int bh = block_row_h(p, para_start, i);
+        if(bh) {
+            int para = para_start && para_start[i];
+            uint16_t pg = 0;
+            int rc = put_item(p, i, 0, bh + RA_UI_SENT_GAP,
+                              (uint8_t)(RA_LINE_BLOCK | RA_LINE_FIRST | RA_LINE_LAST | (para ? RA_LINE_PARA : 0)), &pg);
             if(rc < 0) return rc;
+            p->heights[i] = (uint32_t)bh;
+            p->starts[i] = pg;
+            p->sentence++;
+            lines++;
+            continue;
         }
-        if(p->page >= INT16_MAX) return RA_ERR_FULL;
-        p->starts[i] = (uint16_t)p->page;
-        p->used_px += (p->used_px ? RA_UI_SENT_GAP : 0) + h;
-        if(p->used_px > p->max_px) p->max_px = p->used_px;
-        p->sentence++;
-        p->rows = 0;
-        p->byte_offset = 0;
+        int j = i + 1;
+        while(j < ch->sentence_count && j - i < FLOW_SENTS && flow_joins(p, para_start, j - 1, j)) j++;
+        int rc = flow_block(p, texts, para_start, i, &j);   /* j may come back smaller */
+        if(rc < 0) return rc;
+        p->sentence = j;
+        lines += rc;
     }
     if(p->sentence < ch->sentence_count) return 1;
     int count = p->page + (p->used_px != 0 || p->page == 0);
     if(count > RA_MAX_PAGES) return RA_ERR_FULL;
     lv_memcpy(ch->sentence_page, p->starts, ch->sentence_count * sizeof p->starts[0]);
     lv_memcpy(ch->sentence_h, p->heights, ch->sentence_count * sizeof p->heights[0]);
-    lv_memcpy(ch->brk_first, p->brk_first, ch->sentence_count * sizeof p->brk_first[0]);
-    lv_memcpy(ch->brk_count, p->brk_count, ch->sentence_count * sizeof p->brk_count[0]);
-    lv_memcpy(ch->brk_len, p->brk_len, p->brk_used);
-    ch->brk_used = p->brk_used;
+    ch->line_count = p->line_count;
+    lv_memcpy(ch->line_s, p->line_s, p->line_count * sizeof p->line_s[0]);
+    lv_memcpy(ch->line_off, p->line_off, p->line_count * sizeof p->line_off[0]);
+    lv_memcpy(ch->line_h, p->line_h, p->line_count);
+    lv_memcpy(ch->line_flags, p->line_flags, p->line_count);
     lv_memzero(ch->page_offset, sizeof ch->page_offset);
     lv_memzero(ch->page_frac, sizeof ch->page_frac);
     ch->page_count = count;
@@ -1309,11 +1491,53 @@ int ra_ui_last_sentence_on_page(const ra_chapter_t *ch, int page)
 
 #define VIEW_H RA_UI_TEXT_COL_H
 
-static int32_t row_top(const ra_ui_t *ui, int s) { return RA_UI_COL_PAD_V + ui->row_y[s]; }
-static int row_h(const ra_ui_t *ui, int s) { return ui->chapter->sentence_h[s]; }
+/* Column items (paragraph flow): item k's top, height and kind. */
+static int item_count(const ra_ui_t *ui) { return ui->chapter->line_count; }
+static int32_t item_top(const ra_ui_t *ui, int k) { return RA_UI_COL_PAD_V + ui->item_y[k]; }
+static int item_h(const ra_ui_t *ui, int k) { return ui->chapter->line_h[k]; }
+static int item_block(const ra_ui_t *ui, int k) { return (ui->chapter->line_flags[k] & RA_LINE_BLOCK) != 0; }
+/* Height drawn (the gap under a block's last line is paper). */
+static int item_box_h(const ra_ui_t *ui, int k)
+{
+    return item_h(ui, k) - ((ui->chapter->line_flags[k] & RA_LINE_LAST) ? RA_UI_SENT_GAP : 0);
+}
+
+/* The item holding byte off of sentence s: the last one starting at or
+ * before it (binary search on the item starts, which only grow). */
+static int item_of(const ra_ui_t *ui, int s, uint32_t off)
+{
+    const ra_chapter_t *ch = ui->chapter;
+    int lo = 0, hi = ch->line_count - 1;
+    while(lo < hi) {
+        int mid = (lo + hi + 1) / 2;
+        if(ch->line_s[mid] < s || (ch->line_s[mid] == s && ch->line_off[mid] <= off)) lo = mid;
+        else hi = mid - 1;
+    }
+    return lo;
+}
+
+/* First and last item a sentence's text is on. */
+static int sent_first_item(const ra_ui_t *ui, int s) { return item_of(ui, s, 0); }
+static int sent_last_item(const ra_ui_t *ui, int s)
+{
+    const ra_chapter_t *ch = ui->chapter;
+    if(s + 1 >= ch->sentence_count) return ch->line_count - 1;
+    int k = item_of(ui, s + 1, 0);
+    return (ch->line_s[k] == s + 1 && ch->line_off[k] == 0 && k > 0) ? k - 1 : k;
+}
+
+/* A sentence's box in the column: from the top of its first line's item to
+ * the bottom of its last line's (sentences sharing a line overlap). */
+static int32_t row_top(const ra_ui_t *ui, int s) { return item_top(ui, sent_first_item(ui, s)); }
+static int row_h(const ra_ui_t *ui, int s)
+{
+    int a = sent_first_item(ui, s), b = sent_last_item(ui, s);
+    return (int)(item_top(ui, b) + item_box_h(ui, b) - item_top(ui, a));
+}
 static int row_count(const ra_ui_t *ui)
 {
-    return (ui->chapter && ui->texts && ui->col_serial == ui->chapter_serial) ? ui->chapter->sentence_count : 0;
+    return (ui->chapter && ui->texts && ui->col_serial == ui->chapter_serial && ui->item_y &&
+            ui->chapter->line_count > 0) ? ui->chapter->sentence_count : 0;
 }
 
 static int32_t lead_now(void)
@@ -1336,14 +1560,103 @@ static int label_index_of(const ra_ui_t *ui, int sentence)
     return -1;
 }
 
-/* The underline on screen: its label's content box + the stored offsets
- * (the label carries it when the column moves), clipped to the viewport.
- * 0 when nothing is underlined. */
+/* The live line showing item k, or NULL. */
+static flow_line_t *line_of_item(const ra_ui_t *ui, int k)
+{
+    for(int i = 0; i < ui->line_capacity; i++)
+        if(ui->lines[i]->item == k) return ui->lines[i];
+    return NULL;
+}
+
+/* Piece of sentence s on a live line, or NULL. */
+static const line_piece_t *line_piece(const flow_line_t *L, int s)
+{
+    for(int i = 0; i < L->np; i++)
+        if(L->pc[i].s == s) return &L->pc[i];
+    return NULL;
+}
+
+/* A styled (F5) sentence's composed copy and its plain -> composed byte map
+ * (one sentence at a time, cached; NULL map: drawn as its plain bytes). */
+static char s_lcomp[RA_RICH_COMPOSE_CAP];
+static uint16_t s_lmap[CMAP_CAP], s_lmark[RA_RICH_MAX_REFS], s_lnote[RA_RICH_MAX_REFS];
+static int s_lnm;
+static const void *s_lkey_ch;
+static const void *s_lkey_rich;
+static int s_lkey_s = -1, s_lkey_ok;
+static int s_lkey_fam = -1;
+static int sent_composed(const ra_ui_t *ui, int s, const char **text, int *len)
+{
+    const char *t = ui->texts[s] ? ui->texts[s] : "";
+    *text = t;
+    *len = (int)lv_strlen(t);
+    if(!ra_rich_has(ui->rich, s)) return 0;
+    ra_rich_row_t rr;
+    ra_rich_row(ui->rich, s, &rr);
+    if(!rr.styled) return 0;
+    if(s_lkey_s != s || s_lkey_ch != (const void *)ui->chapter || s_lkey_rich != (const void *)ui->rich ||
+       s_lkey_fam != ui->chapter_serial) {
+        int c = ra_rich_compose_map(ui->rich, s, t, s_lcomp, (int)sizeof s_lcomp, s_lmap, CMAP_CAP,
+                                    s_lmark, s_lnote, &s_lnm, RA_RICH_MAX_REFS);
+        s_lkey_s = s;
+        s_lkey_ch = ui->chapter;
+        s_lkey_rich = ui->rich;
+        s_lkey_fam = ui->chapter_serial;
+        s_lkey_ok = c >= 0;
+        if(c >= 0) s_lmap[*len] = (uint16_t)c;
+    }
+    if(!s_lkey_ok) return 0;
+    *text = s_lcomp;
+    *len = s_lmap[*len];
+    return 1;
+}
+
+/* Byte of sentence s's drawn (composed) text where plain byte p is. */
+static uint32_t drawn_at(const ra_ui_t *ui, int s, uint32_t p)
+{
+    const char *t;
+    int len;
+    if(!sent_composed(ui, s, &t, &len)) return p;
+    uint32_t plen = (uint32_t)lv_strlen(ui->texts[s]);
+    return p == 0 ? 0 : s_lmap[p > plen ? plen : p];
+}
+
+/* A live line's box on screen, from the column map (the object's own
+ * coordinates lag until LVGL's next layout pass). */
+static void line_screen_box(const ra_ui_t *ui, const flow_line_t *L, lv_area_t *out)
+{
+    lv_area_t v;
+    lv_obj_get_coords(ui->text_area, &v);
+    out->x1 = v.x1 + RA_UI_TEXT_COL_X;
+    out->y1 = v.y1 + item_top(ui, L->item) - ui->scroll;
+    out->x2 = out->x1 + RA_UI_TEXT_COL_W - 1;
+    out->y2 = out->y1 + item_h(ui, L->item) - 1;
+}
+
+static flow_line_t *line_of_obj(const ra_ui_t *ui, const lv_obj_t *o)
+{
+    for(int i = 0; o && i < ui->line_capacity; i++)
+        if(ui->lines[i]->obj == o) return ui->lines[i]->item >= 0 ? ui->lines[i] : NULL;
+    return NULL;
+}
+
+static int32_t text_w(const char *s, uint32_t len, const lv_font_t *f)
+{
+    lv_text_attributes_t a;
+    lv_text_attributes_init(&a);
+    return len ? lv_text_get_width(s, len, f, &a) : 0;
+}
+
+/* The underline on screen: its line's box + the stored offsets (the line
+ * carries it when the column moves), clipped to the viewport. 0 when
+ * nothing is underlined. */
 static int word_screen_area(const ra_ui_t *ui, lv_area_t *out)
 {
     if(ui->word.s < 0 || ui->word.label == NULL) return 0;
+    const flow_line_t *L = line_of_obj(ui, ui->word.label);
+    if(L == NULL) return 0;
     lv_area_t c, v;
-    lv_obj_get_content_coords(ui->word.label, &c);
+    line_screen_box(ui, L, &c);
     *out = ui->word.rel;
     lv_area_move(out, c.x1, c.y1);
     lv_obj_get_coords(ui->text_area, &v);
@@ -1365,53 +1678,24 @@ static void word_hide(ra_ui_t *ui)
     ui->word.label = NULL;
 }
 
-/* A row label draws the underline after its text when it is the label of
- * the underlined sentence (pooled labels change sentence: user data). */
-static void word_draw_cb(lv_event_t *e)
-{
-    ra_ui_t *ui = lv_event_get_user_data(e);
-    lv_obj_t *l = lv_event_get_current_target(e);
-    if(ui == NULL || l != ui->word.label || ui->word.s < 0 ||
-       (int)(intptr_t)lv_obj_get_user_data(l) != ui->word.s) return;
-    lv_area_t a, c;
-    lv_obj_get_content_coords(l, &c);
-    a = ui->word.rel;
-    lv_area_move(&a, c.x1, c.y1);
-    lv_draw_rect_dsc_t d;
-    lv_draw_rect_dsc_init(&d);
-    d.bg_color = HEX(COL_MARK_BAR);
-    d.bg_opa = LV_OPA_COVER;
-    lv_draw_rect(lv_event_get_layer(e), &d, &a);
-}
-
 /* Word underline: the word of the spoken sentence at the last authoritative
  * clock (ra_word_at: the package's word times, else the cue shared by word
  * length). Change-driven: every poll reads the clock (arithmetic on the
  * sentence's bytes, no LVGL call); only a new word, sentence or layout
- * measures the word and invalidates the old and the new 2 px strips, which
- * the row label draws (word_draw_cb). Off in Settings, in panels, for a row
- * out of view. */
+ * measures the word on its line and invalidates the old and the new 2 px
+ * strips, which the line draws (line_draw_cb). Off in Settings, in panels,
+ * for a line out of view. */
 static void word_sync(ra_ui_t *ui)
 {
     ui->word.polls++;
     int s = ui->highlighted, cue = ui->st.active_cue, w = -1;
-    lv_obj_t *l = NULL;
     if(ui->set.words && ui->chapter && ui->texts && ui->st.audio_ok && s >= 0 && cue >= 0 &&
-       cue < ui->chapter->cue_count && ui->chapter->cues[cue].sentence == s &&
-       !ui_panel(ui)) {
-        int li = label_index_of(ui, s);
-        if(li >= 0 && !ui->page_labels[li].figure && !ui->page_labels[li].img) {
-            l = ui->page_labels[li].obj;
-            w = ra_word_at(ui->chapter, cue, ui->texts[s], ui->st.media_ms);
-        }
-    }
-    if(w < 0 || l == NULL) {
+       cue < ui->chapter->cue_count && ui->chapter->cues[cue].sentence == s && !ui_panel(ui) && row_count(ui) > 0)
+        w = ra_word_at(ui->chapter, cue, ui->texts[s], ui->st.media_ms);
+    if(w < 0) {
         if(ui->word.s >= 0) word_hide(ui);
         return;
     }
-    if(w == ui->word.w && s == ui->word.s && l == ui->word.label && ui->layout_serial == ui->word.layout) return;
-    const ra_trans_env_t *env = ra_trans_env();
-    uint32_t t0 = (env && env->now_us) ? env->now_us() : 0;
     const char *txt = ui->texts[s];
     uint32_t b0 = 0, b1 = 0;
     if(!ra_word_span(txt, w, &b0, &b1)) { word_hide(ui); return; }
@@ -1423,22 +1707,34 @@ static void word_sync(ra_ui_t *ui)
         while(z > a && lv_strchr("\"'()].,;:!?", txt[z - 1])) z--;
         if(z > a) { b0 = a; b1 = z; }
     }
-    const lv_font_t *f = ra_font_body;
-    lv_point_t p;
-    lv_label_get_letter_pos(l, lv_text_encoded_get_char_id(txt, b0), &p);
-    int32_t cw = RA_UI_TEXT_COL_W - 2 * RA_UI_SENT_PAD_H;
-    lv_text_attributes_t at;
-    lv_text_attributes_init(&at);
-    int32_t ww = lv_text_get_width(txt + b0, b1 - b0, f, &at);
-    if(p.x + ww > cw) ww = cw - p.x;           /* a word wider than the line */
+    int k = item_of(ui, s, b0);
+    flow_line_t *L = line_of_item(ui, k);
+    const line_piece_t *pc = L ? line_piece(L, s) : NULL;
+    if(pc == NULL) {
+        if(ui->word.s >= 0) word_hide(ui);
+        return;
+    }
+    if(w == ui->word.w && s == ui->word.s && L->obj == ui->word.label && ui->layout_serial == ui->word.layout) return;
+    const ra_trans_env_t *env = ra_trans_env();
+    uint32_t t0 = (env && env->now_us) ? env->now_us() : 0;
+    /* Where the word's glyphs are in the line's copy of the piece. */
+    uint32_t c0 = drawn_at(ui, s, pc->p0), cw0 = drawn_at(ui, s, b0), cw1 = drawn_at(ui, s, b1 > pc->p1 ? pc->p1 : b1);
+    const char *ptxt = L->text + pc->at;
+    uint32_t a = cw0 > c0 ? cw0 - c0 : 0, z = cw1 > c0 ? cw1 - c0 : 0;
+    if(a > pc->len) a = pc->len;
+    if(z > pc->len) z = pc->len;
+    const lv_font_t *f = L->font;
+    int32_t x = pc->x0 + text_w(ptxt, a, f);
+    int32_t ww = text_w(ptxt + a, z > a ? z - a : 0, f);
+    if(x + ww > pc->x1) ww = pc->x1 - x;              /* a word wider than the line */
     if(ww < 1) ww = 1;
     /* Just under the baseline: descenders cross it, like a pen underline. */
     int32_t uy = lv_font_get_line_height(f) - f->base_line + RA_UI_WORD_BAR_GAP;
     word_invalidate(ui);                       /* the old strip */
     ui->word.s = s;
     ui->word.w = w;
-    ui->word.label = l;
-    ui->word.rel = (lv_area_t){ p.x, p.y + uy, p.x + ww - 1, p.y + uy + RA_UI_WORD_BAR_H - 1 };
+    ui->word.label = L->obj;
+    ui->word.rel = (lv_area_t){ L->tx + x, L->ty + uy, L->tx + x + ww - 1, L->ty + uy + RA_UI_WORD_BAR_H - 1 };
     ui->word.layout = ui->layout_serial;
     word_invalidate(ui);                       /* the new strip */
     ui->word.moves++;
@@ -1449,40 +1745,107 @@ static void word_sync(ra_ui_t *ui)
     }
 }
 
-/* Current sentence: mark_tint behind the whole sentence box, mark_ink text
- * and the 4 px mark_bar at 12..16 over the same y range. Square corners, no
- * padding change: it never reflows. The sentence under a finger gets the
- * same tint without the bar. */
+/* One line of flowed text draws itself: a left rule (quotes, cells), the
+ * tint behind the spoken sentence's glyph run (mark_tint, r_s corners, 3 px
+ * past the glyphs; the pressed sentence's in line), the text run by run
+ * (mark_ink on the tint) and the spoken word's underline. */
+static void line_draw_cb(lv_event_t *e)
+{
+    ra_ui_t *ui = lv_event_get_user_data(e);
+    lv_obj_t *o = lv_event_get_current_target(e);
+    flow_line_t *L = lv_obj_get_user_data(o);
+    if(ui == NULL || L == NULL || L->item < 0) return;
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t c;
+    lv_obj_get_coords(o, &c);
+    int lh = lv_font_get_line_height(L->font);
+    lv_draw_rect_dsc_t r;
+    if(L->rule_h) {
+        lv_draw_rect_dsc_init(&r);
+        r.bg_color = HEX(COL_LINE);
+        r.bg_opa = LV_OPA_COVER;
+        lv_area_t a = { c.x1, c.y1, c.x1 + RA_RICH_RULE_W - 1, c.y1 + L->rule_h - 1 };
+        lv_draw_rect(layer, &r, &a);
+    }
+    int32_t ox = c.x1 + L->tx, oy = c.y1 + L->ty;
+    for(int i = 0; i < L->np; i++) {
+        const line_piece_t *pc = &L->pc[i];
+        int pressed = pc->s == ui->pressed_sentence, hi = pc->s == ui->hi_now;
+        if(!pressed && !hi) continue;
+        lv_draw_rect_dsc_init(&r);
+        r.bg_color = HEX(pressed ? COL_LINE : COL_MARK_TINT);
+        r.bg_opa = LV_OPA_COVER;
+        r.radius = RA_UI_RUN_RADIUS;
+        lv_area_t a = { ox + pc->x0 - RA_UI_RUN_PAD_H, oy - 1, ox + pc->x1 + RA_UI_RUN_PAD_H - 1, oy + lh };
+        lv_draw_rect(layer, &r, &a);
+    }
+    lv_draw_label_dsc_t d;
+    for(int i = 0; i < L->np; i++) {
+        const line_piece_t *pc = &L->pc[i];
+        if(pc->len == 0) continue;
+        lv_draw_label_dsc_init(&d);
+        d.font = L->font;
+        d.color = HEX(pc->s == ui->hi_now && pc->s != ui->pressed_sentence ? COL_MARK_INK : COL_INK_BODY);
+        d.text = L->text + pc->at;
+        d.text_length = pc->len;
+        d.text_local = 0;
+        lv_area_t a = { ox + pc->x0, oy, ox + pc->x0 + 2 * RA_UI_W, oy + lh - 1 };
+        lv_draw_label(layer, &d, &a);
+    }
+    if(o == ui->word.label && ui->word.s >= 0) {
+        lv_draw_rect_dsc_init(&r);
+        r.bg_color = HEX(COL_MARK_BAR);
+        r.bg_opa = LV_OPA_COVER;
+        lv_area_t a = ui->word.rel;
+        lv_area_move(&a, c.x1, c.y1);
+        lv_draw_rect(layer, &r, &a);
+    }
+}
+
+/* The highlight state a line shows: the spoken and the pressed sentence
+ * when it has a piece of them, else -1. */
+static void line_state(const ra_ui_t *ui, const flow_line_t *L, int *hi, int *pr)
+{
+    *hi = ui->hi_now >= 0 && line_piece(L, ui->hi_now) ? ui->hi_now : -1;
+    *pr = ui->pressed_sentence >= 0 && line_piece(L, ui->pressed_sentence) ? ui->pressed_sentence : -1;
+}
+
+/* Current sentence: mark_tint behind exactly its glyph runs on the lines it
+ * is on, mark_ink text, and the 4 px mark_bar at 8..12 over the lines. Only
+ * a line whose tint changes redraws (no style writes, nothing reflows).
+ * Figure rows keep their own fill (line while pressed). */
 static void apply_highlight(ra_ui_t *ui)
 {
     int hi = -1;
     if(ui->st.chapter != NULL && ui->st.audio_ok && ui->st.active_sentence >= 0)
         hi = (int)ui->st.active_sentence;
+    if(hi >= 0 && (ra_inline_slot(ui->inline_map, hi) >= 0 || (ui->figure_slot && ui->figure_slot[hi]))) hi = -1;
+    ui->hi_now = hi;
 
     int shown = -1;
     for(int i = 0; i < ui->label_capacity; i++) {
         page_label_t *pl = &ui->page_labels[i];
-        if(pl->sentence < 0) continue;
-        int pressed = pl->sentence == ui->pressed_sentence;
-        if(pl->figure) {
-            /* Always filled (surface); line while the finger is down. */
-            ui_set_bg_color(ui, pl->obj, pressed ? COL_LINE : COL_SURFACE);
-            ui_set_bg_opa(ui, pl->obj, LV_OPA_COVER);
-            continue;
+        if(pl->sentence < 0 || !pl->figure) continue;
+        ui_set_bg_color(ui, pl->obj, pl->sentence == ui->pressed_sentence ? COL_LINE : COL_SURFACE);
+        ui_set_bg_opa(ui, pl->obj, LV_OPA_COVER);
+    }
+    for(int i = 0; i < ui->line_capacity; i++) {
+        flow_line_t *L = ui->lines[i];
+        if(L->item < 0) continue;
+        int h, p;
+        line_state(ui, L, &h, &p);
+        if(h >= 0) shown = hi;
+        if(h != L->drawn_hi || p != L->drawn_press) {
+            L->drawn_hi = (int16_t)h;
+            L->drawn_press = (int16_t)p;
+            lv_obj_invalidate(L->obj);
+            ui->stat_line_redraws++;
         }
-        int active = (pl->sentence == hi) && !pl->img;
-        if(active) shown = hi;
-        /* Pressed is its own fill (line), so a press shows on the current
-         * sentence too and never looks like the highlight moved. */
-        ui_set_bg_color(ui, pl->obj, pressed ? COL_LINE : COL_MARK_TINT);
-        ui_set_bg_opa(ui, pl->obj, (active || pressed) ? LV_OPA_COVER : LV_OPA_TRANSP);
-        ui_set_text_color(ui, pl->obj, active && !pressed ? COL_MARK_INK : COL_INK_BODY);
     }
     ui->highlighted = shown;
-    /* The bar lives in the column at the sentence's rows, so it scrolls with
-     * the text and needs no update per frame. */
-    int bar = hi >= 0 && hi < row_count(ui) && !(ui->figure_slot && ui->figure_slot[hi]) &&
-              ra_inline_slot(ui->inline_map, hi) < 0;
+    /* The bar lives in the column over the sentence's lines, so it scrolls
+     * with the text and needs no update per frame. */
+    int bar = hi >= 0 && hi < row_count(ui);
     if(bar) ui_set_rect(ui, ui->mark_bar, RA_UI_MARK_BAR_X, row_top(ui, hi), RA_UI_MARK_BAR_W, row_h(ui, hi));
     ui_set_hidden(ui, ui->mark_bar, !bar || ui_panel(ui));
     word_sync(ui);
@@ -1510,7 +1873,6 @@ static lv_obj_t *mk_sentence_label(ra_ui_t *ui)
     lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
     /* Synthetic CLICKED on a label (hosts, tests) taps that sentence. */
     lv_obj_add_event_cb(l, sentence_event_cb, LV_EVENT_CLICKED, ui);
-    lv_obj_add_event_cb(l, word_draw_cb, LV_EVENT_DRAW_MAIN_END, ui);   /* the word underline */
     return l;
 }
 
@@ -1589,9 +1951,9 @@ static int item_pad_top(int para, int fig)
     return RA_UI_SENT_PAD_V + (para ? RA_UI_PARA_EXTRA : 0);
 }
 
-/* Give a pooled label row s: its text (borrowed, never copied, for a
- * sentence), its inset and its measured height at its column top. */
-static void bind_row(ra_ui_t *ui, page_label_t *pl, int s)
+/* Give a pooled label block row s (a figure marker or an inline image):
+ * its text, its inset and its measured height at its column top. */
+static void bind_row(ra_ui_t *ui, page_label_t *pl, int s, int32_t top)
 {
     int fig = (ui->figure_slot != NULL && ui->figure_slot[s] != 0) ? 1 : 0;
     int para = (ui->para_start != NULL && ui->para_start[s]) ? 1 : 0;
@@ -1599,16 +1961,17 @@ static void bind_row(ra_ui_t *ui, page_label_t *pl, int s)
     lv_obj_t *l = pl->obj;
     pl->sentence = s;
     lv_obj_set_user_data(l, (void *)(intptr_t)s);
-    int top = item_pad_top(para, fig);
-    if(lv_obj_get_style_pad_top(l, LV_PART_MAIN) != top) lv_obj_set_style_pad_top(l, top, 0);
-    int h = row_h(ui, s);
+    int pt = item_pad_top(para, fig);
+    if(lv_obj_get_style_pad_top(l, LV_PART_MAIN) != pt) lv_obj_set_style_pad_top(l, pt, 0);
+    int h = (int)ui->chapter->sentence_h[s];
     if(pl->h != h) {
         lv_obj_set_height(l, h);
         pl->h = h;
     }
-    lv_obj_set_y(l, row_top(ui, s));
+    lv_obj_set_y(l, top);
+    pl->y = (int)top;
     int img = !fig && ra_inline_row_h(ui->inline_map, s) > 0;
-    row_style(ui, pl, fig || img ? -1 : s);
+    row_style(ui, pl, -1);
     if(img || pl->img) ui->img_dirty = 1;
     pl->img = img;
     if(fig) {
@@ -1618,34 +1981,7 @@ static void bind_row(ra_ui_t *ui, page_label_t *pl, int s)
                       ra_font_body, FIG_TEXT_W, 1);
         lv_label_set_text(l, fit);
     }
-    else if(!img && ra_rich_has(ui->rich, s)) {
-        /* F5: one composed copy per bind (the label owns it). */
-        static char comp[RA_RICH_COMPOSE_CAP];
-        int nm = 0;
-        if(ra_rich_compose(ui->rich, s, ui->texts[s], comp, (int)sizeof comp, pl->mark, pl->mark_note, &nm, RA_RICH_MAX_REFS) >= 0)
-            lv_label_set_text(l, comp);
-        else lv_label_set_text_static(l, ui->texts[s] ? ui->texts[s] : "");
-        pl->nmarks = nm;
-    }
-    else if(!img && ui->texts[s] && ui->chapter->brk_count[s]) {
-        /* Balanced breaks: the sentence with its break spaces as '\n' (same
-         * bytes, so word offsets, the underline and taps hold). */
-        static char rb[RA_RICH_COMPOSE_CAP];
-        const ra_chapter_t *ch = ui->chapter;
-        size_t len = lv_strlen(ui->texts[s]);
-        if(len < sizeof rb) {
-            lv_memcpy(rb, ui->texts[s], len + 1);
-            uint32_t at = 0;
-            for(int j = 0; j < ch->brk_count[s]; j++) {
-                at += ch->brk_len[ch->brk_first[s] + j];
-                if(at < len && rb[at] == ' ') rb[at] = '\n';
-                at++;
-            }
-            lv_label_set_text(l, rb);
-        }
-        else lv_label_set_text_static(l, ui->texts[s]);
-    }
-    else lv_label_set_text_static(l, img ? "" : (ui->texts[s] ? ui->texts[s] : ""));
+    else lv_label_set_text_static(l, "");
     ui->stat_lv_sets++;
     lv_obj_remove_flag(l, LV_OBJ_FLAG_HIDDEN);
     ui->stat_binds++;
@@ -1660,57 +1996,196 @@ static void unbind_row(ra_ui_t *ui, page_label_t *pl)
     lv_obj_add_flag(pl->obj, LV_OBJ_FLAG_HIDDEN);
 }
 
+static void line_click_cb(lv_event_t *e);
+
+static flow_line_t *mk_line(ra_ui_t *ui)
+{
+    flow_line_t *L = lv_malloc_zeroed(sizeof *L);
+    if(L == NULL) return NULL;
+    L->item = -1;
+    lv_obj_t *o = lv_obj_create(ui->col);
+    lv_obj_remove_style_all(o);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);   /* the column is the target */
+    lv_obj_add_flag(o, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_user_data(o, L);
+    lv_obj_add_event_cb(o, line_draw_cb, LV_EVENT_DRAW_MAIN, ui);
+    /* Synthetic CLICKED on a line (hosts, tests) taps its first sentence. */
+    lv_obj_add_event_cb(o, line_click_cb, LV_EVENT_CLICKED, ui);
+    L->obj = o;
+    L->drawn_hi = L->drawn_press = -1;
+    return L;
+}
+
+/* Give a pooled line column item k: copy its pieces (each sentence's bytes
+ * on this line, composed when styled) and measure where their glyph runs
+ * start and end. Once per line entering the view; drawing only reads it. */
+static void bind_line(ra_ui_t *ui, flow_line_t *L, int k)
+{
+    const ra_chapter_t *ch = ui->chapter;
+    int s0 = ch->line_s[k], s1 = ch->sentence_count;
+    uint32_t o0 = ch->line_off[k], o1 = 0;
+    if(k + 1 < ch->line_count) { s1 = ch->line_s[k + 1]; o1 = ch->line_off[k + 1]; }
+    flow_style_t fs;
+    flow_style(ui->rich, s0, &fs);
+    int any = 0;
+    for(int s = s0; s <= s1 && s < ch->sentence_count; s++) {
+        if(s == s1 && o1 == 0) break;
+        ra_rich_row_t rr;
+        ra_rich_row(ui->rich, s, &rr);
+        any |= rr.styled;
+    }
+    L->font = any ? ra_rich_font(fs.base) : fs.base;
+    uint8_t fl = ch->line_flags[k];
+    int para = (fl & RA_LINE_PARA) != 0;
+    L->tx = (int16_t)(RA_UI_SENT_PAD_H + fs.indent + (fs.rule ? RA_RICH_RULE_W : 0));
+    L->ty = (int16_t)((fl & RA_LINE_FIRST) ? RA_UI_SENT_PAD_V + (para ? RA_UI_PARA_EXTRA : 0) : 0);
+    L->rule_h = (int16_t)(fs.rule ? item_box_h(ui, k) : 0);
+    L->np = L->nm = 0;
+    int32_t sp = text_w(" ", 1, L->font), x = 0;
+    uint32_t at = 0;
+    for(int s = s0; s <= s1 && s < ch->sentence_count && L->np < LINE_PIECES; s++) {
+        if(s == s1 && o1 == 0) break;
+        const char *t;
+        int len;
+        int styled = sent_composed(ui, s, &t, &len);
+        uint32_t plen = (uint32_t)lv_strlen(ui->texts[s] ? ui->texts[s] : "");
+        uint32_t p0 = s == s0 ? o0 : 0, p1 = s == s1 ? o1 : plen;
+        if(p1 > plen) p1 = plen;
+        uint32_t c0 = styled ? (p0 == 0 ? 0 : s_lmap[p0]) : p0;
+        uint32_t c1 = styled ? (p1 >= plen ? (uint32_t)len : s_lmap[p1]) : p1;
+        if(c1 < c0) c1 = c0;
+        uint32_t n = c1 - c0;
+        if(at + n + 1 > LINE_TEXT_CAP) n = at + 1 < LINE_TEXT_CAP ? LINE_TEXT_CAP - 1 - at : 0;
+        while(n > 0 && (t[c0 + n] & 0xC0) == 0x80) n--;       /* never cut a character */
+        line_piece_t *pc = &L->pc[L->np++];
+        pc->s = (int16_t)s;
+        pc->at = (uint8_t)at;
+        pc->len = (uint8_t)n;
+        pc->p0 = (uint16_t)p0;
+        pc->p1 = (uint16_t)p1;
+        lv_memcpy(L->text + at, t + c0, n);
+        L->text[at + n] = 0;
+        uint32_t trim = n;
+        while(trim > 0 && L->text[at + trim - 1] == ' ') trim--;
+        pc->x0 = (int16_t)x;
+        int32_t wt = text_w(L->text + at, trim, L->font);
+        pc->x1 = (int16_t)(x + wt);
+        /* footnote markers in this piece */
+        for(int m = 0; styled && m < s_lnm && L->nm < LINE_MARKS; m++) {
+            if(s_lmark[m] < c0 || s_lmark[m] >= c0 + n) continue;
+            L->mk[L->nm].s = (int16_t)s;
+            L->mk[L->nm].note = s_lnote[m];
+            L->mk[L->nm].x = (int16_t)(x + text_w(L->text + at, s_lmark[m] - c0, L->font));
+            L->nm++;
+        }
+        x += wt + (int32_t)(n - trim) * sp;
+        if(p1 >= plen) x += sp;                               /* the joining space */
+        at += n + 1;
+    }
+    L->item = k;
+    L->drawn_hi = L->drawn_press = -2;                        /* apply_highlight decides */
+    int32_t y = item_top(ui, k);
+    int h = item_h(ui, k);
+    if(L->y != y || L->h != h || lv_obj_has_flag(L->obj, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_set_pos(L->obj, RA_UI_TEXT_COL_X, y);
+        lv_obj_set_size(L->obj, RA_UI_TEXT_COL_W, h);
+        L->y = (int16_t)(y > INT16_MAX ? INT16_MAX : y);
+        L->h = (int16_t)h;
+    }
+    lv_obj_remove_flag(L->obj, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_invalidate(L->obj);
+    ui->stat_binds++;
+}
+
+static void unbind_line(ra_ui_t *ui, flow_line_t *L)
+{
+    if(L->item < 0) return;
+    if(ui->word.label == L->obj) word_hide(ui);
+    L->item = -1;
+    L->y = -1;
+    lv_obj_add_flag(L->obj, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void unbind_all(ra_ui_t *ui)
 {
     for(int i = 0; i < ui->label_capacity; i++) unbind_row(ui, &ui->page_labels[i]);
+    for(int i = 0; i < ui->line_capacity; i++) unbind_line(ui, ui->lines[i]);
 }
 
-/* First row whose bottom is below column y (binary search on the tops). */
-static int row_at(const ra_ui_t *ui, int32_t y)
+/* First item whose bottom is below column y (binary search on the tops). */
+static int item_at(const ra_ui_t *ui, int32_t y)
 {
-    int n = row_count(ui), lo = 0, hi = n;
+    int n = item_count(ui), lo = 0, hi = n;
     while(lo < hi) {
         int mid = (lo + hi) / 2;
-        if(row_top(ui, mid) + row_h(ui, mid) <= y) lo = mid + 1;
+        if(item_top(ui, mid) + item_h(ui, mid) <= y) lo = mid + 1;
         else hi = mid;
     }
     return lo;
 }
 
-/* Bind exactly the rows the viewport shows; release the rest. */
+/* Bind exactly the items the viewport shows (lines and block rows);
+ * release the rest. */
 static void col_sync(ra_ui_t *ui)
 {
-    int n = row_count(ui);
-    if(n <= 0) return;
+    if(row_count(ui) <= 0) return;
+    int n = item_count(ui);
     int32_t top = ui->scroll, bot = ui->scroll + VIEW_H;
-    int first = row_at(ui, top);
+    int first = item_at(ui, top);
     int last = first;
-    while(last < n && row_top(ui, last) < bot) last++;          /* [first, last) */
+    while(last < n && item_top(ui, last) < bot) last++;          /* [first, last) */
     int changed = 0;
     for(int i = 0; i < ui->label_capacity; i++) {
         page_label_t *pl = &ui->page_labels[i];
-        if(pl->sentence >= 0 && (pl->sentence < first || pl->sentence >= last)) {
+        if(pl->sentence < 0) continue;
+        int k = sent_first_item(ui, pl->sentence);
+        if(k < first || k >= last) {
             unbind_row(ui, pl);
             changed = 1;
         }
     }
-    for(int s = first; s < last; s++) {
-        if(label_index_of(ui, s) >= 0) continue;
-        page_label_t *pl = NULL;
-        for(int i = 0; i < ui->label_capacity && !pl; i++)
-            if(ui->page_labels[i].sentence < 0) pl = &ui->page_labels[i];
-        if(pl == NULL) {
-            if(ui->label_capacity >= RA_UI_MAX_LIVE_ROWS) { ui->stat_pool_full++; break; }
-            pl = &ui->page_labels[ui->label_capacity++];
-            *pl = (page_label_t){ .sentence = -1, .obj = mk_sentence_label(ui) };
+    for(int i = 0; i < ui->line_capacity; i++) {
+        flow_line_t *L = ui->lines[i];
+        if(L->item >= 0 && (L->item < first || L->item >= last)) {
+            unbind_line(ui, L);
+            changed = 1;
         }
-        bind_row(ui, pl, s);
+    }
+    for(int k = first; k < last; k++) {
+        if(item_block(ui, k)) {
+            int s = ui->chapter->line_s[k];
+            if(label_index_of(ui, s) >= 0) continue;
+            page_label_t *pl = NULL;
+            for(int i = 0; i < ui->label_capacity && !pl; i++)
+                if(ui->page_labels[i].sentence < 0) pl = &ui->page_labels[i];
+            if(pl == NULL) {
+                if(ui->label_capacity >= RA_UI_MAX_LIVE_ROWS) { ui->stat_pool_full++; continue; }
+                pl = &ui->page_labels[ui->label_capacity++];
+                *pl = (page_label_t){ .sentence = -1, .obj = mk_sentence_label(ui) };
+            }
+            bind_row(ui, pl, s, item_top(ui, k));
+            changed = 1;
+            continue;
+        }
+        if(line_of_item(ui, k)) continue;
+        flow_line_t *L = NULL;
+        for(int i = 0; i < ui->line_capacity && !L; i++)
+            if(ui->lines[i]->item < 0) L = ui->lines[i];
+        if(L == NULL) {
+            if(ui->line_capacity >= RA_UI_MAX_LIVE_LINES || (L = mk_line(ui)) == NULL) { ui->stat_pool_full++; continue; }
+            ui->lines[ui->line_capacity++] = L;
+        }
+        bind_line(ui, L, k);
         changed = 1;
     }
-    ui->first_row = first;
+    ui->first_row = first < n ? ui->chapter->line_s[first] : 0;
     ui->label_count = 0;
     for(int i = 0; i < ui->label_capacity; i++) ui->label_count += ui->page_labels[i].sentence >= 0;
-    if(ui->label_count > ui->stat_live_max) ui->stat_live_max = ui->label_count;
+    ui->line_live = 0;
+    for(int i = 0; i < ui->line_capacity; i++) ui->line_live += ui->lines[i]->item >= 0;
+    if(ui->label_count + ui->line_live > ui->stat_live_max) ui->stat_live_max = ui->label_count + ui->line_live;
     if(ui->img_dirty) {
         /* Image rows entered or left: the inline view keeps the pixels of
          * rows that stay and frees the others (lazy load, ra_inline.h). */
@@ -1998,9 +2473,11 @@ static int row_in_view(const ra_ui_t *ui, int s)
 }
 
 /* Where a follow puts the column for spoken sentence s (force: always
- * place it; else -1 while it is fine where it is). A sentence taller than
- * the third below the top follows its spoken line: its cue's elapsed share
- * of its height (narration interpolated over the lines). */
+ * place it; else -1 while it is fine where it is). It anchors on the line
+ * the sentence starts on. A sentence taller than the third below the top
+ * follows its spoken line: the line holding its spoken word (else its
+ * cue's elapsed share of its height, narration interpolated over the
+ * lines), snapped to that line's top. */
 static int32_t follow_target(const ra_ui_t *ui, int s, int force)
 {
     if(s < 0 || s >= row_count(ui)) return -1;
@@ -2015,11 +2492,15 @@ static int32_t follow_target(const ra_ui_t *ui, int s, int force)
         int32_t line = y;
         const ra_chapter_t *ch = ui->chapter;
         int c = ch->sentence_cue[s];
-        if(c >= 0 && ui->st.active_sentence == s) {
+        const flow_line_t *wl = ui->word.s == s ? line_of_obj(ui, ui->word.label) : NULL;
+        if(wl != NULL) line = item_top(ui, wl->item);
+        else if(c >= 0 && ui->st.active_sentence == s) {
             const ra_cue_t *cue = &ch->cues[c];
             int32_t len = (int32_t)cue->end_ms - (int32_t)cue->start_ms;
             int32_t el = ui->st.media_ms - (int32_t)cue->start_ms;
             if(len > 0 && el > 0) line = y + (int32_t)((int64_t)h * (el > len ? len : el) / len);
+            int k = item_at(ui, line);
+            if(k < item_count(ui)) line = item_top(ui, k);
         }
         int32_t lrel = line - ui->scroll;
         if(!force && rel <= RA_UI_FOLLOW_ZONE && lrel >= 0 && lrel <= 2 * VIEW_H / 3) return -1;
@@ -2043,40 +2524,56 @@ static void follow_check(ra_ui_t *ui, int force)
 }
 
 /* Measure the bound chapter once (the host's layout pass normally did,
- * see ra_ui_paginate_step) and lay the column out: tops, height, limits. */
+ * see ra_ui_paginate_step) and lay the column out: item tops, height,
+ * limits. */
 static void col_layout(ra_ui_t *ui)
 {
     ra_chapter_t *ch = ui->chapter;
     unbind_all(ui);
     ui->col_serial = -1;
     ui->label_count = 0;
+    ui->line_live = 0;
     ra_inline_page_begin(ui->inl);
     ra_inline_page_end(ui->inl);
     ui->img_dirty = 0;
+    ui->layout_serial++;
     if(ch == NULL || ui->texts == NULL || ch->sentence_count <= 0) {
         ui->col_h = 0;
         ui->scroll_max = 0;
         return;
     }
-    int missing = 0;
-    for(int s = 0; s < ch->sentence_count && !missing; s++) missing = ch->sentence_h[s] == 0;
-    if(missing) {
+    if(ch->line_count == 0 || ch->sentence_h[0] == 0) {
         int16_t page = ui->st.page;
         ra_ui_paginate_rich(ch, ui->texts, ui->para_start, ui->figure_slot, ui->inline_map, ui->rich, NULL);
         ui->st.page = page;
     }
-    int32_t y = 0;
-    for(int s = 0; s < ch->sentence_count; s++) {
-        ui->row_y[s] = y;
-        y += ch->sentence_h[s] + RA_UI_SENT_GAP;
+    int n = ch->line_count;
+    if(n <= 0) {
+        ui->col_h = 0;
+        ui->scroll_max = 0;
+        return;
     }
-    ui->row_y[ch->sentence_count] = y;
+    if(ui->item_y_cap < n + 1) {
+        lv_free(ui->item_y);
+        ui->item_y = lv_malloc((size_t)(n + 1) * sizeof ui->item_y[0]);
+        ui->item_y_cap = ui->item_y ? n + 1 : 0;
+        if(ui->item_y == NULL) {
+            ui->col_h = 0;
+            ui->scroll_max = 0;
+            return;
+        }
+    }
+    int32_t y = 0;
+    for(int k = 0; k < n; k++) {
+        ui->item_y[k] = y;
+        y += ch->line_h[k];
+    }
+    ui->item_y[n] = y;
     ui->col_h = y - RA_UI_SENT_GAP + 2 * RA_UI_COL_PAD_V;
     ui->scroll_max = ui->col_h > VIEW_H ? ui->col_h - VIEW_H : 0;
     lv_obj_set_height(ui->col, ui->col_h > VIEW_H ? ui->col_h : VIEW_H);
     ui->col_serial = ui->chapter_serial;
     ui->marks_page = -1;
-    ui->layout_serial++;
 }
 
 /* Bookmark marks in the right margin: column children at their sentence's
@@ -2093,126 +2590,55 @@ static void refresh_marks(ra_ui_t *ui)
         int s = ui->bm[i].sentence;
         if(ui->bm[i].chapter != cur || s < 0 || s >= n) continue;
         if(ui->figure_slot && ui->figure_slot[s]) continue;
-        int para = ui->para_start && ui->para_start[s];
-        ui_set_pos(ui, ui->bm_mark[k], BM_MARK_X, row_top(ui, s) + item_pad_top(para, 0));
+        int it = sent_first_item(ui, s);
+        uint8_t fl = ui->chapter->line_flags[it];
+        int pad = (fl & RA_LINE_FIRST) ? item_pad_top((fl & RA_LINE_PARA) != 0, 0) : 0;
+        ui_set_pos(ui, ui->bm_mark[k], BM_MARK_X, item_top(ui, it) + pad);
         ui_set_hidden(ui, ui->bm_mark[k], 0);
         k++;
     }
     for(; k < BM_MARKS; k++) ui_set_hidden(ui, ui->bm_mark[k], 1);
 }
 
-/* ---- Column hit test (7.3) ------------------------------------------------ */
-
-/* How far a box's tap band reaches past it: 8 px, or enough to make the
- * band RA_UI_MIN_TAP_PX tall for a short box (7.3: a one-line sentence still
- * gets a 44 px target). */
-#define HIT_MAX_BOXES RA_UI_MAX_LIVE_ROWS
-
-static int hit_ext(int h)
+/* ---- Column hit test (7.3, paragraph flow) ---------------------------------
+ * The column is tiled by its items (each line's box runs to the next line's,
+ * so a finger between two lines picks the nearer one's box). On a block row
+ * the row's sentence; on a line of flowed text the sentence whose glyph run
+ * is under the finger: the boundary between two runs is the middle of the
+ * space between them, the line's first run reaches to its left edge and
+ * its last to the right edge. A finger above the first item picks it; the
+ * rows under the chapter's last item (rule 3) do nothing (-2). */
+static int hit_piece(const flow_line_t *L, int x)
 {
-    int need = (RA_UI_MIN_TAP_PX - h + 1) / 2;
-    return need > RA_UI_HIT_BAND ? need : RA_UI_HIT_BAND;
+    if(L->np <= 0) return -1;
+    if(x < 0) return L->pc[0].s;
+    int xr = x - (RA_UI_TEXT_COL_X + L->tx);
+    for(int i = 0; i + 1 < L->np; i++)
+        if(xr < (L->pc[i].x1 + L->pc[i + 1].x0 + 1) / 2) return L->pc[i].s;
+    return L->pc[L->np - 1].s;
+}
+
+int ra_ui_column_hit_xy(const ra_ui_t *ui, int x, int y)
+{
+    if(ui == NULL || row_count(ui) <= 0) return -1;
+    if(ui->label_count + ui->line_live <= 0) return -1;
+    lv_area_t c;
+    lv_obj_get_coords(ui->text_area, &c);
+    if(y < c.y1 || y > c.y2) return -1;
+    int32_t cy = y - c.y1 + ui->scroll;
+    int n = item_count(ui);
+    if(cy >= item_top(ui, n - 1) + item_box_h(ui, n - 1) + RA_UI_HIT_BAND) return -2;
+    int k = item_at(ui, cy);
+    if(k >= n) k = n - 1;
+    if(item_block(ui, k)) return ui->chapter->line_s[k];
+    const flow_line_t *L = line_of_item(ui, k);
+    if(L == NULL) return ui->chapter->line_s[k];
+    return hit_piece(L, x);
 }
 
 int ra_ui_column_hit(const ra_ui_t *ui, int y)
 {
-    if(ui == NULL || ui->label_count <= 0 || row_count(ui) <= 0) return -1;
-    lv_area_t c;
-    lv_obj_get_coords(ui->text_area, &c);
-    int col_top = c.y1, col_end = c.y2 + 1;
-    /* The rows on screen, top to bottom, from the column map (the labels
-     * sit exactly there). */
-    lv_area_t box[HIT_MAX_BOXES];
-    int who[HIT_MAX_BOXES], firm[HIT_MAX_BOXES];
-    int n = 0;
-    for(int i = 0; i < ui->label_capacity && n < HIT_MAX_BOXES; i++) {
-        const page_label_t *pl = &ui->page_labels[i];
-        if(pl->sentence < 0) continue;
-        int s = pl->sentence, j = n++;
-        while(j > 0 && who[j - 1] > s) {
-            box[j] = box[j - 1]; who[j] = who[j - 1]; firm[j] = firm[j - 1];
-            j--;
-        }
-        box[j].y1 = col_top + row_top(ui, s) - ui->scroll;
-        box[j].y2 = box[j].y1 + row_h(ui, s) - 1;
-        firm[j] = pl->figure;     /* a figure row is a drawn 44 px control: its box is all its own */
-        who[j] = s;
-    }
-    /* Bands [top, bot) partition the column without overlapping. Each
-     * starts as the box plus hit_ext(h) above and below (44 px for a short
-     * box). Where two bands overlap the boundary goes where rule 1 puts it:
-     * a short box keeps its whole band over a taller neighbour; otherwise
-     * the midpoint between the two centres, kept inside the gap between
-     * the boxes. Then a band still under 44 px (two short neighbours split
-     * their overlap) grows, up first, into a neighbouring band that keeps
-     * 44 px or into free rows. So every item keeps 44 px and no two bands
-     * overlap. */
-    int top[HIT_MAX_BOXES], bot[HIT_MAX_BOXES], hgt[HIT_MAX_BOXES];
-    for(int i = 0; i < n; i++) {
-        hgt[i] = box[i].y2 - box[i].y1 + 1;
-        int e = hit_ext(hgt[i]);
-        top[i] = box[i].y1 - e;
-        bot[i] = box[i].y2 + 1 + e;
-        if(top[i] < col_top) top[i] = col_top;   /* rows above the column are not the column */
-        if(bot[i] > col_end) bot[i] = col_end;   /* nor rows below it */
-    }
-    for(int i = 0; i + 1 < n; i++) {
-        if(top[i + 1] < bot[i]) {
-            int si = hgt[i] < RA_UI_MIN_TAP_PX || firm[i], sj = hgt[i + 1] < RA_UI_MIN_TAP_PX || firm[i + 1];
-            int ci = (box[i].y1 + box[i].y2) / 2, cj = (box[i + 1].y1 + box[i + 1].y2) / 2;
-            int b = (ci + cj + 1) / 2;
-            if(si && !sj) b = bot[i];
-            else if(sj && !si) b = top[i + 1];
-            else {
-                int lo = box[i].y2 + 1, hi = box[i + 1].y1;
-                if(hi < lo) hi = lo;
-                b = b < lo ? lo : b > hi ? hi : b;
-            }
-            if(b < top[i]) b = top[i];
-            if(b > bot[i + 1]) b = bot[i + 1];
-            bot[i] = top[i + 1] = b;
-        }
-        if(top[i + 1] < bot[i]) top[i + 1] = bot[i];
-    }
-    for(int i = 0; i < n; i++) {
-        int need = RA_UI_MIN_TAP_PX - (bot[i] - top[i]);
-        if(need <= 0) continue;
-        /* Up: into the band above, or free rows. */
-        int lim;
-        if(i > 0 && bot[i - 1] == top[i]) lim = top[i - 1] + RA_UI_MIN_TAP_PX;
-        else lim = i > 0 ? bot[i - 1] : col_top;
-        if(i > 0 && firm[i - 1] && lim < box[i - 1].y2 + 1) lim = box[i - 1].y2 + 1;
-        int t = top[i] - need;
-        if(t < lim) t = lim;
-        if(t < top[i]) {
-            if(i > 0 && bot[i - 1] == top[i]) bot[i - 1] = t;
-            top[i] = t;
-        }
-        need = RA_UI_MIN_TAP_PX - (bot[i] - top[i]);
-        if(need <= 0) continue;
-        /* Down: into the band below, or free rows. */
-        if(i + 1 < n && top[i + 1] == bot[i]) lim = bot[i + 1] - RA_UI_MIN_TAP_PX;
-        else lim = i + 1 < n ? top[i + 1] : col_end;
-        if(i + 1 < n && firm[i + 1] && lim > box[i + 1].y1) lim = box[i + 1].y1;
-        int b = bot[i] + need;
-        if(b > lim) b = lim;
-        if(b > bot[i]) {
-            if(i + 1 < n && top[i + 1] == bot[i]) top[i + 1] = b;
-            bot[i] = b;
-        }
-    }
-    /* Rule 3: the rows under the last item's band (the chapter's end) do
-     * nothing. */
-    int last_bottom = col_top, next_from = col_top;
-    for(int i = 0; i < n; i++) {
-        if(box[i].y2 + 1 > last_bottom) last_bottom = box[i].y2 + 1;
-        if(bot[i] > next_from) next_from = bot[i];
-    }
-    if(next_from < last_bottom) next_from = last_bottom;
-    if(y >= next_from) return -2;
-    for(int i = 0; i < n; i++)
-        if(y >= top[i] && y < bot[i]) return who[i];
-    return -1;
+    return ra_ui_column_hit_xy(ui, -1, y);
 }
 
 /* ---- Theme / fonts -------------------------------------------------------- */
@@ -2229,6 +2655,7 @@ int ra_ui_apply_theme(ra_ui_t *ui)
      * panel redraw, not a full-tree restyle on top of it. */
     if(ui->settings_open) return writes;
     writes += ra_theme_recolor_tree(ui->root, ui->pal, to);
+    if(ui->col) lv_obj_invalidate(ui->col);      /* the lines draw with the palette's colours */
     ra_inline_set_ink(ui->inl, to->ink_body);
     lv_obj_t *parent = lv_obj_get_parent(ui->root);
     if(parent != NULL) {
@@ -2260,8 +2687,18 @@ int ra_ui_apply_fonts(ra_ui_t *ui)
         /* Anchor: the playhead sentence while following (placed again by
          * follow), else the first sentence on screen at the same offset. */
         int follow = ui->st.follow;
-        int anchor = row_count(ui) > 0 ? row_at(ui, ui->scroll) : -1;
-        int32_t rel = anchor >= 0 ? row_top(ui, anchor) - ui->scroll : 0;
+        /* The first line in view is kept by its text: the sentence and the
+         * byte it starts at map to its line in the new layout. */
+        int anchor = -1;
+        uint32_t anchor_off = 0;
+        int32_t rel = 0;
+        if(row_count(ui) > 0) {
+            int k = item_at(ui, ui->scroll);
+            if(k >= item_count(ui)) k = item_count(ui) - 1;
+            anchor = ch->line_s[k];
+            anchor_off = ch->line_off[k];
+            rel = item_top(ui, k) - ui->scroll;
+        }
         motion_stop(ui);
         if(ra_ui_paginate_rich(ch, ui->texts, ui->para_start, ui->figure_slot, ui->inline_map, ui->rich, NULL) == 0) {
             ui->st.follow = (uint8_t)follow;
@@ -2270,7 +2707,7 @@ int ra_ui_apply_fonts(ra_ui_t *ui)
         int32_t y = 0;
         int sp = spoken_sentence(ui);
         if(follow && sp >= 0) y = follow_target(ui, sp, 1);
-        else if(anchor >= 0 && anchor < row_count(ui)) y = clamp_scroll(ui, row_top(ui, anchor) - rel);
+        else if(anchor >= 0 && anchor < row_count(ui)) y = clamp_scroll(ui, item_top(ui, item_of(ui, anchor, anchor_off)) - rel);
         ui->scroll = y + 1;           /* force the move and the bind */
         scroll_set(ui, y < 0 ? 0 : y);
         ui->built_serial = ui->chapter_serial;
@@ -3438,8 +3875,13 @@ void ra_ui_on_tap_sentence(ra_ui_t *ui, int sentence)
 
 int ra_ui_on_column_tap(ra_ui_t *ui, int y)
 {
+    return ra_ui_on_column_tap_xy(ui, -1, y);
+}
+
+int ra_ui_on_column_tap_xy(ra_ui_t *ui, int x, int y)
+{
     if(ui == NULL) return -1;
-    int r = ra_ui_column_hit(ui, y);
+    int r = ra_ui_column_hit_xy(ui, x, y);
     if(r >= 0) ra_ui_on_tap_sentence(ui, r);
     else if(ui->set.hints & RA_HINT_TOAST) {      /* first tap that hits no sentence */
         hints_seen(ui, RA_HINT_TOAST);
@@ -4778,20 +5220,22 @@ uint32_t ra_ui_note_opens(const ra_ui_t *ui) { return ui ? ui->stat_note_opens :
 /* Screen point of footnote marker k of a bound sentence (its glyph centre). */
 int ra_ui_note_marker_point(const ra_ui_t *ui, int sentence, int k, lv_point_t *out, int *note)
 {
-    if(ui == NULL || out == NULL) return 0;
-    for(int i = 0; i < ui->label_capacity; i++) {
-        const page_label_t *pl = &ui->page_labels[i];
-        if(pl->sentence != sentence || k < 0 || k >= pl->nmarks) continue;
-        lv_point_t pt;
-        lv_area_t cc;
-        lv_obj_update_layout(pl->obj);
-        lv_label_get_letter_pos(pl->obj, pl->mark[k], &pt);
-        lv_obj_get_content_coords(pl->obj, &cc);
-        const lv_font_t *f = lv_obj_get_style_text_font(pl->obj, LV_PART_MAIN);
-        out->x = cc.x1 + pt.x + 3;
-        out->y = cc.y1 + pt.y + lv_font_get_line_height(f) / 3;
-        if(note) *note = pl->mark_note[k];
-        return 1;
+    if(ui == NULL || out == NULL || k < 0 || row_count(ui) <= 0) return 0;
+    /* Marker k of the sentence, counted over its lines in view, top first. */
+    int a = sent_first_item(ui, sentence), b = sent_last_item(ui, sentence), seen = 0;
+    for(int it = a; it <= b; it++) {
+        const flow_line_t *L = line_of_item(ui, it);
+        if(L == NULL) continue;
+        for(int m = 0; m < L->nm; m++) {
+            if(L->mk[m].s != sentence) continue;
+            if(seen++ != k) continue;
+            lv_area_t cc;
+            line_screen_box(ui, L, &cc);
+            out->x = cc.x1 + L->tx + L->mk[m].x + 3;
+            out->y = cc.y1 + L->ty + lv_font_get_line_height(L->font) / 3;
+            if(note) *note = L->mk[m].note;
+            return 1;
+        }
     }
     return 0;
 }
@@ -4801,20 +5245,25 @@ int ra_ui_note_marker_point(const ra_ui_t *ui, int sentence, int k, lv_point_t *
 static int note_hit(ra_ui_t *ui, int x, int y)
 {
     if(ui->rich == NULL || ui->rich->notes == 0) return 0;
-    int s = ra_ui_column_hit(ui, y);
-    if(s < 0 || !ra_rich_has(ui->rich, s)) return 0;
-    for(int k = 0; k < RA_RICH_MAX_REFS; k++) {
-        lv_point_t p;
-        int note = 0;
-        if(!ra_ui_note_marker_point(ui, s, k, &p, &note)) break;
-        int dx = x - p.x, dy = y - p.y;
-        if(dx < 0) dx = -dx;
-        if(dy < 0) dy = -dy;
-        if(dx <= 16 && dy <= 18) {
-            ui->note_from_y = p.y;
-            int ok = ra_ui_open_note(ui, note);
-            ui->note_from_y = 0;
-            return ok;
+    int s = ra_ui_column_hit_xy(ui, x, y);
+    if(s < 0 || row_count(ui) <= 0) return 0;
+    /* The markers of every sentence on the lines around the finger. */
+    for(int d = -1; d <= 1; d++) {
+        int cand = s + d;
+        if(cand < 0 || cand >= row_count(ui) || !ra_rich_has(ui->rich, cand)) continue;
+        for(int k = 0; k < RA_RICH_MAX_REFS; k++) {
+            lv_point_t p;
+            int note = 0;
+            if(!ra_ui_note_marker_point(ui, cand, k, &p, &note)) break;
+            int dx = x - p.x, dy = y - p.y;
+            if(dx < 0) dx = -dx;
+            if(dy < 0) dy = -dy;
+            if(dx <= 16 && dy <= 18) {
+                ui->note_from_y = p.y;
+                int ok = ra_ui_open_note(ui, note);
+                ui->note_from_y = 0;
+                return ok;
+            }
         }
     }
     return 0;
@@ -4851,7 +5300,7 @@ static void text_area_event_cb(lv_event_t *e)
         }
         ui->sw.at_press = ui->scroll;
         vel_push(ui, p.y);
-        if(!ui->sw.stopped) set_pressed_sentence(ui, ra_ui_column_hit(ui, (int)p.y));
+        if(!ui->sw.stopped) set_pressed_sentence(ui, ra_ui_column_hit_xy(ui, (int)p.x, (int)p.y));
     }
     else if(code == LV_EVENT_PRESSING) {
         lv_point_t p = { 0, 0 };
@@ -4891,7 +5340,7 @@ static void text_area_event_cb(lv_event_t *e)
             /* Text that moved under the finger (a follow jump) is not the
              * text that was pressed: no bookmark at all. */
             if(!press_page_changed(ui)) {
-                int s = ra_ui_column_hit(ui, (int)ui->sw.y0);
+                int s = ra_ui_column_hit_xy(ui, (int)ui->sw.x0, (int)ui->sw.y0);
                 if(s >= 0) ra_ui_on_hold_sentence(ui, s);
             }
         }
@@ -4923,7 +5372,7 @@ static void text_area_event_cb(lv_event_t *e)
             if(moved < RA_UI_TAP_SLOP) {
                 ui->sw.held = 1;
                 if(!press_page_changed(ui)) {
-                    int s = ra_ui_column_hit(ui, (int)ui->sw.y0);
+                    int s = ra_ui_column_hit_xy(ui, (int)ui->sw.x0, (int)ui->sw.y0);
                     if(s >= 0) ra_ui_on_hold_sentence(ui, s);
                 }
             }
@@ -4954,7 +5403,7 @@ static void text_area_event_cb(lv_event_t *e)
             return;
         }
         if(note_hit(ui, (int)ui->sw.x0, y)) return;
-        ra_ui_on_column_tap(ui, y);
+        ra_ui_on_column_tap_xy(ui, (int)ui->sw.x0, y);
     }
 }
 
@@ -5080,6 +5529,14 @@ static void sentence_event_cb(lv_event_t *e)
     if(ui == NULL || target == NULL) return;
     int sentence = (int)(intptr_t)lv_obj_get_user_data(target);
     ra_ui_on_tap_sentence(ui, sentence);
+}
+
+static void line_click_cb(lv_event_t *e)
+{
+    ra_ui_t *ui = lv_event_get_user_data(e);
+    flow_line_t *L = lv_obj_get_user_data(lv_event_get_target(e));
+    if(ui == NULL || L == NULL || L->item < 0 || L->np <= 0) return;
+    ra_ui_on_tap_sentence(ui, L->pc[0].s);
 }
 
 /* ---- Search and bookmark notes ------------------------------------------- */
@@ -5276,11 +5733,78 @@ lv_obj_t *ra_ui_sentence_widget(ra_ui_t *ui, int sentence)
 {
     if(ui == NULL) return NULL;
     int i = label_index_of(ui, sentence);
-    return i >= 0 ? ui->page_labels[i].obj : NULL;
+    if(i >= 0) return ui->page_labels[i].obj;
+    if(row_count(ui) <= 0 || sentence < 0 || sentence >= row_count(ui)) return NULL;
+    int a = sent_first_item(ui, sentence), b = sent_last_item(ui, sentence);
+    for(int k = a; k <= b; k++) {
+        flow_line_t *L = line_of_item(ui, k);
+        if(L) return L->obj;
+    }
+    return NULL;
 }
 
-int ra_ui_sentence_widget_count(const ra_ui_t *ui) { return ui ? ui->label_count : 0; }
-int ra_ui_page_sentence_count(const ra_ui_t *ui) { return ui ? ui->label_count : 0; }
+/* Sentences with text in view (a piece on a live line or a block row). */
+static int sentences_live(const ra_ui_t *ui)
+{
+    if(ui == NULL || row_count(ui) <= 0) return 0;
+    int n = 0, last = -1;
+    for(int s = 0; s < row_count(ui); s++) {
+        int a = sent_first_item(ui, s), b = sent_last_item(ui, s), on = label_index_of(ui, s) >= 0;
+        for(int k = a; k <= b && !on; k++) on = line_of_item(ui, k) != NULL;
+        if(on) { n++; last = s; }
+        else if(last >= 0) break;
+    }
+    return n;
+}
+int ra_ui_sentence_widget_count(const ra_ui_t *ui) { return sentences_live(ui); }
+int ra_ui_page_sentence_count(const ra_ui_t *ui) { return sentences_live(ui); }
+
+int ra_ui_sentence_runs(const ra_ui_t *ui, int s, lv_area_t *out, int cap)
+{
+    if(ui == NULL || out == NULL || cap <= 0 || row_count(ui) <= 0 || s < 0 || s >= row_count(ui)) return 0;
+    int a = sent_first_item(ui, s), b = sent_last_item(ui, s), n = 0;
+    for(int k = a; k <= b && n < cap; k++) {
+        const flow_line_t *L = line_of_item(ui, k);
+        const line_piece_t *pc = L ? line_piece(L, s) : NULL;
+        if(pc == NULL) continue;
+        lv_area_t c;
+        line_screen_box(ui, L, &c);
+        int lh = lv_font_get_line_height(L->font);
+        out[n].x1 = c.x1 + L->tx + pc->x0;
+        out[n].x2 = c.x1 + L->tx + pc->x1 - 1;
+        out[n].y1 = c.y1 + L->ty;
+        out[n].y2 = c.y1 + L->ty + lh - 1;
+        n++;
+    }
+    return n;
+}
+
+int ra_ui_sentence_shown(const ra_ui_t *ui, int s, char *buf, int cap)
+{
+    if(buf == NULL || cap <= 0) return -1;
+    buf[0] = 0;
+    if(ui == NULL || row_count(ui) <= 0 || s < 0 || s >= row_count(ui)) return -1;
+    int a = sent_first_item(ui, s), b = sent_last_item(ui, s), n = 0, pieces = 0;
+    uint32_t want = 0;
+    for(int k = a; k <= b; k++) {
+        const flow_line_t *L = line_of_item(ui, k);
+        const line_piece_t *pc = L ? line_piece(L, s) : NULL;
+        if(pc == NULL) return -1;                  /* a line of it is out of view */
+        if(pc->p0 != want) return -1;              /* the pieces must cover it in order */
+        want = pc->p1;
+        if(n + pc->len + 1 > cap) return -1;
+        lv_memcpy(buf + n, L->text + pc->at, pc->len);
+        n += pc->len;
+        buf[n] = 0;
+        pieces++;
+    }
+    return pieces;
+}
+
+int ra_ui_live_lines(const ra_ui_t *ui) { return ui ? ui->line_live : 0; }
+int ra_ui_line_objects(const ra_ui_t *ui) { return ui ? ui->line_capacity : 0; }
+uint32_t ra_ui_line_redraws(const ra_ui_t *ui) { return ui ? ui->stat_line_redraws : 0; }
+int ra_ui_column_items(const ra_ui_t *ui) { return ui && row_count(ui) > 0 ? item_count(ui) : 0; }
 /* F12: the core's page (a screen-sized chunk of whole items) of the first
  * row in view. */
 int ra_ui_built_page(const ra_ui_t *ui)
@@ -5307,17 +5831,19 @@ int ra_ui_layout_overflow_px(const ra_ui_t *cui)
     ra_ui_t *ui = (ra_ui_t *)cui;
     if(ui == NULL || ui->col == NULL) return 0;
     int worst = 0;
-    for(int i = 0; i < ui->label_capacity; i++) {
-        page_label_t *pl = &ui->page_labels[i];
-        if(pl->sentence < 0 || pl->figure || pl->img) continue;
-        lv_obj_set_height(pl->obj, LV_SIZE_CONTENT);
-        lv_obj_update_layout(pl->obj);
-        int real = lv_obj_get_height(pl->obj);
-        lv_obj_set_height(pl->obj, pl->h);
-        int d = real > pl->h ? real - pl->h : pl->h - real;
+    /* Lines: every glyph run inside the text width, the text inside the
+     * line's box. */
+    for(int i = 0; i < ui->line_capacity; i++) {
+        const flow_line_t *L = ui->lines[i];
+        if(L->item < 0) continue;
+        int avail = RA_UI_TEXT_COL_W - RA_UI_SENT_PAD_H;
+        for(int j = 0; j < L->np; j++) {
+            int d = L->tx + L->pc[j].x1 - avail;
+            if(d > worst) worst = d;
+        }
+        int d = L->ty + lv_font_get_line_height(L->font) - item_box_h(ui, L->item);
         if(d > worst) worst = d;
     }
-    lv_obj_update_layout(ui->col);
     return worst;
 }
 
@@ -5327,9 +5853,9 @@ int32_t ra_ui_column_h(const ra_ui_t *ui) { return ui ? ui->col_h : 0; }
 int ra_ui_scroll_moving(const ra_ui_t *ui) { return ui ? ui->mo.mode : 0; }
 int ra_ui_scroll_dragging(const ra_ui_t *ui) { return ui ? ui->sw.scroll : 0; }
 int ra_ui_scroll_percent(const ra_ui_t *ui) { return ui && ui->chapter ? scroll_percent(ui) : 0; }
-int ra_ui_live_rows(const ra_ui_t *ui) { return ui ? ui->label_count : 0; }
+int ra_ui_live_rows(const ra_ui_t *ui) { return ui ? ui->label_count + ui->line_live : 0; }
 int ra_ui_live_rows_max(const ra_ui_t *ui) { return ui ? ui->stat_live_max : 0; }
-int ra_ui_row_objects(const ra_ui_t *ui) { return ui ? ui->label_capacity : 0; }
+int ra_ui_row_objects(const ra_ui_t *ui) { return ui ? ui->label_capacity + ui->line_capacity : 0; }
 int ra_ui_first_visible(const ra_ui_t *ui) { return ui && row_count(ui) > 0 ? ui->first_row : -1; }
 lv_obj_t *ra_ui_scrollbar(const ra_ui_t *ui) { return ui ? ui->sbar : NULL; }
 lv_obj_t *ra_ui_mark_bar(const ra_ui_t *ui) { return ui ? ui->mark_bar : NULL; }

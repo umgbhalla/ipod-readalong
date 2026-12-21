@@ -126,7 +126,8 @@ extern "C" {
  *   RASCROLL a = frames | worst frame gap ms << 16, b = ms | kind << 28
  *   RASCRLD  a = lowest audio lead ms (0xffffffff none), b = distance px
  * (kind RA_UI_SCROLL_FINGER or RA_UI_SCROLL_GLIDE). */
-#define RA_UI_MAX_LIVE_ROWS     24
+#define RA_UI_MAX_LIVE_ROWS     24    /* block rows (figures, inline images) */
+#define RA_UI_MAX_LIVE_LINES    40    /* lines of flowed book text (a view holds about 20) */
 #define RA_UI_FOLLOW_TOP        24
 #define RA_UI_FOLLOW_ZONE       (RA_UI_TEXT_COL_H / 3)
 #define RA_UI_GLIDE_MS          240
@@ -152,6 +153,10 @@ extern "C" {
 #define RA_UI_SENT_GAP          2
 #define RA_UI_PARA_EXTRA        5
 #define RA_UI_SENT_RADIUS       0
+/* Paragraph flow: the spoken sentence's tint is a run behind exactly its
+ * glyphs on each line it is on, r_s corners, 3 px past the glyphs. */
+#define RA_UI_RUN_RADIUS        4
+#define RA_UI_RUN_PAD_H         3
 #define RA_UI_TEXT_LINE_SPACE   3
 #define RA_UI_PAGE_ZONE_W       16
 #define RA_UI_MAX_BOOKMARKS     16
@@ -418,7 +423,24 @@ int32_t ra_ui_row_top(const ra_ui_t *ui, int sentence);
 int ra_ui_row_height(const ra_ui_t *ui, int sentence);
 int ra_ui_row_in_view(const ra_ui_t *ui, int sentence);
 int ra_ui_first_visible(const ra_ui_t *ui);
-int ra_ui_live_rows(const ra_ui_t *ui);          /* rows bound now */
+int ra_ui_live_rows(const ra_ui_t *ui);          /* rows bound now (lines + block rows) */
+/* Paragraph flow (column items: lines of flowed text, block rows). */
+int ra_ui_live_lines(const ra_ui_t *ui);         /* text lines bound now */
+int ra_ui_line_objects(const ra_ui_t *ui);       /* text line objects created (pool) */
+int ra_ui_column_items(const ra_ui_t *ui);       /* items in the laid-out column */
+uint32_t ra_ui_line_redraws(const ra_ui_t *ui);  /* lines redrawn for a highlight change */
+/* Screen boxes of sentence s's glyph runs on the lines in view, top first
+ * (what the tint covers, without its 3 px pad). Returns the count. */
+int ra_ui_sentence_runs(const ra_ui_t *ui, int s, lv_area_t *out, int cap);
+/* The bytes the lines in view draw for sentence s, joined (composed for a
+ * styled sentence). Returns the pieces, -1 when a line of it is out of view
+ * or the pieces do not cover it in order. */
+int ra_ui_sentence_shown(const ra_ui_t *ui, int s, char *buf, int cap);
+/* The sentence under a finger at screen (x, y): on flowed text the one
+ * whose glyph run is under it (x < 0: the line's first). -1 none, -2 the
+ * rows under the chapter's end. */
+int ra_ui_column_hit_xy(const ra_ui_t *ui, int x, int y);
+int ra_ui_on_column_tap_xy(ra_ui_t *ui, int x, int y);
 int ra_ui_live_rows_max(const ra_ui_t *ui);      /* most ever bound at once */
 int ra_ui_row_objects(const ra_ui_t *ui);        /* row labels created (pool) */
 lv_obj_t *ra_ui_scrollbar(const ra_ui_t *ui);

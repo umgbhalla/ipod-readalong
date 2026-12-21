@@ -33,9 +33,16 @@ extern "C" {
  * timed words per chapter; cues past it share their time by word length. */
 #define RA_MAX_WORDS        12288
 #define RA_WORD_UNIT_MS        20
-/* Balanced line breaks (ra_rag_breaks) one chapter layout keeps, one byte
- * each: the longest packaged chapter text (98 KB) at 22 columns. */
-#define RA_MAX_LINE_BREAKS   6144
+/* Column items one chapter layout keeps (paragraph flow): every line of
+ * flowed book text plus every block row. The longest packaged chapter
+ * (Thinking in Systems ch12, about 3,300 lines at 22 columns) fits. */
+#define RA_MAX_LINES         4096
+
+/* Column item flags (ra_chapter_t.line_flags). */
+#define RA_LINE_FIRST   0x01u   /* first line of its block (top padding above it) */
+#define RA_LINE_LAST    0x02u   /* last line of its block (bottom padding and gap below) */
+#define RA_LINE_BLOCK   0x04u   /* a whole row of its own: a figure or an inline image */
+#define RA_LINE_PARA    0x08u   /* the block opens a paragraph (paragraph spacing above) */
 
 typedef enum {
     RA_CUE_TEXT = 1,        /* mapped to one chapter sentence */
@@ -72,19 +79,25 @@ typedef struct {
      * turns to page p once that share of the sentence's narration is spoken. */
     uint32_t page_offset[RA_MAX_PAGES];
     uint16_t page_frac[RA_MAX_PAGES];
-    /* F12 scrolling reader: each item's row height in the continuous
-     * chapter column (px, padding included), written by the UI layout pass
-     * with the page map; 0 until a layout ran. */
+    /* F12 scrolling reader: the height of the box a sentence's text spans
+     * in the continuous chapter column (px, from the top of its first line's
+     * item to the bottom of its last, padding included), written by the UI
+     * layout pass with the page map; 0 until a layout ran. Sentences that
+     * share a line overlap. */
     uint32_t sentence_h[RA_MAX_SENTENCES];
-    /* Balanced line breaks (ra_rag_breaks), written by the UI layout pass
-     * with sentence_h: sentence s has brk_count[s] breaks, brk_len[brk_first[s]
-     * ...], each the byte length of a line up to its break space (the next
-     * line starts one byte later). 0: the label wraps by itself. The line
-     * count is the label's own, so sentence_h holds either way. */
-    uint16_t brk_first[RA_MAX_SENTENCES];
-    uint8_t brk_count[RA_MAX_SENTENCES];
-    uint16_t brk_used;
-    uint8_t brk_len[RA_MAX_LINE_BREAKS];
+    /* Paragraph flow: the column's items, top to bottom, written by the UI
+     * layout pass. Sentences of one paragraph run together, so an item is
+     * one line of flowed text that starts in sentence line_s[k] at byte
+     * line_off[k] (of the plain text) and runs to where item k + 1 starts
+     * (a start at byte 0 of a later sentence: to the end of the sentence
+     * before it); a block item (RA_LINE_BLOCK) is a whole figure or image
+     * row. line_h[k] is the item's height in px, padding and the gap below
+     * a block included, so the items tile the column. */
+    uint16_t line_count;
+    uint16_t line_s[RA_MAX_LINES];
+    uint16_t line_off[RA_MAX_LINES];
+    uint8_t line_h[RA_MAX_LINES];
+    uint8_t line_flags[RA_MAX_LINES];
     ra_cue_t cues[RA_MAX_CUES];
     /* Word timings (optional): cue_word[c] is 1 + the index in word_dt of
      * text cue c's first word, 0 when the package gave none for that cue (the
@@ -110,10 +123,12 @@ typedef struct {
     uint32_t heights[RA_MAX_SENTENCES];   /* F12 column row heights */
     uint32_t offsets[RA_MAX_PAGES];
     uint16_t fracs[RA_MAX_PAGES];
-    uint16_t brk_first[RA_MAX_SENTENCES];   /* balanced breaks, as in ra_chapter_t */
-    uint8_t brk_count[RA_MAX_SENTENCES];
-    uint16_t brk_used;
-    uint8_t brk_len[RA_MAX_LINE_BREAKS];
+    int32_t col_y;                         /* column height laid out so far */
+    uint16_t line_count;                   /* column items, as in ra_chapter_t */
+    uint16_t line_s[RA_MAX_LINES];
+    uint16_t line_off[RA_MAX_LINES];
+    uint8_t line_h[RA_MAX_LINES];
+    uint8_t line_flags[RA_MAX_LINES];
 } ra_pagination_t;
 
 typedef struct {
@@ -256,9 +271,10 @@ int32_t ra_word_start_ms(const ra_chapter_t *ch, int cue, const char *text, int 
 
 /* ---- Balanced line breaks (Good Rag, docs/research/good-rag.md) -------- */
 
-/* Rows longer than this keep the label's own wrap. */
-#define RA_RAG_MAX_WORDS      192
-#define RA_RAG_MAX_LINES       48
+/* Paragraphs longer than this keep the greedy wrap (the back pointers are
+ * one byte: at most 255 words). */
+#define RA_RAG_MAX_WORDS      255
+#define RA_RAG_MAX_LINES       72
 
 /* Width in px of bytes [s, s + len) as the label draws them (one line). */
 typedef int32_t (*ra_text_width_fn)(const char *s, uint32_t len, void *ctx);
