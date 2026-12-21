@@ -40,14 +40,14 @@ runs and older controls. The newest sections supersede older trials.
 | G3 | Human reported sleep and wake on 4b43e8a. Guest r1f31ee crossed into chapter two while dark, resumed the correct page and matched PCM with 77440 us reserve. | A dark chapter crossing on the actual nano. |
 | G4 | Single release confirmed by operator. Multi-click uses the shared P2 dispatcher with v1 fallback. r0a9586 executed the relocated app and dispatcher in Unicorn. | Human tests of double and triple clicks, holds, wired center and Music ownership. No platform install by this agent. |
 | G5 | Retaining the reader rows avoids a one-second rebuild when a figure appears. r5c44dd checked 27431 page visits at both fonts with figures on and off. | Listen across real segment, chapter and figure boundaries. |
-| G6 | 111 additions reviewed by ear. Thinking 3155/3354, Art 4545/5217. Across 76 joins the recordings omit 74 and 190 printed sentences. Best possible in order 97.79% and 96.36%. | Reaching 98% requires different sources. Earlier automatic matches have no whole-book listening guarantee. |
+| G6 | 115 additions reviewed by ear. Thinking 3156/3354, Art 4548/5217. Across 76 joins the recordings omit 74 and 190 printed sentences. Best possible in order 97.79% and 96.36%. | Reaching 98% requires different sources. Earlier automatic matches have no whole-book listening guarantee. |
 | G7 | r89dd28 held the 4 MiB class for 122 guest minutes. All 323147000 frames exact and 445483 us reserve. rc43192 and r18317e each checked both revised books at three rates over 67.75 simulated hours. | At least two hours of physical playback with RAHEAP, RAHEXT, RAHFREE and RAHSPAN. |
 | G8 | rfe4ae4 verified the guest CPU reduction from 12.81% to 9.44% in the fixed 1x replay. Worker occupancy fell from 4.705% to 2.892%. | Physical CPU and battery comparison. RABUSY reports worker wall occupancy, including preemption. |
 
 Keep sentence highlighting. The two Duet word-index sets have no word
-clocks. Only 25/7808 cues have complete alternative word timing.
+clocks. Only 25/7812 cues have complete alternative word timing.
 The two listening checks isolated 6/48 and 3/48 targets. See G6
-for selection and limits. Use `private/g6/join-heard-irecbp0z` in the
+for selection and limits. Use `private/g6/join-head-7v4vff93` in the
 Codex worktree for the updated local review sidecars and both books.
 The sidecars and the books are private. A plain packer run without
 `--reviewed-times` still produces the original automatic alignment.
