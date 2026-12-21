@@ -416,6 +416,20 @@ def repeated_readings(sentences, repeated, spoken, windows, pairs):
             yield i, j, j, 1.
 
 
+def continuous_reading(windows, spoken, a, b, similarity):
+    """A short breath may interrupt one sentence without ending the reading."""
+    if any(not spoken[j] for j in range(a, b+1)):
+        return False
+    gap = max((windows[j+1].start_ms - windows[j].end_ms for j in range(a, b)), default=0)
+    if gap <= hp.PAUSE_SPLIT_MS:
+        return True
+    # Across a longer pause, require every word in order and separately
+    # credible speech durations. Never bridge a pause with a fuzzy match.
+    return (gap <= 1500 and similarity == 1 and
+            all(windows[j].end_ms - windows[j].start_ms >= 100 * len(spoken[j])
+                for j in range(a, b+1)))
+
+
 def align(book, windows):
     sentences = hp.build_align_sentences(book)
     if not sentences:
@@ -459,12 +473,9 @@ def align(book, windows):
 
     pairs = []
     for i, a, b, similarity in hp.match_windows(printed, spoken):
-        # Short matches must be exact. Never absorb a failed transcription
-        # or bridge a long pause to complete a sentence.
+        # Short matches must be exact.
         if (similarity < (1 if len(printed[i]) < 5 else .72)
-                or any(not spoken[j] for j in range(a, b+1))
-                or any(windows[j+1].start_ms - windows[j].end_ms > hp.PAUSE_SPLIT_MS
-                       for j in range(a, b))):
+                or not continuous_reading(windows, spoken, a, b, similarity)):
             reasons[sentences[i].text_id] = "weak_or_discontinuous"
             continue
         if not quantities_agree(printed[i], [t for w in spoken[a:b+1] for t in w], english):
