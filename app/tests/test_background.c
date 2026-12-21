@@ -7,6 +7,7 @@
 #include "hb_resume.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static hb_shared_t shared;
@@ -21,6 +22,23 @@ static int32_t saved;
 static char edition[65];
 static uint32_t wall_ms, pmu, first_pmu, latest_pmu, start_ms, elapsed_ms;
 static unsigned pmu_reads, times, readings;
+
+#ifdef HB_BG_MAX_CUES
+static chapter_load_t scratch;
+static hb_bg_cue_t mapped[512];
+static int map_count, map_calls, reject_map, allocations, limit = -1;
+static uint32_t largest = 4u << 20;
+uint32_t hb_os_heap_largest(void) { return largest; }
+uint32_t hb_time_uptime_us(void) { return wall_ms * 1000u; }
+void *hb_os_alloc(uint32_t n)
+{
+    if (limit == 0) return NULL;
+    if (limit > 0) --limit;
+    ++allocations;
+    return malloc(n);
+}
+void hb_os_free(void *p) { assert(p && allocations > 0); --allocations; free(p); }
+#endif
 
 uint32_t hb_time_uptime_ms(void) { return wall_ms; }
 uint32_t ra_refill_battery_sample(void) { ++pmu_reads; return pmu; }
@@ -69,6 +87,15 @@ static int background(hb_bg_message_t *m)
         ++opens;
         break;
     case HB_BG_JACK: assert(m->ms == 1); ++jack; break;
+#ifdef HB_BG_MAX_CUES
+    case HB_BG_CUES:
+        ++map_calls;
+        if (reject_map) return 0;
+        assert(!voice.playing && m->ms > 0 && m->ms <= 512);
+        map_count = m->ms;
+        memcpy(mapped, m->root, (unsigned)map_count * sizeof *mapped);
+        break;
+#endif
     case HB_BG_STATUS: break;
     case HB_BG_SEEK: voice.pos_ms = m->ms; ++seeks; break;
     case HB_BG_PLAY: voice.playing = 1; voice.paused = 0; ++starts; break;
@@ -121,6 +148,60 @@ static void check_local(unsigned speed)
     ra_playback_close();
 }
 
+#ifdef HB_BG_MAX_CUES
+static const char *second;
+static int read_cues(const char *path, char *buf, int size)
+{
+    if (!strcmp(path, "first"))
+        return snprintf(buf, size, "# header\r\n\nx\t0\t50\ttext\r\n"
+                        "-\t50\t60\tgap\n-\t60\t80\tunmatched\nx\t80\t100\ttext\n");
+    assert(!strcmp(path, "second"));
+    if (!second) return -1;
+    if (!strcmp(second, "many")) {
+        int used = 0;
+        for (int i = 100; i < 400; ++i)
+            used += snprintf(buf + used, size - used, "y\t%d\t%d\ttext\n", i, i + 1);
+        return used;
+    }
+    return snprintf(buf, size, "%s", second);
+}
+
+static void check_map(void)
+{
+    book.chapter_count = 2;
+    book.chapters[0].cues = "first";
+    book.chapters[0].end_ms = 100;
+    book.chapters[1] = (chapter_meta_t){.cues = "second", .start_ms = 100, .end_ms = 48692};
+    const char *bad[] = {NULL, "", "unknown", "y\t100\t100\ttext", "y\t99\t120\ttext",
+                         "y\t100\t48693\ttext", "y\t100\t101\tsong", "-\t100\t120\ttext",
+                         "y\t100\t112\ttext\ny\t110\t120\ttext"};
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        second = bad[i];
+        assert(!ra_playback_publish_cues(&book, read_cues, &scratch));
+        assert(!map_calls && !allocations);
+    }
+    second = "many";
+    largest = 1024;
+    assert(!ra_playback_publish_cues(&book, read_cues, &scratch));
+    largest = 4u << 20;
+    limit = 1; /* Fail growth after allocating the first 256 entries. */
+    assert(!ra_playback_publish_cues(&book, read_cues, &scratch));
+    assert(!allocations && !map_calls);
+    limit = -1;
+    reject_map = 1; /* Old service. Keep playback usable. */
+    assert(!ra_playback_publish_cues(&book, read_cues, &scratch));
+    assert(!allocations && map_calls == 1 && !map_count);
+    reject_map = 0;
+    assert(ra_playback_publish_cues(&book, read_cues, &scratch));
+    assert(!allocations && map_calls == 2 && map_count == 302);
+    assert(mapped[0].start_ms == 0 && mapped[0].end_ms == 50);
+    assert(mapped[1].start_ms == 80 && mapped[1].end_ms == 100);
+    for (unsigned i = 2; i < 302; ++i)
+        assert(mapped[i].start_ms == 98 + i && mapped[i].end_ms == 99 + i);
+    book.chapter_count = 1;
+}
+#endif
+
 int main(void)
 {
     strcpy(book.book_id, "lantern");
@@ -148,6 +229,9 @@ int main(void)
     assert(ra_playback_lookup(&book, &ms) == RA_OPEN_LOCAL && ms == 301);
     assert(open_book(RA_OPEN_LOCAL, 100, ms) && ra_playback_background());
     assert(track && track == ra_recording_id(&book) && opens == 1 && jack == 1 && seeks == 1);
+#ifdef HB_BG_MAX_CUES
+    check_map();
+#endif
     assert(ra_playback_play(ms) && starts == 1 && seeks == 1);
     assert(!ra_playback_local_when_held(&book, root) && !local && !closes);
     voice.pos_ms = 5000;

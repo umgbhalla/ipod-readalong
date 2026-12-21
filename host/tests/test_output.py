@@ -18,7 +18,8 @@ class OutputTests(unittest.TestCase):
             subprocess.run([
                 "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                 "-I", APP, "-I", APP.parent / "core", "-I", sdk,
-                APP / "tests/test_background.c", APP / "ra_background.c", "-o", exe,
+                APP / "tests/test_background.c", APP / "ra_background.c",
+                APP / "ra_chapter.c", APP.parent / "core/readalong.c", "-o", exe,
             ], check=True)
             subprocess.run([exe], check=True, timeout=5)
 
