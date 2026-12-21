@@ -60,6 +60,17 @@ class BudgetTests(unittest.TestCase):
             self.assertEqual((report["worker_busy_ms"], report["passes"]), (2939, 2240))
             self.assertEqual(report["worker_occupancy_pct"], 2.923)
 
+    def test_scripted_pmu_drain_survives_wrap(self):
+        rows = fixture("g8/battery")
+        self.assertEqual([w >> 16 for _, w in ab.records(rows)["RABATT"]],
+                         [4087, 4071, 4048, 4032])
+        for captured in (rows, rows[-256:]):
+            report = ab.power(captured)
+            self.assertEqual(report["errors"], [])
+            self.assertEqual(report["first"], dict(mv=4087, level=14, charger=1))
+            self.assertEqual(report["last"], dict(mv=4032, level=13, charger=1))
+            self.assertEqual((report["worker_busy_ms"], report["passes"]), (2936, 2240))
+
     def test_mixer_requires_every_block_and_a_valid_tail(self):
         path = ROOT / "evidence/emulator/audio/g7/pilot.csv"
         self.assertEqual(ab.continuous_mixer(path),
