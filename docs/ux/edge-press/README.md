@@ -12,12 +12,12 @@ Adaptation for ReadAlong on the nano 7 (240×432, keys on the LEFT edge):
 | Play/Pause | ≈ 115 | Phone / measured fit scaled: 4 / 72 / 26, attack 88, release 145 |
 | Volume − | ≈ 189 | Watch / side |
 
-- Ink = the bezel colour (= accent_fill, the slate of the tile, in both themes): an ink crescent over the paper read as a rendering tear. The tile and the paused tab (18 x 32, with a play icon) are accent_fill with on_accent icons (polish spec 12).
+- Ink = the bezel colour (= accent_fill, the slate of the tile, in both themes): an ink crescent over the paper read as a rendering tear. The tile is accent_fill with an on_accent icon; the paused notch (6 x 40, no icon) is accent_fill too: a mark pointing at the physical key, not an on-screen button, since taps there turn the page (polish spec 12).
 - Contact → hold → release follows the study timing (contact +33 ms, hold ≥ 88 ms, release up +47 ms, rest up +145 ms).
 - Cost budget: one ≤ 14×96 px region, at most 6 redraw steps per press, pre-computed curve rows (no per-frame math), skipped entirely if audio lead < 2 blocks.
 - Needs raw key down/up (codex-platform P2b). Until then: play the whole contact→release sequence on the click event.
 - Volume keys: dent only (no level UI) unless P2b(A) exposes the level; stock volume overlay remains.
-- Side-button feedback "Simple" setting: replace the dent with a static 3 px edge tick for 600 ms.
+- "Key press at screen edge: Simple" setting: replace the dent with a static 3 px edge tick for 600 ms.
 
 ## Implementation (F7)
 
@@ -33,7 +33,7 @@ Adaptation for ReadAlong on the nano 7 (240×432, keys on the LEFT edge):
 - Paused tab: 6x40 px accent_fill at the Play/Pause key, one hidden-flag write on the play-state change.
 - Calibration: `key_y_volup=`, `key_y_play=`, `key_y_voldown=` in `state/settings.cfg` (0..431; kept by every
   later settings write; anything else falls back to the defaults). Reduce motion: `motion=reduce`, Settings row
-  "Side-button feedback: Animated / Simple".
+  "Key press at screen edge: Animated / Simple" (was "Side-button feedback").
 - Input: the existing Play/Pause mailbox click (`key_feedback` in `app/readalong.c`). Building with
   `-DRA_EDGE_RAW_KEYS` and the platform `sdk/hb_key_edges.h` on the include path adds the raw down/up adapter
   (dent follows the finger, the click adds the tile); off by default.
