@@ -235,6 +235,53 @@ class DuetInlineTests(unittest.TestCase):
     """tools/duet_pack.py places images from the EPUB walk, not only from
     leaf-duet's caption links; cue timings stay as aligned."""
 
+    def test_skip_equations_even_when_later_prose_matches_a_marker(self):
+        import duet_pack
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        audio, epub = root / "voice.mp3", root / "b.epub"
+        audio.write_bytes(b"audio hash test")
+        text = ["Start the example.", "[Image 1]", "Continue with the result."]
+        make_epub(epub, [("c1.xhtml",
+                          '<p>Start the example.<img src="eq.png"/></p>'
+                          '<p>[Image 1]</p><div><img src="eq.png"/></div>'
+                          '<p>Continue with the result.</p>')],
+                  {"OEBPS/eq.png": png(60, 20)})
+        duet = {
+            "sections": [{"name": "One", "p": 0, "t": 0}],
+            "paragraphs": [{"text": s, "section": 0} for s in text],
+            "duration": 8,
+            "cues": [
+                {"t": 0, "end": 2, "text": text[0], "p": 0, "word": 1, "kind": "match"},
+                {"t": 2, "end": 4, "text": text[1], "p": 1, "word": 1, "kind": "match"},
+                {"t": 4, "end": 6, "text": "x squared", "p": None, "kind": "audio"},
+                {"t": 6, "end": 8, "text": text[2], "p": 2, "word": 1, "kind": "match"},
+            ],
+        }
+        src = root / "book.json"
+        src.write_text(json.dumps(duet))
+        def pack(name, *extra):
+            out = root / name
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                duet_pack.main(["--duet-json", str(src), "--audio", str(audio), "--epub", str(epub),
+                                "--book-id", "sample", "--no-stream", "--no-audio-copy", "--no-cover",
+                                "--out", str(out), *extra])
+            return (out / "chapters/ch01.cues").read_text()
+        plain = pack("plain", "--no-figures")
+        cues = pack("illustrated")
+        self.assertEqual(plain, cues)
+        self.assertIn("-\t4000\t6000\tunmatched", cues)
+        imgs = (root / "illustrated/chapters/ch01.imgs").read_text().splitlines()
+        self.assertEqual(len(imgs), 2)
+        for row in imgs:
+            self.assertNotIn(row.split("\t")[0], cues)
+        for line in text:
+            self.assertIn(rp.make_text_id("ch01", line), cues)
+        report = json.loads((root / "illustrated/alignment-report.json").read_text())
+        self.assertEqual(report["summary"]["narrated_sentences"], 3)
+        self.assertEqual(report["summary"]["sentences"], 3)
+
     def test_inline_and_uncaptioned_figure(self):
         import duet_pack
         tmp = tempfile.TemporaryDirectory()

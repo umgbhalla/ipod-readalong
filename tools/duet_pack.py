@@ -201,7 +201,7 @@ def main(argv=None):
             fig_zip = None
     inline_cache = {}
 
-    def image_line(rec, cid, seen, chapter_figs, chapter_inline, unique_sentences):
+    def image_line(rec, cid, reserved, chapter_figs, chapter_inline, unique_sentences):
         """Prepare one scanned image; return its text line or None (skipped)."""
         try:
             data = fig_zip.read(rec["src"])
@@ -213,7 +213,7 @@ def main(argv=None):
                     img = inline_cache[rec["src"]] = dict(hp.prepare_inline_image(data), src=rec["src"])
                 k = len(chapter_inline) + 1
                 line = hp.inline_marker_line(k)
-                while hp.normalize_text(line) in seen:
+                while hp.normalize_text(line) in reserved:
                     k += 1
                     line = hp.inline_marker_line(k)
                 chapter_inline.append({"line": line, "image": img, "src": rec["src"]})
@@ -225,14 +225,14 @@ def main(argv=None):
                 num, short = hp.figure_caption(rec.get("caption", ""), "", fig_state["running"])
                 line = hp.figure_marker_line(num, short)
                 k = 2
-                while hp.normalize_text(line) in seen:
+                while hp.normalize_text(line) in reserved:
                     line = hp.figure_marker_line(num, f"{short} ({k})".strip())
                     k += 1
                 chapter_figs.append({"line": line, "image": img, "src": rec["src"]})
         except (KeyError, OSError, hp.PackError) as exc:
             fig_state["skipped"].append({"chapter": cid, "src": rec["src"], "reason": str(exc)})
             return None
-        seen[hp.normalize_text(line)] = hp.make_text_id(cid, line)
+        reserved.add(hp.normalize_text(line))
         unique_sentences.append(line)
         return line
 
@@ -240,15 +240,19 @@ def main(argv=None):
         cid = f"ch{order + 1:02d}"
         p_start = sections[si]["p"]
         p_end = sections[si + 1]["p"] if si + 1 < len(sections) else len(paragraphs)
+        # Reserve all prose before naming an image. A literal "[Image 1]"
+        # later in the chapter must keep its own text ID and cue.
+        pieces_by_p = [split_with_words(paragraphs[p]["text"]) for p in range(p_start, p_end)]
+        reserved = {hp.normalize_text(s) for pieces in pieces_by_p for s, *_ in pieces}
         seen = {}
         unique_sentences = []
         out_paras = []
         chapter_figs = []
         chapter_inline = []
-        for p in range(p_start, p_end):
+        for p, pieces in enumerate(pieces_by_p, p_start):
             par = paragraphs[p]
             for rec in img_at.get((p, "before"), []):
-                line = image_line(rec, cid, seen, chapter_figs, chapter_inline, unique_sentences)
+                line = image_line(rec, cid, reserved, chapter_figs, chapter_inline, unique_sentences)
                 if line:
                     out_paras.append([line])
             if fig_zip is not None and not scan_ok and par.get("figure"):
@@ -261,22 +265,21 @@ def main(argv=None):
                         num, short = hp.figure_caption(par["text"], "", fig_state["running"])
                         line = hp.figure_marker_line(num, short)
                         k = 2
-                        while hp.normalize_text(line) in seen:
+                        while hp.normalize_text(line) in reserved:
                             line = hp.figure_marker_line(num, f"{short} ({k})".strip())
                             k += 1
-                        seen[hp.normalize_text(line)] = hp.make_text_id(cid, line)
+                        reserved.add(hp.normalize_text(line))
                         unique_sentences.append(line)
                         out_paras.append([line])
                         chapter_figs.append({"line": line, "image": img, "src": par["figure"]})
                     except (KeyError, OSError, hp.PackError) as exc:
                         fig_state["skipped"].append({"chapter": cid, "src": par["figure"], "reason": str(exc)})
-            pieces = split_with_words(par["text"])
             info_sentences, out_sent = [], []
             # images inside this paragraph go after the sentence holding the
             # last word before them (or first, when no word precedes them)
             inside = sorted(img_at.get((p, "inside"), []), key=lambda r: r["word"])
             while inside and inside[0]["word"] <= 0:
-                line = image_line(inside.pop(0), cid, seen, chapter_figs, chapter_inline, unique_sentences)
+                line = image_line(inside.pop(0), cid, reserved, chapter_figs, chapter_inline, unique_sentences)
                 if line:
                     out_sent.append(line)
             for sentence, w0, w1, total in pieces:
@@ -291,11 +294,11 @@ def main(argv=None):
                     out_sent.append(sentence)
                 info_sentences.append({"tid": tid, "start": w0, "end": w1})
                 while inside and inside[0]["word"] <= w1:
-                    line = image_line(inside.pop(0), cid, seen, chapter_figs, chapter_inline, unique_sentences)
+                    line = image_line(inside.pop(0), cid, reserved, chapter_figs, chapter_inline, unique_sentences)
                     if line:
                         out_sent.append(line)
             for rec in inside:   # words beyond the tokenizer's count: end of paragraph
-                line = image_line(rec, cid, seen, chapter_figs, chapter_inline, unique_sentences)
+                line = image_line(rec, cid, reserved, chapter_figs, chapter_inline, unique_sentences)
                 if line:
                     out_sent.append(line)
             para_info[p] = {"ci": order, "cid": cid, "sentences": info_sentences,
@@ -303,7 +306,7 @@ def main(argv=None):
             if out_sent:
                 out_paras.append(out_sent)
             for rec in img_at.get((p, "after"), []):
-                line = image_line(rec, cid, seen, chapter_figs, chapter_inline, unique_sentences)
+                line = image_line(rec, cid, reserved, chapter_figs, chapter_inline, unique_sentences)
                 if line:
                     out_paras.append([line])
         chapters.append({
