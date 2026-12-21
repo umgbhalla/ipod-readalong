@@ -32,7 +32,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-EMU = Path(os.environ.get("NANOEMU", "/Users/zeus/hub/NanoEmu"))
+EMU = Path(os.environ.get("NANOEMU", "/Users/zeus/hub/NanoEmu-codex"))
 sys.path.insert(0, str(EMU / "emulator/tools"))
 sys.path.insert(0, str(HERE))
 
@@ -184,8 +184,18 @@ def emulate(run, app, out, timeout):
     if RUNS[run]["package"]:
         argv += ["--package", str(make_package(out))]
     os.environ["NANO7_LCD_AUDIT"] = "1"
-    wait_for_qemu_slot()
-    work = readalong.main(argv)
+    for attempt in range(120):
+        wait_for_qemu_slot()
+        try:
+            work = readalong.main(argv)
+            break
+        except (BlockingIOError, RuntimeError) as exc:
+            if not isinstance(exc, BlockingIOError) and "slot occupied" not in str(exc):
+                raise
+            print("[fps_lab] QEMU slot taken, retrying", flush=True)
+            time.sleep(30)
+    else:
+        raise RuntimeError("no QEMU slot")
     guest = next(work.glob("nano7-run-*"))
     (out / f"guest-{run}.txt").write_text(str(guest) + "\n")
     return guest
