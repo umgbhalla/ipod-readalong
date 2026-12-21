@@ -14,6 +14,10 @@ endif
 ifeq ($(RA_TR_PROFILE),1)
 EXTRA_CFLAGS += -DRA_TR_PROFILE
 endif
+# Render lab only (docs/research/render-lab.md): LVGL renders RGB565.
+ifeq ($(RA_LAB_RGB565),1)
+EXTRA_CFLAGS += -DRA_LAB_RGB565
+endif
 # The device build runs from NanoApps/apps/readalong (see build_nanoapp.sh).
 # In this repo only the host test target is usable: make -C app test-host
 ifeq ($(filter test-host,$(MAKECMDGOALS)),)

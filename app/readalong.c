@@ -2600,6 +2600,45 @@ static int32_t tr_lead_ms(void)
     return (int32_t)(((uint64_t)ra_out_lead_frames() * 1000u) / (uint32_t)s_lead_rate);
 }
 
+#ifdef RA_LAB_RGB565
+/* Render lab (docs/research/render-lab.md): LVGL draws RGB565 into its own
+ * 207 KB buffer and the flush widens each dirty area to the XRGB8888 panel
+ * buffer. Lab builds only (RA_LAB_RGB565=1); the surface copies and direct
+ * slides see a non-XRGB display and fall back to LVGL. */
+static void lab565_flush(lv_display_t *d, const lv_area_t *a, uint8_t *px)
+{
+    (void)px;
+    uint32_t *fb = (uint32_t *)lv_display_get_user_data(d);
+    lv_draw_buf_t *b = lv_display_get_buf_active(d);
+    int fw = lv_display_get_horizontal_resolution(d);
+    uint32_t stride = b->header.stride / 2;
+    for (int y = a->y1; y <= a->y2; y++) {
+        const uint16_t *s = (const uint16_t *)b->data + (uint32_t)y * stride + a->x1;
+        uint32_t *o = fb + y * fw + a->x1;
+        for (int x = 0, n = a->x2 - a->x1 + 1; x < n; x++) {
+            uint32_t c = s[x], r = c >> 11, g = (c >> 5) & 0x3f, bl = c & 0x1f;
+            o[x] = 0xff000000u | ((r << 3 | r >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (bl << 3 | bl >> 2);
+        }
+    }
+    lv_display_flush_ready(d);
+}
+
+static void lab565_setup(void)
+{
+    lv_display_t *d = lv_display_get_default();
+    lv_draw_buf_t *b = lv_draw_buf_create(lv_display_get_horizontal_resolution(d),
+                                          lv_display_get_vertical_resolution(d), LV_COLOR_FORMAT_RGB565, 0);
+    lv_mem_monitor_t mon;
+    lv_mem_monitor(&mon);
+    hb_trace_log("RALAB565", b != NULL, (uint32_t)mon.free_size);
+    if (!b) return;
+    lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_draw_buffers(d, b, NULL);
+    lv_display_set_flush_cb(d, lab565_flush);
+    lv_obj_invalidate(lv_screen_active());
+}
+#endif
+
 static void transitions_env(void)
 {
     /* Either path can allocate before a local audio stream is opened. */
@@ -2964,6 +3003,9 @@ HB_APP_ENTRY(payload_entry)
 
     s_last_poll_ms = hb_time_uptime_ms();
     s_last_autosave_ms = s_last_poll_ms;
+#ifdef RA_LAB_RGB565
+    lab565_setup();
+#endif
     lv_display_add_event_cb(lv_display_get_default(), measure_display, LV_EVENT_ALL, NULL);
     transitions_env();
     hb_lv_set_frame_cb(on_frame);
