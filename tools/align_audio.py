@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from bisect import bisect_left
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import replace
 from difflib import SequenceMatcher
 import hashlib
@@ -112,6 +112,23 @@ def excluded(text, english=False):
     return None
 
 
+def unused_speech(sentences, spoken, pairs, windows):
+    """Yield up to four uninterrupted caption fragments inside a known chapter."""
+    ordered = sorted(pairs, key=lambda p: p[1])
+    for left, right in zip(ordered, ordered[1:]):
+        chapter = sentences[left[0]].chapter_idx
+        if sentences[right[0]].chapter_idx != chapter:
+            continue
+        for a in range(left[2] + 1, right[1]):
+            words = ()
+            for b in range(a, min(right[1], a + 4)):
+                if not spoken[b] or (b > a and windows and
+                        windows[b].start_ms - windows[b-1].end_ms >= hp.PAUSE_SPLIT_MS):
+                    break
+                words += tuple(spoken[b])
+                yield chapter, a, b, words
+
+
 def exact_asides(sentences, printed, spoken, pairs, windows=None):
     """A narrator may read a boxed aside out of print order within a chapter."""
     # Tables of contents and indexes often repeat prose from another
@@ -133,21 +150,11 @@ def exact_asides(sentences, printed, spoken, pairs, windows=None):
             pos += 1
         readings[sentences[pairs[pos][0]].chapter_idx, tuple(words)] += 1
     found = []
-    for left, right in zip(pairs, pairs[1:]):
-        chapter = sentences[left[0]].chapter_idx
-        if sentences[right[0]].chapter_idx != chapter:
-            continue
-        for a in range(left[2] + 1, right[1]):
-            words = []
-            for b in range(a, min(right[1], a + 4)):
-                if not spoken[b] or (b > a and windows and
-                        windows[b].start_ms - windows[b-1].end_ms >= hp.PAUSE_SPLIT_MS):
-                    break
-                words.extend(spoken[b])
-                key = chapter, tuple(words)
-                elsewhere = readings[key] - (1 if a == b else 0)
-                if key in remaining and not elsewhere:
-                    found.append((remaining[key], a, b, 1.0))
+    for chapter, a, b, words in unused_speech(sentences, spoken, pairs, windows):
+        key = chapter, words
+        elsewhere = readings[key] - (1 if a == b else 0)
+        if key in remaining and not elsewhere:
+            found.append((remaining[key], a, b, 1.0))
     ids = Counter(p[0] for p in found)
     usage = Counter(j for _, a, b, _ in found for j in range(a, b+1))
     for p in found:
@@ -197,6 +204,37 @@ def between_anchors(sentences, printed, spoken, windows, pairs, numbers):
                 continue
             chosen.append((i, a, b))
             yield (i, a, b, score)
+
+
+def moved_prose(sentences, printed, spoken, windows, pairs, numbers):
+    """Recover a relocated passage with minor ASR errors and two matching ends."""
+    taken = {i for i, *_ in pairs}
+    by_phrase = defaultdict(set)
+    for i, words in enumerate(printed):
+        if i not in taken and len(words) >= 6:
+            for k in range(len(words) - 2):
+                by_phrase[sentences[i].chapter_idx, tuple(words[k:k+3])].add(i)
+    found = []
+    for chapter, a, b, words in unused_speech(sentences, spoken, pairs, windows):
+        candidates = set()
+        for k in range(len(words) - 2):
+            candidates.update(by_phrase.get((chapter, words[k:k+3]), ()))
+        for i in candidates:
+            line = printed[i]
+            if numbers(line) != numbers(words):
+                continue
+            sm = SequenceMatcher(None, line, words, autojunk=False)
+            if sm.ratio() < .80:
+                continue
+            blocks = sm.get_matching_blocks()
+            first, tail = blocks[0], blocks[-2]
+            if (max(first.a, first.b) <= 1 and len(line)-tail.a-tail.size <= 1
+                    and len(words)-tail.b-tail.size <= 1):
+                found.append((i, a, b, sm.ratio()))
+    for i, a, b, score in found:
+        if not any(s > score - .05 and (i == x or (a <= z and b >= y))
+                   and (i, a, b) != (x, y, z) for x, y, z, s in found):
+            yield i, a, b, score
 
 
 def phrase_index(rows, length=5):
@@ -398,6 +436,7 @@ def align(book, windows):
     asides = list(exact_asides(sentences, printed, spoken, pairs, windows))
     pairs.extend(asides)
     pairs.extend(list(repeated_readings(sentences, repeated, spoken, windows, pairs)))
+    pairs.extend(list(moved_prose(sentences, printed, spoken, windows, pairs, numbers)))
     starts = {i: a for i, a, _, _ in pairs}
     used = {j for _, a, b, _ in pairs for j in range(a, b+1)}
     for i, words in labels.items():
