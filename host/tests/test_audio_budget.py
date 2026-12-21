@@ -64,6 +64,32 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(power["errors"], [])
         self.assertEqual((power["passes"], power["worker_busy_ms"]), (161671, 208646))
 
+    def test_two_hour_double_speed_figure_replay(self):
+        root = ROOT / "evidence/emulator/audio/g7"
+        rows, header, skipped = ab.load_trace(root / "double.txt.gz")
+        self.assertEqual((len(rows), header["lost"], skipped), (31337, 0, 0))
+        tags = ab.records(rows)
+        self.assertEqual(tags["RASPEED"], [(2000, 1)])
+        self.assertEqual([ch for ch, _ in tags["RACHHIT"]], list(range(1, 12)))
+        self.assertEqual(len(tags["RASEG"]), 439)
+        start, stop = tags["RATICK"][0], tags["RATICK"][-1]
+        self.assertGreaterEqual(stop[0] - start[0], 7200000)
+        self.assertGreaterEqual(stop[1] - start[1], 14400000)
+        result = ab.soak(rows, root / "double.csv.gz")
+        self.assertEqual(result["errors"], [])
+        self.assertEqual((result["reports"], result["sampled_ms"]), (244, 7317696))
+        self.assertEqual((result["low"], result["high"]), (4194304, 4194304))
+        self.assertEqual((result["total_low"], result["total_high"]), (6679196, 6679492))
+        self.assertEqual(result["total_last"], result["total_first"])
+        self.assertEqual(result["mixer"], dict(completed_blocks=22898, frames=323144727, events=45798))
+        budget = ab.budget(rows)
+        self.assertEqual(budget["errors"], [])
+        self.assertEqual((budget["margin_us"], budget["max_ui_us"]), (420670, 67336))
+        self.assertEqual(ab.heap(rows[-256:])["errors"], [])
+        power = ab.power(rows[-256:])
+        self.assertEqual(power["errors"], [])
+        self.assertEqual((power["passes"], power["worker_busy_ms"]), (328212, 776740))
+
     def test_long_heap_can_pass_during_audio_gaps(self):
         root = ROOT / "evidence/emulator/audio/g7"
         rows, header, skipped = ab.load_trace(root / "before.txt.gz")
