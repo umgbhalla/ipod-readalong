@@ -40,7 +40,7 @@ One screen, 240 × 432. From top to bottom:
 | Area | Shows |
 | --- | --- |
 | Top bar (44 px) | Back icon and `Library` on the left, a Contents icon and `Ch N · p/n` (chapter and page, in Inter; shorter forms when it cannot fit), the settings gear on the right; all icons are images (`ui/icons`), not font glyphs |
-| Text | The current page in Vibes Mono 14 by default, or Inter 16 when Settings → Font is Inter (the book font set, docs/fonts.md): curly quotes, dashes, ellipsis and the accents the packaged books use draw as themselves, never as boxes. The narrated sentence is highlighted with a solid marker. The narrated sentence has a tint and a 4 px bar on its left. The text is set in x 16..224 (208 px, 16 px side margins); there are no tap margins, and the sentences own the full 240 px width as tap targets. A tap picks the sentence under the finger or within 8 px of it, so a one-line sentence gets a 44 px band; a tap more than 8 px below the last sentence does nothing. Leftover space at the bottom previews the first whole lines of the next sentence in body ink, without "..." |
+| Text | The current page in Vibes Mono 14 by default, or Inter 16 when Settings → Font is Inter (the book font set, docs/fonts.md): curly quotes, dashes, ellipsis and the accents the packaged books use draw as themselves, never as boxes. The narrated sentence is highlighted with a solid marker. The narrated sentence has a tint and a 4 px bar on its left. The text is set in x 16..224 (208 px, 16 px side margins); there are no tap margins, and the sentences own the full 240 px width as tap targets. A tap picks the sentence under the finger or within 8 px of it, so a one-line sentence gets a 44 px band; a tap more than 8 px below the last sentence does nothing. Each page fills from the top bar to the strip: a sentence that does not fit continues on the next page at a line boundary (no preview lines, no "...") |
 | Status strip (48 px) | A (0..48): the play or pause icon (tap plays or pauses); audio_off, not clickable, in every audio error. B (56..240): the state, highest first, a target only while it is slate-filled and its tap navigates (browsing, "Back to where I was"); otherwise a status label: error (warning icon, two lines), notice (icon, one line, 2.5 s), `Now reading · p 3` while browsing (tap returns to the spoken sentence; a gap between cues keeps it), `Back to where I was` (5 s after a jump: a Contents chapter, a bookmark or a sentence tap that seeks), `Resumed · 12:04` (3 s), book end, or `Playing` / `Paused` with `0:32 left`. The strip text is reported as icon ids, not ▶ ❚❚ glyphs |
 
 Every tappable control is at least 44 × 44 px with at least 8 px to its neighbour. There is no page bar and no page-turn tap zone: pages turn only with a horizontal swipe in the page. Contents and Settings open as full-screen panels with no sliding animation. A swipe right that starts within 16 px of the left edge and travels 60 px or more goes to the Library (40..59 px turns back a page); any other horizontal swipe turns the page, along the dominant axis. Swipes are recognised from LVGL gestures and, as a fallback, from the press/release movement (≥ 40 px within 1 s), so slow swipes count too. A press that travels under 10 px is a tap (or a hold at 600 ms); 10..39 px does nothing, so a drift never seeks or turns. A hold has one meaning: a drag after it is not a swipe, and a button held 600 ms does not act as a tap. A hold on a sentence adds a bookmark (on one that has a bookmark it says `Already bookmarked`; with 16 it says `Bookmarks full`); bookmarks are saved per book and come back when the book reopens. Removing one is done from Contents, which asks first.
@@ -52,10 +52,17 @@ line after it) and a chevron on the right. It is never highlighted; it darkens
 to `line` while pressed. The whole row height, at any x, opens the figure.
 
 During audio-only passages the highlight clears and the page stays put.
-Pages are worked out when the chapter loads. Keep each sentence together
-when it fits. For a sentence taller than a page, turn the page to read
-the next complete lines. Each part shares one highlight and tap target.
-Follow returns to the first part because the cue times the whole sentence.
+Pages are worked out when the chapter loads (and again on a font change), by
+line: each page fills from the top bar to the strip, and a sentence that does
+not fit continues on the next page at a line boundary. Inline image rows and
+figure rows are never split; one that does not fit starts the next page. The
+two parts of a split sentence are one sentence: one highlight, one tap target
+(a tap on either part seeks to the sentence and shows the page it starts on),
+one bookmark. While narration follows, the page turns inside a split sentence
+when the spoken share of its cue reaches the share of its text before the page
+break (the cue's time is spread over the sentence's text), so the continued
+part is on screen as it is read. "Now reading · p N", Follow and resume use
+the page of the spoken part.
 
 ## Controls
 

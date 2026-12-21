@@ -562,6 +562,107 @@ static void test_pages(void)
     CHECK(ra_chapter_page_for_sentence(&c, 0) == 0);
 }
 
+/* ---- Line-filled pages (F10): a sentence continued on the next page ----- */
+
+static void set_split_layout(ra_chapter_t *ch, const uint16_t *sp, int pages,
+                             const uint32_t *off, const uint16_t *frac)
+{
+    int i;
+    for (i = 0; i < ch->sentence_count; i++) {
+        ch->sentence_page[i] = sp[i];
+    }
+    for (i = 0; i < pages; i++) {
+        ch->page_offset[i] = off[i];
+        ch->page_frac[i] = frac[i];
+    }
+    ch->page_count = pages;
+}
+
+static void test_split_pages(void)
+{
+    static ra_chapter_t c;
+    ra_state_t st;
+    int32_t target = 0;
+    uint32_t ch;
+    /* s2 (cue 11000-16000) starts on page 0 and continues on page 1 from
+     * half its bytes; s3, s4 follow on page 1; s5..s7 fill page 2. */
+    static const uint16_t sp[8] = {0, 0, 0, 1, 1, 2, 2, 2};
+    static const uint32_t off[3] = {0, 10, 0};
+    static const uint16_t frac[3] = {0, 32768, 0};
+    /* s2 over three pages: page 1 from 40%, page 2 from 80% of it. */
+    static const uint16_t sp3[8] = {0, 0, 0, 2, 2, 3, 3, 3};
+    static const uint32_t off3[4] = {0, 8, 16, 0};
+    static const uint16_t frac3[4] = {0, 26214, 52429, 0};
+
+    CHECK(build_main_chapter(&c) == 0);
+    set_split_layout(&c, sp, 3, off, frac);
+    CHECK(ra_chapter_first_sentence_on_page(&c, 0) == 0);
+    CHECK(ra_chapter_last_sentence_on_page(&c, 0) == 2);
+    CHECK(ra_chapter_first_sentence_on_page(&c, 1) == 2);
+    CHECK(ra_chapter_last_sentence_on_page(&c, 1) == 4);
+    CHECK(ra_chapter_first_sentence_on_page(&c, 2) == 5);
+    CHECK(ra_chapter_last_sentence_on_page(&c, 2) == 7);
+    CHECK(ra_chapter_first_sentence_on_page(&c, 3) == -1);
+    CHECK(ra_chapter_last_sentence_on_page(&c, -1) == -1);
+    CHECK(ra_chapter_page_for_sentence(&c, 2) == 0);
+
+    /* The page of the spoken part: bytes and narration share one scale. */
+    CHECK(ra_chapter_page_at(&c, 2, 10000) == 0);   /* before its cue */
+    CHECK(ra_chapter_page_at(&c, 2, 11000) == 0);
+    CHECK(ra_chapter_page_at(&c, 2, 13499) == 0);
+    CHECK(ra_chapter_page_at(&c, 2, 13500) == 1);   /* half of 11000-16000 */
+    CHECK(ra_chapter_page_at(&c, 2, 15999) == 1);
+    CHECK(ra_chapter_page_at(&c, 2, 17000) == 1);   /* the gap after it */
+    CHECK(ra_chapter_page_at(&c, 1, 20000) == 0);   /* not split */
+    CHECK(ra_chapter_page_at(&c, 3, 0) == 1);
+    CHECK(ra_chapter_page_at(&c, 8, 0) == -1);
+
+    /* Following narration turns the page inside the sentence, with no
+     * highlight change; a gap keeps the page. */
+    CHECK(ra_state_open_chapter(&st, &c, 12000, "main", 1, 1) == 0);
+    CHECK(st.page == 0 && st.active_sentence == 2);
+    ch = ra_state_update(&st, "main", 13400, 1);
+    CHECK(ch == RA_CHANGE_NONE && st.page == 0);
+    ch = ra_state_update(&st, "main", 13600, 1);
+    CHECK(ch == RA_CHANGE_PAGE && st.page == 1 && st.active_sentence == 2);
+    ch = ra_state_update(&st, "main", 16500, 1);
+    CHECK(st.page == 1 && st.active_sentence == -1);
+    ch = ra_state_update(&st, "main", 19000, 1);
+    CHECK(st.page == 1 && st.active_sentence == 3);
+    /* Resume inside the second part opens on page 1. */
+    CHECK(ra_state_open_chapter(&st, &c, 14000, "main", 0, 1) == 0);
+    CHECK(st.page == 1);
+    /* Browsing away and Follow return to the spoken part's page. */
+    CHECK(ra_state_browse(&st, -1) == (RA_CHANGE_PAGE | RA_CHANGE_FOLLOW));
+    CHECK(st.page == 0 && !st.follow);
+    CHECK(ra_state_follow_now(&st) == (RA_CHANGE_PAGE | RA_CHANGE_FOLLOW));
+    CHECK(st.page == 1 && st.follow);
+    /* A tap on either part seeks to the sentence and shows where it starts. */
+    CHECK(ra_state_tap_sentence(&st, 2, &target) == 1);
+    CHECK(target == 11000 && st.page == 0 && st.follow);
+
+    /* Three parts: the page follows each share in turn. */
+    set_split_layout(&c, sp3, 4, off3, frac3);
+    CHECK(ra_chapter_first_sentence_on_page(&c, 1) == 2);
+    CHECK(ra_chapter_last_sentence_on_page(&c, 1) == 2);
+    CHECK(ra_chapter_first_sentence_on_page(&c, 2) == 2);
+    CHECK(ra_chapter_last_sentence_on_page(&c, 2) == 4);
+    CHECK(ra_chapter_page_at(&c, 2, 12999) == 0);
+    CHECK(ra_chapter_page_at(&c, 2, 13000) == 1);
+    CHECK(ra_chapter_page_at(&c, 2, 14999) == 1);
+    CHECK(ra_chapter_page_at(&c, 2, 15001) == 2);   /* 80% = 52429/65536 */
+    CHECK(ra_chapter_page_at(&c, 3, 19000) == 2);
+
+    /* set_pages starts every page at a sentence again. */
+    {
+        uint16_t pf[3] = {0, 2, 5};
+        CHECK(ra_chapter_set_pages(&c, pf, 3) == 0);
+        CHECK(c.page_offset[1] == 0 && c.page_frac[1] == 0);
+        CHECK(ra_chapter_page_at(&c, 2, 15000) == 1);
+        CHECK(ra_chapter_first_sentence_on_page(&c, 1) == 2);
+    }
+}
+
 /* ---- Cue lookup --------------------------------------------------------- */
 
 static void test_cue_lookup(void)
@@ -1657,6 +1758,7 @@ int main(void)
 {
     static const test_case_t tests[] = {
         {"text_ids", test_text_ids},
+        {"split_pages", test_split_pages},
         {"chapter_init_and_sentences", test_chapter_init_and_sentences},
         {"chapter_cues_and_finish", test_chapter_cues_and_finish},
         {"pages", test_pages},

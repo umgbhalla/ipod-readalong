@@ -351,6 +351,8 @@ int ra_chapter_finish(ra_chapter_t *ch)
     for (i = 0; i < ch->sentence_count; i++) {
         ch->sentence_page[i] = 0;
     }
+    memset(ch->page_offset, 0, sizeof ch->page_offset);
+    memset(ch->page_frac, 0, sizeof ch->page_frac);
     ch->page_count = (ch->sentence_count > 0) ? 1 : 0;
     return 0;
 }
@@ -400,6 +402,8 @@ int ra_chapter_set_pages(ra_chapter_t *ch, const uint16_t *page_first,
     for (s = 0; s < ch->sentence_count; s++) {
         ch->sentence_page[s] = pages[s];
     }
+    memset(ch->page_offset, 0, sizeof ch->page_offset);
+    memset(ch->page_frac, 0, sizeof ch->page_frac);
     ch->page_count = page_count;
     return 0;
 }
@@ -465,6 +469,101 @@ int ra_chapter_page_for_sentence(const ra_chapter_t *ch, int sentence)
         return -1;
     }
     return (int)p;
+}
+
+int ra_chapter_first_sentence_on_page(const ra_chapter_t *ch, int page)
+{
+    int lo;
+    int hi;
+
+    if (ch == NULL || page < 0 || page >= ch->page_count ||
+        page >= RA_MAX_PAGES || ch->sentence_count <= 0) {
+        return -1;
+    }
+    /* Lower bound: the first sentence starting on `page` or later. */
+    lo = 0;
+    hi = ch->sentence_count;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if ((int)ch->sentence_page[mid] < page) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if (ch->page_offset[page] == 0 && lo < ch->sentence_count &&
+        (int)ch->sentence_page[lo] == page) {
+        return lo;
+    }
+    return lo > 0 ? lo - 1 : 0;   /* the page continues an earlier sentence */
+}
+
+int ra_chapter_last_sentence_on_page(const ra_chapter_t *ch, int page)
+{
+    int next;
+
+    if (ch == NULL || page < 0 || page >= ch->page_count ||
+        page >= RA_MAX_PAGES || ch->sentence_count <= 0) {
+        return -1;
+    }
+    if (page + 1 >= ch->page_count) {
+        return ch->sentence_count - 1;
+    }
+    next = ra_chapter_first_sentence_on_page(ch, page + 1);
+    if (ch->page_offset[page + 1] == 0) {
+        next--;
+    }
+    return next;
+}
+
+/* Page q continues sentence s: it begins inside s's bytes. */
+static int continues(const ra_chapter_t *ch, int s, int q)
+{
+    if (q <= 0 || q >= ch->page_count || q >= RA_MAX_PAGES ||
+        ch->page_offset[q] == 0) {
+        return 0;
+    }
+    return s + 1 >= ch->sentence_count || (int)ch->sentence_page[s + 1] >= q;
+}
+
+int ra_chapter_page_at(const ra_chapter_t *ch, int sentence, int32_t media_ms)
+{
+    int p = ra_chapter_page_for_sentence(ch, sentence);
+    int ci;
+    int j;
+    int64_t start;
+    int64_t end;
+    int64_t frac;
+
+    if (p < 0 || !continues(ch, sentence, p + 1)) {
+        return p;
+    }
+    ci = ch->sentence_cue[sentence];
+    if (ci < 0 || ci >= ch->cue_count) {
+        return p;
+    }
+    /* The sentence's narration: its first cue to the end of its last one
+     * (gap or unmatched cues between its own cues are part of it). */
+    start = (int64_t)ch->cues[ci].start_ms;
+    end = (int64_t)ch->cues[ci].end_ms;
+    for (j = ci + 1; j < ch->cue_count; j++) {
+        const ra_cue_t *c = &ch->cues[j];
+        if (c->kind == RA_CUE_TEXT && (int)c->sentence != sentence) {
+            break;
+        }
+        if (c->kind == RA_CUE_TEXT) {
+            end = (int64_t)c->end_ms;
+        }
+    }
+    if ((int64_t)media_ms < start || end <= start) {
+        return p;
+    }
+    frac = (((int64_t)media_ms - start) * 65536) / (end - start);
+    while (continues(ch, sentence, p + 1) &&
+           frac >= (int64_t)ch->page_frac[p + 1]) {
+        p++;
+    }
+    return p;
 }
 
 int32_t ra_chapter_resume_ms(const ra_chapter_t *ch, int32_t saved_ms)
@@ -559,7 +658,7 @@ int ra_state_open_chapter(ra_state_t *st, ra_chapter_t *ch, int32_t media_ms,
     sentence = ra_sentence_for_cue(ch, cue);
     st->active_sentence = (int16_t)sentence;
     if (st->follow && sentence >= 0) {
-        int p = ra_chapter_page_for_sentence(ch, sentence);
+        int p = ra_chapter_page_at(ch, sentence, media_ms);
         if (p >= 0) {
             st->page = (int16_t)p;
         }
@@ -631,7 +730,7 @@ uint32_t ra_state_update(ra_state_t *st, const char *audio_id, int32_t media_ms,
             change |= RA_CHANGE_HIGHLIGHT;
         }
         if (st->follow && new_sentence >= 0) {
-            int p = ra_chapter_page_for_sentence(ch, new_sentence);
+            int p = ra_chapter_page_at(ch, new_sentence, media_ms);
             if (p >= 0 && p != (int)st->page) {
                 st->page = (int16_t)p;
                 change |= RA_CHANGE_PAGE;
@@ -712,8 +811,8 @@ uint32_t ra_state_follow_now(ra_state_t *st)
         return RA_CHANGE_NONE;
     }
     if (st->active_sentence >= 0) {
-        int p = ra_chapter_page_for_sentence(st->chapter,
-                                             st->active_sentence);
+        int p = ra_chapter_page_at(st->chapter, st->active_sentence,
+                                   st->media_ms);
         if (p >= 0 && p != (int)st->page) {
             st->page = (int16_t)p;
             change |= RA_CHANGE_PAGE;

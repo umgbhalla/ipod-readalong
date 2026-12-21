@@ -18,8 +18,9 @@ extern "C" {
 
 #define RA_MAX_SENTENCES       768
 #define RA_MAX_CUES           1536
-/* ra_chapter_set_pages accepts one distinct start per sentence. The UI
- * can also display continuation pages between those starts. */
+/* ra_chapter_set_pages accepts one distinct start per sentence. The UI's
+ * line-filled layout (F10) may hold more pages than sentence starts: a page
+ * can begin inside a sentence that started on an earlier page. */
 #define RA_MAX_PAGES           RA_MAX_SENTENCES
 #define RA_MAX_CHAPTERS        128
 #define RA_CHAPTER_ID_CAP       16
@@ -56,6 +57,14 @@ typedef struct {
     char text_id[RA_MAX_SENTENCES][RA_TEXT_ID_CAP];
     int16_t sentence_cue[RA_MAX_SENTENCES];   /* cue index or -1 */
     uint16_t sentence_page[RA_MAX_SENTENCES];  /* first display page or 0xffff */
+    /* Pages fill by line (F10): a sentence that does not fit continues on the
+     * next page. page_offset[p] is the byte offset inside the sentence page p
+     * begins with (0: page p begins at the start of a sentence, the one whose
+     * sentence_page is p). page_frac[p] is the same point as a fraction of
+     * that sentence's bytes in 1/65536 (0 when page_offset[p] is 0); follow
+     * turns to page p once that share of the sentence's narration is spoken. */
+    uint32_t page_offset[RA_MAX_PAGES];
+    uint16_t page_frac[RA_MAX_PAGES];
     ra_cue_t cues[RA_MAX_CUES];
 } ra_chapter_t;
 
@@ -64,9 +73,13 @@ typedef struct {
 typedef struct {
     int sentence, rows, page, used_px, max_px;
     uint32_t byte_offset;
+    uint32_t part_start;         /* byte where the sentence's part on this page begins */
+    uint32_t text_len;           /* current sentence's bytes, 0 until a split needs it */
     const uint8_t *figure_slot;  /* borrowed for this pass, NULL for plain text */
     const struct ra_inline_map *inline_map;  /* image rows (ui/ra_inline.h), NULL for none */
     uint16_t starts[RA_MAX_SENTENCES];
+    uint32_t offsets[RA_MAX_PAGES];
+    uint16_t fracs[RA_MAX_PAGES];
 } ra_pagination_t;
 
 typedef struct {
@@ -155,8 +168,20 @@ int ra_cue_at(const ra_chapter_t *ch, int32_t media_ms);
 /* Sentence index for a text ID in this chapter, or -1. */
 int ra_chapter_find_sentence(const ra_chapter_t *ch, const char *text_id);
 
-/* Page containing a sentence, or -1 if sentence invalid. */
+/* Page containing a sentence's first line, or -1 if sentence invalid. */
 int ra_chapter_page_for_sentence(const ra_chapter_t *ch, int sentence);
+
+/* First / last sentence with text on page (a split sentence is on both of
+ * its pages), or -1 for an invalid page. */
+int ra_chapter_first_sentence_on_page(const ra_chapter_t *ch, int page);
+int ra_chapter_last_sentence_on_page(const ra_chapter_t *ch, int page);
+
+/* Page showing the spoken part of `sentence` at media_ms. For a sentence
+ * split over pages the narration of its cue(s) is shared over its bytes
+ * (line-level interpolation): the page turns once the spoken share reaches
+ * the share of bytes before the page break (page_frac). Otherwise, and
+ * before the sentence starts, the page of its first line. -1 if invalid. */
+int ra_chapter_page_at(const ra_chapter_t *ch, int sentence, int32_t media_ms);
 
 /* Clamp a saved media position into the chapter range. Values before start
  * resume at start; values at/after end resume at end (end of chapter). */

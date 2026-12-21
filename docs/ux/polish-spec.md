@@ -66,7 +66,7 @@ measured from the advance widths in ui/fonts/*.c.
 | Settings layout | Native-fit: drill-down rows. Hit-test/contrast: one segmented group per row. | One labelled row per setting, segments on the right; sleep timer gets its own two-line row. Fits without scrolling. | Drill-down adds screens and taps for two-value settings. |
 | Panel title position | Glyph/native-fit: back on the left. Native-fit: centred title. | Back on the left on every bar; every title (Library, Contents, Settings, Figure N) centred on the screen (x 120) in `64..176` in Inter SemiBold 20. | One header system on every screen: a title centred in 88..188 sat at x 138 and read as left-aligned next to Back on Contents and Settings while Library (no Back) read as centred. The 112 px box clears the "Back" ink (ends x 63) and the gear / Fit (start x 196); a title is not a target, so it may sit over Back's empty hitbox. |
 | Library hero | Current single-book hero. Native-fit: always rows. | Always rows. Hero mode deleted. | Hero turned every swipe into "open" (P22) and showed one giant cover. |
-| Dead space at page end | Native-fit: overlap preview. Codex main 1fb04eb: every sentence may start a page. | Draw a preview of the next sentence's first lines in the leftover height (7.4), plus the 8 px gap reclaimed. | Static, no core change, auto-turn unchanged. |
+| Dead space at page end | Native-fit: overlap preview. Codex main 1fb04eb: every sentence may start a page. | F10 (rc4 device feedback: ~90 px wasted, captions cut): paginate by line (7.4); a sentence continues on the next page. The preview lines are gone. | Page map at chapter load / font change only; follow turns inside a split sentence (7.4). |
 | Bookmarks long-press | F9 wants it. Hit-test: holds currently seek (P9). | Hold 600 ms on a sentence = bookmark with a visible notice; the following CLICKED is swallowed; any travel >= 10 px cancels. | Gives the hold one explicit meaning instead of a hidden seek. |
 | Chapter-end prompt | Native-fit: "Next: Ch 4 ›". | Cut. | Narration already continues into the next chapter (spec). Only book end gets "The end". |
 | Stock gradient bars | Native-fit. | Cut. | Gradient = per-row fill work and off-palette. |
@@ -87,7 +87,7 @@ palette so `ra_theme_recolor_tree` still maps light to dark one to one;
 | line_strong | #887D69 | #7A7163 | control borders (unselected segments) | 3.57 / 3.65; 3.23 / 3.29 on surface |
 | ink | #2A2520 | #F2EADB | titles, row titles, segment text, state words | 13.37 / 14.67 |
 | ink_body | #332C25 | #D6CCBA | book text | 12.11 / 11.03 |
-| ink_soft | #6E6455 | #A99E8C | secondary text, times, row labels, chevrons, preview lines | 5.12 / 6.65; 4.63 / 6.00 on surface |
+| ink_soft | #6E6455 | #A99E8C | secondary text, times, row labels, chevrons | 5.12 / 6.65; 4.63 / 6.00 on surface |
 | ink_faint | #857964 | #7A7062 | disabled icons and labels | 3.76 / 3.61; 3.41 / 3.26 on surface |
 | accent | #4A5E73 | #9DB4CC | nav text (Library, Back), icons on bars, progress fill, figure row words | 5.89 / 8.21; 5.34 / 7.42 on surface |
 | accent_fill | #4A5E72 | #3D5166 | selected segment, pressed fill, strip B when it navigates | deep slate in both themes with light text, so selected never reads as disabled; only 2.14:1 on dark paper, so never a graphic on paper by itself (the paused notch is accent) |
@@ -117,7 +117,7 @@ control borders 3:1 or more.** Every row of the table above is a selftest pair.
 
 | Role | Font (existing file) | Where |
 |---|---|---|
-| book | Vibes Mono 14 (`ra_font_vibes14`) by default; Inter 16 (`ra_font_body16`) when Settings Font = Inter | Reader sentences and preview lines |
+| book | Vibes Mono 14 (`ra_font_vibes14`) by default; Inter 16 (`ra_font_body16`) when Settings Font = Inter | Reader sentences |
 | title | Inter SemiBold 20 (`ra_font_head20`) in both families | "Library", "Contents", "Settings", "No books yet" |
 | row | Inter 16 (`ra_font_body16`) | list row first lines (chapter, book title, bookmark) |
 | ui | Inter 14 (`ra_font_ui14`) | every control label, bar text, strip, row second lines, segments (except the "Vibes" sample), notices, times |
@@ -234,33 +234,60 @@ Taps on the column resolve by the finger's y, not by object boxes:
 1. y inside a sentence box, or within 8 px of one: that sentence (nearest box
    centre wins when two are in range). Sentences shorter than 44 px thus get a
    44 px tap band without overlapping hitboxes.
-2. y inside the preview block (7.4): that sentence (seek; follow turns the page).
+2. Either part of a sentence split over two pages (7.4) is that sentence: a tap
+   on the rest of it at the top of a page seeks to the sentence's start, so the
+   page goes back to where the sentence begins (follow is on).
    The band of a box is the box plus 8 px above and below, or more for a box
    shorter than 44 px: `max(8, ceil((44 - h) / 2))` px each side, so its band is
-   44 px (the '"Yes."' box, 25 px, gets 206-10..231+9). The preview's band is
-   built the same way. Bands never overlap: where two short items meet (the
-   figure row "View figure 1", 30 px, right above a 25 px preview) their
-   boundary sits in the gap between the boxes and each band then grows away
-   from it, into a neighbour that keeps 44 px or into free rows down to the
-   next-page zone, so both keep 44 px (239..283 and 283..327, zone 49 px).
-3. y below the last item's band: nothing (pages turn by swipe only). Pages are laid out in
-   `RA_UI_PAGE_BUDGET` = 324 - 4 - 44 - 10 = 266 px, so this zone is at least
-   `RA_UI_NEXT_MIN_PX` = 44 px tall on every page in both fonts (it was 6..18 px
-   on full pages when the text could run to the column end) and the last item
-   keeps a 44 px band of its own. A figure row's band is its own 44 px box: the
-   neighbours' bands stop at its edges. Every row of the column does one of the three.
+   44 px (the '"Yes."' box, 25 px, gets 206-10..231+9). Bands stay inside the
+   column and never overlap: where two short items meet (a figure row, 44 px,
+   right above a one-line sentence) their boundary sits in the gap between the
+   boxes and each band then grows away from it, into a neighbour that keeps
+   44 px or into free rows down to the column end, so both keep 44 px.
+3. y below the last item's band: nothing (pages turn by swipe only). Pages fill to
+   the column end (`RA_UI_PAGE_BUDGET` = 324 - 4 = 320 px, F10), so on a full
+   page this zone is a few px or none; the 44 px next-page reserve
+   (`RA_UI_NEXT_MIN_PX`) is gone. The last item keeps a 44 px band of its own. A
+   figure row's band is its own 44 px box: the neighbours' bands stop at its
+   edges. Every row of the column does one of the three.
 Release with travel >= 10 px is never a tap (section 13).
 
-### 7.4 Page fill (fix for the empty bottom)
+### 7.4 Pages fill by line (F10)
 
-When the next sentence does not fit, the leftover column height shows its first
-whole lines that fit (at least one line plus pad, else nothing) in ink_body,
-clipped at a line boundary on a whole word, with no tint, no bar and no "..."
-(a printed page that runs on; a faded line with dots read as a fault). That sentence starts the next
-page complete. Static: laid out with the page, no extra redraw. Auto-turn rule is
-unchanged (turn when narration enters a sentence that is not complete on the page).
-Codex's 1fb04eb (every sentence may start a page) and its overlong-sentence
-continuation take precedence for sentences taller than a page.
+rc4 device feedback: about 90 px (4 lines) under the last line of each page was
+paper, and a caption could stop at its first words ("Figure 1. The") in the
+preview. Pages are now laid out by LINE, not by sentence:
+
+- Every page fills from the top bar to the strip: the 320 px of the column
+  (`RA_UI_PAGE_BUDGET`, 324 less the 2 px pads). A sentence whose next line
+  does not fit continues on the next page at that line boundary (the same
+  LVGL line breaks as the label, with the kerning recheck at the cut). A page
+  ends early only when the next item's first line with its padding (4 + 4 px,
+  +5 px for a paragraph, 2 px gap) cannot fit, or the next item is a whole row.
+  Measured on the fixture: the last line ends 18..29 px above the strip in
+  both fonts (8 px of that is the gap above the strip).
+- Inline image rows (`ui/ra_inline*.c`) and figure rows (44 px) are never
+  split: when one does not fit it starts the next page; the text before it
+  still fills its page.
+- The continued part starts the next page with the sentence's box (4 px pad,
+  no paragraph space), no "..." on either side. Both parts are one sentence:
+  one highlight (tint and bar on the part on screen), one tap target (7.3),
+  one bookmark (a hold on either part; the bookmark mark is drawn on the
+  sentence's first line only).
+- Auto-turn inside a split sentence: the cue's time is shared over the
+  sentence's bytes (line-level interpolation). The page stores where it begins
+  as a share of the sentence (`page_frac`, 1/65536); follow turns to it when
+  `(media_ms - first cue start) / (last cue end - first cue start)` reaches
+  that share, so the turn lands when narration reaches the first word of the
+  continued part. Otherwise follow turns when narration enters a sentence that
+  starts on the next page, as before. "Now reading · p N", Follow and resume
+  use the page of the spoken part; a tap, a bookmark and Contents go to the
+  sentence start (its first page).
+- Cost: the page map (`sentence_page` plus `page_offset` / `page_frac` per
+  page in `ra_chapter_t`) is built once at chapter load and on a font change,
+  in 64-line slices. A page turn sets each label to a stored byte range (no
+  measuring); playing polls compare a few integers. Nothing per frame.
+- The preview lines at the page end (former 7.4) are removed.
 
 ### 7.5 Status strip
 
@@ -299,7 +326,7 @@ States of B, highest priority first. Text is ui unless stated.
 
 following playing; following paused; browsing earlier page;
 browsing later page; resumed; each notice; each error; book end; Back to where I
-was; figure row; bookmark mark; preview lines at page end; pressed sentence;
+was; figure row; bookmark mark; a sentence continued from the page before (F10); pressed sentence;
 pressed A; pressed B (browsing: accent_down; following: unchanged, B is a label
 in its surface states, 7.5).
 
@@ -459,7 +486,7 @@ press, not the distance at the release: a drift out and back is still a drift
 |---|---|---|---|
 | Reader | tap | sentence band (7.3), any x `0..240` | seek, follow on |
 | Reader | tap | figure row (its 44 px height, any x) | open the figure viewer |
-| Reader | tap | column below last sentence/preview | nothing (pages turn by swipe only) |
+| Reader | tap | column below the last item's band (a few px on a full page) | nothing (pages turn by swipe only) |
 | Reader | hold | sentence | bookmark added (notice 2), mark appears; on an existing bookmark: notice "Already bookmarked", nothing removed (removal only from Contents, which asks first); with 16 bookmarks: notice "Bookmarks full", nothing added or dropped |
 | Reader | swipe left | x >= 16, any y (the top bar too) | next page |
 | Reader | swipe right | x >= 16, any y (the top bar too) | previous page |
@@ -546,7 +573,7 @@ deleted so no review judges a stale layout.
    and the figure viewer at Fit and zoomed, in both themes. The scan holds 256
    targets and fails (never drops them) past that. The text column is scanned row
    by row on every page of every chapter in both book fonts: no row does nothing,
-   the free zone under the last item is >= 44 px and inert, and the item above it owns >= 44 px (7.3). The
+   the free zone under the last item runs to the column end and is inert, and the item above it owns >= 44 px (7.3). The
    Settings segments are checked against the section 9 table.
 4. **Glyph coverage**: walk every `lv_label` on every screen, both themes, both
    font families, and fail on any `is_placeholder` glyph through the fallback chain.
@@ -565,6 +592,17 @@ deleted so no review judges a stale layout.
    is not clickable while it shows a status; one Library row
    reads the same in light and dark for the same saved position.
 
+10. **Full pages (F10)**: `mock/test_contents.c` lays out 48 sentences with a
+   figure row in both fonts and themes and checks every page but the last: no
+   overflow, and the room left under the last row is less than the next item's
+   first line needs (a whole row: its height); every sentence reads whole across
+   its parts; a sentence over three pages follows, seeks and bookmarks on each
+   part. Selftest step 28 does the same on every page of the fixture's chapters
+   (Vibes and Inter, light and dark), then narrates a split sentence over the
+   turn (highlight on both parts, `84_f10_split_*` goldens), taps and holds
+   both parts and opens the bookmark from Contents. Core: `split_pages` in
+   `core/tests/test_engine.c`.
+
 ---
 
 ## 17. The 20 fixes listed to the human, mapped
@@ -573,7 +611,7 @@ deleted so no review judges a stale layout.
 |---|---|---|
 | 1 | Chapter label | 7.1 Contents button (icon + Inter, fallback forms) |
 | 2 | Highlight | 7.2 |
-| 3 | Dead space | 7.1 column 208 px (was 192 with tap margins), 7.4 preview lines |
+| 3 | Dead space | 7.1 column 208 px (was 192 with tap margins), 7.4 pages fill by line (F10; the preview lines are gone) |
 | 4 | Strip: play/pause separate | 7.5 target A |
 | 5 | Strip: no clipping, Inter times | 7.5, 4 |
 | 6 | Strip: browsing cue | 7.5 state 4 (B fill and its left/right chevron) |

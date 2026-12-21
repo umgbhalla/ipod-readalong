@@ -372,7 +372,7 @@ static void step_page_boundary(st_t *st, app_t *app)
                 if(s->active_sentence < 0) {
                     gap_page_ok = 0;   /* page moved in a gap / unmatched range */
                 }
-                else if(s->page == (int)ch->sentence_page[s->active_sentence]) {
+                else if(s->page == ra_chapter_page_at(ch, s->active_sentence, s->media_ms)) {
                     crossed = 1;
                     cross_ms = s->media_ms;
                     cross_elapsed = elapsed;
@@ -391,9 +391,9 @@ static void step_page_boundary(st_t *st, app_t *app)
     st_check(st, gap_page_ok, "page advanced automatically during a gap/unmatched cue");
     st_check(st, s->follow == 1, "follow should remain 1 after the automatic page turn");
     st_check(st, s->page != start_page, "page should differ from start page after crossing");
-    st_check(st, s->active_sentence >= 0 && s->page == (int)ch->sentence_page[s->active_sentence],
+    st_check(st, s->active_sentence >= 0 && s->page == ra_chapter_page_at(ch, s->active_sentence, s->media_ms),
              "follow page (%d) should be the page of the active sentence (%d)", (int)s->page + 1,
-             s->active_sentence >= 0 ? (int)ch->sentence_page[s->active_sentence] + 1 : -1);
+             s->active_sentence >= 0 ? ra_chapter_page_at(ch, s->active_sentence, s->media_ms) + 1 : -1);
     st_check(st, ra_ui_built_page(ui) == s->page, "built page (%d) should equal state page (%d)",
              ra_ui_built_page(ui) + 1, (int)s->page + 1);
     st_check(st, ra_ui_highlighted_sentence(ui) == s->active_sentence,
@@ -628,7 +628,7 @@ static void step_browse_ahead(st_t *st, app_t *app)
     st_check(st, mock_backend_position(app_backend(app)) == pos_before, "browsing must not move the MOCK clock");
     st_check(st, mock_backend_seek_count(app_backend(app)) == seeks_before, "browsing must not issue a seek");
     int active_on_page = (s->active_sentence >= 0 &&
-                          (int)ch->sentence_page[s->active_sentence] == (int)s->page);
+                          ra_chapter_page_at(ch, s->active_sentence, s->media_ms) == (int)s->page);
     st_check(st, ra_ui_highlighted_sentence(ui) == (active_on_page ? active_before : -1),
              "highlighted sentence (%d) must match whether the playhead sentence (%d) is on page %d",
              ra_ui_highlighted_sentence(ui), active_before, (int)s->page + 1);
@@ -665,7 +665,7 @@ static void step_follow_again(st_t *st, app_t *app)
     lv_timer_handler();
 
     s = app_state(app);
-    int exp_page = active >= 0 ? (int)ch->sentence_page[active] : page_before;
+    int exp_page = active >= 0 ? ra_chapter_page_at(ch, active, s->media_ms) : page_before;
     st_check(st, s->follow == 1 && ra_ui_follow_enabled_ui(ui) == 1, "follow should be re-enabled");
     st_check(st, s->page == exp_page, "page (%d) should jump to the playhead page (%d)", (int)s->page + 1, exp_page + 1);
     st_check(st, ra_ui_built_page(ui) == exp_page, "built page should equal playhead page");
@@ -722,7 +722,7 @@ static void step_rewind15(st_t *st, app_t *app)
     st_check(st, s->follow == 1, "rewind should re-enable follow");
 
     int exp_active = sentence_at(ch, expected_actual);
-    int exp_page = exp_active >= 0 ? (int)ch->sentence_page[exp_active] : page_before;
+    int exp_page = exp_active >= 0 ? ra_chapter_page_at(ch, exp_active, s->media_ms) : page_before;
     st_check(st, s->active_sentence == exp_active, "active sentence (%d) should match cue at %d ms (%d)",
              (int)s->active_sentence, (int)expected_actual, exp_active);
     st_check(st, s->page == exp_page, "page (%d) should be %d after rewind readback", (int)s->page + 1, exp_page + 1);
@@ -847,7 +847,7 @@ static void step_relaunch_resume(st_t *st, const app_opts_t *base, const ra_save
     st_check(st, strcmp(ra_ui_status_text(ui), "Paused") == 0, "status should read 'Paused' after restore (got '%s')", ra_ui_status_text(ui));
 
     int exp_active = sentence_at(ch, exp_pos);
-    int exp_page = exp_active >= 0 ? (int)ch->sentence_page[exp_active] : 0;
+    int exp_page = exp_active >= 0 ? ra_chapter_page_at(ch, exp_active, s->media_ms) : 0;
     st_check(st, s->active_sentence == exp_active, "active sentence (%d) should equal cue at restored position (%d)",
              (int)s->active_sentence, exp_active);
     st_check(st, s->page == exp_page, "page (%d) should equal %d after restore", (int)s->page + 1, exp_page + 1);
@@ -1079,7 +1079,7 @@ static void step_chapter_switch_unmatched(st_t *st, const app_opts_t *base)
              "after a Contents jump strip B offers 'Back to where I was' (is '%s')", ra_ui_strip_text(ui));
 
     int exp_active = sentence_at(ch, exp_start);
-    int exp_page = exp_active >= 0 ? (int)ch->sentence_page[exp_active] : 0;
+    int exp_page = exp_active >= 0 ? ra_chapter_page_at(ch, exp_active, s->media_ms) : 0;
     st_check(st, s->active_sentence == exp_active, "active sentence (%d) should match cue at chapter start (%d)", (int)s->active_sentence, exp_active);
     st_check(st, s->page == exp_page, "page (%d) should be %d in the new chapter", (int)s->page + 1, exp_page + 1);
     st_check(st, ra_ui_built_page(ui) == exp_page, "built page should equal new chapter page");
@@ -1123,7 +1123,7 @@ static void step_chapter_switch_unmatched(st_t *st, const app_opts_t *base)
         }
         s = app_state(app);
         unmatched_seek_delta = (int)(mock_backend_seek_count(app_backend(app)) - seeks_before);
-        int exp_hi = (active_before >= 0 && (int)ch->sentence_page[active_before] == (int)s->page) ? active_before : -1;
+        int exp_hi = (active_before >= 0 && ra_chapter_page_at(ch, active_before, s->media_ms) == (int)s->page) ? active_before : -1;
         st_check(st, unmatched_seek_delta == 0, "tapping an un-narrated sentence must not seek (seek_count delta=%d)", unmatched_seek_delta);
         st_check(st, mock_backend_position(app_backend(app)) == pos_before, "tapping an un-narrated sentence must not move the MOCK clock");
         st_check(st, mock_backend_seek_serial(app_backend(app)) == serial_before, "seek_serial must not change for an un-narrated sentence");
@@ -1164,7 +1164,7 @@ static void step_chapter_switch_unmatched(st_t *st, const app_opts_t *base)
     st_check(st, mock_backend_position(app_backend(app)) == resume0 && s->media_ms == resume0,
              "clock/media_ms should resume at %d ms", (int)resume0);
     int back_active = sentence_at(ch, resume0);
-    int back_page = back_active >= 0 ? (int)ch->sentence_page[back_active] : 0;
+    int back_page = back_active >= 0 ? ra_chapter_page_at(ch, back_active, s->media_ms) : 0;
     st_check(st, s->active_sentence == back_active, "resume active sentence (%d) should match cue at %d ms (%d)",
              (int)s->active_sentence, (int)resume0, back_active);
     st_check(st, s->page == back_page && ra_ui_built_page(ui) == back_page, "resume page (%d) should be %d", (int)s->page + 1, back_page + 1);
@@ -1845,6 +1845,41 @@ static void step_theme(st_t *st, const app_opts_t *base)
  * ======================================================================== */
 
 /* Depth-first search for a label whose text contains needle. */
+/* F10: the first media time at which following narration shows `page`
+ * (a page that opens inside a split sentence turns part-way through it). */
+static int32_t st_turn_ms(const ra_chapter_t *ch, int page)
+{
+    for(int c = 0; ch && c < ch->cue_count; c++) {
+        const ra_cue_t *q = &ch->cues[c];
+        if(q->kind != RA_CUE_TEXT) continue;
+        if(ra_chapter_page_at(ch, q->sentence, (int32_t)q->end_ms - 1) < page) continue;
+        for(int32_t t = (int32_t)q->start_ms; t < (int32_t)q->end_ms; t++)
+            if(ra_chapter_page_at(ch, q->sentence, t) >= page) return t;
+    }
+    return -1;
+}
+
+/* F10: the text of sentence s as the reader shows it, both parts joined
+ * when the sentence is split over pages. Browses there and back. */
+static int st_sentence_text(ra_ui_t *ui, const ra_chapter_t *ch, int s, char *out, size_t cap)
+{
+    out[0] = '\0';
+    if(!ui || !ch || s < 0 || s >= ch->sentence_count) return 0;
+    int home = ra_ui_built_page(ui), parts = 0;
+    for(int p = ra_chapter_page_for_sentence(ch, s); p >= 0 && p < ch->page_count; p++) {
+        if(ra_chapter_first_sentence_on_page(ch, p) > s) break;
+        ra_ui_browse(ui, p - ra_ui_built_page(ui));
+        lv_obj_t *w = ra_ui_sentence_widget(ui, s);
+        if(w == NULL) break;
+        size_t n = strlen(out);
+        snprintf(out + n, cap - n, "%s", lv_label_get_text(w));
+        parts++;
+        if(ra_chapter_last_sentence_on_page(ch, p) != s || p + 1 >= ch->page_count || !ch->page_offset[p + 1]) break;
+    }
+    if(home >= 0) ra_ui_browse(ui, home - ra_ui_built_page(ui));
+    return parts;
+}
+
 static lv_obj_t *ft_find_label(lv_obj_t *obj, const char *needle)
 {
     if(obj == NULL) return NULL;
@@ -1996,12 +2031,17 @@ static void step_fonts(st_t *st, const app_opts_t *base)
     st_check(st, ra_ui_refresh_count(ui) >= 9 && ra_ui_lv_set_count(ui) == 0,
              "S1: idle polls with book fonts must do 0 LVGL sets (sets=%u)", (unsigned)ra_ui_lv_set_count(ui));
 
-    /* Page 2 holds the en dash / multiply / plus-minus / degree sentence. */
+    /* The en dash / multiply / plus-minus / degree and the accented
+     * sentences: whole, or both parts of a sentence split over pages (F10). */
+    {
+        char joined[512];
+        int parts = st_sentence_text(ui, ch, 2, joined, sizeof joined);
+        st_check(st, parts >= 1 && strcmp(joined, S3n) == 0, "en dash, multiply, plus-minus and degree must reach the reader unfolded (%d parts)", parts);
+        parts = st_sentence_text(ui, ch, 3, joined, sizeof joined);
+        st_check(st, parts >= 1 && strcmp(joined, S4n) == 0, "accented letters must reach the reader unfolded (%d parts)", parts);
+    }
     if(ui) ra_ui_browse(ui, +1);
     lv_timer_handler();
-    lv_obj_t *w2 = ft_find_label(lv_screen_active(), S3n);
-    st_check(st, w2 != NULL, "en dash, multiply, plus-minus and degree must reach page 2 unfolded");
-    st_check(st, ft_find_label(lv_screen_active(), S4n) != NULL, "accented letters must reach page 2 unfolded");
     st_check(st, ui != NULL && ra_ui_layout_overflow_px(ui) == 0, "typography page 2 must not overflow");
     st_shot(st, app, "28_fonts_reader_page2");
 
@@ -3588,6 +3628,11 @@ static void step_contents_figures(st_t *st, const app_opts_t *base)
             /* Swipe-only paging: a tap in the free rows under the last item
              * of the page (and beside the text) never turns the page. */
             {
+                /* Pages fill to the strip (F10): use the chapter's last
+                 * page, whose free rows are under its last sentence. */
+                const ra_chapter_t *zc = ch_of(app);
+                if(zc) ra_ui_browse(ui, zc->page_count - 1 - ra_ui_built_page(ui));
+                advance_ms(st, app, 40);
                 int pg = ra_ui_built_page(ui), seeks = mock_backend_seek_count(app_backend(app));
                 int zy = RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H - 8;
                 int zone = ra_ui_column_hit(ui, zy);
@@ -4135,8 +4180,8 @@ static void pol_targets(st_t *st, lv_obj_t *root, const char *what)
     st_out(st, "    %s: %d targets checked, %d problems", what, n, bad);
 }
 
-/* 7.3: every row of the text column does something (a sentence, the
- * preview, or next page); the next-page zone is reachable when there is room. */
+/* 7.3: every row of the text column picks an item, or (under the last
+ * item's band, to the column end) does nothing. */
 #define HIT_SEEN_MAX 64
 static void pol_column_scan(st_t *st, ra_ui_t *ui, const char *what)
 {
@@ -4149,18 +4194,16 @@ static void pol_column_scan(st_t *st, ra_ui_t *ui, const char *what)
     st_check(st, dead == 0, "%s: 7.3 column has %d dead rows (first at y %d)", what, dead, first_dead);
     st_check(st, next == 0 || first_next + next == RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H,
              "%s: next-page zone is %d px from y %d and must run to the column end", what, next, first_next);
-    /* Rule 2 and 7.3: the tap-below zone is a whole 44 px target on every
-     * page (RA_UI_NEXT_MIN_PX), and the item just above it (last sentence or
-     * preview) keeps a 44 px band of its own. */
-    st_check(st, next >= RA_UI_NEXT_MIN_PX && RA_UI_NEXT_MIN_PX >= 44,
-             "%s: next-page zone is %d px (>= %d)", what, next, RA_UI_NEXT_MIN_PX);
+    /* 7.3 rule 3: the rows under the last item's band do nothing (pages
+     * turn by swipe only). Pages fill to the strip (F10), so this zone can be
+     * a few px or none at all; the item above it keeps a 44 px band. */
     if(first_next > RA_UI_TEXT_COL_Y) {
         int last = ra_ui_column_hit(ui, first_next - 1), run = 0;
         for(int y = first_next - 1; y >= RA_UI_TEXT_COL_Y && ra_ui_column_hit(ui, y) == last; y--) run++;
         st_check(st, last >= 0 && run >= 44, "%s: the last item above the zone (sentence %d) owns %d px (>= 44)", what, last, run);
     }
-    /* 7.3 for every item, not only the last: each sentence and the preview
-     * owns one contiguous band of at least 44 px. */
+    /* 7.3 for every item, not only the last: each sentence (either part of
+     * one split over pages) owns one contiguous band of at least 44 px. */
     {
         int seen[HIT_SEEN_MAX], ns = 0, items = 0;
         int end = first_next >= 0 ? first_next : RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H;
@@ -5061,10 +5104,9 @@ static void step_polish(st_t *st, const app_opts_t *base)
             ra_ui_follow(ui);
             advance_ms(st, app, 40);
             int pg = ra_ui_built_page(ui);
-            int s1 = cc ? ra_ui_first_sentence_on_page(cc, pg + 1) : -1;
-            int cue = s1 > 0 ? cc->sentence_cue[s1] : -1;
-            if(st_check(st, cue >= 0, "probe fixture: page %d has a narrated next page", pg + 1)) {
-                int32_t t1 = (int32_t)cc->cues[cue].start_ms;
+            /* F10: the turn can come part-way through a split sentence. */
+            int32_t t1 = cc ? st_turn_ms(cc, pg + 1) : -1;
+            if(st_check(st, t1 > 150, "probe fixture: page %d has a narrated next page", pg + 1)) {
                 mock_backend_reanchor(app_backend(app), t1 - 150);
                 app_poll_now(app);
                 if(!app_state(app)->playing) ra_ui_on_play_pause(ui);
@@ -5392,11 +5434,7 @@ static void step_polish(st_t *st, const app_opts_t *base)
         /* 1 s before the first narrated sentence of page 2. */
         const ra_chapter_t *pc = ch_of(app);
         int32_t turn_ms = 9000;
-        for(int s = 0; pc && s < pc->sentence_count; s++)
-            if(pc->sentence_page[s] == 1 && pc->sentence_cue[s] >= 0) {
-                turn_ms = (int32_t)pc->cues[pc->sentence_cue[s]].start_ms - 1000;
-                break;
-            }
+        if(pc && st_turn_ms(pc, 1) > 1000) turn_ms = st_turn_ms(pc, 1) - 1000;
         mock_backend_reanchor(app_backend(app), turn_ms);
         app_poll_now(app);
         ra_ui_follow(ui);
@@ -5409,7 +5447,7 @@ static void step_polish(st_t *st, const app_opts_t *base)
         lv_refr_now(NULL);
         memset(&s_inv, 0, sizeof(s_inv));
         s_inv.on = 1;
-        advance_ms(st, app, 2500);
+        advance_ms(st, app, 1200);    /* 200 ms past the turn: still narrating */
         s_inv.on = 0;
         ra_ui_on_play_pause(ui);
         int page1 = ra_ui_built_page(ui);
@@ -5483,12 +5521,7 @@ static void pr_drift(app_t *app, int x, int y, int dx, int dy)
 
 static int pr_turn_ms(const ra_chapter_t *ch)
 {
-    for(int s = 0; ch && s < ch->sentence_count; s++) {
-        if(ch->sentence_page[s] != 1) continue;
-        int cue = ch->sentence_cue[s];
-        if(cue >= 0) return (int)ch->cues[cue].start_ms;
-    }
-    return -1;
+    return (int)st_turn_ms(ch, 1);
 }
 
 static void pr_auto_turn(st_t *st, const app_opts_t *base)
@@ -5562,7 +5595,7 @@ static void pr_auto_turn(st_t *st, const app_opts_t *base)
                 int turned = pr_drag_ui(app, ui, g[k].pts, g[k].n, g[k].ms);
                 advance_ms(st, app, 20);
                 const ra_state_t *s = app_state(app);
-                int spoken = s->active_sentence >= 0 ? (int)ch->sentence_page[s->active_sentence] : -1;
+                int spoken = s->active_sentence >= 0 ? ra_chapter_page_at(ch, s->active_sentence, s->media_ms) : -1;
                 if(!turned) continue;          /* the turn came after the release: the press acted first */
                 under++;
                 st_check(st, p0 == 0 && f0 == 1 && spoken == 1 && ra_ui_built_page(ui) == 1 && s->follow == 1,
@@ -6467,6 +6500,261 @@ static void step_transitions(st_t *st, const app_opts_t *base)
                 (unsigned)ra_trans_count(RA_TR_OUT_LOW_LEAD));
 }
 
+/* ---- F10: pages fill by line ------------------------------------------ */
+
+/* Every page of the chapter on screen fills to the strip: it ends early
+ * only when the next item's first line (with its padding and gap) or a
+ * whole figure/image row cannot fit. Returns the worst distance from a
+ * page's last text line to the strip top (pages followed by text only). */
+static int f10_fill_scan(st_t *st, app_t *app, const char *what, int *pages_out, int *splits_out)
+{
+    ra_ui_t *ui = ui_of(app);
+    const ra_chapter_t *ch = ch_of(app);
+    ra_loaded_chapter_t *lc = app_loaded(app);
+    int worst = 0, splits = 0, bad = 0;
+    if(!ui || !ch || !lc) return -1;
+    int home = ra_ui_built_page(ui);
+    int lh = lv_font_get_line_height(ra_font_body), pitch = lh + RA_UI_TEXT_LINE_SPACE;
+    for(int page = 0; page < ch->page_count; page++) {
+        ra_ui_browse(ui, page - ra_ui_built_page(ui));
+        lv_timer_handler();
+        if(!st_check(st, ra_ui_built_page(ui) == page && ra_ui_layout_overflow_px(ui) == 0,
+                     "%s p%d: built and inside the column (overflow %d px)", what, page + 1, ra_ui_layout_overflow_px(ui))) bad++;
+        int first = ra_chapter_first_sentence_on_page(ch, page), last = ra_chapter_last_sentence_on_page(ch, page);
+        int bottom = 0, line_bottom = 0;
+        lv_obj_t *area = NULL;
+        for(int s = first; s >= 0 && s <= last; s++) {
+            lv_obj_t *w = ra_ui_sentence_widget(ui, s);
+            if(!w) { st_check(st, 0, "%s p%d: sentence %d has no row", what, page + 1, s); bad++; continue; }
+            area = lv_obj_get_parent(w);
+            lv_area_t a;
+            lv_obj_get_coords(w, &a);
+            if(a.y2 + 1 > bottom) bottom = a.y2 + 1;
+            int text_row = ra_ui_figure_slot(ui, s) < 0 && ra_ui_inline_slot(ui, s) < 0;
+            if(text_row && a.y2 + 1 - RA_UI_SENT_PAD_V > line_bottom) line_bottom = a.y2 + 1 - RA_UI_SENT_PAD_V;
+        }
+        if(page + 1 >= ch->page_count || !area) continue;
+        lv_area_t c;
+        lv_obj_get_coords(area, &c);
+        int col_end = c.y2 + 1 - RA_UI_COL_PAD_V;
+        int next = ra_chapter_first_sentence_on_page(ch, page + 1);
+        int para = lc->para_start[next] != 0;
+        int need, whole = 0;
+        if(ch->page_offset[page + 1]) { need = pitch; splits++; }
+        else if(ra_ui_figure_slot(ui, next) >= 0) { need = RA_UI_SENT_GAP + RA_UI_FIG_ROW_H; whole = 1; }
+        else if(ra_ui_inline_slot(ui, next) >= 0) { need = RA_UI_SENT_GAP + 1; whole = 1; }   /* a whole image row: any size */
+        else need = RA_UI_SENT_GAP + lh + 2 * RA_UI_SENT_PAD_V + (para ? RA_UI_PARA_EXTRA : 0);
+        int free_px = col_end - bottom;
+        if(!whole && !st_check(st, free_px >= 0 && free_px < need,
+                               "%s p%d: %d px left under the last row, the next line needs %d (fills to the strip)",
+                               what, page + 1, free_px, need)) bad++;
+        if(!whole && line_bottom > 0 && RA_UI_STRIP_Y - line_bottom > worst) worst = RA_UI_STRIP_Y - line_bottom;
+    }
+    ra_ui_browse(ui, home - ra_ui_built_page(ui));
+    lv_timer_handler();
+    if(pages_out) *pages_out = ch->page_count;
+    if(splits_out) *splits_out = splits;
+    st_out(st, "    %s: %d pages, %d continue a sentence, last line <= %d px above the strip (line pitch %d)%s",
+           what, ch->page_count, splits, worst, pitch, bad ? " FAIL" : "");
+    return worst;
+}
+
+/* Centre y of sentence s's row on the built page, or -1. */
+static int f10_row_y(ra_ui_t *ui, int s)
+{
+    lv_obj_t *w = ra_ui_sentence_widget(ui, s);
+    if(!w) return -1;
+    lv_obj_update_layout(w);
+    lv_area_t a;
+    lv_obj_get_coords(w, &a);
+    return (a.y1 + a.y2) / 2;
+}
+
+static void step_fill_pages(st_t *st, const app_opts_t *base)
+{
+    const char *id = "28";
+    int fb = st_step_begin(st, id, "F10 pages fill by line (to the strip, both fonts and themes; split sentence: highlight over the turn, seek and bookmark on both parts)");
+    char root[1400], statep[1500];
+    snprintf(root, sizeof(root), "%s/f10", st->sandbox);
+    st_rm_rf_sandbox(root);
+    mkdir(root, 0755);
+    snprintf(statep, sizeof(statep), "%s/f10.state", root);
+    app_opts_t ao = *base;
+    ao.state_path = statep;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.headless = st->o->use_window ? 0 : 1;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "F10 app failed: %s", err)) return;
+    lv_timer_handler();
+    ptr_attach();
+    ra_ui_t *ui = ui_of(app);
+
+    /* 1. Every page of every chapter, Vibes Mono and Inter, light and dark. */
+    int worst = 0, splits_all = 0;
+    for(int fam = 0; fam < 2; fam++) {
+        for(int th = 0; th < 2; th++) {
+            ra_font_family_set(fam ? RA_FONT_INTER : RA_FONT_VIBES);
+            ra_theme_set(th ? RA_THEME_DARK : RA_THEME_LIGHT);
+            ra_ui_refresh(ui);
+            advance_ms(st, app, 40);
+            int nch = app_manifest(app) ? app_manifest(app)->chapter_count : 1;
+            for(int c = 0; c < nch; c++) {
+                if(app_chapter_index(app) != c) {
+                    app_switch_chapter(app, c);
+                    advance_ms(st, app, 100);
+                }
+                char what[64];
+                snprintf(what, sizeof what, "%s %s ch%d", fam ? "inter" : "vibes", th ? "dark" : "light", c + 1);
+                int pages = 0, splits = 0;
+                int w = f10_fill_scan(st, app, what, &pages, &splits);
+                if(w > worst) worst = w;
+                splits_all += splits;
+                pol_column_scan(st, ui, what);
+            }
+            if(app_chapter_index(app) != 0) {
+                app_switch_chapter(app, 0);
+                advance_ms(st, app, 100);
+            }
+        }
+    }
+    ra_theme_set(RA_THEME_LIGHT);
+    st_check(st, splits_all > 0, "the fixture has sentences that continue on the next page (%d)", splits_all);
+
+    /* 2. A sentence split over pages, narrated: the highlight stays on it
+     *    and the page turns when the spoken part reaches the next page.
+     *    ch01 splits one in Inter (Vibes splits one in ch02). */
+    const ra_chapter_t *ch = NULL;
+    int q = -1, s = -1, fam_split = -1;
+    for(int fam = 0; fam < 2 && q < 0; fam++) {
+        ra_font_family_set(fam ? RA_FONT_INTER : RA_FONT_VIBES);
+        ra_ui_refresh(ui);
+        advance_ms(st, app, 40);
+        ch = ch_of(app);
+        for(int p = 1; ch && p < ch->page_count && q < 0; p++) {
+            int f = ra_chapter_first_sentence_on_page(ch, p);
+            if(ch->page_offset[p] && f >= 0 && ch->sentence_cue[f] >= 0) { q = p; s = f; fam_split = fam; }
+        }
+    }
+    if(st_check(st, q > 0, "ch01 has a narrated sentence split over pages (font %s)", fam_split ? "Inter" : "Vibes Mono")) {
+        int32_t start = (int32_t)ch->cues[ch->sentence_cue[s]].start_ms;
+        int32_t turn = st_turn_ms(ch, q);
+        st_check(st, turn > start, "sentence %d (cue at %d ms) turns to p%d part-way, at %d ms", s, (int)start, q + 1, (int)turn);
+        mock_backend_reanchor(app_backend(app), turn - 600);
+        app_poll_now(app);
+        ra_ui_follow(ui);
+        ra_ui_on_play_pause(ui);
+        advance_ms(st, app, 300);
+        st_check(st, ra_ui_built_page(ui) == q - 1 && ra_ui_highlighted_sentence(ui) == s,
+                 "before the turn: p%d shows sentence %d highlighted (page %d, highlight %d)", q, s,
+                 ra_ui_built_page(ui) + 1, ra_ui_highlighted_sentence(ui));
+        st_shot(st, app, "84_f10_split_before_turn_light");
+        advance_ms(st, app, 600);
+        st_check(st, ra_ui_built_page(ui) == q && ra_ui_highlighted_sentence(ui) == s && app_state(app)->follow,
+                 "after the turn: p%d shows the rest of sentence %d highlighted (page %d, highlight %d)", q + 1, s,
+                 ra_ui_built_page(ui) + 1, ra_ui_highlighted_sentence(ui));
+        ra_ui_on_play_pause(ui);
+        advance_ms(st, app, 40);
+        st_shot(st, app, "84_f10_split_after_turn_light");
+        ra_theme_set(RA_THEME_DARK);
+        ra_ui_refresh(ui);
+        advance_ms(st, app, 40);
+        st_shot(st, app, "84_f10_split_after_turn_dark");
+        ra_theme_set(RA_THEME_LIGHT);
+        ra_ui_refresh(ui);
+        advance_ms(st, app, 40);
+
+        /* "Now reading · p N" names the page of the spoken part. */
+        ra_ui_browse(ui, -q);
+        advance_ms(st, app, 40);
+        char want[32];
+        snprintf(want, sizeof want, "p %d", q + 1);
+        st_check(st, strstr(ra_ui_strip_text(ui), want) != NULL, "browsing away, the strip names the spoken part's page ('%s', want %s)",
+                 ra_ui_strip_text(ui), want);
+        ra_ui_follow(ui);
+        advance_ms(st, app, 40);
+        st_check(st, ra_ui_built_page(ui) == q, "Follow returns to the spoken part's page (p%d)", ra_ui_built_page(ui) + 1);
+
+        /* 3. A tap on either part seeks to the sentence (its cue start);
+         *    narration then shows the page the sentence starts on. */
+        for(int part = 1; part >= 0; part--) {
+            ra_ui_browse(ui, (q - 1 + part) - ra_ui_built_page(ui));
+            advance_ms(st, app, 40);
+            int y = f10_row_y(ui, s);
+            int32_t seeks = mock_backend_seek_count(app_backend(app));
+            ptr_tap(app, 120, y);
+            advance_ms(st, app, 60);
+            st_check(st, y > 0 && mock_backend_seek_count(app_backend(app)) == seeks + 1 &&
+                         mock_backend_last_seek_requested(app_backend(app)) == start,
+                     "a tap on the %s part (y %d) seeks to sentence %d at %d ms (requested %d)", part ? "second" : "first", y, s,
+                     (int)start, (int)mock_backend_last_seek_requested(app_backend(app)));
+            st_check(st, ra_ui_built_page(ui) == q - 1 && ra_ui_highlighted_sentence(ui) == s,
+                     "after the seek the page is where sentence %d starts (p%d, highlight %d)", s, ra_ui_built_page(ui) + 1,
+                     ra_ui_highlighted_sentence(ui));
+        }
+
+        /* 4. A hold on the second part bookmarks the sentence; a hold on the
+         *    first part says it is already bookmarked; the Contents row goes
+         *    back to the sentence's first page. */
+        int n0 = ra_ui_bookmark_count(ui);
+        ra_ui_browse(ui, q - ra_ui_built_page(ui));
+        advance_ms(st, app, 40);
+        pr_hold(app, 120, f10_row_y(ui, s), 700);
+        advance_ms(st, app, 40);
+        st_check(st, ra_ui_bookmark_count(ui) == n0 + 1 && ra_ui_bookmarks(ui)[n0].sentence == s &&
+                     ra_ui_bookmarks(ui)[n0].ms == start,
+                 "a hold on the second part bookmarks sentence %d at %d ms (%d bookmarks)", s, (int)start, ra_ui_bookmark_count(ui));
+        ra_ui_browse(ui, (q - 1) - ra_ui_built_page(ui));
+        advance_ms(st, app, 40);
+        pr_hold(app, 120, f10_row_y(ui, s), 700);
+        advance_ms(st, app, 40);
+        st_check(st, ra_ui_bookmark_count(ui) == n0 + 1 && strcmp(ra_ui_notice_text(ui), "Already bookmarked") == 0,
+                 "a hold on the first part says 'Already bookmarked' ('%s', %d bookmarks)", ra_ui_notice_text(ui), ra_ui_bookmark_count(ui));
+        st_shot(st, app, "84_f10_split_bookmarked_light");
+        ra_ui_browse(ui, (q + 1 < ch->page_count ? q + 1 : 0) - ra_ui_built_page(ui));
+        advance_ms(st, app, 40);
+        ra_ui_set_drawer_open(ui, 1);
+        advance_ms(st, app, 60);
+        lv_obj_t *row = ra_ui_button(ui, RA_UI_BTN_BOOKMARK_ROW0 + n0);
+        int32_t seeks = mock_backend_seek_count(app_backend(app));
+        st_check(st, row != NULL, "Contents lists the split sentence's bookmark");
+        if(row) {
+            lv_obj_scroll_to_view_recursive(row, LV_ANIM_OFF);
+            lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
+            advance_ms(st, app, 100);
+        }
+        st_check(st, mock_backend_seek_count(app_backend(app)) == seeks + 1 && mock_backend_last_seek_requested(app_backend(app)) == start &&
+                     ra_ui_built_page(ui) == q - 1,
+                 "the bookmark row seeks to %d ms and shows p%d (requested %d, page %d)", (int)start, q,
+                 (int)mock_backend_last_seek_requested(app_backend(app)), ra_ui_built_page(ui) + 1);
+        if(ra_ui_drawer_open(ui)) ra_ui_set_drawer_open(ui, 0);
+        advance_ms(st, app, 40);
+    }
+
+    ra_font_family_set(RA_FONT_VIBES);
+    ra_ui_refresh(ui);
+    advance_ms(st, app, 40);
+
+    /* 5. Pages are worked out at chapter load and on a font change; a page
+     *    turn builds one page, and playing polls build nothing. */
+    ra_ui_follow(ui);
+    ra_ui_on_play_pause(ui);
+    advance_ms(st, app, 200);
+    ra_ui_reset_counters(ui);
+    int page0 = ra_ui_built_page(ui);
+    advance_ms(st, app, 1000);
+    st_check(st, ra_ui_built_page(ui) != page0 || ra_ui_lv_set_count(ui) <= 2u * ra_ui_refresh_count(ui),
+             "playing polls stay cheap (%u sets over %u refreshes)", (unsigned)ra_ui_lv_set_count(ui), (unsigned)ra_ui_refresh_count(ui));
+    ra_ui_on_play_pause(ui);
+    advance_ms(st, app, 40);
+    ptr_detach();
+    app_destroy(app);
+    st_step_end(st, id, fb, NULL, "pages fill to the strip in both fonts and themes (last line <= %d px above it), %d sentences continue over a page; "
+                "split sentence followed over the turn, seek and bookmark on both parts", worst, splits_all);
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -6596,6 +6884,9 @@ int selftest_run(const selftest_opts_t *opts)
     step_inline_images(&st, &base);
     /* ---------------- Phase Q: F11 interactive transitions ---------------- */
     step_transitions(&st, &base);
+
+    /* ---------------- Phase R: F10 line-filled pages ---------------- */
+    step_fill_pages(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);

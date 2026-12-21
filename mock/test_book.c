@@ -86,7 +86,8 @@ static void show_chapter(ra_ui_t *ui, chapter_view_t *view, int pos)
     const chapter_meta_t *ch = &book.chapters[current];
     ra_ui_open_opts_t opts = {
         .book_title = book.title, .chapter_id = ch->id, .audio_id = ch->audio_id,
-        .media_ms = pos, .playing = 1, .start_following = 1, .figure_slot = view->fig_slot
+        .media_ms = pos, .playing = 1, .start_following = 1, .figure_slot = view->fig_slot,
+        .inline_map = view->inl.count ? &view->inl : NULL   /* as the app: rows the pages were laid out with */
     };
     ra_ui_open_chapter(ui, &view->chapter, view->lines, view->para, &opts);
 }
@@ -100,35 +101,14 @@ static int step(void)
 }
 
 /* Following one cue per sentence misses continuation and unspoken pages.
- * Visit every page and reconstruct the original strings from visible rows. */
+ * Visit every page and reconstruct the original strings from visible rows
+ * (a sentence split over pages, F10, from both of its parts). */
 static int check_pages(ra_ui_t *ui, chapter_view_t *v)
 {
     ra_chapter_t *ch = &v->chapter;
     const char *cursor[RA_MAX_SENTENCES];
-    char marker[RA_MAX_SENTENCES][32];
-    for (int i = 0; i < ch->sentence_count; i++) {
-        cursor[i] = v->lines[i];
-        /* A registered marker replaces its numeric prefix with an icon.
-         * A lookalike in plain text must retain the original prefix. */
-        if (v->fig_slot[i]) {
-            int num, prefix = 0;
-            sscanf(cursor[i], "[Figure %d]%n", &num, &prefix);
-            REQUIRE(prefix > 0);
-            cursor[i] += prefix;
-            while (*cursor[i] == ' ') cursor[i]++;
-            /* The separate numbered caption must still appear in full
-             * on its own row. Only its marker may use the short action. */
-            if (i + 1 < ch->sentence_count) {
-                int next;
-                char sep = 0;
-                if (sscanf(v->lines[i + 1], " Figure %d%c", &next, &sep) >= 1 &&
-                    next == num && (!sep || sep == ' ' || sep == '.' || sep == ':')) {
-                    snprintf(marker[i], sizeof marker[i], "View figure %d", num);
-                    cursor[i] = marker[i];
-                }
-            }
-        }
-    }
+    /* Figure rows are whole rows with their own words (checked below). */
+    for (int i = 0; i < ch->sentence_count; i++) cursor[i] = v->lines[i];
     show_chapter(ui, v, ch->start_ms);
     REQUIRE(ch->page_count > 0);
     for (int page = 0; page < ch->page_count; ++page) {
@@ -136,34 +116,14 @@ static int check_pages(ra_ui_t *ui, chapter_view_t *v)
         int first = ra_ui_first_sentence_on_page(ch, page);
         int end = first + ra_ui_sentence_widget_count(ui);
         REQUIRE(first >= 0 && end > first && end <= ch->sentence_count);
-        REQUIRE(ra_ui_built_page(ui) == page && !ra_ui_layout_overflow_px(ui));
-        if (ra_ui_preview_sentence(ui) >= 0) {
-            REQUIRE(ra_ui_preview_sentence(ui) == end && end < ch->sentence_count && !v->fig_slot[end]);
-            lv_obj_t *row = ra_ui_sentence_widget(ui, first);
-            REQUIRE(row);
-            lv_obj_t *preview = lv_obj_get_child(lv_obj_get_parent(row), -1);
-            REQUIRE(preview && lv_obj_is_visible(preview));
-            REQUIRE(lv_obj_get_y(preview) + lv_obj_get_height(preview) <= RA_UI_PAGE_BUDGET);
-            REQUIRE(lv_label_get_long_mode(preview) == LV_LABEL_LONG_MODE_WRAP);
-            const char *prefix = lv_label_get_text(preview);
-            size_t bytes = strlen(prefix);
-            if (strcmp(prefix, v->lines[end])) {
-                /* Whole lines in body ink, no "..." added: cut on a word. */
-                REQUIRE(bytes < strlen(v->lines[end]));
-                char after = v->lines[end][bytes];
-                REQUIRE(after == ' ' || after == '\n' || after == '\r' || after == '\t');
-            }
-            REQUIRE(bytes && !strncmp(v->lines[end], prefix, bytes));
-            lv_point_t size;
-            lv_text_get_size(&size, prefix, ra_font_body, 0, RA_UI_TEXT_LINE_SPACE,
-                             RA_UI_SENT_TEXT_W, LV_TEXT_FLAG_NONE);
-            if (size.y + 2 * RA_UI_SENT_PAD_V != lv_obj_get_height(preview)) {
-                fprintf(stderr, "preview height: ch=%d page=%d item=%d bytes=%zu need=%d have=%d\n",
-                        current + 1, page + 1, end, bytes, (int)size.y + 2 * RA_UI_SENT_PAD_V,
-                        (int)lv_obj_get_height(preview));
-            }
-            REQUIRE(size.y + 2 * RA_UI_SENT_PAD_V == lv_obj_get_height(preview));
+        if (ra_ui_layout_overflow_px(ui)) {
+            fprintf(stderr, "DBG overflow ch=%d page=%d/%d first=%d end=%d over=%d off=%u\n", current + 1, page + 1,
+                    ch->page_count, first, end, ra_ui_layout_overflow_px(ui), (unsigned)ch->page_offset[page]);
+            for (int i = first; i < end; ++i)
+                fprintf(stderr, "  s%d fig=%d inl=%d para=%d h=%d '%.60s'\n", i, v->fig_slot[i], ra_ui_inline_slot(ui, i), v->para[i],
+                        (int)lv_obj_get_height(ra_ui_sentence_widget(ui, i)), v->lines[i]);
         }
+        REQUIRE(ra_ui_built_page(ui) == page && !ra_ui_layout_overflow_px(ui));
         for (int i = first; i < end; ++i) {
             lv_obj_t *label = ra_ui_sentence_widget(ui, i);
             REQUIRE(label && lv_obj_is_visible(label));
@@ -176,6 +136,17 @@ static int check_pages(ra_ui_t *ui, chapter_view_t *v)
             else REQUIRE(ra_ui_figure_slot(ui, i) == -1);
             const char *part = lv_label_get_text(label);
             size_t bytes = strlen(part);
+            if (ra_ui_inline_slot(ui, i) >= 0) {   /* an image row: no words */
+                cursor[i] = "";
+                continue;
+            }
+            if (v->fig_slot[i]) {
+                /* A figure row is one whole row: "Figure N", with " · caption"
+                 * cut to one line when no caption line follows (7.1). */
+                REQUIRE(!strncmp(part, "Figure ", 7));
+                cursor[i] = "";
+                continue;
+            }
             REQUIRE((bytes || (v->fig_slot[i] && !*cursor[i])) && !strncmp(cursor[i], part, bytes));
             cursor[i] += bytes;
         }
