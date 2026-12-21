@@ -187,6 +187,7 @@ static int check_column(ra_ui_t *ui, chapter_view_t *v)
     memset(seen, 0, sizeof seen);
     memset(hit, 0, sizeof hit);
     show_chapter(ui, v, ch->start_ms);
+    lv_obj_update_layout(lv_screen_active());   /* screen coords for the hit test, as after a frame */
     REQUIRE(ch->page_count > 0 && ra_ui_column_h(ui) > 0 && ch->line_count > 0);
     /* The items only move forward through the text. */
     for (int k = 1; k < ch->line_count; ++k)

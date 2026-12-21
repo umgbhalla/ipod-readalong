@@ -10,15 +10,6 @@
 #include <stdio.h>
 #include <string.h>
 
-/* A reader row shows its sentence; balanced line breaks (ra_rag_breaks)
- * turn some of its spaces into '\n' and nothing else. */
-static int row_text_is(const char *shown, const char *text)
-{
-    if(!shown || !text) return 0;
-    for(; *text; shown++, text++)
-        if(*shown != *text && !(*shown == '\n' && *text == ' ')) return 0;
-    return *shown == 0;
-}
 
 static int count, current, selected;
 static ra_chapter_t chapter;
@@ -105,6 +96,23 @@ static void open_figure(void *ctx, int slot, int sentence)
     figures++;
 }
 
+/* A point on sentence s's first glyph run in view (paragraph flow). */
+static int run_xy(ra_ui_t *ui, int s, int *x, int *y)
+{
+    lv_area_t r[8];
+    int n = ra_ui_sentence_runs(ui, s, r, 8);
+    if(n <= 0) return 0;
+    *x = (r[0].x1 + r[0].x2) / 2;
+    *y = (r[0].y1 + r[0].y2) / 2;
+    return 1;
+}
+
+static int shown_is(ra_ui_t *ui, int s, const char *text)
+{
+    static char buf[8192];
+    return ra_ui_sentence_shown(ui, s, buf, (int)sizeof buf) >= 1 && !strcmp(buf, text);
+}
+
 static void check_rows(void)
 {
     const char *text[] = {"One.", "Two.", "Three.", "Four.", "Five."};
@@ -124,20 +132,29 @@ static void check_rows(void)
     ra_ui_t *ui = ra_ui_create(lv_screen_active(), &callbacks);
     assert(ui);
     ra_ui_open_chapter(ui, &chapter, text, para, &opts);
+    lv_obj_update_layout(lv_screen_active());
     assert(ra_ui_sentence_widget_count(ui) == 5 && ra_ui_scroll_max(ui) == 0);
+    /* Paragraph flow: the sentences of a paragraph run together on shared
+     * lines; the next paragraph starts a line of its own, below a gap and
+     * the paragraph spacing. */
     lv_obj_t *w[5];
+    lv_area_t run[5];
     for(int s = 0; s < 5; s++) {
         w[s] = ra_ui_sentence_widget(ui, s);
-        assert(w[s]);
-        lv_obj_update_layout(w[s]);
-        assert(lv_obj_is_visible(w[s]) && row_text_is(lv_label_get_text(w[s]), text[s]));
-        lv_area_t a;
-        lv_obj_get_coords(w[s], &a);
-        assert(a.y1 == RA_UI_TEXT_COL_Y + ra_ui_row_top(ui, s) && lv_obj_get_height(w[s]) == ra_ui_row_height(ui, s));
-        if(s) assert(ra_ui_row_top(ui, s) == ra_ui_row_top(ui, s - 1) + ra_ui_row_height(ui, s - 1) + RA_UI_SENT_GAP);
+        assert(w[s] && lv_obj_is_visible(w[s]) && shown_is(ui, s, text[s]));
+        assert(ra_ui_sentence_runs(ui, s, &run[s], 1) == 1);
     }
-    assert(lv_obj_get_style_pad_top(w[2], 0) == RA_UI_SENT_PAD_V + RA_UI_PARA_EXTRA);
-    assert(lv_obj_get_style_pad_top(w[1], 0) == RA_UI_SENT_PAD_V);
+    assert(w[0] == w[1] && w[2] == w[3] && w[3] == w[4] && w[1] != w[2]);
+    assert(run[1].y1 == run[0].y1 && run[1].x1 > run[0].x2 && run[3].y1 == run[2].y1 && run[4].x1 > run[3].x2);
+    assert(ra_ui_row_top(ui, 1) == ra_ui_row_top(ui, 0) && ra_ui_row_top(ui, 4) == ra_ui_row_top(ui, 2));
+    assert(ra_ui_row_top(ui, 2) >= ra_ui_row_top(ui, 0) + ra_ui_row_height(ui, 0) + RA_UI_SENT_GAP);
+    lv_area_t c0, c2;
+    lv_obj_get_coords(w[0], &c0);
+    lv_obj_get_coords(w[2], &c2);
+    assert(c0.y1 == RA_UI_TEXT_COL_Y + ra_ui_row_top(ui, 0) && c2.y1 == RA_UI_TEXT_COL_Y + ra_ui_row_top(ui, 2));
+    assert(run[0].y1 - c0.y1 == RA_UI_SENT_PAD_V);
+    assert(run[2].y1 - c2.y1 == RA_UI_SENT_PAD_V + RA_UI_PARA_EXTRA);
+    int objects = ra_ui_row_objects(ui);
     for(int i = 0; i < 20; ++i) {
         ra_ui_update(ui, "main", 2100, 1);
         assert(ra_ui_highlighted_sentence(ui) == 2 && ra_ui_sentence_widget(ui, 2) == w[2]);
@@ -145,28 +162,36 @@ static void check_rows(void)
         ra_ui_refresh(ui);
         ra_ui_update(ui, "main", 3100, 1);
         assert(ra_ui_sentence_widget(ui, 4) == w[4] && ra_ui_highlighted_sentence(ui) == 3);
-        assert(lv_color_eq(lv_obj_get_style_text_color(w[4], 0), lv_color_hex(ra_theme()->ink_body)));
-        assert(lv_color_eq(lv_obj_get_style_text_color(w[3], 0), lv_color_hex(ra_theme()->mark_ink)));
+        /* The tint covers exactly the spoken sentence's run. */
+        uint32_t tint, ink;
+        assert(ra_ui_sentence_look(ui, 4, &tint, &ink, NULL) && tint == RA_UI_NO_TINT && ink == ra_theme()->ink_body);
+        assert(ra_ui_sentence_look(ui, 3, &tint, &ink, NULL) && tint == ra_theme()->mark_tint && ink == ra_theme()->mark_ink);
+        assert(ra_ui_sentence_look(ui, 2, &tint, &ink, NULL) && tint == RA_UI_NO_TINT && ink == ra_theme()->ink_body);
         assert(!ra_ui_layout_overflow_px(ui));
-        lv_obj_send_event(w[4], LV_EVENT_CLICKED, NULL);
+        /* A tap on a glyph seeks its sentence, even mid-line. */
+        int x, y;
+        assert(run_xy(ui, 4, &x, &y) && ra_ui_column_hit_xy(ui, x, y) == 4);
+        assert(ra_ui_on_column_tap_xy(ui, x, y) == 4);
         assert(taps == i+1 && tapped_ms == 4000);
         ra_ui_update(ui, "main", 0, 1);
         assert(ra_ui_sentence_widget(ui, 0) == w[0] && ra_ui_scroll_y(ui) == 0);
     }
-    assert(ra_ui_row_objects(ui) == 5);
-    /* A marker row (figure icon) has its own action, even at the same index. */
+    assert(ra_ui_row_objects(ui) == objects);
+    /* A marker row (figure icon) is a block of its own with its own action,
+     * even at the same index. */
     const uint8_t markers[] = {0, 3, 0, 0, 0};
     opts.figure_slot = markers;
     for(int i = 0; i < 12; ++i) {
         opts.figure_slot = i % 2 ? NULL : markers;
         assert(!ra_ui_paginate_with_figures(&chapter, text, para, opts.figure_slot, NULL));   /* as a host does */
         ra_ui_open_chapter(ui, &chapter, text, para, &opts);
+        lv_obj_update_layout(lv_screen_active());
         lv_obj_t *second = ra_ui_sentence_widget(ui, 1);
-        assert(second && ra_ui_row_objects(ui) == 5);
+        assert(second);
         if(i % 2) {
-            assert(!lv_obj_get_child_count(second) && lv_obj_get_style_pad_left(second, 0) == RA_UI_SENT_PAD_H);
-            assert(lv_color_eq(lv_obj_get_style_text_color(second, 0), lv_color_hex(ra_theme()->ink_body)));
-            assert(row_text_is(lv_label_get_text(second), text[1]));
+            assert(ra_ui_figure_slot(ui, 1) == -1 && shown_is(ui, 1, text[1]));
+            uint32_t tint, ink;
+            assert(ra_ui_sentence_look(ui, 1, &tint, &ink, NULL) && ink == ra_theme()->ink_body);
         }
         else {
             assert(lv_obj_get_child_count(second) == 2 && ra_ui_row_height(ui, 1) == RA_UI_FIG_ROW_H);
@@ -174,6 +199,9 @@ static void check_rows(void)
             assert(lv_color_eq(lv_obj_get_style_text_color(second, 0), lv_color_hex(ra_theme()->accent)));
             assert(lv_color_eq(lv_obj_get_style_image_recolor(lv_obj_get_child(second, 0), 0),
                                lv_color_hex(ra_theme()->accent)));
+            /* The block splits the paragraph: 0 above it, 2.. below. */
+            assert(ra_ui_row_top(ui, 1) >= ra_ui_row_top(ui, 0) + ra_ui_row_height(ui, 0));
+            assert(ra_ui_row_top(ui, 2) >= ra_ui_row_top(ui, 1) + ra_ui_row_height(ui, 1));
         }
         assert(!ra_ui_layout_overflow_px(ui));
         ra_theme_set(i % 2 ? RA_THEME_LIGHT : RA_THEME_DARK);
@@ -187,10 +215,16 @@ static void check_rows(void)
     opts.figure_slot = NULL;
     assert(!ra_ui_paginate(&chapter, text, para, NULL));
     ra_ui_open_chapter(ui, &chapter, text, para, &opts);
+    lv_obj_update_layout(lv_screen_active());
     lv_obj_t *second = ra_ui_sentence_widget(ui, 1);
     assert(second && lv_obj_get_child_count(second) == 0);
-    lv_obj_send_event(second, LV_EVENT_CLICKED, NULL);
+    int x, y;
+    assert(run_xy(ui, 1, &x, &y) && ra_ui_on_column_tap_xy(ui, x, y) == 1);
     assert(figures == 1 && taps == 21 && tapped_ms == 1000);
+    /* A hold bookmarks the sentence under the finger. */
+    int marks = ra_ui_bookmark_count(ui);
+    ra_ui_on_hold_sentence(ui, ra_ui_column_hit_xy(ui, x, y));
+    assert(ra_ui_bookmark_count(ui) == marks + 1);
     ra_theme_set(RA_THEME_LIGHT);
     ra_ui_destroy(ui);
 }
@@ -241,8 +275,11 @@ static void check_caption(int family, int illustrated)
     int screens = 0;
     while(ra_ui_scroll_y(ui) + RA_UI_TEXT_COL_H < h) {
         lv_obj_t *label = ra_ui_sentence_widget(ui, 0);
-        assert(label && row_text_is(lv_label_get_text(label), tall) && !lv_obj_get_child_count(label));
-        assert(ra_ui_live_rows(ui) == 1 && !ra_ui_layout_overflow_px(ui));
+        lv_obj_update_layout(lv_screen_active());
+        lv_area_t rr[32];
+        /* Paragraph flow: lines of its text fill the view (no icon). */
+        assert(label && !lv_obj_get_child_count(label) && ra_ui_sentence_runs(ui, 0, rr, 32) >= 10);
+        assert(ra_ui_live_rows(ui) == ra_ui_live_lines(ui) && !ra_ui_layout_overflow_px(ui));
         assert(ra_ui_browse(ui, 1));
         screens++;
     }
@@ -274,17 +311,25 @@ static void check_line_count(int family)
         lv_text_get_size(&size, cases[i], ra_font_body, 0, RA_UI_TEXT_LINE_SPACE,
                          RA_UI_SENT_TEXT_W, LV_TEXT_FLAG_NONE);
         int rows = (size.y + RA_UI_TEXT_LINE_SPACE) / pitch;
+        /* Paragraph flow lays out lines with lv_text_get_next_line: a
+         * trailing line break opens no empty line after it. */
+        size_t cl = strlen(cases[i]);
+        if(cl > 1 && (cases[i][cl - 1] == '\n' || cases[i][cl - 1] == '\r')) rows--;
         int height = 0;
         yields = 0;
         assert(!ra_ui_paginate(&chapter, &cases[i], NULL, &height));
-        /* F12: one row of the item's whole height, on one page chunk. */
+        /* F12 + paragraph flow: the sentence's box is its lines' whole
+         * height; a sentence longer than a page runs on over pages (each
+         * turning at its share of the sentence, F10). */
         int want = rows * pitch - RA_UI_TEXT_LINE_SPACE + padding;
-        assert(chapter.page_count == 1 && chapter.sentence_h[0] == (uint32_t)want);
-        assert(height == want);
+        assert(chapter.sentence_h[0] == (uint32_t)want);
         if(cases[i] != long_item) {
+            assert(chapter.page_count == 1 && height == want + RA_UI_SENT_GAP);   /* the gap under a block is its last item's */
             assert(yields == 0);
             continue;
         }
+        assert(chapter.page_count > 1 && height <= RA_UI_PAGE_BUDGET + RA_UI_SENT_GAP);
+        for(int pg = 1; pg < chapter.page_count; pg++) assert(chapter.page_offset[pg] > 0 && chapter.page_frac[pg] > 0);
         assert(yields >= 10);
         int count = chapter.page_count;
         chapter.page_count = 2;
@@ -346,11 +391,24 @@ static void check_tall(int family)
         for(int ms = 50; ms < 1000; ms += 50) {
             ra_ui_update(ui, "main", s*1000 + ms, 1);
             int32_t y = ra_ui_scroll_y(ui);
-            int32_t line = ra_ui_row_top(ui, s) + (int32_t)((int64_t)h * ms / 1000) - y;
+            /* The spoken line: the one holding the spoken word (inside a
+             * word longer than a line, its time share of the word). */
+            int32_t now = s*1000 + ms;
+            int w = ra_word_at(&chapter, s, text[s], now);
+            uint32_t b0 = 0, b1 = 0;
+            assert(w >= 0 && ra_word_span(text[s], w, &b0, &b1));
+            int32_t t0 = ra_word_start_ms(&chapter, s, text[s], w), t1 = ra_word_start_ms(&chapter, s, text[s], w + 1);
+            if(t1 <= t0) t1 = (s+1)*1000;
+            uint32_t b = b0 + (uint32_t)((uint64_t)(b1 - b0) * (uint32_t)(now - t0 > t1 - t0 ? t1 - t0 : now - t0) / (uint32_t)(t1 - t0));
+            int bx = 0, base = 0;
+            lv_obj_update_layout(lv_screen_active());
+            int on = ra_ui_sentence_byte_xy(ui, s, b, &bx, &base);
+            int32_t line = base - RA_UI_TEXT_COL_Y;
             assert(y >= prev && ra_ui_highlighted_sentence(ui) == s);
-            /* The spoken line in view: in its upper two thirds, unless the
-             * column is at its end. */
-            assert(line >= 0 && (line <= 2 * RA_UI_TEXT_COL_H / 3 || (y == ra_ui_scroll_max(ui) && line < RA_UI_TEXT_COL_H)));
+            /* In view, in its upper two thirds, unless the column is at
+             * its end. */
+            assert(on && line >= 0 && (line <= 2 * RA_UI_TEXT_COL_H / 3 + lv_font_get_line_height(ra_font_body) ||
+                                       (y == ra_ui_scroll_max(ui) && line < RA_UI_TEXT_COL_H)));
             prev = y;
         }
         assert(prev > ra_ui_row_top(ui, s));
@@ -359,8 +417,9 @@ static void check_tall(int family)
             ra_ui_scroll_to(ui, ra_ui_row_top(ui, s) + k * (h - RA_UI_TEXT_COL_H) / 2);
             lv_obj_t *row = ra_ui_sentence_widget(ui, s);
             assert(row);
-            lv_obj_update_layout(row);
-            assert(lv_obj_is_visible(row) && row_text_is(lv_label_get_text(row), text[s]));
+            lv_obj_update_layout(lv_screen_active());
+            lv_area_t rr[32];
+            assert(lv_obj_is_visible(row) && ra_ui_sentence_runs(ui, s, rr, 32) > 0);
             assert(!ra_ui_layout_overflow_px(ui) && ra_ui_highlighted_sentence(ui) == s);
             int y = RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H / 2;
             assert(ra_ui_column_hit(ui, y) == s);
@@ -375,11 +434,13 @@ static void check_tall(int family)
     }
     ra_ui_update(ui, "main", 3200, 1);
     assert(ra_ui_highlighted_sentence(ui) == 3 && ra_ui_scroll_y(ui) == ra_ui_scroll_max(ui));
-    assert(row_text_is(lv_label_get_text(ra_ui_sentence_widget(ui, 3)), text[3]));
+    lv_obj_update_layout(lv_screen_active());
+    assert(shown_is(ui, 3, text[3]));
     ra_ui_browse(ui, -1);
     assert(ra_ui_sentence_widget(ui, 2) && !ra_ui_layout_overflow_px(ui));
     int anchor = ra_ui_first_visible(ui);
-    int32_t rel = ra_ui_row_top(ui, anchor) - ra_ui_scroll_y(ui);
+    lv_obj_update_layout(lv_screen_active());
+    int top_s = ra_ui_column_hit_xy(ui, -1, RA_UI_TEXT_COL_Y + 1);
     lv_display_t *display = lv_display_get_default();
     assert(lv_display_is_invalidation_enabled(display));
     if(family == RA_FONT_INTER) lv_display_enable_invalidation(display, false);
@@ -390,10 +451,13 @@ static void check_tall(int family)
         lv_display_enable_invalidation(display, true);
     }
     assert(lv_display_is_invalidation_enabled(display));
-    /* The first sentence in view stays at its offset (unless the new
+    /* Paragraph flow: the first line in view is kept by its text (its
+     * sentence and byte map to its line in the new layout), so the first
+     * sentence in view and the one at the top stay (unless the new
      * column's end clamps it). */
     int32_t now_y = ra_ui_scroll_y(ui);
-    if(now_y < ra_ui_scroll_max(ui)) assert(ra_ui_first_visible(ui) == anchor && ra_ui_row_top(ui, anchor) - now_y == rel);
+    lv_obj_update_layout(lv_screen_active());
+    if(now_y < ra_ui_scroll_max(ui)) assert(ra_ui_first_visible(ui) == anchor && ra_ui_column_hit_xy(ui, -1, RA_UI_TEXT_COL_Y + 1) == top_s);
     else assert(ra_ui_row_in_view(ui, anchor) || ra_ui_row_top(ui, anchor) < now_y);
     assert(ra_ui_sentence_widget(ui, 2) && !ra_ui_layout_overflow_px(ui));
     ra_ui_destroy(ui);
@@ -442,8 +506,14 @@ static void check_column(int family, int theme)
     ra_ui_t *ui = ra_ui_create(lv_screen_active(), &cb);
     ra_ui_open_chapter(ui, &chapter, text, para, &opts);
     assert(ra_ui_row_height(ui, 20) == RA_UI_FIG_ROW_H);
-    for(int s = 1; s < N; s++)
-        assert(ra_ui_row_top(ui, s) == ra_ui_row_top(ui, s - 1) + ra_ui_row_height(ui, s - 1) + RA_UI_SENT_GAP);
+    /* Paragraph flow: a paragraph's sentences share lines (a sentence
+     * starts on the line the one before it ends on, or the next one); a
+     * paragraph starts below the one before by a gap. */
+    for(int s = 1; s < N; s++) {
+        int32_t prev_bot = ra_ui_row_top(ui, s - 1) + ra_ui_row_height(ui, s - 1);
+        if(para[s] || figs[s] || figs[s - 1]) assert(ra_ui_row_top(ui, s) == prev_bot + RA_UI_SENT_GAP);
+        else assert(ra_ui_row_top(ui, s) >= ra_ui_row_top(ui, s - 1) && ra_ui_row_top(ui, s) <= prev_bot);
+    }
     assert(ra_ui_column_h(ui) == ra_ui_row_top(ui, N - 1) + ra_ui_row_height(ui, N - 1) + RA_UI_COL_PAD_V);
     static int seen[N];
     memset(seen, 0, sizeof seen);
@@ -458,17 +528,21 @@ static void check_column(int family, int theme)
             int32_t r0 = ra_ui_row_top(ui, s) - top, r1 = r0 + ra_ui_row_height(ui, s);
             int vis = r1 > 0 && r0 < RA_UI_TEXT_COL_H;
             lv_obj_t *w = ra_ui_sentence_widget(ui, s);
-            assert(!vis == !w);
+            /* (a line's item reaches over the gap under its block) */
+            assert(!vis == !w || (w && r1 <= 0 && r1 > -RA_UI_SENT_GAP - 1));
             if(!w) continue;
             bound++;
             seen[s] = 1;
-            lv_obj_update_layout(w);
+            lv_obj_update_layout(lv_screen_active());
             lv_area_t a;
             lv_obj_get_coords(w, &a);
-            assert(a.y1 == RA_UI_TEXT_COL_Y + r0 && lv_obj_get_height(w) == ra_ui_row_height(ui, s));
-            if(!figs[s]) assert(row_text_is(lv_label_get_text(w), text[s]));
+            /* Its first line in view (a figure: its row) at its measured top. */
+            if(figs[s] || r0 >= 0) assert(a.y1 == RA_UI_TEXT_COL_Y + r0);
+            if(figs[s]) assert(lv_obj_get_height(w) == ra_ui_row_height(ui, s));
+            else if(r0 >= 0 && r1 <= RA_UI_TEXT_COL_H) assert(shown_is(ui, s, text[s]));   /* whole in view: its exact text */
         }
-        assert(bound == ra_ui_live_rows(ui) && bound <= RA_UI_MAX_LIVE_ROWS && bound >= 3);
+        assert(bound == ra_ui_sentence_widget_count(ui) && bound >= 3);
+        assert(ra_ui_line_objects(ui) <= RA_UI_MAX_LIVE_LINES && ra_ui_live_rows(ui) <= RA_UI_MAX_LIVE_ROWS + RA_UI_MAX_LIVE_LINES);
         assert(!ra_ui_layout_overflow_px(ui));
         int pct = ra_ui_scroll_percent(ui);
         assert(pct >= last_pct && strstr(ra_ui_position_text(ui), "%"));
@@ -480,8 +554,8 @@ static void check_column(int family, int theme)
         if(top >= ra_ui_scroll_max(ui)) break;
     }
     for(int s = 0; s < N; s++) assert(seen[s]);
-    assert(last_pct == 100 && ra_ui_live_rows_max(ui) <= RA_UI_MAX_LIVE_ROWS);
-    assert(ra_ui_row_objects(ui) <= RA_UI_MAX_LIVE_ROWS);
+    assert(last_pct == 100 && ra_ui_live_rows_max(ui) <= RA_UI_MAX_LIVE_ROWS + RA_UI_MAX_LIVE_LINES);
+    assert(ra_ui_row_objects(ui) <= RA_UI_MAX_LIVE_ROWS + RA_UI_MAX_LIVE_LINES);
     assert(bar_y + lv_obj_get_height(bar) == RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H);
     printf("column %s %s: %d rows, %d px, %d positions, at most %d row labels (pool %d)\n",
            family == RA_FONT_VIBES ? "vibes" : "inter", theme == RA_THEME_DARK ? "dark" : "light",

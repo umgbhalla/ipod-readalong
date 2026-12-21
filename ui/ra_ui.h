@@ -440,6 +440,18 @@ int ra_ui_sentence_shown(const ra_ui_t *ui, int s, char *buf, int cap);
  * whose glyph run is under it (x < 0: the line's first). -1 none, -2 the
  * rows under the chapter's end. */
 int ra_ui_column_hit_xy(const ra_ui_t *ui, int x, int y);
+/* How the lines in view draw sentence s of flowed text: the tint behind its
+ * glyph runs (RA_UI_NO_TINT none), its text colour and font. 0 when no live
+ * line has a piece of it. */
+#define RA_UI_NO_TINT 0xFFFFFFFFu
+int ra_ui_sentence_look(const ra_ui_t *ui, int s, uint32_t *tint, uint32_t *ink, const lv_font_t **font);
+/* Where the first live line holding sentence s starts its text (px from the
+ * column's left: padding, block indent, rule) and its left rule's height
+ * (0 none). 0 when no live line has a piece of it. */
+int ra_ui_sentence_inset(const ra_ui_t *ui, int s, int *text_x, int *rule_h);
+/* Screen x where plain byte b of sentence s is drawn and that line's
+ * baseline y; 0 when its line is not in view. */
+int ra_ui_sentence_byte_xy(const ra_ui_t *ui, int s, uint32_t byte, int *x, int *baseline);
 int ra_ui_on_column_tap_xy(ra_ui_t *ui, int x, int y);
 int ra_ui_live_rows_max(const ra_ui_t *ui);      /* most ever bound at once */
 int ra_ui_row_objects(const ra_ui_t *ui);        /* row labels created (pool) */
