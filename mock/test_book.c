@@ -11,6 +11,7 @@
 #undef hb_os_heap_largest
 #include "ra_chapter.h"
 #include <stdalign.h>
+#include <time.h>
 
 #define REQUIRE(ok) do { if (!(ok)) { fprintf(stderr, "failed: %s at %d\n", #ok, __LINE__); exit(1); } } while (0)
 static alignas(16) unsigned char arena[4 << 20];
@@ -77,6 +78,42 @@ static package_t book;
 static char manifest[RA_MANIFEST_BYTES + 1];
 static int current;
 
+/* The simulated mixer clock pays for I/O and MP3 decode. Keep the actual
+ * host cost (including reader updates) separate from that device model. */
+static uint64_t host_us(void)
+{
+    struct timespec ts;
+    REQUIRE(clock_gettime(CLOCK_MONOTONIC, &ts) == 0);
+    return (uint64_t)ts.tv_sec * 1000000u + ts.tv_nsec / 1000;
+}
+
+static uint32_t min_lead_ms = UINT32_MAX, lead_samples;
+
+static void observe_lead(void)
+{
+    ra_out_stats_t out;
+    ra_out_get_stats(&out);
+    if (out.source_done) return;  /* intentional end-of-file drain */
+    uint32_t ms = (uint64_t)ra_out_confirmed_lead() * 1000 / cfg.out_rate;
+    if (ms < min_lead_ms) min_lead_ms = ms;
+    ++lead_samples;
+}
+
+/* A book can produce more events than the host trace array holds. Check
+ * and drain it every loop so late decoder errors cannot disappear. */
+static void check_trace(void)
+{
+    REQUIRE(nT < (int)(sizeof T / sizeof T[0]));
+    for (int i = 0; i < nT; ++i) {
+        if (!strcmp(T[i].tag, "RADEC") || !strcmp(T[i].tag, "RAERR") ||
+            !strcmp(T[i].tag, "RALOST") || !strcmp(T[i].tag, "RAHWERR")) {
+            fprintf(stderr, "%s %u %u\n", T[i].tag, T[i].v1, T[i].v2);
+            exit(1);
+        }
+    }
+    nT = 0;
+}
+
 static int current_chapter(void *ctx) { return current; }
 static int chapter_count(void *ctx) { return book.chapter_count; }
 static const char *chapter_title(void *ctx, int i) { return book.chapters[i].title; }
@@ -98,6 +135,20 @@ static int step(void)
     int rc = chapter_step(&load, read_text, ra_ui_paginate_step);
     if (rc < 0) fprintf(stderr, "Failed to prepare %s at phase %d\n", load.meta->id, phase);
     return rc;
+}
+
+/* The UI stages one slice per frame (app/readalong.c:1645), independently
+ * of the worker's 20/45 ms sleep. Model at most 100 slices/s, below the
+ * 114.82 callbacks/s observed on device (G8). Charge every read to the
+ * mixer and let a read that straddles the wake time delay the next tick. */
+static void refill_sleep(uint32_t delay)
+{
+    uint64_t wake = g_now_us + delay;
+    while (load.phase != CH_READY && g_now_us + 10000u <= wake) {
+        sim_advance(10000u);
+        REQUIRE(step() >= 0);
+    }
+    if (g_now_us < wake) sim_advance((uint32_t)(wake - g_now_us));
 }
 
 /* F12: scroll the whole column of the chapter, half a view at a time, and
@@ -204,6 +255,8 @@ int main(int argc, char **argv)
         return 0;
     }
     REQUIRE(!strcmp(argv[1], "50") || !strcmp(argv[1], "100") || !strcmp(argv[1], "200"));
+    /* Run the reader's follow timers. There is no LCD in this test. */
+    lv_timer_pause(lv_display_get_refr_timer(display));
     unsigned speed = (unsigned)atoi(argv[1]);
     REQUIRE(book.file_count == 1);
     const ra_stream_info_t *in = &book.files[0].stream;
@@ -226,11 +279,16 @@ int main(int argc, char **argv)
     uint64_t frames = 0, sample = 0;
     unsigned ticks = 0, slow = 0, polls = 0, turns = 0, overflow = 0;
     int preparing = 0, worst = 0, last_page = -1, markers = primary.fig_count;
-    uint32_t last_poll = 0;
+    uint32_t last_poll = 0, last_tick = 0;
+    uint64_t max_host_us = 0;
     puts("played_ms,position_ms,max_drift_ms,largest_free,chapter,underruns,starves,segments,"
-         "lv_free,lv_largest,lv_frag,turns,polls,overflow");
+         "lv_free,lv_largest,lv_frag,turns,polls,overflow,min_lead_ms,lead_samples,"
+         "max_loop_us,max_tick_us,max_host_us");
     for (;;) {
+        uint64_t started = host_us();
+        observe_lead();
         ra_audio_tick();
+        observe_lead();
         ra_audio_state_t st;
         ra_audio_get_state(&st);
         REQUIRE((st.playing || st.ended) && nV == 1 && !V[0].quiet);
@@ -245,6 +303,9 @@ int main(int argc, char **argv)
         int drift = abs(st.pos_ms - media);
         if (drift > worst) worst = drift;
 
+        lv_tick_inc(elapsed - last_tick);
+        last_tick = elapsed;
+        if (ra_ui_scroll_moving(ui)) lv_timer_handler();
         int next = chapter_at(book.chapters, book.chapter_count, current, st.pos_ms);
         if (next != current) {
             REQUIRE(next == current + 1 && preparing == next && load.phase == CH_READY);
@@ -258,9 +319,7 @@ int main(int argc, char **argv)
             preparing++;
             chapter_begin(&load, views[preparing % 2], &book.chapters[preparing]);
         }
-        if (load.phase != CH_READY) REQUIRE(step() >= 0);
         if (!polls || elapsed - last_poll >= 100 || st.ended) {
-            lv_tick_inc(elapsed - last_poll);
             last_poll = elapsed;
             polls++;
             ra_ui_update(ui, book.files[0].id, st.pos_ms, st.playing);
@@ -272,16 +331,20 @@ int main(int argc, char **argv)
                 if (ra_ui_layout_overflow_px(ui) > 0) overflow++;
             }
         }
+        check_trace();
         if (elapsed >= sample || st.ended) {
             ra_audio_perf_t p;
             ra_audio_get_perf(&p);
             lv_mem_monitor_t mem;
             lv_mem_monitor(&mem);
-            printf("%u,%d,%d,%u,%d,%u,%u,%u,%zu,%zu,%u,%u,%u,%u\n",
+            printf("%u,%d,%d,%u,%d,%u,%u,%u,%zu,%zu,%u,%u,%u,%u,%u,%u,%u,%u,%llu\n",
                    elapsed, st.pos_ms, worst, hb_os_heap_largest(), current + 1, p.underruns,
                    p.starves, p.seg_prefetched, mem.free_size, mem.free_biggest_size,
-                   mem.frag_pct, turns, polls, overflow);
+                   mem.frag_pct, turns, polls, overflow, min_lead_ms, lead_samples,
+                   p.max_loop_us, p.max_tick_us, (unsigned long long)max_host_us);
             REQUIRE(hb_os_heap_largest() == first && !p.underruns && !p.starves && worst <= 1);
+            REQUIRE(!p.seg_prefetch_fail && !p.seg_prefetch_finished);
+            REQUIRE(lv_mem_test() == LV_RESULT_OK);
             if (st.ended) {
                 uint64_t total = (uint64_t)in->total_frames * in->frame_samples;
                 REQUIRE(frames == (total * 100 + speed - 1) / speed);
@@ -295,7 +358,9 @@ int main(int argc, char **argv)
         uint32_t delay = ra_audio_refill_delay_us();
         slow += delay == 45000;
         ticks++;
-        sim_advance(delay);
+        refill_sleep(delay);
+        uint64_t work_us = host_us() - started;
+        if (work_us > max_host_us) max_host_us = work_us;
     }
     ra_audio_close();
     for (int i = 0; i < 150 && ra_out_voices_busy(); ++i) {

@@ -1,4 +1,8 @@
 #!/bin/sh
 set -eu
 repo=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
+if [ "${1:-}" = soak ]; then
+    shift
+    exec "${PYTHON:-python3}" "$repo/tools/no_choke.py" "$@"
+fi
 exec "${NANOEMU:-/Users/zeus/hub/NanoEmu-codex}/emulator/tools/readalong-gate" --repo "$repo" "$@"

@@ -19,3 +19,22 @@ Other agents work in this repo at the same time. Keep coordination light:
 - `make -C mock && make -C mock selftest PKG="$PWD/fixture/dist/the-lantern-keeper"`
 - `NANOAPPS=/Users/zeus/hub/ipod-nano7-repos/nfzerox__NanoApps app/build_nanoapp.sh`
 - Never flash firmware or write `Library/resident.hbapp`.
+
+## No-choke gate
+
+Run `tools/gate soak PACKAGE [PACKAGE ...]` on a merge candidate or new
+book. On the shared machine substitute your package paths in this command.
+
+```sh
+trochia run -- nice -n 10 tools/gate soak fixture/dist/the-lantern-keeper
+```
+
+The command builds the headless player and plays each continuous recording
+to the end. It uses shipped segments directly. Source-only packages need
+ffmpeg for a temporary stream. The input stays unchanged.
+
+Require PASS and exit 0. Check `lead_ms` (at least 400), `underruns` and
+`starves` (zero), `worst_loop_us`, and `heap_bytes` (largest free block,
+flat). Add `--speed 50` or `--speed 200` for another playback rate. This is
+a host simulation. See [G7](docs/research/G7.md) for the assumptions and
+separate on-device heap and audio checks.
