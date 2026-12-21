@@ -94,6 +94,48 @@ def narration_text(text, spoken_labels):
     return CALLOUT.sub(keep_if_read, text)
 
 
+def quantities_agree(printed, heard, english):
+    """Allow a lone recognition error in anchored prose, never competing values."""
+    def numbers(tokens):
+        result = []
+        previous = None
+        for t in tokens:
+            operator = previous in NUMBERS and t in ("point", "plus", "minus", "over", "times", "divided")
+            if t.isdigit() or (english and (t in NUMBERS or operator)):
+                result.append(t)
+            previous = t
+        return result
+
+    print_values, spoken_values = numbers(printed), numbers(heard)
+    if print_values == spoken_values:
+        return True
+    if (not english or min(len(printed), len(heard)) < 7 or
+            abs(len(print_values) - len(spoken_values)) != 1):
+        return False
+    longer, shorter = sorted((print_values, spoken_values), key=len, reverse=True)
+    if not any(longer[:k] + longer[k+1:] == shorter for k in range(len(longer))):
+        return False
+    # "to" / "two" and similar transcriptions sound alike. A different
+    # printed and spoken number is always a conflict, even on a long line.
+    match = SequenceMatcher(None, printed, heard, autojunk=False)
+    if match.ratio() < .90:
+        return False
+    sounds = {"one": ("a", "an", "won"), "two": ("to", "too"), "four": ("for",),
+              "eight": ("ate",), "zero": ("oh",)}
+    for kind, i, j, a, b in match.get_opcodes():
+        if kind == "equal":
+            continue
+        left, right = printed[i:j], heard[a:b]
+        if numbers(left) == numbers(right):
+            continue
+        if len(left) == len(right) == 1 and (left[0] in sounds.get(right[0], ()) or
+                                            right[0] in sounds.get(left[0], ())):
+            continue
+        if (left and right) or list(left or right) != ["one"] or i < 3 or len(printed) - j < 3:
+            return False
+    return True
+
+
 def excluded(text, english=False):
     """An equation or a detached marker cannot advance the prose cursor."""
     if re.search(r"[∫∑^]", text) or re.fullmatch(r"\[(?:Image|Figure) .+\]", text.strip()):
@@ -162,7 +204,7 @@ def exact_asides(sentences, printed, spoken, pairs, windows=None):
             yield p
 
 
-def between_anchors(sentences, printed, spoken, windows, pairs, numbers):
+def between_anchors(sentences, printed, spoken, windows, pairs, english):
     """Bound a second look at fragmented or differently spelled narration."""
     for left, right in zip(pairs, pairs[1:]):
         if (left[0] + 1 >= right[0] or left[2] + 1 >= right[1]
@@ -174,7 +216,6 @@ def between_anchors(sentences, printed, spoken, windows, pairs, numbers):
             if not target:
                 continue
             letters = "".join(target)
-            quantities = numbers(target)
             for a in range(left[2] + 1, right[1]):
                 words = []
                 for b in range(a, right[1]):
@@ -185,7 +226,7 @@ def between_anchors(sentences, printed, spoken, windows, pairs, numbers):
                     heard = "".join(words)
                     if len(heard) > 1.36 * len(letters):
                         break
-                    if len(letters) > 1.36 * len(heard) or numbers(words) != quantities:
+                    if len(letters) > 1.36 * len(heard) or not quantities_agree(target, words, english):
                         continue
                     # Word boundaries are unreliable for compounds and
                     # contractions. Compare spelling too, only in this gap.
@@ -206,7 +247,7 @@ def between_anchors(sentences, printed, spoken, windows, pairs, numbers):
             yield (i, a, b, score)
 
 
-def moved_prose(sentences, printed, spoken, windows, pairs, numbers):
+def moved_prose(sentences, printed, spoken, windows, pairs, english):
     """Recover a relocated passage with minor ASR errors and two matching ends."""
     taken = {i for i, *_ in pairs}
     by_phrase = defaultdict(set)
@@ -221,7 +262,7 @@ def moved_prose(sentences, printed, spoken, windows, pairs, numbers):
             candidates.update(by_phrase.get((chapter, words[k:k+3]), ()))
         for i in candidates:
             line = printed[i]
-            if numbers(line) != numbers(words):
+            if not quantities_agree(line, words, english):
                 continue
             sm = SequenceMatcher(None, line, words, autojunk=False)
             if sm.ratio() < .80:
@@ -403,16 +444,6 @@ def align(book, windows):
     for i in labels.keys() | repeated.keys():
         printed[i] = []
 
-    def numbers(tokens):
-        result = []
-        previous = None
-        for t in tokens:
-            operator = previous in NUMBERS and t in ("point", "plus", "minus", "over", "times", "divided")
-            if t.isdigit() or (english and (t in NUMBERS or operator)):
-                result.append(t)
-            previous = t
-        return result
-
     pairs = []
     for i, a, b, similarity in hp.match_windows(printed, spoken):
         # Short matches must be exact. Never absorb a failed transcription
@@ -423,7 +454,7 @@ def align(book, windows):
                        for j in range(a, b))):
             reasons[sentences[i].text_id] = "weak_or_discontinuous"
             continue
-        if numbers(printed[i]) != numbers(t for w in spoken[a:b+1] for t in w):
+        if not quantities_agree(printed[i], [t for w in spoken[a:b+1] for t in w], english):
             reasons[sentences[i].text_id] = "number_mismatch"
             continue
         pairs.append((i, a, b, similarity))
@@ -432,11 +463,11 @@ def align(book, windows):
     anchors = Counter(sentences[i].chapter_idx for i, *_ in pairs)
     pairs = [p for p in pairs if len(printed[p[0]]) >= 3
              or anchors[sentences[p[0]].chapter_idx] > 1 or len(book.chapters) == 1]
-    pairs = sorted(pairs + list(between_anchors(sentences, printed, spoken, windows, pairs, numbers)))
+    pairs = sorted(pairs + list(between_anchors(sentences, printed, spoken, windows, pairs, english)))
     asides = list(exact_asides(sentences, printed, spoken, pairs, windows))
     pairs.extend(asides)
     pairs.extend(list(repeated_readings(sentences, repeated, spoken, windows, pairs)))
-    pairs.extend(list(moved_prose(sentences, printed, spoken, windows, pairs, numbers)))
+    pairs.extend(list(moved_prose(sentences, printed, spoken, windows, pairs, english)))
     starts = {i: a for i, a, _, _ in pairs}
     used = {j for _, a, b, _ in pairs for j in range(a, b+1)}
     for i, words in labels.items():
