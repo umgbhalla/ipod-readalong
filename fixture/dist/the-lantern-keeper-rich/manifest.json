@@ -8,7 +8,7 @@
     "language": "en",
     "rich": {
       "format": "ra-rich-1",
-      "rows": 28,
+      "rows": 30,
       "notes": 1
     },
     "figures": {
@@ -21,8 +21,8 @@
     "search": {
       "file": "search.idx",
       "format": "rasx1",
-      "bytes": 1184,
-      "words": 135
+      "bytes": 1173,
+      "words": 133
     }
   },
   "audio": {
@@ -45,12 +45,12 @@
       "audio_id": "main",
       "start_ms": 0,
       "end_ms": 25362,
-      "sentences": 27,
+      "sentences": 28,
       "narrated_sentences": 5,
       "figures": "chapters/ch01.figs",
       "figure_count": 1,
       "rich": "chapters/ch01.rich",
-      "rich_count": 24,
+      "rich_count": 25,
       "notes": "chapters/ch01.notes",
       "note_count": 1
     },
@@ -63,10 +63,10 @@
       "audio_id": "main",
       "start_ms": 28475,
       "end_ms": 48124,
-      "sentences": 9,
+      "sentences": 10,
       "narrated_sentences": 4,
       "rich": "chapters/ch02.rich",
-      "rich_count": 4
+      "rich_count": 5
     }
   ],
   "source": {

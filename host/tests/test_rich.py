@@ -57,6 +57,41 @@ class StyledWalkTest(unittest.TestCase):
         self.assertEqual(rows[1]["notes"], [])
 
 
+class HeadingLabelTest(unittest.TestCase):
+    """A CSS block child of a heading is a line of its own, not glued on."""
+
+    HTML = ('<html><body><h1 id="t"><small class="chapter-label">Chapter 1</small>The Light on the Point</h1>'
+            '<p>She <span class="x">walked</span> on.</p></body></html>')
+
+    def test_css_block_classes(self):
+        got = rp.css_block_classes("/* c */ .chapter-label { display: block; font-size: .6em }"
+                                   " h1 > span.sub, .k{display:flex} .inl { display: inline }"
+                                   " p { display: block } .a .b { color: red }")
+        self.assertEqual(got, frozenset({"chapter-label", "sub", "k"}))
+
+    def test_heading_lines_split_at_css_block(self):
+        doc = rp.extract_xhtml(self.HTML, True, frozenset({"chapter-label"}))
+        self.assertEqual(doc.paragraphs[:2], [["Chapter 1"], ["The Light on the Point"]])
+        self.assertEqual(doc.heading, "Chapter 1 The Light on the Point")
+        self.assertEqual(doc.paragraphs[2], ["She walked on."])
+
+    def test_title_never_fused(self):
+        doc = rp.extract_xhtml(self.HTML, False, frozenset({"chapter-label"}))
+        self.assertEqual(doc.heading, "Chapter 1 The Light on the Point")
+        self.assertEqual(doc.paragraphs, [["She walked on."]])
+        br = rp.extract_xhtml("<h1>Part One<br/>The Sea</h1><p>Go.</p>", True)
+        self.assertEqual(br.heading, "Part One The Sea")
+        self.assertEqual(br.paragraphs[0], ["Part One The Sea"])
+
+    def test_chapter_rows_split_heading_both_marked(self):
+        text = "Chapter 1The Light on the Point"
+        scanned = [{"text": text, "rich": {"masks": [0] * len(text), "block": {"h": 1}, "notes": []}},
+                   {"text": "Go on.", "rich": {"masks": [0] * 6, "block": {"q": 1}, "notes": []}}]
+        rows = epub_rich.chapter_rows(scanned, [["Chapter 1"], ["The Light on the Point"], ["Go on."]])
+        self.assertEqual([(r["line"], r["block"]) for r in rows],
+                         [("Chapter 1", "h=1"), ("The Light on the Point", "h=1"), ("Go on.", "q")])
+
+
 class RichFixtureTest(unittest.TestCase):
     """fixture/make_rich_fixture.py end to end: pack, rows, validation."""
 
@@ -92,7 +127,14 @@ class RichFixtureTest(unittest.TestCase):
         self.assertEqual(r[self.tid("ch01", "Light the lamp and wind the clockwork before the boats come in.")][0], "td=0:1")
         # --heading-lines: the host packer carries <h1>/<h2> as lines marked h=N
         self.assertEqual(r[self.tid("ch01", "The Log")][0], "h=2")
-        self.assertEqual(r[self.tid("ch01", "Chapter 1The Light on the Point")][0], "h=1")
+        # the chapter label is a CSS block (.chapter-label { display: block }):
+        # its own h=1 line above the title, never fused into "Chapter 1The ..."
+        self.assertEqual(r[self.tid("ch01", "Chapter 1")][0], "h=1")
+        self.assertEqual(r[self.tid("ch01", "The Light on the Point")][0], "h=1")
+        self.assertEqual(self.rows("ch02")[self.tid("ch02", "Chapter 2")][0], "h=1")
+        for cid in ("ch01", "ch02"):
+            text = (self.pkg / "chapters" / ("%s.txt" % cid)).read_text()
+            self.assertNotRegex(text, r"Chapter \d[A-Z]")
         self.assertEqual(r[self.tid("ch01", "Northwesterly")][0], "td=1:2")
         fn = r[self.tid("ch01", "Its warm golden beam swept slowly across the quiet harbor and the sleeping boats.")]
         self.assertEqual(fn[2], "81:1")

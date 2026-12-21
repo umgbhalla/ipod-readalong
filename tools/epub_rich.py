@@ -298,7 +298,7 @@ def note_field(text):
     return " ".join(text.replace("\t", " ").split())
 
 
-def paragraph_rows(text, info, sentences, kept, lists_seen, is_caption=None):
+def paragraph_rows(text, info, sentences, kept, lists_seen, is_caption=None, start=0):
     """Rich rows for the packed sentences of one scanned paragraph.
 
     sentences: the paragraph's sentence strings in order (each a substring of
@@ -317,7 +317,7 @@ def paragraph_rows(text, info, sentences, kept, lists_seen, is_caption=None):
         key = id(block["li"][2])
         first_item = key not in lists_seen
         lists_seen.add(key)
-    spans, pos = [], 0
+    spans, pos = [], start
     for sentence in sentences:
         a = text.find(sentence, pos)
         spans.append(None if a < 0 else (a, a + len(sentence)))
@@ -349,20 +349,31 @@ def chapter_rows(scanned, lines_by_para, is_caption=None):
     Each packed paragraph is matched to the next scanned paragraph that holds
     its first sentence; lines that match nothing stay plain."""
     rows, lists_seen, seen = [], set(), set()
-    j = 0
+    j, used = 0, 0   # next scanned paragraph; chars of scanned[j - 1] already matched
     for para in lines_by_para:
         if not para:
             continue
-        k = j
-        while k < len(scanned) and k < j + 8 and para[0] not in scanned[k]["text"]:
-            k += 1
-        if k >= len(scanned) or k >= j + 8:
-            continue
-        p = scanned[k]
+        # A paragraph the packer split where the scan did not (a CSS block
+        # label inside a heading: "Chapter 1" / "The Light on the Point")
+        # continues in the scanned paragraph matched last.
+        if j > 0 and scanned[j - 1]["text"].find(para[0], used) >= 0:
+            p = scanned[j - 1]
+            off = p["text"].find(para[0], used)
+        else:
+            k = j
+            while k < len(scanned) and k < j + 8 and para[0] not in scanned[k]["text"]:
+                k += 1
+            if k >= len(scanned) or k >= j + 8:
+                continue
+            p, j, off = scanned[k], k + 1, 0
         kept = {s for s in para if s not in seen}
         seen.update(kept)
-        rows.extend(paragraph_rows(p["text"], p.get("rich"), para, kept, lists_seen, is_caption))
-        j = k + 1
+        rows.extend(paragraph_rows(p["text"], p.get("rich"), para, kept, lists_seen, is_caption, off))
+        used = off
+        for s in para:
+            a = p["text"].find(s, used)
+            if a >= 0:
+                used = a + len(s)
     return rows
 
 

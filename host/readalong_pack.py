@@ -399,9 +399,12 @@ class _XhtmlExtractor(HTMLParser):
     Elements with an ``id`` record the text of their subtree (used by SMIL).
     """
 
-    def __init__(self, heading_lines=False):
+    def __init__(self, heading_lines=False, block_classes=frozenset()):
         super().__init__(convert_charrefs=True)
         self.heading_lines = heading_lines
+        # classes the book's CSS displays as blocks (css_block_classes): a
+        # <small class="chapter-label"> inside an <h1> is a line of its own
+        self.block_classes = block_classes
         self.title_parts = []
         self.in_title = False
         self.heading_parts = []
@@ -453,6 +456,12 @@ class _XhtmlExtractor(HTMLParser):
         })
         self.img_split = in_text
 
+    def _heading_break(self):
+        """A line break inside a heading (a <br>, or a CSS block child such as
+        the chapter label): the title text gets a space there."""
+        if self.heading_depth > 0 and self.heading_parts and not self.heading_parts[-1][-1:].isspace():
+            self.heading_parts.append(" ")
+
     def _pad_ids(self):
         for rec in self.stack:
             parts = rec[2]
@@ -487,16 +496,20 @@ class _XhtmlExtractor(HTMLParser):
         if tag == "br":
             self.buf.append(" ")
             self._pad_ids()
+            self._heading_break()
             return
-        if tag in BLOCK_TAGS:
+        css_block = tag not in BLOCK_TAGS and bool(self.block_classes) and any(
+            c in self.block_classes for c in (attr.get("class") or "").split())
+        if tag in BLOCK_TAGS or css_block:
             self._flush_block()
             self._pad_ids()
+            self._heading_break()
         if tag in HEADING_TAGS:
             self.heading_depth += 1
         if tag == "img":
             self._image(attr)
         cls = " " + (attr.get("class") or "").lower() + " "
-        rec = [tag, None, None, tag in ("figcaption", "caption") or "caption" in cls]
+        rec = [tag, None, None, tag in ("figcaption", "caption") or "caption" in cls, css_block]
         eid = attr.get("id", "").strip()
         if eid and eid not in self.id_records:
             parts = []
@@ -580,9 +593,16 @@ class _XhtmlExtractor(HTMLParser):
             if self.stack[k][0] == tag:
                 idx = k
                 break
+        css_block = False
         if idx is not None:
+            css_block = len(self.stack[idx]) > 4 and self.stack[idx][4]
             del self.stack[idx:]
             self._pad_ids()
+        if css_block:
+            self._flush_block()
+            self._pad_ids()
+            self._heading_break()
+            return
         if tag in HEADING_TAGS:
             if self.heading_depth > 0:
                 self.heading_depth -= 1
@@ -607,8 +627,27 @@ class _XhtmlExtractor(HTMLParser):
                 self.heading_done = h
 
 
-def extract_xhtml(html_text: str, heading_lines: bool = False) -> ExtractedDoc:
-    parser = _XhtmlExtractor(heading_lines)
+def css_block_classes(css_text: str) -> frozenset:
+    """Class names a stylesheet displays as blocks (display: block, list-item,
+    flex, grid, table) through a selector whose last part is '.cls' or
+    'tag.cls' ('h1 .label' too). Used so an inline element styled as a block
+    (a chapter label above a title) breaks the line the way the book shows it."""
+    out = set()
+    text = re.sub(r"/\*.*?\*/", "", css_text, flags=re.S)
+    for m in re.finditer(r"([^{}@;]+)\{([^{}]*)\}", text):
+        disp = re.search(r"(?:^|;)\s*display\s*:\s*([a-z-]+)", m.group(2), re.I)
+        if not disp or disp.group(1).lower() not in ("block", "list-item", "flex", "grid", "table", "flow-root"):
+            continue
+        for sel in m.group(1).split(","):
+            last = re.split(r"[\s>+~]+", sel.strip())[-1] if sel.strip() else ""
+            mm = re.fullmatch(r"[A-Za-z0-9]*\.([A-Za-z0-9_-]+)", last)
+            if mm:
+                out.add(mm.group(1))
+    return frozenset(out)
+
+
+def extract_xhtml(html_text: str, heading_lines: bool = False, block_classes=frozenset()) -> ExtractedDoc:
+    parser = _XhtmlExtractor(heading_lines, block_classes)
     try:
         parser.feed(html_text)
         parser.close()
@@ -977,6 +1016,15 @@ def read_epub(path: str, heading_lines: bool = False) -> EpubBook:
         if spine_el is None:
             raise PackError("EPUB %s: OPF %s has no <spine>" % (path, opf_path))
         spine_toc = spine_el.attrib.get("toc") or ""
+        block_classes = set()
+        for it in manifest.values():
+            if it["media_type"].lower() == "text/css" or it["href"].lower().endswith(".css"):
+                try:
+                    css = zipidx.read(_resolve_ref(opf_dir, it["href"], "stylesheet"), "stylesheet")
+                    block_classes |= css_block_classes(css.decode("utf-8", "replace"))
+                except PackError:
+                    pass
+        block_classes = frozenset(block_classes)
         toc_labels = _parse_toc_labels(zipidx, manifest, opf_dir, spine_toc)
 
         # spine
@@ -999,7 +1047,7 @@ def read_epub(path: str, heading_lines: bool = False) -> EpubBook:
             src = _resolve_ref(opf_dir, href, "spine document")
             raw = zipidx.read(src, "spine document")
             text = raw.decode("utf-8-sig", errors="replace")
-            doc = extract_xhtml(text, heading_lines)
+            doc = extract_xhtml(text, heading_lines, block_classes)
             for fig in doc.figures:
                 try:
                     fig["path"] = _resolve_ref(posixpath.dirname(src), fig["src"], "image")
