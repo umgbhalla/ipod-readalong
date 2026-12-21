@@ -52,9 +52,9 @@ extern "C" {
 #define RA_UI_BAR_H             8
 #define RA_UI_TOP_EDGE_PX       20    /* drag down from 0..20: Settings */
 /* The drawer ("sheet"): the only control surface, L3, rises from the bottom. */
-#define RA_UI_SHEET_Y           110
+#define RA_UI_SHEET_Y           66    /* 110 before the Search row */
 #define RA_UI_SHEET_H           (RA_UI_H - RA_UI_SHEET_Y)
-#define RA_UI_SHEET_ROW_Y       288   /* Contents, Bookmarks, Pause rows, 44 tall */
+#define RA_UI_SHEET_ROW_Y       244   /* Contents, Bookmarks, Search, Pause rows, 44 tall */
 #define RA_UI_SHEET_ROW_H       44
 #define RA_UI_SHEET_IDLE_MS     6000
 #define RA_UI_BAND_MS           4000
@@ -236,6 +236,15 @@ typedef struct {
     int (*figure_info)(void *ctx, int index, struct ra_ui_figure_info *out);
     void (*open_book_figure)(void *ctx, int index);
 
+    /* Optional (search, ui/ra_search.h): the book's search.idx bytes,
+     * borrowed while the Search panel is open (NULL: the book has none and
+     * Contents shows no Search entry), released on close; and line `line`
+     * (0-based among chapter ch's non-empty text lines) for the result
+     * rows (0 done, 1 not now, -1 unavailable). */
+    const void *(*search_index)(void *ctx, uint32_t *len);
+    void (*search_release)(void *ctx);
+    int (*line_text)(void *ctx, int ch, int line, char *buf, int cap);
+
 } ra_ui_callbacks_t;
 
 /* One Contents Figures row: "Figure 3 · Ch 2" over a one-line caption. */
@@ -282,8 +291,10 @@ typedef enum {
     RA_UI_BTN_SET_TRANS_INSTANT,/* F11: instant switch */
     RA_UI_BTN_STRIP_A,          /* the drawer's Play/Pause row, = RA_UI_BTN_PLAY_PAUSE */
     RA_UI_BTN_BOOKMARK_LIST,    /* the drawer's Bookmarks row (Contents at Bookmarks) */
+    RA_UI_BTN_SEARCH,           /* the drawer's Search row: the Search panel */
     RA_UI_BTN_BOOKMARK_ROW0,    /* Contents bookmark rows (RA_UI_MAX_BOOKMARKS) */
-    RA_UI_BTN_FIGURE_ROW0 = RA_UI_BTN_BOOKMARK_ROW0 + RA_UI_MAX_BOOKMARKS, /* Contents figure rows */
+    RA_UI_BTN_BOOKMARK_TAG0 = RA_UI_BTN_BOOKMARK_ROW0 + RA_UI_MAX_BOOKMARKS, /* their note chips */
+    RA_UI_BTN_FIGURE_ROW0 = RA_UI_BTN_BOOKMARK_TAG0 + RA_UI_MAX_BOOKMARKS, /* Contents figure rows */
     RA_UI_BTN_CHAPTER_BASE = RA_UI_BTN_FIGURE_ROW0 + RA_UI_MAX_FIGURES,
     RA_UI_BTN_COUNT = RA_UI_BTN_CHAPTER_BASE + RA_UI_MAX_CHAPTER_BUTTONS
 } ra_ui_button_id_t;
@@ -417,6 +428,20 @@ lv_obj_t *ra_ui_hints(const ra_ui_t *ui);
 void ra_ui_set_drawer_open(ra_ui_t *ui, int open);
 int ra_ui_drawer_open(const ra_ui_t *ui);
 
+/* Search (ui/ra_search.h): Contents' search button opens a full-screen
+ * panel over the reader; a result closes it and Contents, records "Back to
+ * where I was", switches chapter when needed and seeks to the line (a line
+ * without narration scrolls into view instead). */
+struct ra_search;
+void ra_ui_open_search(ra_ui_t *ui);
+void ra_ui_close_search(ra_ui_t *ui);
+struct ra_search *ra_ui_search(const ra_ui_t *ui);
+/* Same path as tapping a result: returns the sentence it went to, or -1
+ * while an asynchronous host still loads the chapter (applied when it
+ * binds) or for nothing. */
+int ra_ui_search_jump(ra_ui_t *ui, int chapter, int line, const char *key);
+int ra_ui_search_last_hit(const ra_ui_t *ui);
+
 /* Settings panel (full screen, no animation). */
 void ra_ui_set_settings_open(ra_ui_t *ui, int open);
 int ra_ui_settings_open(const ra_ui_t *ui);
@@ -524,11 +549,34 @@ typedef struct {
     int16_t sentence;
     int32_t ms;
     char snippet[48];
+    uint8_t tag;        /* RA_UI_TAG_*: a short note picked from presets */
 } ra_ui_bookmark_t;
+/* Bookmark notes: preset tags instead of typing. A tap on a bookmark row's
+ * chip moves to the next (none, Quote, Idea, Check, Reread, none ...). */
+#define RA_UI_TAG_NONE   0
+#define RA_UI_TAG_QUOTE  1
+#define RA_UI_TAG_IDEA   2
+#define RA_UI_TAG_CHECK  3
+#define RA_UI_TAG_REREAD 4
+#define RA_UI_TAG_COUNT  5
+const char *ra_ui_tag_name(int tag);         /* "" for none */
+/* Set bookmark k's tag (fires bookmarks_changed). Returns 0, -1 if no such. */
+int ra_ui_set_bookmark_tag(ra_ui_t *ui, int k, int tag);
+/* Same path as a tap on bookmark row k's chip: the next tag. */
+void ra_ui_on_bookmark_tag(ra_ui_t *ui, int k);
+/* Bookmarks and notes as plain text for the Mac (<package>/bookmarks.txt):
+ * the book title, then per bookmark "Ch N · chapter title · 12:04", the
+ * note in brackets and the sentence start. Returns the length, -1 when cap
+ * is too small. The host writes it when the Library closes, never while
+ * the reader runs. */
+#define RA_UI_EXPORT_FILE   "bookmarks.txt"
+#define RA_UI_EXPORT_CAP    4096
+int ra_ui_bookmarks_export(const ra_ui_t *ui, char *buf, int cap);
 int ra_ui_bookmark_count(const ra_ui_t *ui);
 const ra_ui_bookmark_t *ra_ui_bookmarks(const ra_ui_t *ui);
 void ra_ui_set_bookmarks(ra_ui_t *ui, const ra_ui_bookmark_t *b, int n);
-/* state/<book>.bm text: "RABM1" then "chapter sentence ms snippet" lines.
+/* state/<book>.bm text: "RABM2" then "chapter sentence ms tag snippet" lines
+ * (RABM1 files, without the tag, still load).
  * format returns the byte count (-1 when cap is too small); parse replaces
  * the list (no bookmarks_changed call) and returns the count, -1 if the
  * buffer is not a bookmark file. */

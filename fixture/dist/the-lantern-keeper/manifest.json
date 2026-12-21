@@ -5,7 +5,13 @@
     "id": "the-lantern-keeper",
     "title": "The Lantern Keeper",
     "author": "ReadAlong Fixture Authors",
-    "language": "en"
+    "language": "en",
+    "search": {
+      "file": "search.idx",
+      "format": "rasx1",
+      "bytes": 842,
+      "words": 95
+    }
   },
   "audio": {
     "files": [

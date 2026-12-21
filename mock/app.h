@@ -154,6 +154,16 @@ size_t app_figure_got(const app_t *app);
 #define APP_KEY_ACT_PREV        4
 int app_key_press(app_t *app, int code, int low_lead);
 
+/* ---- Search and bookmarks export --------------------------------------- */
+/* search.idx loads (panel opens) and releases, chapter files read for result
+ * rows, and buffers still held (0 while the panel is closed). */
+void app_search_counts(const app_t *app, int *acquires, int *releases, int *reads, int *held);
+/* bookmarks.txt writes (Library closes), whether one is staged, its path. */
+int app_exports_written(const app_t *app);
+int app_export_pending(const app_t *app);
+const char *app_export_path(const app_t *app);
+ra_ui_t *app_ui_mut(app_t *app);
+
 /* Logging helper: prints "[readalong-mock] ..." to stdout unless quiet. */
 void app_log(app_t *app, const char *fmt, ...);
 

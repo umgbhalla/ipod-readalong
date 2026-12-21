@@ -136,6 +136,7 @@ import os
 import posixpath
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import unicodedata
@@ -2737,6 +2738,227 @@ def _write_json(path: str, obj):
         f.write("\n")
 
 
+# ---- In-book search index (search.idx, docs/package-format.md) -------------
+# Built offline so the Nano never scans the book's text. A sorted word table
+# (ASCII-folded, lowercase a-z0-9 runs of at least 2 characters, cut to
+# SEARCH_WORD_MAX) with one posting list of book-wide line ids per word. A
+# line id is chapter_base[c] + the 0-based index of the line among the
+# chapter's non-empty text lines (figure and image marker lines are counted
+# but never indexed). Little-endian:
+#   0  "RASX"   4  u16 version (1)   6  u16 chapters
+#   8  u32 words   12 u32 lines (total)
+#   16 u32 off_chapters: (chapters + 1) x u32 first line id (last = lines)
+#   20 u32 off_blocks:   ceil(words / 16) x (u32 word offset, u32 posting
+#                        offset), relative to off_words / off_postings
+#   24 u32 off_words:    16 words per block, front-coded: u8 bytes shared
+#                        with the previous word of the block (0 for the
+#                        first), the rest of the word, NUL
+#   28 u32 off_postings: per word in table order: varint (count << 1 |
+#                        dense); dense: a ceil(lines / 8) byte bitmap (bit
+#                        i & 7 of byte i >> 3), else count varint deltas
+SEARCH_INDEX_FILE = "search.idx"
+SEARCH_INDEX_FORMAT = "rasx1"
+SEARCH_WORD_MIN = 2
+SEARCH_WORD_MAX = 24
+SEARCH_BLOCK = 16
+SEARCH_INDEX_MAX_BYTES = 1024 * 1024
+_SEARCH_WORD_RE = re.compile(r"[a-z0-9]+")
+_SEARCH_MARKER_RE = re.compile(r"^\[(Figure|Image) [^\]]*\]")
+
+
+def search_words(line: str) -> set:
+    """Words of one text line as the index stores them: accents folded to
+    ASCII, apostrophes dropped (don't -> dont), lowercase a-z0-9 runs."""
+    t = unicodedata.normalize("NFKD", line)
+    t = t.replace("'", "").replace("\u2019", "").replace("\u02bc", "")
+    t = t.encode("ascii", "ignore").decode("ascii").lower()
+    return {w[:SEARCH_WORD_MAX] for w in _SEARCH_WORD_RE.findall(t) if len(w) >= SEARCH_WORD_MIN}
+
+
+def _varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def build_search_index(chapter_lines: list) -> bytes:
+    """chapter_lines: per chapter, its non-empty text lines in file order."""
+    postings = {}
+    bases = []
+    gid = 0
+    for lines in chapter_lines:
+        bases.append(gid)
+        for line in lines:
+            if not _SEARCH_MARKER_RE.match(line):
+                for w in search_words(line):
+                    postings.setdefault(w, []).append(gid)
+            gid += 1
+    bases.append(gid)
+    nbits = (gid + 7) // 8
+    words = sorted(postings, key=lambda w: w.encode("ascii"))
+    blocks = bytearray()
+    wbytes = bytearray()
+    post = bytearray()
+    prev = b""
+    for k, w in enumerate(words):
+        wb = w.encode("ascii")
+        if k % SEARCH_BLOCK == 0:
+            blocks += struct.pack("<II", len(wbytes), len(post))
+            prev = b""
+        shared = 0
+        while shared < min(len(prev), len(wb), 255) and prev[shared] == wb[shared]:
+            shared += 1
+        wbytes += bytes([shared]) + wb[shared:] + b"\0"
+        prev = wb
+        ids = postings[w]
+        deltas = bytearray()
+        last = 0
+        for i in ids:
+            deltas += _varint(i - last)
+            last = i
+        if nbits < len(deltas):
+            bm = bytearray(nbits)
+            for i in ids:
+                bm[i >> 3] |= 1 << (i & 7)
+            post += _varint(len(ids) << 1 | 1) + bytes(bm)
+        else:
+            post += _varint(len(ids) << 1) + bytes(deltas)
+    off_ch = 32
+    off_blocks = off_ch + 4 * len(bases)
+    off_words = off_blocks + len(blocks)
+    off_post = off_words + len(wbytes)
+    head = b"RASX" + struct.pack("<HHIIIIII", 1, len(chapter_lines), len(words), gid,
+                                 off_ch, off_blocks, off_words, off_post)
+    return head + struct.pack("<%dI" % len(bases), *bases) + bytes(blocks) + bytes(wbytes) + bytes(post)
+
+
+def parse_search_index(data: bytes) -> dict:
+    """Inverse of build_search_index (validation and tests)."""
+    if len(data) < 32 or data[:4] != b"RASX":
+        raise PackError("search.idx: bad magic")
+    ver, nch, nw, nlines, off_ch, off_b, off_w, off_p = struct.unpack_from("<HHIIIIII", data, 4)
+    if ver != 1:
+        raise PackError("search.idx: unsupported version %d" % ver)
+    nblocks = (nw + SEARCH_BLOCK - 1) // SEARCH_BLOCK
+    if not (32 <= off_ch <= off_b <= off_w <= off_p <= len(data)) or off_ch + 4 * (nch + 1) != off_b \
+            or off_b + 8 * nblocks != off_w:
+        raise PackError("search.idx: bad section offsets")
+    bases = list(struct.unpack_from("<%dI" % (nch + 1), data, off_ch))
+    if bases[0] != 0 or bases[-1] != nlines or any(a > b for a, b in zip(bases, bases[1:])):
+        raise PackError("search.idx: bad chapter line table")
+    nbits = (nlines + 7) // 8
+    words = {}
+    order = []
+    wp, pp = off_w, off_p
+
+    def rd():
+        nonlocal pp
+        v = shift = 0
+        while True:
+            if pp >= len(data):
+                raise PackError("search.idx: posting runs past the end")
+            b = data[pp]
+            pp += 1
+            v |= (b & 0x7F) << shift
+            shift += 7
+            if not b & 0x80:
+                return v
+    prev = b""
+    for k in range(nw):
+        if k % SEARCH_BLOCK == 0:
+            bw, bp = struct.unpack_from("<II", data, off_b + 8 * (k // SEARCH_BLOCK))
+            if off_w + bw != wp or off_p + bp != pp:
+                raise PackError("search.idx: block %d offsets do not match" % (k // SEARCH_BLOCK))
+            prev = b""
+        shared = data[wp]
+        end = data.index(b"\0", wp + 1, off_p)
+        wb = prev[:shared] + data[wp + 1:end]
+        if shared > len(prev) or (order and wb <= order[-1]):
+            raise PackError("search.idx: words not sorted")
+        wp = end + 1
+        prev = wb
+        order.append(wb)
+        h = rd()
+        n, dense = h >> 1, h & 1
+        ids = []
+        if dense:
+            if pp + nbits > len(data):
+                raise PackError("search.idx: bitmap runs past the end")
+            ids = [i for i in range(nlines) if data[pp + (i >> 3)] >> (i & 7) & 1]
+            pp += nbits
+            if len(ids) != n:
+                raise PackError("search.idx: bitmap count mismatch")
+        else:
+            cur = 0
+            for _ in range(n):
+                cur += rd()
+                if cur >= nlines:
+                    raise PackError("search.idx: line id out of range")
+                ids.append(cur)
+        words[wb.decode("ascii")] = ids
+    if wp != off_p or pp != len(data):
+        raise PackError("search.idx: trailing bytes")
+    return {"chapters": nch, "lines": nlines, "bases": bases, "words": words}
+
+
+def _chapter_text_lines(pkg_dir: str, rel: str) -> list:
+    with open(os.path.join(pkg_dir, rel), encoding="utf-8") as f:
+        return [ln.strip() for ln in f.read().split("\n") if ln.strip()]
+
+
+def write_search_index(pkg_dir: str, manifest: dict) -> dict:
+    """Build search.idx from the package's chapter files and record it in
+    manifest["book"]["search"] (the caller writes the manifest)."""
+    chapters = sorted(manifest["chapters"], key=lambda c: c["order"])
+    data = build_search_index([_chapter_text_lines(pkg_dir, c["text"]) for c in chapters])
+    with open(os.path.join(pkg_dir, SEARCH_INDEX_FILE), "wb") as f:
+        f.write(data)
+    nw = struct.unpack_from("<I", data, 8)[0]
+    block = {"file": SEARCH_INDEX_FILE, "format": SEARCH_INDEX_FORMAT, "bytes": len(data), "words": nw}
+    manifest["book"]["search"] = block
+    return block
+
+
+def validate_search_index(pkg_dir: str, manifest: dict):
+    """A book.search block must name a search.idx that matches the text."""
+    block = manifest["book"].get("search")
+    if block is None:
+        return None
+    if not isinstance(block, dict) or block.get("file") != SEARCH_INDEX_FILE \
+            or block.get("format") != SEARCH_INDEX_FORMAT:
+        raise PackError("book.search: expected {'file': %r, 'format': %r, ...}" % (SEARCH_INDEX_FILE, SEARCH_INDEX_FORMAT))
+    path = os.path.join(pkg_dir, SEARCH_INDEX_FILE)
+    if not os.path.isfile(path):
+        raise PackError("book.search: %s is missing" % SEARCH_INDEX_FILE)
+    with open(path, "rb") as f:
+        data = f.read()
+    if block.get("bytes") != len(data):
+        raise PackError("book.search: bytes %r does not match the file (%d)" % (block.get("bytes"), len(data)))
+    if len(data) > SEARCH_INDEX_MAX_BYTES:
+        raise PackError("search.idx: larger than %d bytes" % SEARCH_INDEX_MAX_BYTES)
+    idx = parse_search_index(data)
+    chapters = sorted(manifest["chapters"], key=lambda c: c["order"])
+    want = build_search_index([_chapter_text_lines(pkg_dir, c["text"]) for c in chapters])
+    if want != data:
+        raise PackError("search.idx: stale (does not match the chapter text); rebuild with 'readalong_pack.py index'")
+    return {"bytes": len(data), "words": len(idx["words"]), "lines": idx["lines"]}
+
+
+def cmd_index(args) -> int:
+    manifest_path = os.path.join(args.dir, "manifest.json")
+    manifest = _read_json(manifest_path, "manifest")
+    block = write_search_index(args.dir, manifest)
+    _write_json(manifest_path, manifest)
+    print("search index: %s %d bytes, %d words" % (block["file"], block["bytes"], block["words"]))
+    return 0
+
+
 def insert_figure_markers(doc_figures, paragraphs, read_image, state: dict, warnings: list, cid: str,
                           inline: list = None):
     """Put one marker paragraph before each image's paragraph.
@@ -3182,6 +3404,7 @@ def cmd_pack(args, *, stream=None) -> int:
         manifest["book"]["inline_images"] = inline_book_block(inl_total, len(inl_state.get("files", {})))
     for sk in fig_state["skipped"]:
         warnings.append("figure skipped (%s %s): %s" % (sk["chapter"], sk["src"], sk["reason"]))
+    write_search_index(out_dir, manifest)
     _write_json(os.path.join(out_dir, "manifest.json"), manifest)
 
     glyphs = package_glyphs(out_dir, manifest)
@@ -3968,6 +4191,7 @@ def validate_package(pkg_dir: str) -> dict:
         "gap_cues": total_gaps,
         "figures": total_figures,
         "inline_images": total_inline,
+        "search": validate_search_index(pkg_dir, manifest),
         "epub_sha256": source["epub_sha256"],
         "glyphs": package_glyphs(pkg_dir, manifest),
     }
@@ -4159,6 +4383,10 @@ def build_parser() -> argparse.ArgumentParser:
     v = sub.add_parser("validate", help="validate a package against docs/package-format.md")
     v.add_argument("dir", help="package directory")
     v.set_defaults(func=cmd_validate)
+
+    ix = sub.add_parser("index", help="(re)build search.idx for an existing package and record it in the manifest")
+    ix.add_argument("dir", help="package directory")
+    ix.set_defaults(func=cmd_index)
 
     i = sub.add_parser("inspect", help="human summary of a package")
     i.add_argument("dir", help="package directory")

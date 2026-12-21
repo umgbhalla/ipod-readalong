@@ -19,6 +19,12 @@
       "files": 2,
       "max_w": 208,
       "max_h": 160
+    },
+    "search": {
+      "file": "search.idx",
+      "format": "rasx1",
+      "bytes": 1001,
+      "words": 114
     }
   },
   "audio": {

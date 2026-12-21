@@ -27,6 +27,7 @@
 #include "ra_figure.h"
 #include "ra_inline.h"
 #include "ra_transition.h"
+#include "ra_search.h"
 
 #include <math.h>
 
@@ -6705,6 +6706,9 @@ static void sb_check_slide(st_t *st, const sb_shot_t *s, int ymax, const char *w
                  * floors it up to 18 per channel darker than the 32-bit
                  * rest screen. The ledge itself is still compared. */
                 if(kind != RA_TR_LIBRARY && sy >= RA_UI_BAR_Y - 6 && sy < RA_UI_BAR_Y) continue;
+                /* The same for the open drawer's 10 px edge above its top
+                 * (Settings opens from the drawer's gear). */
+                if(kind != RA_TR_LIBRARY && sy >= RA_UI_SHEET_Y - 10 && sy < RA_UI_SHEET_Y) continue;
                 want = ep_pixel(moving, sx, sy);
                 n_mov++;
             }
@@ -7520,6 +7524,333 @@ done:
     st_step_end(st, id, fb, NULL, "drag, fling, catch, bounce, low-lead guard, follow and its pause, edge drags; row pool bounded");
 }
 
+
+/* ======================================================================== *
+ *  Search inside the book, bookmark notes and the Mac export                *
+ * ======================================================================== */
+
+static lv_obj_t *se_key(app_t *app, char c)
+{
+    struct ra_search *s = ra_ui_search(app_ui(app));
+    return s ? ra_search_key(s, c) : NULL;
+}
+
+/* Type with real pointer taps on the on-screen keys. */
+static void se_type(app_t *app, const char *text)
+{
+    for(const char *p = text; *p; p++) {
+        lv_obj_t *k = se_key(app, *p);
+        if(k) cf_tap_obj(app, k, -1);
+    }
+}
+
+static size_t se_lv_used(void)
+{
+    lv_mem_monitor_t m;
+    lv_mem_monitor(&m);
+    return m.total_size - m.free_size;
+}
+
+static int se_file_has(const char *path, const char *needle)
+{
+    FILE *f = fopen(path, "rb");
+    if(f == NULL) return 0;
+    char buf[8192];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    return strstr(buf, needle) != NULL;
+}
+
+/* The C query on the package's own index (what the panel must show). */
+static int se_index_total(const char *pkg, const char *q)
+{
+    char path[1400];
+    snprintf(path, sizeof(path), "%s/search.idx", pkg);
+    FILE *f = fopen(path, "rb");
+    if(f == NULL) return -1;
+    static uint8_t buf[1 << 20];
+    size_t n = fread(buf, 1, sizeof(buf), f);
+    fclose(f);
+    ra_sx_t x;
+    if(ra_sx_open(&x, buf, (uint32_t)n) != 0) return -1;
+    static uint8_t work[1 << 16];
+    return ra_sx_query(&x, q, work, sizeof(work), NULL, 0, NULL);
+}
+
+/* The drawer (Rev 4): a tap on the state bar opens it (real pointer). */
+static void se_open_sheet(st_t *st, app_t *app)
+{
+    ra_ui_t *ui = app_ui_mut(app);
+    lv_obj_t *bar = ra_ui_state_bar(ui);
+    if(bar && !ra_ui_sheet_open(ui)) cf_tap_obj(app, bar, -1);
+    advance_ms(st, app, 400);
+    st_check(st, ra_ui_sheet_open(ui), "a tap on the state bar opens the drawer");
+}
+
+static void se_open_contents(st_t *st, app_t *app)
+{
+    ra_ui_t *ui = app_ui_mut(app);
+    se_open_sheet(st, app);
+    lv_obj_t *c = ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE);
+    if(c) cf_tap_obj(app, c, -1);
+    advance_ms(st, app, 400);
+    st_check(st, ra_ui_drawer_open(ui), "the drawer's Contents row opens Contents");
+}
+
+static void se_open_search(st_t *st, app_t *app)
+{
+    ra_ui_t *ui = app_ui_mut(app);
+    se_open_sheet(st, app);
+    lv_obj_t *sb = ra_ui_button(ui, RA_UI_BTN_SEARCH);
+    st_check(st, sb != NULL && lv_obj_get_parent(sb) == ra_ui_sheet(ui), "the drawer has a Search row");
+    static int shots;   /* one golden per theme */
+    int bit = ra_theme_get() == RA_THEME_DARK ? 2 : 1;
+    if(!(shots & bit)) st_shot(st, app, bit == 2 ? "40_drawer_search_row_dark" : "40_drawer_search_row_light");
+    shots |= bit;
+    if(sb) {
+        lv_area_t a;
+        lv_obj_get_coords(sb, &a);
+        st_check(st, lv_area_get_width(&a) >= 44 && lv_area_get_height(&a) >= 43,
+                 "Search target %dx%d >= 44 px", (int)lv_area_get_width(&a), (int)lv_area_get_height(&a));
+        cf_tap_obj(app, sb, -1);
+    }
+    advance_ms(st, app, 50);
+    st_check(st, ra_ui_search(ui) != NULL, "a tap on Search opens the panel");
+}
+
+static void step_search(st_t *st, const app_opts_t *base)
+{
+    const char *id = "40";
+    int fb = st_step_begin(st, id, "search inside the book (on-screen keyboard, offline index, rows with chapter, jump + glide), bookmark notes, bookmarks.txt on Library close (real pointer, light + dark)");
+    for(int dark = 0; dark <= 1; dark++) {
+        app_opts_t ao = *base;
+        ao.fresh = 1;
+        ao.start_playing = 0;
+        ao.theme = dark ? APP_THEME_DARK : APP_THEME_LIGHT;
+        char err[512] = "";
+        app_t *app = app_create(&ao, err, sizeof(err));
+        if(!st_check(st, app != NULL, "app: %s", err)) break;
+        ptr_attach();
+        advance_ms(st, app, 100);
+        ra_ui_t *ui = app_ui_mut(app);
+        size_t used0 = se_lv_used();
+        int acq0, rel0, rd0, held0;
+        app_search_counts(app, &acq0, &rel0, &rd0, &held0);
+        st_check(st, held0 == 0, "nothing of search is held before it opens (%d)", held0);
+
+        se_open_search(st, app);
+        struct ra_search *s = ra_ui_search(ui);
+        if(s == NULL) { app_destroy(app); continue; }
+        st_shot(st, app, dark ? "40_search_empty_dark" : "40_search_empty_light");
+        st_check(st, ra_search_keyboard_shown(s), "the keyboard shows on open");
+        /* Every key is a 34 x 40 target, and the layout is a b c ... */
+        lv_obj_t *ka = ra_search_key(s, 'a'), *kh = ra_search_key(s, 'h'), *kbs = ra_search_key(s, RA_SEARCH_KEY_BS);
+        if(ka && kh && kbs) {
+            lv_area_t a, h, bs;
+            lv_obj_get_coords(ka, &a);
+            lv_obj_get_coords(kh, &h);
+            lv_obj_get_coords(kbs, &bs);
+            st_check(st, lv_area_get_width(&a) == RA_SEARCH_KEY_W && lv_area_get_height(&a) == RA_SEARCH_KEY_H &&
+                         h.y1 == a.y1 + RA_SEARCH_KEY_H && h.x1 == a.x1 && bs.y2 == RA_SEARCH_H - 1,
+                     "keys: a at %d,%d 34x40, h below it, delete bottom right", (int)a.x1, (int)a.y1);
+        }
+
+        /* One letter: nothing runs. */
+        se_type(app, "l");
+        advance_ms(st, app, RA_SEARCH_DEBOUNCE_MS + 50);
+        st_check(st, lv_strcmp(ra_search_query(s), "l") == 0, "typed 'l' (query '%s')", ra_search_query(s));
+        st_check(st, strstr(ra_search_status(s), "2 letters") != NULL, "one letter asks for two ('%s')", ra_search_status(s));
+        /* Keys within the debounce run no query. */
+        ra_search_stats_t ss0, ss1;
+        ra_search_stats(s, &ss0);
+        se_type(app, "antern");
+        ra_search_stats(s, &ss1);
+        st_check(st, ss1.queries == ss0.queries, "no query per key (%u -> %u)", ss0.queries, ss1.queries);
+        advance_ms(st, app, RA_SEARCH_DEBOUNCE_MS + 100);
+        ra_search_stats(s, &ss1);
+        int want = se_index_total(base->package_dir, "lantern");
+        st_check(st, ss1.queries == ss0.queries + 1 && ss1.total == want && want == 2,
+                 "'lantern': one query, %d hits (index says %d)", ss1.total, want);
+        st_check(st, strstr(ra_search_status(s), "2 matches") != NULL, "status '%s'", ra_search_status(s));
+        int ch = -1, line = -1;
+        ra_search_row_at(s, 0, &ch, &line);
+        st_check(st, ch == 0 && line == 1, "first row is Ch 1 line 1 (got %d/%d)", ch, line);
+        advance_ms(st, app, 100);
+        st_check(st, strstr(ra_search_row_text(s, 0), "lantern") != NULL, "row 0 shows the sentence: '%s'",
+                 ra_search_row_text(s, 0));
+        st_check(st, ss1.index_bytes > 0 && ss1.work_bytes == 2 * ((10 + 7) / 8), "index %u bytes, work %u bytes",
+                 ss1.index_bytes, ss1.work_bytes);
+        st_shot(st, app, dark ? "40_search_results_dark" : "40_search_results_light");
+
+        /* Delete, retype a two-word query (both words must match). */
+        lv_obj_t *bs = ra_search_key(s, RA_SEARCH_KEY_BS);
+        for(int i = 0; i < 7 && bs; i++) cf_tap_obj(app, bs, -1);
+        st_check(st, ra_search_query(s)[0] == 0, "delete x7 empties the field ('%s')", ra_search_query(s));
+        se_type(app, "golden beam");
+        advance_ms(st, app, RA_SEARCH_DEBOUNCE_MS + 100);
+        ra_search_stats(s, &ss1);
+        st_check(st, ss1.total == 2, "'golden beam' finds the two beam lines (%d)", ss1.total);
+        /* Hold delete: clears. */
+        if(bs) {
+            lv_area_t a;
+            lv_obj_get_coords(bs, &a);
+            ptr_drag_hold(app, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, 1, 10, 700);
+        }
+        st_check(st, ra_search_query(s)[0] == 0, "holding delete clears the query ('%s')", ra_search_query(s));
+
+        /* A word in chapter 2 only, then the result row: real tap. */
+        se_type(app, "dawn");
+        advance_ms(st, app, RA_SEARCH_DEBOUNCE_MS + 100);
+        ra_search_stats(s, &ss1);
+        ra_search_row_at(s, 0, &ch, &line);
+        st_check(st, ss1.total == 1 && ch == 1 && line == 3, "'dawn': one hit, Ch 2 line 3 (%d, %d/%d)", ss1.total, ch, line);
+        if(!dark) st_shot(st, app, "40_search_dawn_light");
+        lv_obj_t *row = ra_search_row(s, 0);
+        int from_ch = app_chapter_index(app);
+        if(row) cf_tap_obj(app, row, -1);
+        advance_ms(st, app, 400);
+        st_check(st, ra_ui_search(ui) == NULL && !ra_ui_drawer_open(ui) && !ra_ui_sheet_open(ui), "the result closes search and the drawer");
+        st_check(st, from_ch == 0 && app_chapter_index(app) == 1, "chapter 1 -> 2 (now %d)", app_chapter_index(app));
+        st_check(st, ra_ui_search_last_hit(ui) == 3 && app_state(app)->active_sentence == 3,
+                 "the reader went to sentence 3 (hit %d, active %d)", ra_ui_search_last_hit(ui),
+                 (int)app_state(app)->active_sentence);
+        st_check(st, ra_ui_strip_state(ui) == RA_UI_STRIP_BACK_TO, "'Back to where I was' is offered (strip %d)",
+                 ra_ui_strip_state(ui));
+        int acq, rel, rd, held;
+        app_search_counts(app, &acq, &rel, &rd, &held);
+        st_check(st, acq == acq0 + 1 && rel == rel0 + 1 && held == 0, "index loaded once, released on close, nothing held (%d/%d/%d)",
+                 acq - acq0, rel - rel0, held);
+        st_shot(st, app, dark ? "40_search_jumped_dark" : "40_search_jumped_light");
+
+        /* Same chapter: glide (narrated, near). */
+        se_open_search(st, app);
+        s = ra_ui_search(ui);
+        if(s) {
+            se_type(app, "mara smiled");
+            advance_ms(st, app, RA_SEARCH_DEBOUNCE_MS + 100);
+            row = ra_search_row(s, 0);
+            ra_ui_scroll_stats_t sc0, sc1;
+            ra_ui_scroll_stats(ui, &sc0);
+            if(row) cf_tap_obj(app, row, -1);
+            advance_ms(st, app, 600);
+            ra_ui_scroll_stats(ui, &sc1);
+            st_check(st, app_state(app)->active_sentence == 4, "same-chapter result: sentence 4 (active %d)",
+                     (int)app_state(app)->active_sentence);
+            st_check(st, ra_ui_highlighted_sentence(ui) == 4, "highlight on the result (%d)", ra_ui_highlighted_sentence(ui));
+            st_check(st, sc1.glides + sc1.jumps >= sc0.glides + sc0.jumps, "follow moved to it (glides %u->%u, jumps %u->%u)",
+                     sc0.glides, sc1.glides, sc0.jumps, sc1.jumps);
+        }
+
+        /* Drag the results: the keyboard gives way; field tap brings it back;
+         * the left-edge swipe closes. */
+        se_open_search(st, app);
+        s = ra_ui_search(ui);
+        if(s) {
+            se_type(app, "the");
+            advance_ms(st, app, RA_SEARCH_DEBOUNCE_MS + 100);
+            ptr_drag_hold(app, 120, 220, 120, 120, 10, 16, 60);
+            advance_ms(st, app, 100);
+            st_check(st, !ra_search_keyboard_shown(s), "dragging the results hides the keyboard");
+            if(!dark) st_shot(st, app, "40_search_no_keyboard_light");
+            cf_tap_obj(app, ra_search_field(s), -1);
+            st_check(st, ra_search_keyboard_shown(s), "a tap on the field shows it again");
+            SWIPE_FAST(app, 4, 200, 120, 200);
+            advance_ms(st, app, 100);
+            st_check(st, ra_ui_search(ui) == NULL, "left-edge swipe closes search");
+        }
+        /* Idle: closed search leaves nothing behind and draws nothing. */
+        advance_ms(st, app, 400);
+        size_t used1 = se_lv_used();
+        st_check(st, used1 <= used0 + 2048, "LVGL heap back to where it was (%zu -> %zu)", used0, used1);
+        app_search_counts(app, &acq, &rel, &rd, &held);
+        st_check(st, held == 0 && acq == rel, "index and chapter cache freed (%d held, %d/%d)", held, acq, rel);
+        ptr_detach();
+        app_destroy(app);
+    }
+
+    /* ---- Bookmark notes + export (library mode) ---- */
+    char libdir[1400], statedir[1400], book[1500], cmd[3200];
+    snprintf(libdir, sizeof(libdir), "%s/search-lib", st->sandbox);
+    snprintf(statedir, sizeof(statedir), "%s/search-lib-state", st->sandbox);
+    snprintf(book, sizeof(book), "%s/the-lantern-keeper", libdir);
+    st_rm_rf_sandbox(libdir);
+    st_rm_rf_sandbox(statedir);
+    mkdir(libdir, 0755);
+    mkdir(statedir, 0755);
+    snprintf(cmd, sizeof(cmd), "cp -R '%s' '%s'", base->package_dir, book);
+    st_check(st, system(cmd) == 0, "stage library");
+    app_opts_t lo = *base;
+    lo.package_dir = NULL;
+    lo.library_dir = libdir;
+    lo.state_dir = statedir;
+    lo.state_path = NULL;
+    lo.fresh = 1;
+    lo.theme = APP_THEME_LIGHT;
+    char err[512] = "";
+    app_t *app = app_create(&lo, err, sizeof(err));
+    if(st_check(st, app != NULL, "library app: %s", err)) {
+        ptr_attach();
+        lv_timer_handler();
+        lv_obj_t *r0 = app_library_row(app, 0);
+        if(r0) cf_tap_obj(app, r0, -1);
+        advance_ms(st, app, 400);
+        ra_ui_t *ui = app_ui_mut(app);
+        st_check(st, ui != NULL, "book opened");
+        if(ui) {
+            /* Hold sentence 1 (real pointer, 700 ms): a bookmark. */
+            int y = -1;
+            lv_obj_t *w = ra_ui_sentence_widget(ui, 1);
+            if(w) {
+                lv_area_t a;
+                lv_obj_get_coords(w, &a);
+                y = (a.y1 + a.y2) / 2;
+                ptr_drag_hold(app, 120, y, 120, y, 1, 10, 700);
+            }
+            st_check(st, ra_ui_bookmark_count(ui) == 1, "hold adds a bookmark (%d)", ra_ui_bookmark_count(ui));
+            se_open_contents(st, app);
+            lv_obj_t *chip = ra_ui_button(ui, RA_UI_BTN_BOOKMARK_TAG0);
+            st_check(st, chip != NULL, "the bookmark row has a note chip");
+            if(chip) {
+                lv_obj_t *list = lv_obj_get_parent(lv_obj_get_parent(chip));
+                lv_obj_scroll_to_view_recursive(chip, LV_ANIM_OFF);
+                (void)list;
+                lv_area_t a;
+                lv_obj_get_coords(chip, &a);
+                st_check(st, lv_area_get_width(&a) >= 44 && lv_area_get_height(&a) >= 44, "chip target %dx%d",
+                         (int)lv_area_get_width(&a), (int)lv_area_get_height(&a));
+                cf_tap_obj(app, chip, -1);
+                st_check(st, ra_ui_bookmarks(ui)[0].tag == RA_UI_TAG_QUOTE, "tap: Quote (%d)", ra_ui_bookmarks(ui)[0].tag);
+                cf_tap_obj(app, chip, -1);
+                st_check(st, ra_ui_bookmarks(ui)[0].tag == RA_UI_TAG_IDEA, "tap again: Idea (%d)", ra_ui_bookmarks(ui)[0].tag);
+                st_check(st, ra_ui_drawer_open(ui), "the chip does not jump (Contents stays)");
+                st_shot(st, app, "40_bookmark_note_light");
+            }
+            char bm[1600], exp[1600];
+            snprintf(bm, sizeof(bm), "%s/the-lantern-keeper.bm", statedir);
+            snprintf(exp, sizeof(exp), "%s/%s", book, RA_UI_EXPORT_FILE);
+            st_check(st, se_file_has(bm, "RABM2") && se_file_has(bm, " 2 She carried"), "state .bm keeps the tag (RABM2)");
+            st_check(st, app_export_pending(app) && app_exports_written(app) == 0 && access(exp, F_OK) != 0,
+                     "export staged, nothing written while reading");
+            app_show_library(app);
+            advance_ms(st, app, 100);
+            st_check(st, app_exports_written(app) == 0 && access(exp, F_OK) != 0, "still nothing while the Library shows");
+            r0 = app_library_row(app, 0);
+            if(r0) cf_tap_obj(app, r0, -1);
+            advance_ms(st, app, 200);
+            st_check(st, app_exports_written(app) == 1, "Library closes: bookmarks.txt written (%d)", app_exports_written(app));
+            st_check(st, se_file_has(exp, "The Lantern Keeper") && se_file_has(exp, "[Idea] She carried") &&
+                         se_file_has(exp, "Ch 1 \xC2\xB7 The Light on the Point"),
+                     "bookmarks.txt reads title, chapter and the note");
+            ui = app_ui_mut(app);
+            st_check(st, ui && ra_ui_bookmarks(ui)[0].tag == RA_UI_TAG_IDEA, "the note survives a reopen");
+        }
+        ptr_detach();
+        app_destroy(app);
+    }
+    st_step_end(st, id, fb, NULL, "search: keys, debounce, index hits, rows, jump, glide, keyboard hide, edge close, free on close; notes + export");
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -7569,6 +7900,15 @@ int selftest_run(const selftest_opts_t *opts)
     base.headless = opts->use_window ? 0 : 1;
     base.create_ui = 1;
     base.quiet = 0;
+
+    /* RA_SELFTEST_ONLY=search|slides: just that phase (quick iteration). */
+    const char *only = getenv("RA_SELFTEST_ONLY");
+    if(only != NULL && (strcmp(only, "search") == 0 || strcmp(only, "slides") == 0)) {
+        if(strcmp(only, "slides") == 0) step_slides_everywhere(&st, &base);
+        else step_search(&st, &base);
+        st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps)", st.failures ? "FAIL" : "PASS", st.checks, st.failures, st.steps);
+        return st.failures ? 1 : 0;
+    }
 
     char err[512];
     err[0] = '\0';
@@ -7655,6 +7995,9 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* ---------------- Phase S: F11b slides everywhere ---------------- */
     step_slides_everywhere(&st, &base);
+
+    /* ---------------- Phase T: search, bookmark notes, export ---------------- */
+    step_search(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);

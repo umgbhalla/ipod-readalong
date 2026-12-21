@@ -836,6 +836,9 @@ class PackValidateInspectTests(PackerTestBase):
         manifest = self.read_json(pkg / "manifest.json")
         self.assertEqual(manifest["format"], "ipod-readalong")
         self.assertEqual(manifest["version"], 1)
+        search = manifest["book"].pop("search")
+        self.assertEqual(search["file"], "search.idx")
+        self.assertEqual(search["bytes"], (pkg / "search.idx").stat().st_size)
         self.assertEqual(manifest["book"], {"id": "the-bell-book", "title": BOOK_TITLE, "author": BOOK_AUTHOR, "language": "en"})
         af = manifest["audio"]["files"][0]
         self.assertEqual(af["id"], "main")

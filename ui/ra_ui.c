@@ -33,6 +33,7 @@
 #include "ra_icons.h"
 #include "ra_widgets.h"
 #include "ra_setpanel.h"
+#include "ra_search.h"
 #include "ra_inline.h"
 #include "ra_transition.h"
 #include "ra_present.h"
@@ -95,6 +96,8 @@ typedef struct {
 #define CHAPTER_ROWS   11
 #define CROW_SUB_Y     50
 #define BM_HEADER_H    36
+#define BM_CHIP_W      88     /* bookmark row: note chip target at the right */
+#define BM_TEXT_W      (RA_UI_W - 16 - BM_CHIP_W)
 #define BM_MARKS       RA_UI_MAX_BOOKMARKS
 #define BM_MARK_X      (RA_UI_TEXT_COL_X + RA_UI_TEXT_COL_W)   /* 224..240, the right margin */
 #define LIST_Y         (RA_UI_HEADER_H + RA_UI_TARGET_GAP)   /* 8 px from Back (rule 2) */
@@ -196,8 +199,13 @@ struct ra_ui {
     int scrolled_cur;
     lv_obj_t *bm_header;
     struct {
-        lv_obj_t *title, *sub, *chev;
+        lv_obj_t *title, *sub, *chev, *chip, *chip_label;
     } brow[RA_UI_MAX_BOOKMARKS];
+    /* Search panel (open only while searching) and a jump waiting for its
+     * chapter to bind */
+    struct ra_search *search;
+    int sj_pending, sj_ch, sj_line, sj_hit;
+    char sj_key[32];
     int bm_built_serial, bm_built_count;
     /* Figures section between the chapters and Bookmarks */
     lv_obj_t *fig_header;
@@ -455,6 +463,9 @@ static int scroll_percent(const ra_ui_t *ui);
 static int sheet_play(ra_ui_t *ui, int open);
 static void sheet_show(ra_ui_t *ui, int open);
 static void strip_action(ra_ui_t *ui);
+static int search_apply(ra_ui_t *ui);
+/* A full-screen panel covers the reader: Contents, Settings or Search. */
+#define ui_panel(ui) ((ui)->drawer_open || (ui)->settings_open || (ui)->search != NULL)
 
 #define SLEEP_NOTICE "Sleep timer \xC2\xB7 Paused"
 #define HINT_TOAST   "Tap a sentence to listen from it"
@@ -681,7 +692,8 @@ static void build_sheet(ra_ui_t *ui)
                               LV_OPA_COVER);
     lv_obj_set_style_radius(grab, 2, 0);
 
-    /* Library 0..120 x 110..154 (back 20 at 14, "Library" from x 38). */
+    ra_trans_set_sheet_top(RA_UI_SHEET_Y);
+    /* Library 0..120 x 66..110 (back 20 at 14, "Library" from x 38). */
     lv_obj_t *lib = ra_w_button(ui->sheet, 0, 0, 120, 44);
     ra_w_pressable(lib, COL_ACCENT_FILL);
     bubble(lib);
@@ -693,7 +705,7 @@ static void build_sheet(ra_ui_t *ui)
     ui->chrome_library_btn = lib;
     wire_button(ui, lib, RA_UI_BTN_LIBRARY);
 
-    /* Gear 176..240 x 110..154, icon 206..226 x 132..152. */
+    /* Gear 176..240 x 66..110, icon 206..226 x 88..108. */
     ui->gear_btn = ra_w_button(ui->sheet, 176, 0, 64, 44);
     ra_w_pressable(ui->gear_btn, COL_ACCENT_FILL);
     bubble(ui->gear_btn);
@@ -733,7 +745,13 @@ static void build_sheet(ra_ui_t *ui)
     ra_w_icon_states(im, COL_INK_SOFT, COL_INK_SOFT);
     wire_button(ui, ui->sh_bm_btn, RA_UI_BTN_BOOKMARK_LIST);
 
-    ui->a_btn = sheet_row(ui, ry + 2 * RA_UI_SHEET_ROW_H, RA_ICON_PAUSE, 20, "Pause", &ui->sh_play_label);
+    /* Search: no gesture reaches it, so the drawer lists it. */
+    lv_obj_t *srow = sheet_row(ui, ry + 2 * RA_UI_SHEET_ROW_H, RA_ICON_SEARCH, 20, "Search", NULL);
+    im = ra_w_icon(srow, 204, 14, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
+    ra_w_icon_states(im, COL_INK_SOFT, COL_INK_SOFT);
+    wire_button(ui, srow, RA_UI_BTN_SEARCH);
+
+    ui->a_btn = sheet_row(ui, ry + 3 * RA_UI_SHEET_ROW_H, RA_ICON_PAUSE, 20, "Pause", &ui->sh_play_label);
     ui->a_icon = lv_obj_get_child(ui->a_btn, 0);
     ui->a_icon_id = RA_ICON_PAUSE;
     ui->sh_play_time = ra_w_label(ui->a_btn, 120, (RA_UI_SHEET_ROW_H - lh) / 2, 100, lh, "", FONT_UI, COL_INK_SOFT,
@@ -1036,6 +1054,10 @@ void ra_ui_destroy(ra_ui_t *ui)
     }
     ra_inline_view_destroy(ui->inl);
     ui->inl = NULL;
+    if(ui->search) {
+        ra_search_close(ui->search);
+        ui->search = NULL;
+    }
     if(ui->setp) {
         ra_setpanel_destroy(ui->setp);
         ui->setp = NULL;
@@ -1246,7 +1268,7 @@ static void apply_highlight(ra_ui_t *ui)
     int bar = hi >= 0 && hi < row_count(ui) && !(ui->figure_slot && ui->figure_slot[hi]) &&
               ra_inline_slot(ui->inline_map, hi) < 0;
     if(bar) ui_set_rect(ui, ui->mark_bar, RA_UI_MARK_BAR_X, row_top(ui, hi), RA_UI_MARK_BAR_W, row_h(ui, hi));
-    ui_set_hidden(ui, ui->mark_bar, !bar || ui->drawer_open || ui->settings_open);
+    ui_set_hidden(ui, ui->mark_bar, !bar || ui_panel(ui));
 }
 
 static lv_obj_t *mk_sentence_label(ra_ui_t *ui)
@@ -1429,7 +1451,7 @@ static void col_sync(ra_ui_t *ui)
 static void sbar_sync(ra_ui_t *ui)
 {
     if(ui->sbar == NULL) return;
-    int on = ui->scroll_max > 0 && !ui->drawer_open && !ui->settings_open;
+    int on = ui->scroll_max > 0 && !ui_panel(ui);
     ui_set_hidden(ui, ui->sbar, !on);
     if(!on) return;
     int32_t h = (int32_t)((int64_t)VIEW_H * VIEW_H / ui->col_h);
@@ -1521,7 +1543,7 @@ static int scroll_set(ra_ui_t *ui, int32_t y)
     /* The pixel shift needs nothing stationary over the viewport: not with
      * the sheet, the band, the pill or the hints over the text. */
     int over = ui->sheet_open || ui->hints || ra_ui_band(ui) || ra_ui_toast(ui);
-    if(ui->ep.on && !ui->drawer_open && !ui->settings_open && !over && !lead_low() && env &&
+    if(ui->ep.on && !ui_panel(ui) && !over && !lead_low() && env &&
        ra_present_move(ui->col, view, 0, -y, env->surface)) {
         /* The position bar is fixed above the moving text. */
         view.x1 = RA_UI_SCROLLBAR_X;
@@ -1585,7 +1607,7 @@ static void settle(ra_ui_t *ui)
  * lead, a hidden reader or the Instant setting jump instead. */
 static void glide_to(ra_ui_t *ui, int32_t y, uint32_t ms, int kind)
 {
-    int hidden = ui->drawer_open || ui->settings_open || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN);
+    int hidden = ui_panel(ui) || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN);
     if(y == ui->scroll) {
         if(ui->mo.mode == MO_ANIM) motion_stop(ui);
         return;
@@ -2174,6 +2196,41 @@ int ra_ui_figure_row_count(const ra_ui_t *ui)
     return ui ? ui->fig_built_count : 0;
 }
 
+/* A bookmark row's note chip: the right 88 px of the row (a full-height
+ * target of its own), a pill reading "+ Note" until a tag is picked, then
+ * the tag on accent. A tap moves to the next tag (ra_ui_on_bookmark_tag). */
+static void style_tag_chip(ra_ui_t *ui, int k)
+{
+    lv_obj_t *pill = ui->brow[k].chip ? lv_obj_get_child(ui->brow[k].chip, 0) : NULL;
+    if(pill == NULL) return;
+    int tag = ui->bm[k].tag;
+    lv_label_set_text(ui->brow[k].chip_label, tag ? ra_ui_tag_name(tag) : "+ Note");
+    lv_obj_set_style_bg_color(pill, HEX(tag ? COL_ACCENT_FILL : COL_PAPER), 0);
+    lv_obj_set_style_border_width(pill, tag ? 0 : 1, 0);
+    ra_w_text_states(ui->brow[k].chip_label, tag ? COL_ON_ACCENT : COL_INK_SOFT, tag ? COL_ON_ACCENT : COL_INK);
+}
+
+static void build_tag_chip(ra_ui_t *ui, lv_obj_t *row, int k)
+{
+    lv_obj_t *chip = ra_w_button(row, RA_UI_W - BM_CHIP_W, 0, BM_CHIP_W, BM_ROW_H - 1);
+    lv_obj_add_flag(chip, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
+    ra_w_follow_state(chip);
+    int lh = lv_font_get_line_height(FONT_UI);
+    lv_obj_t *pill = ra_w_box(chip, 8, (BM_ROW_H - 26) / 2, BM_CHIP_W - 16, 26, COL_PAPER, LV_OPA_COVER);
+    lv_obj_set_style_radius(pill, 13, 0);
+    lv_obj_set_style_border_color(pill, HEX(PAL->line_strong), 0);
+    lv_obj_set_style_border_width(pill, 1, 0);
+    lv_obj_set_style_bg_color(pill, HEX(COL_ACCENT_DOWN), LV_STATE_PRESSED);
+    ui->brow[k].chip = chip;
+    ui->brow[k].chip_label = ra_w_label(pill, 0, (26 - lh) / 2 - 1, BM_CHIP_W - 18, lh, "", FONT_UI, COL_INK_SOFT,
+                                        LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
+    style_tag_chip(ui, k);
+    /* Not a target of its own (rows stack with no gap, 16.3): the row takes
+     * the tap and a tap on its right 88 px sets the note (dispatch). */
+    lv_obj_remove_flag(chip, LV_OBJ_FLAG_CLICKABLE);
+    ui->buttons[RA_UI_BTN_BOOKMARK_TAG0 + k] = chip;
+}
+
 /* Bookmarks section after the chapters: a 36 px header ("Bookmarks") and
  * one 58 px row per bookmark ("Ch 3 · 12:04" + snippet). Rebuilt only when
  * the list changes (a hold, a removal), never per poll. */
@@ -2209,17 +2266,16 @@ static void refresh_bookmark_rows(ra_ui_t *ui)
         char t[32], tb[16];
         fmt_clock(tb, sizeof(tb), bm->ms);
         lv_snprintf(t, sizeof(t), "Ch %d \xC2\xB7 %s", bm->chapter + 1, tb);
-        ui->brow[k].title = ra_w_label(row, 16, 9, 188, 20, t, FONT_ROW, COL_INK, LV_LABEL_LONG_MODE_DOTS,
+        ui->brow[k].title = ra_w_label(row, 16, 9, BM_TEXT_W, 20, t, FONT_ROW, COL_INK, LV_LABEL_LONG_MODE_DOTS,
                                        LV_TEXT_ALIGN_LEFT);
         ra_w_text_states(ui->brow[k].title, COL_INK, COL_ON_ACCENT);
         char fit[96];
-        ra_w_fit_text(fit, (int)sizeof(fit), bm->snippet, FONT_UI, 188, 1);
-        ui->brow[k].sub = ra_w_label(row, 16, 31, 188, lh, fit, FONT_UI, COL_INK_SOFT,
+        ra_w_fit_text(fit, (int)sizeof(fit), bm->snippet, FONT_UI, BM_TEXT_W, 1);
+        ui->brow[k].sub = ra_w_label(row, 16, 31, BM_TEXT_W, lh, fit, FONT_UI, COL_INK_SOFT,
                                      LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
         ra_w_text_states(ui->brow[k].sub, COL_INK_SOFT, COL_ON_ACCENT);
-        lv_obj_t *chev = ra_w_icon(row, 216, 21, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
-        ra_w_icon_states(chev, COL_INK_SOFT, COL_ON_ACCENT);
-        ui->brow[k].chev = chev;
+        ui->brow[k].chev = NULL;   /* the note chip takes the chevron's place */
+        build_tag_chip(ui, row, k);
         ra_w_rule(row, 16, BM_ROW_H - 1, RA_UI_W - 16);
         wire_button(ui, row, RA_UI_BTN_BOOKMARK_ROW0 + k);
         ui->bm_built_count++;
@@ -2238,9 +2294,10 @@ static void set_bm_prompt(ra_ui_t *ui, int k)
         lv_label_set_text(ui->brow[p].title, t);
         ra_w_text_states(ui->brow[p].title, COL_INK, COL_ON_ACCENT);
         char fit[96];
-        ra_w_fit_text(fit, (int)sizeof(fit), ui->bm[p].snippet, FONT_UI, 188, 1);
+        ra_w_fit_text(fit, (int)sizeof(fit), ui->bm[p].snippet, FONT_UI, BM_TEXT_W, 1);
         lv_label_set_text(ui->brow[p].sub, fit);
         if(ui->brow[p].chev) lv_obj_remove_flag(ui->brow[p].chev, LV_OBJ_FLAG_HIDDEN);
+        if(ui->brow[p].chip) lv_obj_remove_flag(ui->brow[p].chip, LV_OBJ_FLAG_HIDDEN);
     }
     ui->bm_prompt = k;
     if(k >= 0 && k < ui->bm_built_count) {
@@ -2250,6 +2307,7 @@ static void set_bm_prompt(ra_ui_t *ui, int k)
         ra_w_text_states(ui->brow[k].title, COL_WARN, COL_ON_ACCENT);
         lv_label_set_text(ui->brow[k].sub, RA_UI_BM_REMOVE_KEEP);
         if(ui->brow[k].chev) lv_obj_add_flag(ui->brow[k].chev, LV_OBJ_FLAG_HIDDEN);
+        if(ui->brow[k].chip) lv_obj_add_flag(ui->brow[k].chip, LV_OBJ_FLAG_HIDDEN);
         if(ui->bm_prompt_timer) {
             lv_timer_reset(ui->bm_prompt_timer);
             lv_timer_resume(ui->bm_prompt_timer);
@@ -2458,7 +2516,7 @@ static void band_hide(ra_ui_t *ui)
 static void render_chrome(ra_ui_t *ui, int state, int icon, const char *t1, const char *t2, const char *time)
 {
     (void)time;
-    int panel = ui->drawer_open || ui->settings_open;
+    int panel = ui_panel(ui);
     /* State bar: head and dot. */
     int pm = chapter_permille(ui);
     int head = BAR_X0 + 3 + (BAR_W - 6) * pm / 1000;
@@ -2681,7 +2739,7 @@ void ra_ui_refresh(ra_ui_t *ui)
     if(ui->fam != ra_font_family_get()) ra_ui_apply_fonts(ui);
 
     if(ui->settings_open) ui->stat_lv_sets += (uint32_t)ra_setpanel_sync(ui->setp, &ui->set);
-    int panel = ui->drawer_open || ui->settings_open;
+    int panel = ui_panel(ui);
     reader_hidden(ui, panel);
 
     ra_chapter_t *ch = ui->chapter;
@@ -2894,6 +2952,7 @@ void ra_ui_open_chapter(ra_ui_t *ui, ra_chapter_t *ch,
         ui->st.follow = 0;
     }
     ra_ui_refresh(ui);
+    if(ui->sj_pending) search_apply(ui);    /* a search result in this chapter */
 }
 
 /* ---- Sleep timer ----------------------------------------------------------
@@ -3131,6 +3190,7 @@ void ra_ui_on_hold_sentence(ra_ui_t *ui, int sentence)
     ra_ui_bookmark_t *b = &ui->bm[ui->bm_count++];
     b->chapter = (int16_t)cur;
     b->sentence = (int16_t)sentence;
+    b->tag = RA_UI_TAG_NONE;
     int32_t ms = -1;
     int cue = ui->chapter->sentence_cue[sentence];
     if(cue >= 0 && cue < ui->chapter->cue_count) ms = (int32_t)ui->chapter->cues[cue].start_ms;
@@ -3163,14 +3223,14 @@ void ra_ui_set_bookmarks(ra_ui_t *ui, const ra_ui_bookmark_t *b, int n)
 int ra_ui_bookmarks_format(const ra_ui_t *ui, char *buf, int cap)
 {
     if(buf == NULL || cap < 8) return -1;
-    int n = (int)lv_snprintf(buf, (uint32_t)cap, "RABM1\n");
+    int n = (int)lv_snprintf(buf, (uint32_t)cap, "RABM2\n");
     for(int k = 0; ui != NULL && k < ui->bm_count; k++) {
         const ra_ui_bookmark_t *b = &ui->bm[k];
         char s[sizeof(b->snippet)];
         lv_strlcpy(s, b->snippet, sizeof(s));
         for(char *p = s; *p; p++) if(*p == '\n' || *p == '\r') *p = ' ';
-        int w = (int)lv_snprintf(buf + n, (uint32_t)(cap - n), "%d %d %d %s\n", (int)b->chapter, (int)b->sentence,
-                                 (int)b->ms, s);
+        int w = (int)lv_snprintf(buf + n, (uint32_t)(cap - n), "%d %d %d %d %s\n", (int)b->chapter, (int)b->sentence,
+                                 (int)b->ms, (int)b->tag, s);
         if(w <= 0 || n + w >= cap) return -1;    /* never write a cut list */
         n += w;
     }
@@ -3193,7 +3253,8 @@ int ra_ui_bookmarks_parse(ra_ui_t *ui, const char *buf, int len)
 {
     if(ui == NULL || buf == NULL || len < 6) return -1;
     static const char magic[] = "RABM1\n";
-    for(int i = 0; i < 6; i++) if(buf[i] != magic[i]) return -1;
+    for(int i = 0; i < 6; i++) if(buf[i] != magic[i] && !(i == 4 && buf[i] == '2')) return -1;
+    int v2 = buf[4] == '2';     /* RABM2 adds the tag after ms */
     ra_ui_bookmark_t list[RA_UI_MAX_BOOKMARKS];
     int n = 0;
     const char *p = buf + 6, *end = buf + len;
@@ -3204,12 +3265,15 @@ int ra_ui_bookmarks_parse(ra_ui_t *ui, const char *buf, int len)
         const char *q = bm_int(p, eol, &c);
         if(q) q = bm_int(q, eol, &s);
         if(q) q = bm_int(q, eol, &ms);
+        int32_t tag = 0;
+        if(q && v2) q = bm_int(q, eol, &tag);
         if(q && c >= 0 && s >= 0) {
             ra_ui_bookmark_t *b = &list[n++];
             lv_memzero(b, sizeof(*b));
             b->chapter = (int16_t)c;
             b->sentence = (int16_t)s;
             b->ms = ms;
+            b->tag = (uint8_t)(tag > 0 && tag < RA_UI_TAG_COUNT ? tag : 0);
             if(q < eol && *q == ' ') q++;
             int k = 0;
             while(q < eol && k < (int)sizeof(b->snippet) - 1) b->snippet[k++] = *q++;
@@ -3436,7 +3500,7 @@ static void sheet_show(ra_ui_t *ui, int open)
 {
     open = open ? 1 : 0;
     if(ui->sheet == NULL) return;
-    if(open && (ui->drawer_open || ui->settings_open)) return;
+    if(open && (ui_panel(ui))) return;
     ui->sheet_open = open;
     ui_set_hidden(ui, ui->sheet, !open);
     ui_set_hidden(ui, ui->scrim, !open);
@@ -3911,7 +3975,7 @@ static void tr_track(ra_ui_t *ui, int dx, int dy)
     if(ax < RA_UI_TAP_SLOP && ay < RA_UI_TAP_SLOP) return;
     ui->sw.tr = 2;                                   /* decided now, once */
     if(ui->set.transitions != RA_TRANS_SLIDE || ui->sw.held || ui->sw.still || ui->sw.done) return;
-    if(ui->drawer_open || ui->settings_open || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) return;
+    if(ui_panel(ui) || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) return;
     if(lv_tick_elaps(ui->sw.t0) > RA_UI_SWIPE_MAX_MS) return;
     int kind = RA_TR_NONE;
     if(ui->sheet_open) {
@@ -4314,7 +4378,7 @@ static void text_area_event_cb(lv_event_t *e)
              * not a scroll (the root tracker takes it). */
             int top_pull = ui->sw.y0 < RA_UI_TOP_EDGE_PX && p.y > ui->sw.y0;
             if(ui->sw.down && !ui->sw.held && !ui->sw.still && !ui->sw.done && !top_pull &&
-               my >= mx && row_count(ui) > 0 && !ui->drawer_open && !ui->settings_open && !ui->sheet_open)
+               my >= mx && row_count(ui) > 0 && !ui_panel(ui) && !ui->sheet_open)
                 drag_begin(ui, p.y);
             return;
         }
@@ -4422,7 +4486,7 @@ static void btn_event_cb(lv_event_t *e)
         ui_status(ui, "hold on a control ignored");
         return;
     }
-    if(ui->bm_prompt >= 0 && !(id >= RA_UI_BTN_BOOKMARK_ROW0 && id < RA_UI_BTN_FIGURE_ROW0)) set_bm_prompt(ui, -1);
+    if(ui->bm_prompt >= 0 && !(id >= RA_UI_BTN_BOOKMARK_ROW0 && id < RA_UI_BTN_BOOKMARK_TAG0)) set_bm_prompt(ui, -1);
     if(id >= RA_UI_BTN_CHAPTER_BASE) {
         if(ui->drawer_open) ui_play(ui, RA_TR_CONTENTS, RA_TR_PLAY_PUSH, sw_chapter, id - RA_UI_BTN_CHAPTER_BASE);
         else ra_ui_on_chapter_button(ui, id - RA_UI_BTN_CHAPTER_BASE);
@@ -4434,9 +4498,21 @@ static void btn_event_cb(lv_event_t *e)
         if(ui->cbs.open_book_figure) ui_play(ui, RA_TR_LIBRARY, RA_TR_PLAY_PUSH, sw_book_figure, k);
         return;
     }
+    if(id >= RA_UI_BTN_BOOKMARK_TAG0) {
+        ra_ui_on_bookmark_tag(ui, id - RA_UI_BTN_BOOKMARK_TAG0);
+        return;
+    }
     if(id >= RA_UI_BTN_BOOKMARK_ROW0) {
         int k = id - RA_UI_BTN_BOOKMARK_ROW0;
         if(ui->bm_prompt >= 0 && ui->bm_prompt != k) { set_bm_prompt(ui, -1); return; }
+        lv_indev_t *in = lv_indev_active();
+        if(in && ui->bm_prompt < 0 && ui->drawer_open && k < RA_UI_MAX_BOOKMARKS && ui->brow[k].chip) {
+            lv_point_t p;
+            lv_indev_get_point(in, &p);
+            lv_area_t a;
+            lv_obj_get_coords(ui->brow[k].chip, &a);
+            if(p.x >= a.x1) { ra_ui_on_bookmark_tag(ui, k); return; }   /* the note chip */
+        }
         if(ui->bm_prompt == k || !ui->drawer_open) on_bookmark_row(ui, k);   /* the delete stays put */
         else ui_play(ui, RA_TR_CONTENTS, RA_TR_PLAY_PUSH, sw_bookmark, k);
         return;
@@ -4480,6 +4556,9 @@ static void btn_event_cb(lv_event_t *e)
         case RA_UI_BTN_BOOKMARK:
             ra_ui_on_bookmark(ui);
             break;
+        case RA_UI_BTN_SEARCH:
+            ra_ui_open_search(ui);
+            break;
         default:
             if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_TRANS_INSTANT) {
                 int what, value;
@@ -4497,6 +4576,191 @@ static void sentence_event_cb(lv_event_t *e)
     if(ui == NULL || target == NULL) return;
     int sentence = (int)(intptr_t)lv_obj_get_user_data(target);
     ra_ui_on_tap_sentence(ui, sentence);
+}
+
+/* ---- Search and bookmark notes ------------------------------------------- */
+
+static const void *sx_index(void *ctx, uint32_t *len)
+{
+    ra_ui_t *ui = ctx;
+    return ui->cbs.search_index ? ui->cbs.search_index(ui->cbs.ctx, len) : NULL;
+}
+
+static void sx_release(void *ctx)
+{
+    ra_ui_t *ui = ctx;
+    if(ui->cbs.search_release) ui->cbs.search_release(ui->cbs.ctx);
+}
+
+static int sx_line(void *ctx, int ch, int line, char *buf, int cap)
+{
+    ra_ui_t *ui = ctx;
+    return ui->cbs.line_text ? ui->cbs.line_text(ui->cbs.ctx, ch, line, buf, cap) : -1;
+}
+
+static const char *sx_title(void *ctx, int ch)
+{
+    ra_ui_t *ui = ctx;
+    return ui->cbs.chapter_title ? ui->cbs.chapter_title(ui->cbs.ctx, ch) : NULL;
+}
+
+static void sx_chose(void *ctx, int ch, int line, const char *key)
+{
+    ra_ui_search_jump(ctx, ch, line, key);
+}
+
+static void sx_close(void *ctx)
+{
+    ra_ui_close_search(ctx);
+}
+
+void ra_ui_open_search(ra_ui_t *ui)
+{
+    if(ui == NULL || ui->search != NULL || ui->root == NULL) return;
+    if(ui->sheet_open) sheet_show(ui, 0);
+    ra_search_cbs_t c;
+    lv_memzero(&c, sizeof(c));
+    c.ctx = ui;
+    c.index_acquire = sx_index;
+    c.index_release = sx_release;
+    c.line_text = sx_line;
+    c.chapter_title = sx_title;
+    c.chose = sx_chose;
+    c.close = sx_close;
+    set_pressed_sentence(ui, -1);
+    ui->search = ra_search_open(ui->root, &c);
+    ui_status(ui, ui->search ? "search open" : "search: no memory");
+}
+
+void ra_ui_close_search(ra_ui_t *ui)
+{
+    if(ui == NULL || ui->search == NULL) return;
+    ra_search_close(ui->search);
+    ui->search = NULL;
+    ui_status(ui, "search closed");
+}
+
+struct ra_search *ra_ui_search(const ra_ui_t *ui) { return ui ? ui->search : NULL; }
+int ra_ui_search_last_hit(const ra_ui_t *ui) { return ui ? ui->sj_hit : -1; }
+
+/* The view's sentence for a file line: the index counts every non-empty
+ * line, a view that drops figure markers (Figures off) has fewer, so look
+ * back from line for the text the result showed. */
+static int search_resolve(const ra_ui_t *ui, int line, const char *key)
+{
+    int n = row_count(ui);
+    if(n <= 0) return -1;
+    int s = line < n ? line : n - 1;
+    int kl = key ? (int)lv_strlen(key) : 0;
+    if(kl == 0) return s;
+    for(int d = 0; d <= 64 && s - d >= 0; d++) {
+        const char *t = ui->texts[s - d];
+        if(t && lv_strncmp(t, key, (size_t)kl) == 0) return s - d;
+    }
+    return s;
+}
+
+static int search_apply(ra_ui_t *ui)
+{
+    if(!ui->sj_pending || current_chapter(ui) != ui->sj_ch || row_count(ui) <= 0) return -1;
+    ui->sj_pending = 0;
+    int s = search_resolve(ui, ui->sj_line, ui->sj_key);
+    ui->sj_hit = s;
+    if(s < 0) return -1;
+    int32_t target = 0;
+    if(ui->st.audio_ok && ra_state_tap_sentence(&ui->st, s, &target)) {
+        /* Narrated: seek there; follow glides (near) or jumps (far). */
+        drop_notice(ui);
+        ui->paused_by_scroll = 0;
+        ui->seek_target = s;
+        ra_ui_refresh(ui);
+        if(ui->cbs.seek) ui->cbs.seek(ui->cbs.ctx, target);
+        ui_status(ui, "search: seek to result");
+    }
+    else {
+        ra_ui_scroll_to_sentence(ui, s);
+        ra_ui_set_notice(ui, "Not narrated");
+        ui_status(ui, "search: result shown (not narrated)");
+    }
+    return s;
+}
+
+int ra_ui_search_jump(ra_ui_t *ui, int chapter, int line, const char *key)
+{
+    if(ui == NULL || chapter < 0 || line < 0) return -1;
+    ra_ui_close_search(ui);
+    if(ui->drawer_open) ra_ui_set_drawer_open(ui, 0);
+    if(ui->sheet_open) sheet_show(ui, 0);
+    ui->sj_pending = 1;
+    ui->sj_ch = chapter;
+    ui->sj_line = line;
+    ui->sj_hit = -1;
+    lv_strlcpy(ui->sj_key, key ? key : "", sizeof(ui->sj_key));
+    int cur = current_chapter(ui);
+    if(cur >= 0) ra_ui_mark_jump(ui, cur, ui->st.media_ms);    /* "Back to where I was" */
+    if(chapter != cur && ui->cbs.switch_chapter) {
+        int back = ui->back_ch;
+        int32_t back_ms = ui->back_ms;
+        ra_ui_set_chapter_loading(ui, chapter);
+        ui->cbs.switch_chapter(ui->cbs.ctx, chapter);
+        ra_ui_set_chapter_loading(ui, -1);
+        ui->back_ch = back;
+        ui->back_ms = back_ms;
+    }
+    if(!ui->sj_pending) return ui->sj_hit;   /* applied when the chapter bound */
+    return search_apply(ui);
+}
+
+static const char *const TAG_NAMES[RA_UI_TAG_COUNT] = { "", "Quote", "Idea", "Check", "Reread" };
+
+const char *ra_ui_tag_name(int tag)
+{
+    return (tag > 0 && tag < RA_UI_TAG_COUNT) ? TAG_NAMES[tag] : "";
+}
+
+int ra_ui_set_bookmark_tag(ra_ui_t *ui, int k, int tag)
+{
+    if(ui == NULL || k < 0 || k >= ui->bm_count) return -1;
+    if(tag < 0 || tag >= RA_UI_TAG_COUNT) tag = RA_UI_TAG_NONE;
+    if(ui->bm[k].tag == tag) return 0;
+    ui->bm[k].tag = (uint8_t)tag;
+    if(k < ui->bm_built_count) style_tag_chip(ui, k);    /* in place: no rebuild */
+    if(ui->cbs.bookmarks_changed) ui->cbs.bookmarks_changed(ui->cbs.ctx);
+    ui_status(ui, "bookmark note");
+    return 0;
+}
+
+void ra_ui_on_bookmark_tag(ra_ui_t *ui, int k)
+{
+    if(ui == NULL || k < 0 || k >= ui->bm_count) return;
+    ra_ui_set_bookmark_tag(ui, k, (ui->bm[k].tag + 1) % RA_UI_TAG_COUNT);
+}
+
+int ra_ui_bookmarks_export(const ra_ui_t *ui, char *buf, int cap)
+{
+    if(ui == NULL || buf == NULL || cap < 64) return -1;
+    int n = (int)lv_snprintf(buf, (uint32_t)cap, "%s\nBookmarks and notes (ReadAlong)\n",
+                             ui->book_title[0] ? ui->book_title : "Book");
+    if(n >= cap) return -1;
+    if(ui->bm_count == 0) {
+        int w = (int)lv_snprintf(buf + n, (uint32_t)(cap - n), "\nNo bookmarks.\n");
+        return n + w < cap ? n + w : -1;
+    }
+    for(int k = 0; k < ui->bm_count; k++) {
+        const ra_ui_bookmark_t *b = &ui->bm[k];
+        char tb[16];
+        fmt_clock(tb, sizeof(tb), b->ms);
+        const char *title = ui->cbs.chapter_title ? ui->cbs.chapter_title(ui->cbs.ctx, b->chapter) : NULL;
+        char s[sizeof(b->snippet)];
+        lv_strlcpy(s, b->snippet, sizeof(s));
+        for(char *p = s; *p; p++) if(*p == '\n' || *p == '\r') *p = ' ';
+        int w = (int)lv_snprintf(buf + n, (uint32_t)(cap - n), "\n%d. Ch %d%s%s \xC2\xB7 %s\n%s%s%s%s\n", k + 1,
+                                 (int)b->chapter + 1, title && title[0] ? " \xC2\xB7 " : "", title ? title : "", tb,
+                                 b->tag ? "[" : "", ra_ui_tag_name(b->tag), b->tag ? "] " : "", s);
+        if(w <= 0 || n + w >= cap) return -1;
+        n += w;
+    }
+    return n;
 }
 
 /* ---- Introspection ------------------------------------------------------- */

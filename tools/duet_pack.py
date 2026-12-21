@@ -484,6 +484,7 @@ def main(argv=None):
         "source": {"audio_sha256": audio_sha, "alignment": "leaf-duet"},
     }
     manifest["source"]["epub_sha256"] = epub_sha
+    hp.write_search_index(str(out), manifest)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     # validation + report

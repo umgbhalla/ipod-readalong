@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "app.h"
+#include "ra_search_idx.h"
 
 #include <SDL2/SDL.h>
 #include <dirent.h>
@@ -106,6 +107,20 @@ struct app {
     ra_settings_t cfg;             /* the rest of settings.cfg (font=) */
     volatile int key_pending;      /* window: pending simulated physical key (RA key code) */
     ra_book_figure_t book_figs[RA_UI_MAX_FIGURES];   /* Contents Figures section */
+    /* Search: search.idx held only while the panel is open; one chapter's
+     * text cached for result rows (one file read per tick, like the device) */
+    uint8_t *sx_buf;
+    uint32_t sx_len;
+    int sx_acquires, sx_releases;
+    int lt_ch;
+    char *lt_text;
+    int lt_reads;
+    uint32_t lt_read_tick;
+    /* bookmarks.txt: formatted when bookmarks change, written when the
+     * Library closes (library mode), never from the reader */
+    char export_path[RA_PKG_PATH_CAP + 32];
+    char export_buf[RA_UI_EXPORT_CAP];
+    int export_len, export_pending, exports_written;
     int book_fig_count;
     ra_figure_t *fig;
     int fig_slot;
@@ -340,6 +355,8 @@ static void mock_bookmark_path(const app_t *a, char *out, size_t cap)
     if(n + 4 < cap) memcpy(out + n, ".bm", 4);
 }
 
+static void mock_stage_export(app_t *a);
+
 static void cb_bookmarks_changed(void *ctx)
 {
     app_t *a = (app_t *)ctx;
@@ -354,6 +371,104 @@ static void cb_bookmarks_changed(void *ctx)
         ok = (fclose(f) == 0) && ok;
     }
     app_log(a, "bookmarks: %d saved -> %s %s", ra_ui_bookmark_count(a->ui), path, ok ? "ok" : "FAILED");
+    mock_stage_export(a);
+}
+
+/* ---- Search -------------------------------------------------------------- */
+
+static const void *cb_search_index(void *ctx, uint32_t *len)
+{
+    app_t *a = (app_t *)ctx;
+    if(a == NULL || a->current_package_dir[0] == '\0') return NULL;
+    if(a->sx_buf == NULL) {
+        char path[RA_PKG_PATH_CAP + 32];
+        snprintf(path, sizeof(path), "%s/search.idx", a->current_package_dir);
+        FILE *f = fopen(path, "rb");
+        if(f == NULL) return NULL;
+        fseek(f, 0, SEEK_END);
+        long n = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if(n > 0 && n <= 1024 * 1024) {
+            a->sx_buf = malloc((size_t)n);
+            if(a->sx_buf && fread(a->sx_buf, 1, (size_t)n, f) == (size_t)n) a->sx_len = (uint32_t)n;
+            else { free(a->sx_buf); a->sx_buf = NULL; }
+        }
+        fclose(f);
+        if(a->sx_buf == NULL) return NULL;
+    }
+    a->sx_acquires++;
+    if(len) *len = a->sx_len;
+    return a->sx_buf;
+}
+
+static void cb_search_release(void *ctx)
+{
+    app_t *a = (app_t *)ctx;
+    if(a == NULL) return;
+    free(a->sx_buf);
+    a->sx_buf = NULL;
+    a->sx_len = 0;
+    free(a->lt_text);
+    a->lt_text = NULL;
+    a->lt_ch = -1;
+    a->sx_releases++;
+}
+
+/* Line `line` among chapter ch's non-empty lines. A chapter not cached is
+ * read whole (the device has no random access), at most one per tick. */
+static int cb_line_text(void *ctx, int ch, int line, char *buf, int cap)
+{
+    app_t *a = (app_t *)ctx;
+    if(a == NULL || ch < 0 || ch >= a->manifest.chapter_count || cap <= 0) return -1;
+    if(a->lt_text == NULL || a->lt_ch != ch) {
+        if(a->lt_reads > 0 && a->lt_read_tick == lv_tick_get()) return 1;   /* one file a tick */
+        char path[RA_PKG_PATH_CAP * 2];
+        snprintf(path, sizeof(path), "%s/%s", a->current_package_dir, a->manifest.chapters[ch].text);
+        FILE *f = fopen(path, "rb");
+        if(f == NULL) return -1;
+        fseek(f, 0, SEEK_END);
+        long n = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        char *t = n >= 0 ? malloc((size_t)n + 1) : NULL;
+        if(t == NULL || fread(t, 1, (size_t)n, f) != (size_t)n) { free(t); fclose(f); return -1; }
+        fclose(f);
+        t[n] = '\0';
+        free(a->lt_text);
+        a->lt_text = t;
+        a->lt_ch = ch;
+        a->lt_reads++;
+        a->lt_read_tick = lv_tick_get();
+    }
+    return ra_sx_line_of(a->lt_text, line, buf, cap);
+}
+
+/* Format the Mac export now (cheap, no I/O); the file is written later. */
+static void mock_stage_export(app_t *a)
+{
+    if(a == NULL || a->ui == NULL || !a->library_mode) return;
+    int n = ra_ui_bookmarks_export(a->ui, a->export_buf, (int)sizeof(a->export_buf));
+    if(n <= 0) return;
+    snprintf(a->export_path, sizeof(a->export_path), "%s/%s", a->current_package_dir, RA_UI_EXPORT_FILE);
+    a->export_len = n;
+    a->export_pending = 1;
+}
+
+/* The Library closes (a book opens from it, or the app quits there). */
+static void mock_flush_export(app_t *a, const char *why)
+{
+    if(a == NULL || !a->export_pending) return;
+    a->export_pending = 0;
+    char tmp[RA_PKG_PATH_CAP + 40];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", a->export_path);
+    FILE *f = fopen(tmp, "wb");
+    int ok = 0;
+    if(f != NULL) {
+        ok = fwrite(a->export_buf, 1, (size_t)a->export_len, f) == (size_t)a->export_len;
+        ok = (fclose(f) == 0) && ok;
+    }
+    ok = ok && rename(tmp, a->export_path) == 0;
+    if(ok) a->exports_written++;
+    app_log(a, "bookmarks export (%s): %d bytes -> %s %s", why, a->export_len, a->export_path, ok ? "ok" : "FAILED");
 }
 
 static void mock_load_bookmarks(app_t *a)
@@ -1166,6 +1281,9 @@ static ra_ui_callbacks_t make_callbacks(app_t *a)
     cbs.settings_changed = cb_settings_changed;
     cbs.bookmarks_changed = cb_bookmarks_changed;
     cbs.library_root = cb_library_root;
+    cbs.search_index = cb_search_index;
+    cbs.search_release = cb_search_release;
+    cbs.line_text = cb_line_text;
     return cbs;
 }
 
@@ -1583,6 +1701,7 @@ int app_open_library_book(app_t *app, int index)
         return 0;
     }
     app->lib_narrating = 0;
+    mock_flush_export(app, "library closes");
     if(app->lib_set) ra_setpanel_show(app->lib_set, 0);
     if(app->ui != NULL) app_save_position(app, "switch");
     if(app->lib) ra_library_show(app->lib, 0);
@@ -1678,6 +1797,8 @@ void app_destroy(app_t *app)
         app->sdl_watch_installed = 0;
     }
     if(app->draw_buf) { free(app->draw_buf); app->draw_buf = NULL; }
+    free(app->sx_buf);
+    free(app->lt_text);
     if(app->fig_f) { fclose(app->fig_f); app->fig_f = NULL; }
     free(app->fig_px);
     free(app->fig_load_px);
@@ -1796,6 +1917,7 @@ void app_request_quit(app_t *app)
         app->quit_saved = 1;
         app_save_position(app, "quit");
     }
+    if(app->in_library) mock_flush_export(app, "library closes (quit)");
     app->quit = 1;
 }
 
@@ -1907,3 +2029,16 @@ int app_inline_loads(const app_t *app) { return app ? app->inl_loads : 0; }
 void app_set_frame_work_us(app_t *app, uint32_t us) { if(app) app->fig_frame_work_us = us; }
 const ra_figure_pace_t *app_figure_pace(const app_t *app) { return app ? &app->fig_pace : NULL; }
 size_t app_figure_got(const app_t *app) { return app ? app->fig_got : 0; }
+
+/* ---- Search / export (selftest) ------------------------------------------- */
+void app_search_counts(const app_t *app, int *acquires, int *releases, int *reads, int *held)
+{
+    if(acquires) *acquires = app ? app->sx_acquires : 0;
+    if(releases) *releases = app ? app->sx_releases : 0;
+    if(reads) *reads = app ? app->lt_reads : 0;
+    if(held) *held = app ? (app->sx_buf != NULL) + (app->lt_text != NULL) : 0;
+}
+int app_exports_written(const app_t *app) { return app ? app->exports_written : 0; }
+int app_export_pending(const app_t *app) { return app ? app->export_pending : 0; }
+const char *app_export_path(const app_t *app) { return app ? app->export_path : ""; }
+ra_ui_t *app_ui_mut(app_t *app) { return app ? app->ui : NULL; }

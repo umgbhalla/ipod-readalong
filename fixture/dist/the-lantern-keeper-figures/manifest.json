@@ -12,6 +12,12 @@
       "max_w": 240,
       "max_h": 352,
       "zoom_max_bytes": 262144
+    },
+    "search": {
+      "file": "search.idx",
+      "format": "rasx1",
+      "bytes": 882,
+      "words": 99
     }
   },
   "audio": {

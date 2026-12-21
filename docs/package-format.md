@@ -275,6 +275,32 @@ Rows with different kinds share the same non-overlap rule. Time not covered
 by any row is an implicit gap and also clears the highlight. A sentence with
 no `text` cue is simply not narrated (tapping it does not seek).
 
+## Search index (optional, `search.idx`)
+
+Built offline by `readalong_pack.py pack` (or `readalong_pack.py index <dir>`
+for an existing package) and recorded as
+`book.search = {"file": "search.idx", "format": "rasx1", "bytes": N, "words": W}`.
+A package without it still plays; the drawer's Search row then says
+"This book has no search index". All integers are little-endian.
+
+- Header, 32 bytes: `"RASX"`, u16 version (1), u16 chapters, u32 words,
+  u32 lines, u32 offsets of the chapter table, the word blocks, the word
+  offsets and the postings.
+- Chapter table: (chapters + 1) u32 global line numbers; chapter `c` owns
+  lines `base[c] .. base[c+1]-1`, one per non-empty line of `chXX.txt`.
+- Words: sorted, in blocks of 16, front-coded (u8 shared prefix, suffix, NUL).
+  Words are folded to ASCII (NFKD), lower case `a-z0-9`, apostrophes dropped,
+  2 to 24 characters. Figure and image marker lines count as lines but are
+  not indexed.
+- Postings, one per word: varint `count << 1 | dense`, then a bitmap of
+  `ceil(lines / 8)` bytes (dense) or varint line deltas.
+
+A query matches each typed word (2+ characters) as a prefix; words AND
+together. The reader keeps the index in RAM only while Search is open
+(about 158 KB for a 660 KB book) and reads one chapter text per tick to
+draw the result rows. `validate` rejects an index whose bytes, words or
+lines do not match the package.
+
 ## Validation
 
 `readalong_pack.py validate <package>` must reject, with non-zero exit and a

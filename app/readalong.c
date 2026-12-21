@@ -26,6 +26,7 @@
 #include "readalong.h"
 #include "readalong_player.h"
 #include "ra_ui.h"
+#include "ra_search_idx.h"
 #include "ra_library.h"
 #include "ra_setpanel.h"
 #include "ra_widgets.h"
@@ -851,6 +852,8 @@ static void bookmark_path_for(const char *book_id, char *out, int cap)
 }
 
 static char s_bm_buf[RA_UI_BOOKMARK_FILE_CAP];
+static void stage_export(void);
+static int32_t tr_lead_ms(void);
 
 static void cb_bookmarks_changed(void *ctx)
 {
@@ -861,6 +864,103 @@ static void cb_bookmarks_changed(void *ctx)
     int n = ra_ui_bookmarks_format(s_ui, s_bm_buf, (int)sizeof s_bm_buf);
     if (n > 0) hb_fs_write(path, s_bm_buf, (uint32_t)n);
     hb_trace_log("RABM", (uint32_t)ra_ui_bookmark_count(s_ui), (uint32_t)(n > 0 ? n : 0));
+    stage_export();
+}
+
+/* Search (ui/ra_search.h): search.idx in one OS heap block while the panel
+ * is open, and one chapter's text for the result rows in another, read at
+ * most once a frame and never while the lead is low. Both are freed on
+ * close: nothing is held while reading. */
+static uint8_t *s_sx_buf;
+static char *s_lt_text;
+static int s_lt_ch = -1;
+static uint32_t s_lt_ms;
+
+static const void *cb_search_index(void *ctx, uint32_t *len)
+{
+    (void)ctx;
+    char path[192];
+    if (s_sx_buf || !make_path("search.idx", path, sizeof path)) return NULL;
+    uint32_t size = hb_fs_size(path);
+    if (size < 32 || size > 1024u * 1024u) return NULL;
+    uint32_t largest = hb_os_heap_largest();
+    if (largest < size + 128u * 1024u) {
+        hb_trace_log("RASX", 0x80000000u | (size >> 10), largest);
+        return NULL;
+    }
+    s_sx_buf = hb_os_alloc(size);
+    if (!s_sx_buf) return NULL;
+    uint32_t t0 = hb_time_uptime_us();
+    if (hb_fs_read(path, s_sx_buf, size) != size) {
+        hb_os_free(s_sx_buf);
+        s_sx_buf = 0;
+        return NULL;
+    }
+    /* RASX a = bytes, b = read us */
+    hb_trace_log("RASX", size, hb_time_uptime_us() - t0);
+    *len = size;
+    return s_sx_buf;
+}
+
+static void cb_search_release(void *ctx)
+{
+    (void)ctx;
+    if (s_sx_buf) hb_os_free(s_sx_buf);
+    if (s_lt_text) hb_os_free(s_lt_text);
+    s_sx_buf = 0;
+    s_lt_text = 0;
+    s_lt_ch = -1;
+}
+
+static int cb_line_text(void *ctx, int ch, int line, char *buf, int cap)
+{
+    (void)ctx;
+    if (ch < 0 || ch >= s_pkg.chapter_count) return -1;
+    if (!s_lt_text || s_lt_ch != ch) {
+        int32_t lead = tr_lead_ms();
+        uint32_t now = hb_time_uptime_ms();
+        if ((lead >= 0 && lead < RA_TR_MIN_LEAD_MS) || (s_lt_ch >= 0 && now - s_lt_ms < 30u)) return 1;
+        uint32_t cap_text = sizeof s_primary.text;
+        if (!s_lt_text) {
+            if (hb_os_heap_largest() < cap_text + 128u * 1024u) return -1;
+            s_lt_text = hb_os_alloc(cap_text);
+            if (!s_lt_text) return -1;
+        }
+        s_lt_ch = -1;
+        if (read_pkg_file(s_pkg.chapters[ch].text, s_lt_text, (int)cap_text) <= 0) return -1;
+        s_lt_ch = ch;
+        s_lt_ms = now;
+    }
+    return ra_sx_line_of(s_lt_text, line, buf, cap);
+}
+
+/* Bookmarks + notes for the Mac: <package>/bookmarks.txt. Formatted here
+ * (no I/O) on each change, written only when the Library closes, and only
+ * with no narration of ours running or with a healthy lead. */
+static char s_export_buf[RA_UI_EXPORT_CAP];
+static char s_export_path[192];
+static int s_export_len, s_export_pending;
+
+static void stage_export(void)
+{
+    if (!s_ui) return;
+    int n = ra_ui_bookmarks_export(s_ui, s_export_buf, (int)sizeof s_export_buf);
+    if (n <= 0 || !make_path(RA_UI_EXPORT_FILE, s_export_path, sizeof s_export_path)) return;
+    s_export_len = n;
+    s_export_pending = 1;
+}
+
+static void flush_export(void)
+{
+    if (!s_export_pending) return;
+    int32_t lead = tr_lead_ms();
+    if (lead >= 0 && lead < RA_TR_MIN_LEAD_MS) {           /* try again at the next close */
+        hb_trace_log("RAEXP", 0xffffffffu, (uint32_t)lead);
+        return;
+    }
+    s_export_pending = 0;
+    int ok = hb_fs_write(s_export_path, s_export_buf, (uint32_t)s_export_len);
+    hb_trace_log("RAEXP", (uint32_t)s_export_len, (uint32_t)ok);
 }
 
 static void load_bookmarks_for(const char *book_id)
@@ -2098,6 +2198,9 @@ static ra_ui_callbacks_t make_reader_cbs(void)
     cbs.swiped = cb_swiped;
     cbs.bookmarks_changed = cb_bookmarks_changed;
     cbs.library_root = cb_library_root;
+    cbs.search_index = cb_search_index;
+    cbs.search_release = cb_search_release;
+    cbs.line_text = cb_line_text;
     return cbs;
 }
 
@@ -2196,6 +2299,7 @@ static void cb_exit_to_library(void *ctx)
 static void open_book_index(int i, int auto_start)
 {
     if (i < 0 || i >= s_book_count) return;
+    flush_export();                         /* the Library closes */
     s_retry_book = -1;
     book_entry_t *be = &s_books[i];
     if (be->broken) {

@@ -65,6 +65,8 @@ ICONS = [
     ("fit", (24,)),
     ("chevron_down", (20,)),
     ("chevron_up", (20,)),
+    ("search", (16, 20)),
+    ("backspace", (20,)),
 ]
 
 NUM = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
