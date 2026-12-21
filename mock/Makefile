@@ -168,7 +168,7 @@ $(BUILD)/test-contents: $(OBJ)/test_contents.o $(CORE_OBJS) $(UI_OBJS) $(LVLIB)
 $(BUILD)/test-transition: $(OBJ)/test_transition.o $(OBJ)/ui_ra_transition.o $(OBJ)/ui_ra_present.o $(LVLIB)
 	$(CC) $^ -lm -o $@
 
-$(BUILD)/test-slides: $(OBJ)/test_slides.o $(OBJ)/ui_ra_transition.o $(LVLIB)
+$(BUILD)/test-slides: $(OBJ)/test_slides.o $(OBJ)/ui_ra_transition.o $(OBJ)/ui_ra_present.o $(LVLIB)
 	$(CC) $^ -lm -o $@
 
 # Optional full-book replay. Use an existing segmented package, never a device.
@@ -191,6 +191,11 @@ book-soak: $(BUILD)/test-book
 
 book-pages: $(BUILD)/test-book
 	@cd "$(PKG)" && "$(BUILD)/test-book" pages
+
+.PHONY: test-present
+test-present: $(BUILD)/test-transition $(BUILD)/test-slides
+	$(BUILD)/test-transition
+	$(BUILD)/test-slides
 
 selftest: $(BIN) $(BUILD)/test-contents $(BUILD)/test-transition $(BUILD)/test-slides
 	$(BUILD)/test-contents

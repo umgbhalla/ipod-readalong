@@ -1,12 +1,15 @@
 /* Compare every direct surface pixel with a scalar reference, then hand
  * the display back to LVGL and verify a normal redraw. No SDL window. */
 #include "ra_transition.h"
+#include "ra_present.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 enum { W = RA_TR_W, H = RA_TR_H };
 static uint32_t fb[W * H];
+static uint32_t panel[W * H];
 static uint16_t *images[2];
 static unsigned allocations, flushes;
 static int32_t lead = RA_TR_MIN_LEAD_MS;
@@ -35,6 +38,13 @@ static int32_t lead_ms(void) { return lead; }
 static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *data)
 {
     assert(data == (uint8_t *)fb);
+    lv_display_rotation_t angle = lv_display_get_rotation(disp);
+    if(angle == LV_DISPLAY_ROTATION_90 || angle == LV_DISPLAY_ROTATION_270) {
+        for(int y = area->y1; y <= area->y2; y++) for(int x = area->x1; x <= area->x2; x++) {
+            int i = angle == LV_DISPLAY_ROTATION_90 ? (H-1-x)*W + y : x*W + W-1-y;
+            panel[i] = fb[y*H+x];
+        }
+    }
     flushes++;
     lv_display_flush_ready(disp);
 }
@@ -108,9 +118,86 @@ static void compare(int kind)
     assert(flushes > before);
 }
 
+/* An independent source image catches overlapping copies, including
+ * a one-pixel left shift and a reversal inside a drawer-sized clip. */
+static void test_moves(int w, int h)
+{
+    static uint32_t original[W * H];
+    lv_draw_buf_t buf;
+    assert(lv_draw_buf_init(&buf, w, h, LV_COLOR_FORMAT_XRGB8888, w * 4, fb, sizeof fb) == LV_RESULT_OK);
+    for(int i = 0; i < w*h; i++) original[i] = 0xff000000u | (unsigned)i;
+    lv_area_t views[] = {{0, 0, w-1, h-1}, {13, 9, w-18, h-24}};
+    int moves[][2] = {{-1, 0}, {1, 0}, {0, -7}, {0, 13}, {0, 1}, {0, -1}, {43, -31},
+                      {-57, 52}, {0, 0}, {w, 0}, {0, -h}, {-w+1, 0}, {0, h-1}};
+    for(unsigned v = 0; v < sizeof views / sizeof views[0]; v++) {
+        lv_area_t a = views[v];
+        for(unsigned i = 0; i < sizeof moves / sizeof moves[0]; i++) {
+            int dx = moves[i][0], dy = moves[i][1];
+            memcpy(fb, original, sizeof fb);
+            bool shifted = ra_present_shift(&buf, a, dx, dy);
+            assert(shifted == ((dx || dy) && abs(dx) <= a.x2-a.x1 && abs(dy) <= a.y2-a.y1));
+            for(int y = 0; y < h; y++) for(int x = 0; x < w; x++) {
+                int src = y*w+x;
+                if(x >= a.x1 && x <= a.x2 && y >= a.y1 && y <= a.y2 &&
+                   x-dx >= a.x1 && x-dx <= a.x2 && y-dy >= a.y1 && y-dy <= a.y2)
+                    src = (y-dy)*w + x-dx;
+                assert(fb[y*w+x] == original[src]);
+            }
+        }
+    }
+    lv_area_t bad = {-1, 0, w-1, h-1};
+    assert(!ra_present_shift(&buf, bad, 0, -1));
+}
+
+static void test_column(lv_display_rotation_t rotation)
+{
+    static uint32_t moved[W * H], published[W * H];
+    int w = rotation ? H : W, h = rotation ? W : H;
+    lv_display_t *disp = lv_display_create(W, H);
+    lv_display_set_color_format(disp, LV_COLOR_FORMAT_XRGB8888);
+    lv_display_set_buffers(disp, fb, NULL, sizeof fb, LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_display_set_flush_cb(disp, flush);
+    lv_display_set_user_data(disp, panel);
+    lv_display_set_rotation(disp, rotation);
+    lv_obj_t *scr = lv_display_get_screen_active(disp);
+    lv_obj_t *column = lv_obj_create(scr);
+    lv_obj_remove_style_all(column);
+    lv_obj_set_size(column, w, h*2);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    for(int i = 0; i < h*2; i += 27) {
+        lv_obj_t *label = lv_label_create(column);
+        lv_label_set_text_fmt(label, "Visible row %d", i);
+        lv_obj_set_pos(label, 16, i);
+    }
+    lv_area_t a = {0, 0, w-1, h-1};
+    lv_refr_now(disp);
+    assert(!ra_present_move(column, a, 0, -1, NULL));
+    assert(!ra_present_move(column, a, 0, -1, moved));
+    int offsets[] = {-1, -5, -38, -101, -32, -33, 0};
+    for(unsigned i = 0; i < sizeof offsets / sizeof offsets[0]; i++) {
+        assert(ra_present_move(column, a, 0, offsets[i], rotation ? panel : fb));
+        ra_present_finish();
+        memcpy(moved, fb, sizeof fb);
+        memcpy(published, panel, sizeof panel);
+        lv_obj_invalidate(scr);
+        lv_refr_now(disp);
+        assert(!memcmp(moved, fb, sizeof fb));
+        assert(!memcmp(published, panel, sizeof panel));
+    }
+    lv_obj_invalidate(column);
+    assert(!ra_present_move(column, a, 0, -2, fb));
+    assert(lv_obj_get_y(column) == 0);
+    lv_display_delete(disp);
+}
+
 int main(void)
 {
     lv_init();
+    test_moves(W, H);
+    test_moves(H, W);
+    test_column(LV_DISPLAY_ROTATION_0);
+    test_column(LV_DISPLAY_ROTATION_90);
+    test_column(LV_DISPLAY_ROTATION_270);
     lv_display_t *disp = lv_display_create(W, H);
     lv_display_set_color_format(disp, LV_COLOR_FORMAT_XRGB8888);
     lv_display_set_buffers(disp, fb, NULL, sizeof fb, LV_DISPLAY_RENDER_MODE_DIRECT);

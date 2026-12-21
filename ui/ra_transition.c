@@ -623,6 +623,7 @@ void ra_trans_present(void)
     uint32_t t = now_us();
     if(s.kind == RA_TR_ZOOM) draw_zoom_direct(&layer, full);
     else draw_direct(&layer, full, s.presented);
+    ra_present_publish(s.surface_display, &full);
     uint32_t dt = now_us() - t;
     s_st.blit_us_sum += dt;
     if(dt > s_st.blit_us_max) s_st.blit_us_max = dt;

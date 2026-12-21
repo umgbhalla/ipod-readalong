@@ -5,6 +5,12 @@
 
 static lv_display_t *pending;
 
+static bool rotated(lv_display_t *d)
+{
+    lv_display_rotation_t r = lv_display_get_rotation(d);
+    return r == LV_DISPLAY_ROTATION_90 || r == LV_DISPLAY_ROTATION_270;
+}
+
 lv_draw_buf_t *ra_present_buffer(lv_display_t *d, void *surface)
 {
     if(!surface || !d || d->rendering_in_progress || !lv_display_is_invalidation_enabled(d) ||
@@ -12,9 +18,22 @@ lv_draw_buf_t *ra_present_buffer(lv_display_t *d, void *surface)
        lv_display_is_double_buffered(d) ||
        lv_display_get_color_format(d) != LV_COLOR_FORMAT_XRGB8888) return NULL;
     lv_draw_buf_t *b = lv_display_get_buf_active(d);
-    if(!b || b->data != surface || b->header.w != lv_display_get_horizontal_resolution(d) ||
+    if(!b || !b->data || b->header.w != lv_display_get_horizontal_resolution(d) ||
        b->header.h != lv_display_get_vertical_resolution(d)) return NULL;
+    if(rotated(d)) {
+        if(!lv_display_get_flush_cb(d) ||
+           (surface != b->data && surface != lv_display_get_user_data(d))) return NULL;
+    }
+    else if(surface != b->data) return NULL;
     return b;
+}
+
+void ra_present_publish(lv_display_t *d, const lv_area_t *area)
+{
+    if(!rotated(d)) return;
+    /* The synchronous SDK flush maps logical pixels to the panel and
+     * sets opaque alpha. It also knows which side the Home key is on. */
+    lv_display_get_flush_cb(d)(d, area, lv_display_get_buf_active(d)->data);
 }
 
 #if defined(__GNUC__) && !defined(__clang__)
@@ -39,7 +58,7 @@ static void move_pixels(uint32_t *out, const uint32_t *in, int n)
 
 bool ra_present_shift(lv_draw_buf_t *b, lv_area_t a, int32_t dx, int32_t dy)
 {
-    if(!b || !b->data || b->header.cf != LV_COLOR_FORMAT_XRGB8888 ||
+    if(!b || !b->data || (uintptr_t)b->data % 4 || b->header.cf != LV_COLOR_FORMAT_XRGB8888 ||
        b->header.stride % 4 || b->header.stride < b->header.w * 4 ||
        b->data_size < b->header.stride * b->header.h ||
        a.x1 < 0 || a.y1 < 0 || a.x2 >= b->header.w || a.y2 >= b->header.h ||
@@ -76,6 +95,12 @@ bool ra_present_move(lv_obj_t *obj, lv_area_t a, int32_t x, int32_t y, void *sur
         if(lv_area_intersect(&dirty, &a, &d->inv_areas[i])) return false;
     }
     if(!ra_present_shift(buf, a, dx, dy)) return false;
+    lv_area_t moved = a;
+    if(dx > 0) moved.x1 += dx;
+    if(dx < 0) moved.x2 += dx;
+    if(dy > 0) moved.y1 += dy;
+    if(dy < 0) moved.y2 += dy;
+    ra_present_publish(d, &moved);
     lv_display_enable_invalidation(d, false);
     lv_obj_set_pos(obj, x, y);
     lv_obj_update_layout(obj);

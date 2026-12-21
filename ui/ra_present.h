@@ -1,6 +1,8 @@
 /* Reuse a translated rectangle on a synchronous XRGB8888 surface.
  * All coordinates are logical display pixels, including after rotation.
- * The owner supplies the trusted active buffer, or NULL for normal LVGL. */
+ * The owner supplies the trusted active buffer, or NULL for normal LVGL.
+ * With a synchronous rotated port the trusted pointer can remain the
+ * physical display buffer (LVGL display user data) across a rotation. */
 #ifndef RA_PRESENT_H
 #define RA_PRESENT_H
 #include "lvgl.h"
@@ -13,7 +15,12 @@ lv_draw_buf_t *ra_present_buffer(lv_display_t *display, void *surface);
  * for empty, out-of-range or unsupported moves. */
 bool ra_present_shift(lv_draw_buf_t *buf, lv_area_t viewport, int32_t dx, int32_t dy);
 
+/* After drawing directly, send changed logical pixels through the port's
+ * synchronous rotation callback. In portrait the surface is already live. */
+void ra_present_publish(lv_display_t *display, const lv_area_t *area);
+
 /* Move a top-left aligned, opaque or solid-backed LVGL column or panel.
+ * Call only while idle or with at least 400 ms of queued playback.
  * Only use for a viewport free of fixed overlays. Redraw any stationary
  * decorations separately. False leaves the normal LVGL move to the caller.
  * Call ra_present_finish after lv_timer_handler, before composition. */
