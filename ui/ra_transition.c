@@ -215,6 +215,7 @@ static void teardown(int outcome)
  * lv_snapshot_take_to_draw_buf does (LV_USE_SNAPSHOT is 0 on the device). */
 static int render_screen(lv_obj_t *scr, uint8_t *buf)
 {
+    if(s_env.at_rest) s_env.at_rest();
     lv_draw_buf_t db;
     if(lv_draw_buf_init(&db, RA_TR_W, RA_TR_H, LV_COLOR_FORMAT_RGB565, TR_STRIDE, buf,
                         RA_TR_SNAP_BYTES) != LV_RESULT_OK) return 0;

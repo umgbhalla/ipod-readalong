@@ -57,6 +57,12 @@ SHADOWS = [
     ("e3_r16_left", 3, 16, (1, 0, 0, 1), None),  # landscape sheet (enters from the right)
     ("e4_r20_h40", 4, 20, (1, 1, 1, 1), 40),  # pill
     ("e4_r12", 4, 12, (1, 1, 1, 1), None),    # toast / band / hint card
+    # A pressed body sinks a level and keeps its radius (components.md 1.7):
+    # its shadow must be made for that radius or a rounder one, never a
+    # tighter one (ra_comp.c shadow_kind).
+    ("e1_r12", 1, 12, (1, 1, 1, 1), None),    # pressed book card (E2), band (E4)
+    ("e1_r16", 1, 16, (1, 1, 1, 1), None),    # pressed notice pill (E4 r16)
+    ("e1_r20_h40", 1, 20, (1, 1, 1, 1), 40),  # pressed pill (E4 r20 h40)
 ]
 FADES = [24, 40, 56]    # paper fades, alpha t^1.4 (components.md 3.1)
 

@@ -241,6 +241,17 @@ int ra_comp_scroll_thumb_opa(const lv_obj_t *thumb);
  * of root (ra_theme_recolor_tree) and invalidate it. Returns the writes. */
 int ra_comp_restyle(lv_obj_t *root, const ra_palette_t *from);
 
+/* Tests: the pressed look of a pressable control as it is drawn: the area
+ * and radius of its pressed body or well, and its elevation (RA_E_SUNK: a
+ * well; RA_E0: a flat patch or disc, no shadow). 0: no pressed body known
+ * (the caller checks it only generically). */
+int ra_comp_pressed_shape(lv_obj_t *o, lv_area_t *area, int *radius, ra_elev_t *elev);
+/* A control that draws its own pressed body (not through ra_comp_body)
+ * answers this event (param: ra_comp_shape_t *) with that body, so the
+ * shape tests see it too. */
+typedef struct { lv_area_t area; int radius; ra_elev_t elev; int ok; } ra_comp_shape_t;
+uint32_t ra_comp_shape_event(void);
+
 /* Rule 1 check for the selftest: objects under root (outside ra_comp's own)
  * that set a radius, border, shadow or a non-transparent bg on a rounded
  * body. Returns their count; first receives the first one. */

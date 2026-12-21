@@ -24,7 +24,12 @@
 #include "ra_transition.h"
 #include "ra_figure.h"
 #include "ra_orient.h"
+#include "ra_widgets.h"
+#include "ra_comp.h"
+#include <math.h>
 #include "src/display/lv_display_private.h"
+#include "src/core/lv_obj_draw_private.h"   /* a control's shadow reach */
+#include "src/misc/lv_area_private.h"
 
 #include <stdarg.h>
 #include <stdint.h>
@@ -779,4 +784,444 @@ int perm_sweep(const perm_opts_t *o, perm_result_t *r)
     free(g_clean);
     g_a = g_pa = g_clean = NULL;
     return r->dirty || r->stale_style || r->setup_fail;
+}
+
+/* ==== press sweep (perm_press_sweep) ==========================================
+ * Every pressable control on every screen, in every theme x accent x
+ * orientation, pressed the way a finger presses it on the device frame loop:
+ *
+ *   drag : down on the control and straight into a scroll (4 px per 16 ms
+ *          frame). No frame may show its pressed look: the control is never
+ *          sunk, the pixels before the slop are the rest pixels, and the
+ *          press counts no look (ra_w_press_stats).
+ *   hold : down and still past RA_W_PRESS_DELAY_MS: the look shows, the
+ *          incremental framebuffer equals a clean redraw, nothing changed
+ *          outside the control's own reach, and nothing is drawn outside the
+ *          pressed shape: in each corner wedge (outside the pressed body's
+ *          radius) a well or flat patch leaves the background untouched and
+ *          a shadowed body is no darker than its straight edge's falloff at
+ *          the same distance (a shadow made for a tighter radius fails here).
+ *   tap  : (Settings, the selected segments) down and up within 30 ms: the
+ *          look shows at the release for the hold-over, then rest.
+ */
+static uint32_t *g_R, *g_B, *g_P;
+
+static void copy_surface(uint32_t *dst)
+{
+    int w = 0, h = 0;
+    uint32_t *s = app_surface(g_app, &w, &h);
+    if(s) memcpy(dst, s, (size_t)w * h * 4);
+}
+
+static int px_d(uint32_t p, uint32_t q)
+{
+    int m = 0;
+    for(int s = 0; s < 24; s += 8) {
+        int c = abs((int)((p >> s) & 0xff) - (int)((q >> s) & 0xff));
+        if(c > m) m = c;
+    }
+    return m;
+}
+
+/* Pixels of [a] (clipped to the screen) where x and y differ by more than tol. */
+static long region_diff(const uint32_t *x, const uint32_t *y, const lv_area_t *a, int tol)
+{
+    int w = scr_w(), h = scr_h();
+    long n = 0;
+    for(int yy = a->y1 < 0 ? 0 : a->y1; yy <= a->y2 && yy < h; yy++)
+        for(int xx = a->x1 < 0 ? 0 : a->x1; xx <= a->x2 && xx < w; xx++)
+            if(px_d(x[yy * w + xx], y[yy * w + xx]) > tol) n++;
+    return n;
+}
+
+static void collect(lv_obj_t *o, lv_obj_t **out, int *n, int cap)
+{
+    if(o == NULL || *n >= cap || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;
+    if(ra_w_press_tracked(o) && lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) && !lv_obj_has_state(o, LV_STATE_DISABLED)) {
+        lv_area_t a;
+        lv_obj_get_coords(o, &a);
+        lv_point_t c = { (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2 };
+        lv_obj_t *hit = lv_indev_search_obj(lv_screen_active(), &c);
+        if(c.x >= 0 && c.y >= 0 && c.x < scr_w() && c.y < scr_h() && hit == o) out[(*n)++] = o;
+        else if(getenv("RA_PRESS_DEBUG"))
+            say("  skip %d,%d..%d,%d centre %d,%d hit %p (screen %dx%d)", (int)a.x1, (int)a.y1, (int)a.x2, (int)a.y2, (int)c.x,
+                (int)c.y, (void *)hit, scr_w(), scr_h());
+    }
+    uint32_t k = lv_obj_get_child_count(o);
+    for(uint32_t i = 0; i < k && *n < cap; i++) collect(lv_obj_get_child(o, (int32_t)i), out, n, cap);
+}
+
+#define PRESS_CAP 14
+static int targets(lv_obj_t **out)
+{
+    int n = 0;
+    collect(lv_screen_active(), out, &n, PRESS_CAP);
+    return n;
+}
+
+static perm_press_result_t *PR;
+typedef struct { int n, flash, noshow, stale, outside, wedge, tapfail; char worst[120]; } pcell_t;
+static pcell_t g_pc[SC_COUNT];
+
+static void pfail(pcell_t *pc, const combo_t *c, int sc, int k, const char *what, long v)
+{
+    char cs[64];
+    combo_str(c, cs, sizeof(cs));
+    if(pc->worst[0] == 0) snprintf(pc->worst, sizeof(pc->worst), "%s #%d %s", cs, k, what);
+    lv_obj_t *t[PRESS_CAP];
+    int n = targets(t);
+    lv_area_t a = { 0, 0, -1, -1 };
+    if(k < n) lv_obj_get_coords(t[k], &a);
+    say("  PRESS %-14s %-24s #%d %s (%ld) at %d,%d..%d,%d", sc_name[sc], cs, k, what, v, (int)a.x1, (int)a.y1, (int)a.x2,
+        (int)a.y2);
+}
+
+/* The corner-wedge rule of the pressed shape; returns the offending pixels. */
+static long wedge_check(const lv_area_t *s, int r, ra_elev_t pe)
+{
+    int w = scr_w(), h = scr_h();
+    int bw = lv_area_get_width(s), bh = lv_area_get_height(s);
+    if(r > bw / 2) r = bw / 2;
+    if(r > bh / 2) r = bh / 2;
+    if(r < 3) return 0;
+    int flat = pe == RA_E_SUNK || pe == RA_E0;
+    /* Straight-edge falloff: the darkest pixel k px outside any edge. */
+    int ref[64];
+    for(int k = 0; k < 64; k++) {
+        int m = 0;
+        for(int x = s->x1 + r; x <= s->x2 - r; x++) {
+            int yt = s->y1 - 1 - k, yb = s->y2 + 1 + k;
+            if(x < 0 || x >= w) continue;
+            if(yt >= 0 && yt < h) { int d = px_d(g_P[yt * w + x], g_B[yt * w + x]); if(d > m) m = d; }
+            if(yb >= 0 && yb < h) { int d = px_d(g_P[yb * w + x], g_B[yb * w + x]); if(d > m) m = d; }
+        }
+        for(int y = s->y1 + r; y <= s->y2 - r; y++) {
+            int xl = s->x1 - 1 - k, xr = s->x2 + 1 + k;
+            if(y < 0 || y >= h) continue;
+            if(xl >= 0 && xl < w) { int d = px_d(g_P[y * w + xl], g_B[y * w + xl]); if(d > m) m = d; }
+            if(xr >= 0 && xr < w) { int d = px_d(g_P[y * w + xr], g_B[y * w + xr]); if(d > m) m = d; }
+        }
+        ref[k] = m;
+    }
+    long bad = 0;
+    for(int q = 0; q < 4; q++) {
+        int cx = (q & 1) ? s->x2 - r + 1 : s->x1 + r;     /* circle centre, in pixel-edge coordinates */
+        int cy = (q & 2) ? s->y2 - r + 1 : s->y1 + r;
+        int x0 = (q & 1) ? s->x2 - r + 1 : s->x1, y0 = (q & 2) ? s->y2 - r + 1 : s->y1;
+        for(int y = y0; y < y0 + r; y++)
+            for(int x = x0; x < x0 + r; x++) {
+                if(x < 0 || y < 0 || x >= w || y >= h) continue;
+                float fx = (float)x + 0.5f - (float)cx, fy = (float)y + 0.5f - (float)cy;
+                float dist = sqrtf(fx * fx + fy * fy) - (float)r;
+                if(dist < 1.5f) continue;
+                /* unchanged from rest: not drawn by the press */
+                if(px_d(g_P[y * w + x], g_R[y * w + x]) <= 2) continue;
+                int d = px_d(g_P[y * w + x], g_B[y * w + x]);
+                if(flat) { if(d > 2) bad++; continue; }
+                int k = (int)dist - 1;
+                if(k < 0) k = 0;
+                if(k > 63) k = 63;
+                if(d > ref[k] + 3) bad++;
+            }
+    }
+    return bad;
+}
+
+/* The blurred edge strips on screen: a redraw there re-blurs its whole
+ * width, so a pressed control under a strip legitimately changes pixels
+ * a blur radius past its own reach. */
+static int g_nstrip;
+static lv_area_t g_strip[8];
+static void strips_of(lv_obj_t *o)
+{
+    if(o == NULL || g_nstrip >= 7 || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;
+    lv_area_t t, b;
+    if(ra_comp_edges_strips(o, &t, &b)) {
+        g_strip[g_nstrip++] = t;
+        g_strip[g_nstrip++] = b;
+    }
+    uint32_t k = lv_obj_get_child_count(o);
+    for(uint32_t i = 0; i < k; i++) strips_of(lv_obj_get_child(o, (int32_t)i));
+}
+static int in_strip(int x, int y, const lv_area_t *reach)
+{
+    for(int i = 0; i < g_nstrip; i++) {
+        const lv_area_t *s = &g_strip[i];
+        lv_area_t c;
+        if(s->y2 < s->y1 || !lv_area_intersect(&c, s, reach)) continue;
+        if(x >= s->x1 && x <= s->x2 && y >= s->y1 && y <= s->y2) return 1;
+    }
+    return 0;
+}
+
+/* Back to the rest state of sc if a gesture changed anything. */
+static void restore(int sc)
+{
+    settle();
+    int w = scr_w(), h = scr_h();
+    copy_surface(g_P);
+    lv_area_t all = { 0, 0, w - 1, h - 1 };
+    if(region_diff(g_P, g_R, &all, 0) == 0) return;
+    back(sc);
+    go(sc);
+    settle();
+}
+
+static void press_one(const combo_t *c, int sc, int k)
+{
+    lv_obj_t *t[PRESS_CAP];
+    int n = targets(t);
+    if(k >= n) return;
+    lv_obj_t *o = t[k];
+    pcell_t *pc = &g_pc[sc];
+    pc->n++;
+    PR->presses++;
+    lv_obj_update_layout(o);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    int ext = (int)lv_obj_get_ext_draw_size(o);
+    lv_area_t reach = { a.x1 - ext, a.y1 - ext, a.x2 + ext, a.y2 + ext };
+    int cx = (a.x1 + a.x2) / 2, cy = (a.y1 + a.y2) / 2;
+    int w = scr_w(), h = scr_h();
+    if(cx >= w) cx = w - 1;
+    if(cy >= h) cy = h - 1;
+
+    /* Rest, and the background without the control. */
+    settle();
+    copy_surface(g_R);
+    lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    lv_refr_now(NULL);
+    copy_surface(g_B);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+    lv_refr_now(NULL);
+
+    /* drag: into a scroll at once (up when there is room below, else down) */
+    int dir = cy > h / 2 ? -1 : 1;
+    ra_w_press_stats_reset();
+    long flash = 0;
+    touch(cx, cy, 1, 0);
+    for(int i = 0; i <= 8; i++) {
+        if(i) touch(cx, cy + dir * 4 * i, 1, 16);
+        if(ra_w_sunk(o)) flash++;
+        if(ui() && ra_ui_pressed_sentence(ui()) >= 0) flash++;
+        if(4 * i < RA_W_DRAG_SLOP) {
+            copy_surface(g_P);
+            flash += region_diff(g_P, g_R, &reach, 0);
+        }
+    }
+    touch(cx, cy + dir * 32, 0, 16);
+    const ra_w_press_stats_t *st = ra_w_press_stats();
+    if(st->shown || st->flashes) flash += (long)(st->shown + st->flashes);
+    if(flash) { pc->flash++; PR->flashes++; pfail(pc, c, sc, k, "drag showed the pressed look", flash); }
+    restore(sc);
+
+    /* hold: the look after the delay, its shape, and parity with a clean redraw */
+    n = targets(t);
+    if(k >= n) return;
+    o = t[k];
+    lv_obj_get_coords(o, &a);
+    copy_surface(g_R);
+    touch(cx, cy, 1, 0);
+    for(int ms = 0; ms < RA_W_PRESS_DELAY_MS + 80; ms += 20) touch(cx, cy, 1, 20);
+    lv_area_t s;
+    int r = 0;
+    ra_elev_t pe = RA_E0;
+    int known = ra_comp_pressed_shape(o, &s, &r, &pe);
+    if(!ra_w_sunk(o)) { pc->noshow++; PR->noshow++; pfail(pc, c, sc, k, "held still: no pressed look", 0); }
+    else {
+        copy_surface(g_P);
+        lv_obj_invalidate(lv_screen_active());
+        lv_refr_now(NULL);
+        int sw = 0, shh = 0;
+        uint32_t *cur = app_surface(g_app, &sw, &shh);
+        lv_area_t all = { 0, 0, w - 1, h - 1 };
+        long stale = cur ? region_diff(g_P, cur, &all, 0) : 0;
+        if(stale) { pc->stale++; PR->stale++; pfail(pc, c, sc, k, "pressed: incremental != clean redraw", stale); }
+        long out = 0;
+        g_nstrip = 0;
+        strips_of(lv_screen_active());
+        for(int y = 0; y < h; y++)
+            for(int x = 0; x < w; x++) {
+                if(x >= reach.x1 && x <= reach.x2 && y >= reach.y1 && y <= reach.y2) continue;
+                if(in_strip(x, y, &reach)) continue;
+                if(px_d(g_P[y * w + x], g_R[y * w + x]) > 0) out++;
+            }
+        if(out) { pc->outside++; PR->outside++; pfail(pc, c, sc, k, "pressed: pixels changed outside the control's reach", out); }
+        if(known) {
+            long wb = wedge_check(&s, r, pe);
+            PR->shapes++;
+            if(wb) {
+                pc->wedge++;
+                PR->wedge++;
+                pfail(pc, c, sc, k, "pressed: drawn outside its rounded shape", wb);
+                char tag[160];
+                snprintf(tag, sizeof(tag), "press_%s_%d_%s%s%s", sc_name[sc], k, th_name[c->theme], ac_name[c->accent],
+                         c->land ? "L" : "P");
+                shot(tag, g_P, g_B, w, h);
+            }
+        }
+        if(O->evidence_dir && c->accent == 0 && known && pe != RA_E_SUNK) {
+            /* one pressed body per screen and theme for the eye */
+            static int seen[SC_COUNT][2][2];
+            if(!seen[sc][c->theme & 1][c->land]) {
+                seen[sc][c->theme & 1][c->land] = 1;
+                char tag[160];
+                snprintf(tag, sizeof(tag), "pressed_%s_%d_%s%s", sc_name[sc], k, th_name[c->theme], c->land ? "L" : "P");
+                shot(tag, g_P, g_R, w, h);
+            }
+        }
+    }
+    lv_indev_reset(g_ptr, NULL);      /* lift without a click */
+    touch(cx, cy, 0, 16);
+    if(ui()) ra_ui_refresh(ui());
+    restore(sc);
+}
+
+/* The reader's sentence tint follows the same delayed press: a scroll that
+ * starts on a sentence never tints it, a still press does. */
+static void sentence_case(const combo_t *c, int sc)
+{
+    ra_ui_t *u = ui();
+    if(u == NULL) return;
+    int w = scr_w(), h = scr_h(), x = w / 2, y = -1;
+    for(int yy = h / 4; yy < h / 2 && y < 0; yy += 4)
+        if(ra_ui_column_hit_xy(u, x, yy) >= 0) y = yy;
+    pcell_t *pc = &g_pc[sc];
+    if(y < 0) { pc->noshow++; PR->noshow++; pfail(pc, c, sc, 99, "no sentence under the column", 0); return; }
+    settle();
+    copy_surface(g_R);
+    lv_area_t all = { 0, 0, w - 1, h - 1 };
+    long flash = 0;
+    touch(x, y, 1, 0);
+    for(int i = 0; i <= 8; i++) {
+        if(i) touch(x, y - 4 * i, 1, 16);
+        if(ra_ui_pressed_sentence(u) >= 0) flash++;
+        if(4 * i < RA_W_DRAG_SLOP) {
+            copy_surface(g_P);
+            flash += region_diff(g_P, g_R, &all, 0);
+        }
+    }
+    touch(x, y - 32, 0, 16);
+    pc->n++;
+    PR->presses++;
+    if(flash) { pc->flash++; PR->flashes++; pfail(pc, c, sc, 99, "sentence: drag tinted it", flash); }
+    restore(sc);
+    u = ui();
+    if(u == NULL) return;
+    touch(x, y, 1, 0);
+    for(int ms = 0; ms < RA_W_PRESS_DELAY_MS + 80; ms += 20) touch(x, y, 1, 20);
+    if(ra_ui_pressed_sentence(u) < 0) { pc->noshow++; PR->noshow++; pfail(pc, c, sc, 99, "sentence: held still, no tint", 0); }
+    lv_indev_reset(g_ptr, NULL);
+    touch(x, y, 0, 16);
+    restore(sc);
+}
+
+/* Settings: a quick tap on the selected segment (no setting changes) shows
+ * the look at the release for the hold-over, then rest. */
+static void tap_quick(const combo_t *c, int sc)
+{
+    lv_obj_t *t[PRESS_CAP];
+    int n = targets(t);
+    for(int k = 0; k < n; k++) {
+        lv_obj_t *o = t[k];
+        if(!ra_comp_is_segment(o) || !lv_obj_has_state(o, LV_STATE_CHECKED)) continue;
+        pcell_t *pc = &g_pc[sc];
+        settle();
+        copy_surface(g_R);
+        lv_area_t a;
+        lv_obj_get_coords(o, &a);
+        int cx = (a.x1 + a.x2) / 2, cy = (a.y1 + a.y2) / 2;
+        ra_w_press_stats_reset();
+        touch(cx, cy, 1, 0);
+        touch(cx, cy, 1, 30);
+        int early = ra_w_sunk(o);
+        touch(cx, cy, 0, 16);
+        int held = ra_w_sunk(o);
+        copy_surface(g_P);
+        long shown = region_diff(g_P, g_R, &a, 0);
+        for(int ms = 0; ms < RA_W_HOLD_OVER_MS + 40; ms += 20) frame(20);
+        copy_surface(g_P);
+        long after = region_diff(g_P, g_R, &a, 0);
+        const ra_w_press_stats_t *st = ra_w_press_stats();
+        PR->taps++;
+        if(early || !held || shown == 0 || after != 0 || st->taps_quick != 1) {
+            pc->tapfail++;
+            PR->tapfail++;
+            char why[96];
+            snprintf(why, sizeof(why), "quick tap: early %d held %d shown %ld px after %ld px quick %u", early, held, shown,
+                     after, (unsigned)st->taps_quick);
+            pfail(pc, c, sc, k, why, 0);
+        }
+        return;   /* one per screen */
+    }
+}
+
+static const int press_screens[] = { SC_READER, SC_DRAWER, SC_CONTENTS, SC_SETTINGS, SC_LIBRARY, SC_FIGURE, SC_TOAST,
+                                     SC_ERROR };
+
+int perm_press_sweep(const perm_opts_t *o, perm_press_result_t *r)
+{
+    O = o;
+    PR = r;
+    memset(r, 0, sizeof(*r));
+    memset(g_pc, 0, sizeof(g_pc));
+    g_shots = 0;
+    char root[1300], cmd[3200];
+    snprintf(root, sizeof(root), "%s/press", o->sandbox);
+    snprintf(g_books, sizeof(g_books), "%s/books", root);
+    snprintf(g_state, sizeof(g_state), "%s/state", root);
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s' && mkdir -p '%s' && cp -RL '%s' '%s/'", root, g_books, o->figures_package_dir,
+             g_books);
+    if(system(cmd) != 0) { r->setup_fail++; return 1; }
+    g_R = malloc((size_t)NPIX * 4);
+    g_B = malloc((size_t)NPIX * 4);
+    g_P = malloc((size_t)NPIX * 4);
+    if(!g_R || !g_B || !g_P) { r->setup_fail++; return 1; }
+    for(int th = 0; th < 2; th++)
+        for(int ac = 0; ac < RA_ACCENT_COUNT; ac++)
+            for(int land = 0; land < 2; land++) {
+                combo_t c = { th, ac, 1, land };
+                if(launch(&c) == NULL) { r->setup_fail++; continue; }
+                for(size_t i = 0; i < sizeof(press_screens) / sizeof(press_screens[0]); i++) {
+                    int sc = press_screens[i];
+                    if(!go(sc)) {
+                        char cs[64];
+                        combo_str(&c, cs, sizeof(cs));
+                        say("  SETUP %s did not reach %s", cs, sc_name[sc]);
+                        r->setup_fail++;
+                        back(sc);
+                        continue;
+                    }
+                    settle();
+                    lv_obj_t *t[PRESS_CAP];
+                    int n = targets(t);
+                    if(getenv("RA_PRESS_DEBUG"))
+                        for(int k = 0; k < n; k++) {
+                            lv_area_t a, s;
+                            int rr = 0;
+                            ra_elev_t pe = RA_E0;
+                            lv_obj_get_coords(t[k], &a);
+                            int kn = ra_comp_pressed_shape(t[k], &s, &rr, &pe);
+                            say("  target %s #%d %d,%d..%d,%d ext %d shape %d r %d e %d", sc_name[sc], k, (int)a.x1, (int)a.y1,
+                                (int)a.x2, (int)a.y2, (int)lv_obj_get_ext_draw_size(t[k]), kn, rr, (int)pe);
+                        }
+                    for(int k = 0; k < n; k++) press_one(&c, sc, k);
+                    if(sc == SC_SETTINGS) tap_quick(&c, sc);
+                    if(sc == SC_READER) sentence_case(&c, sc);
+                    back(sc);
+                }
+                quit();
+            }
+    say("  %-14s %6s %6s %6s %6s %8s %6s %6s  %s", "screen", "press", "flash", "nolook", "stale", "outside", "wedge",
+        "tap", "first failure");
+    for(size_t i = 0; i < sizeof(press_screens) / sizeof(press_screens[0]); i++) {
+        pcell_t *pc = &g_pc[press_screens[i]];
+        say("  %-14s %6d %6d %6d %6d %8d %6d %6d  %s", sc_name[press_screens[i]], pc->n, pc->flash, pc->noshow, pc->stale,
+            pc->outside, pc->wedge, pc->tapfail, pc->worst[0] ? pc->worst : "-");
+    }
+    free(g_R);
+    free(g_B);
+    free(g_P);
+    g_R = g_B = g_P = NULL;
+    return r->flashes || r->noshow || r->stale || r->outside || r->wedge || r->tapfail || r->setup_fail;
 }

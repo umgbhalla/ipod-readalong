@@ -5,6 +5,7 @@
 
 #include "app.h"
 #include "ra_search_idx.h"
+#include "ra_widgets.h"
 
 #include <SDL2/SDL.h>
 #include <dirent.h>
@@ -572,7 +573,10 @@ uint32_t *app_surface(const app_t *app, int *w, int *h)
     if(app == NULL || !app->opts.direct || !app->opts.headless || app->disp == NULL) return NULL;
     if(w) *w = (int)lv_display_get_horizontal_resolution(app->disp);
     if(h) *h = (int)lv_display_get_vertical_resolution(app->disp);
-    return (uint32_t *)app->draw_buf;
+    /* What LVGL draws into: turned, the logical canvas (the panel holds a
+     * rotated copy of it, in panel rows). */
+    uint32_t *c = ra_rotate_canvas();
+    return c ? c : (uint32_t *)app->draw_buf;
 }
 
 void app_frame_done(app_t *app)
@@ -612,7 +616,9 @@ static void mock_transitions_env(const app_t *a)
     memset(&env, 0, sizeof(env));
     env.heap_free = mock_tr_heap_free;
     env.trace = mock_tr_trace;
+    env.at_rest = ra_w_clear_held;
     ra_trans_set_env(&env);
+    ra_w_set_trace(mock_tr_trace);
 }
 
 /* F11c: what hb_launch_snapshot gives the device, read from a file once,

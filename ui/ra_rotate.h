@@ -69,6 +69,8 @@ void ra_rotate_release(void);
 /* Release and forget the display (before deleting it). */
 void ra_rotate_detach(void);
 void ra_rotate_stats(ra_rotate_stats_t *out);
+/* The logical 432 x 240 canvas LVGL draws into while turned, else NULL. */
+uint32_t *ra_rotate_canvas(void);
 /* The LVGL rotation that maps touches for an angle (270 -> ROTATION_90). */
 lv_display_rotation_t ra_rotate_lv(int angle);
 /* Copy logical canvas rect (x1..x2, y1..y2 inclusive, 432 x 240 rows of 432)

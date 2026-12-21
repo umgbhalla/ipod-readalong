@@ -9,9 +9,10 @@
  *   segment      44 tall, surface + 1 px line_strong border, radius 6;
  *                selected (LV_STATE_CHECKED) = accent_fill, on_accent content
  *
- * Pressed and selected looks are LVGL state styles (LV_STATE_PRESSED,
- * LV_STATE_CHECKED): one invalidation of the control on press and release,
- * no animation. ra_w_follow_state() mirrors the control's PRESSED/CHECKED
+ * Pressed and selected looks are LVGL state styles (RA_W_STATE_DOWN /
+ * RA_W_STATE_HELD, the delayed press look, and LV_STATE_CHECKED): one
+ * invalidation of the control on press and release, no animation.
+ * ra_w_follow_state() mirrors the control's PRESSED/DOWN/HELD/CHECKED
  * state onto its icon and label children (style props such as
  * image_recolor are not inherited), from LV_EVENT_STATE_CHANGED, so every
  * path that changes the state (press, release, press lost, lv_indev_reset)
@@ -92,16 +93,55 @@ int ra_w_icon_set(lv_obj_t *img, int icon, int px);
 
 /* A transparent full-hitbox control (lv_button without theme styles). */
 lv_obj_t *ra_w_button(lv_obj_t *parent, int x, int y, int w, int h);
-/* Pressed look: bg fill while pressed (accent_fill), and children follow
- * the PRESSED / CHECKED state (see header). */
 /* Press feedback (depth-system.md 5): a well inset 4 px, content 1 px down,
- * held RA_W_HOLD_OVER_MS after the release in RA_W_STATE_HELD, cleared when
- * the press becomes a drag. pressed_bg is ignored (kept for callers). */
+ * cleared when the press becomes a drag. pressed_bg is ignored (kept for
+ * callers).
+ *
+ * Delayed press (UIScrollView delaysContentTouches): LVGL's PRESSED is the
+ * finger being down, not the look. The look is RA_W_STATE_DOWN, set only
+ * once the finger has stayed within RA_W_STILL_PX of where it went down
+ * for RA_W_PRESS_DELAY_MS (checked on each PRESSING read, no timer); a press
+ * that becomes a drag (RA_W_DRAG_SLOP) before then never draws it, so a
+ * scroll that starts on a row or button shows no pressed flash. A quick tap
+ * (released before the delay, still) shows the look at the release, in
+ * RA_W_STATE_HELD for RA_W_HOLD_OVER_MS (also after a longer press). Every
+ * pressed visual (well, sink, content 1 px down) keys on DOWN | HELD. */
 #define RA_W_STATE_HELD     LV_STATE_USER_1
+#define RA_W_STATE_DOWN     LV_STATE_USER_2
 #define RA_W_HOLD_OVER_MS   80
 #define RA_W_DRAG_SLOP      10
+#define RA_W_PRESS_DELAY_MS 120
+#define RA_W_STILL_PX       6
 /* Drop a hold-over now (before a snapshot). */
 void ra_w_clear_held(void);
+/* 1 while o shows its pressed look (DOWN or HELD). */
+int ra_w_sunk(const lv_obj_t *o);
+/* The delay rule for a press tracked elsewhere (the reader's sentence
+ * tint): 1 once a press that went down at t0 and travelled at most moved
+ * px may show its pressed look. */
+int ra_w_press_settled(uint32_t t0, int moved);
+/* Per-press outcomes (tests and the RAPRESS trace). A "flash" is a press
+ * whose look was drawn and that then became a drag: what a scroll start
+ * must never show. */
+typedef struct {
+    uint32_t presses;      /* tracked presses that ended */
+    uint32_t taps;         /* released still */
+    uint32_t taps_quick;   /* of those, released before the look showed (look shown by HELD) */
+    uint32_t drags;        /* became a drag / scroll */
+    uint32_t flashes;      /* drags whose look had been drawn */
+    uint32_t lost;         /* ended otherwise (indev reset, hidden, deleted) */
+    uint32_t shown;        /* looks drawn while the finger was down */
+} ra_w_press_stats_t;
+const ra_w_press_stats_t *ra_w_press_stats(void);
+void ra_w_press_stats_reset(void);
+/* Optional trace sink: one "RAPRESS" per tracked press,
+ * a = outcome (1 tap, 2 drag, 3 lost) | shown << 8 | travel px << 16,
+ * b = ms to the look (0xffff never) | press ms << 16. */
+void ra_w_set_trace(void (*trace)(const char *tag, uint32_t a, uint32_t b));
+/* Tests: o has this press tracking (any pressable control); its pressed
+ * well (ra_w_pressable) as drawn: area and radius, 0 when it has none. */
+int ra_w_press_tracked(lv_obj_t *o);
+int ra_w_well_shape(lv_obj_t *o, lv_area_t *area, int *radius);
 
 /* A depth body drawn by the object itself (RA_DS_*, 0xff none):
  * at rest body + shadow, pressed down, selected checked / checked_down. */

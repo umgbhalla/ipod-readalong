@@ -3,6 +3,7 @@
 #include "ra_comp.h"
 #include "ra_depth.h"
 #include "src/misc/lv_text_private.h"   /* the line breaks lv_label uses */
+#include "src/misc/lv_event_private.h"  /* an event dsc's filter (ra_w_well_shape) */
 
 #define HEX(c) lv_color_hex(c)
 #define PAL (ra_theme())
@@ -111,13 +112,15 @@ lv_obj_t *ra_w_button(lv_obj_t *parent, int x, int y, int w, int h)
     return b;
 }
 
+#define MIRRORED (LV_STATE_PRESSED | LV_STATE_CHECKED | RA_W_STATE_HELD | RA_W_STATE_DOWN)
+
 static void mirror(lv_obj_t *obj, lv_state_t st)
 {
     uint32_t n = lv_obj_get_child_count(obj);
     for(uint32_t i = 0; i < n; i++) {
         lv_obj_t *c = lv_obj_get_child(obj, (int32_t)i);
         if(lv_obj_has_flag(c, LV_OBJ_FLAG_CLICKABLE)) continue;   /* its own control */
-        lv_state_t cur = lv_obj_get_state(c) & (LV_STATE_PRESSED | LV_STATE_CHECKED | RA_W_STATE_HELD);
+        lv_state_t cur = lv_obj_get_state(c) & MIRRORED;
         if(cur != st) {
             lv_state_t add = st & (lv_state_t)~cur, rem = cur & (lv_state_t)~st;
             if(add) lv_obj_add_state(c, add);
@@ -132,7 +135,7 @@ static void state_cb(lv_event_t *e)
     lv_obj_t *b = lv_event_get_current_target(e);
     if(b != lv_event_get_target(e)) return;
     checkpoint();
-    mirror(b, lv_obj_get_state(b) & (LV_STATE_PRESSED | LV_STATE_CHECKED | RA_W_STATE_HELD));
+    mirror(b, lv_obj_get_state(b) & MIRRORED);
     checkpoint();
 }
 
@@ -143,16 +146,61 @@ void ra_w_follow_state(lv_obj_t *btn)
 
 /* ---- Press feedback (depth-system.md section 5) ----------------------------
  * A pressed control sinks: a well (L-1) inset 4 px is drawn under its
- * content, the content moves 1 px down, and the well stays 80 ms after the
- * release (RA_W_STATE_HELD) so a quick tap is seen. A press that turns into
- * a drag (10 px) loses it at once. One timer for the whole app, one-shot. */
+ * content and the content moves 1 px down. The look (RA_W_STATE_DOWN) waits
+ * RA_W_PRESS_DELAY_MS with the finger still, so a scroll that starts on a
+ * control never flashes it (UIScrollView delaysContentTouches); a release
+ * still on the control shows it RA_W_HOLD_OVER_MS more (RA_W_STATE_HELD), so
+ * a quick tap is seen too. A press that turns into a drag (10 px) or that
+ * LVGL hands to a scroll loses it at once. One press at a time (one
+ * finger); one hold-over timer for the whole app, one-shot. */
 static lv_obj_t *s_held;
 static lv_timer_t *s_held_timer;
+static lv_obj_t *s_armed;           /* the control the finger is on */
 static lv_point_t s_press_pt;
+static uint32_t s_press_t0, s_shown_ms;
+static int s_shown, s_travel;
+static ra_w_press_stats_t s_stats;
+static void (*s_trace)(const char *tag, uint32_t a, uint32_t b);
 
-static int sunk(const lv_obj_t *o)
+#define LOOK (RA_W_STATE_DOWN | RA_W_STATE_HELD)
+
+int ra_w_sunk(const lv_obj_t *o)
 {
-    return lv_obj_has_state(o, LV_STATE_PRESSED) || lv_obj_has_state(o, RA_W_STATE_HELD);
+    return o != NULL && (lv_obj_get_state(o) & LOOK) != 0;
+}
+
+int ra_w_press_settled(uint32_t t0, int moved)
+{
+    return moved < RA_W_STILL_PX && lv_tick_elaps(t0) >= RA_W_PRESS_DELAY_MS;
+}
+
+const ra_w_press_stats_t *ra_w_press_stats(void) { return &s_stats; }
+void ra_w_press_stats_reset(void) { lv_memset(&s_stats, 0, sizeof(s_stats)); }
+void ra_w_set_trace(void (*trace)(const char *tag, uint32_t a, uint32_t b)) { s_trace = trace; }
+
+enum { END_TAP = 1, END_DRAG = 2, END_LOST = 3 };
+
+/* The press on o is over: count it, trace it once. */
+static void press_end(lv_obj_t *o, int how)
+{
+    if(o == NULL || s_armed != o) return;
+    s_armed = NULL;
+    s_stats.presses++;
+    if(how == END_TAP) {
+        s_stats.taps++;
+        if(!s_shown) s_stats.taps_quick++;
+    }
+    else if(how == END_DRAG) {
+        s_stats.drags++;
+        if(s_shown) s_stats.flashes++;
+    }
+    else s_stats.lost++;
+    if(s_trace) {
+        uint32_t ms = lv_tick_elaps(s_press_t0);
+        uint32_t travel = s_travel > 0xffff ? 0xffff : (uint32_t)s_travel;
+        s_trace("RAPRESS", (uint32_t)how | ((uint32_t)(s_shown ? 1 : 0) << 8) | (travel << 16),
+                (s_shown ? (s_shown_ms > 0xffff ? 0xffff : s_shown_ms) : 0xffffu) | ((ms > 0xffff ? 0xffff : ms) << 16));
+    }
 }
 
 void ra_w_clear_held(void)
@@ -183,56 +231,133 @@ static void hold_over(lv_obj_t *o)
     lv_timer_resume(s_held_timer);
 }
 
+/* The well of a pressable control: inset 4 px, r_l when small, else r_m. */
+static int well_of(lv_obj_t *o, lv_area_t *a, int *r)
+{
+    lv_obj_get_coords(o, a);
+    a->x1 += 4; a->y1 += 4; a->x2 -= 4; a->y2 -= 4;
+    int w = lv_area_get_width(a), h = lv_area_get_height(a);
+    if(w <= 0 || h <= 0) return 0;
+    *r = (w <= 64 && h <= 64) ? RA_R_L : RA_R_M;
+    return 1;
+}
+
 static void press_cb(lv_event_t *e)
 {
     lv_obj_t *o = lv_event_get_current_target(e);
     lv_event_code_t code = lv_event_get_code(e);
+    if(code != LV_EVENT_DRAW_MAIN_BEGIN && lv_event_get_target(e) != o) return;   /* a bubbled child's */
     lv_indev_t *indev = lv_indev_active();
     if(code == LV_EVENT_PRESSED) {
         if(s_held && s_held != o) ra_w_clear_held();
+        if(s_armed && s_armed != o) {
+            lv_obj_t *was = s_armed;
+            press_end(was, END_LOST);
+            if(lv_obj_has_state(was, RA_W_STATE_DOWN)) lv_obj_remove_state(was, RA_W_STATE_DOWN);
+        }
+        s_armed = o;
+        s_shown = 0;
+        s_travel = 0;
+        s_press_t0 = lv_tick_get();
+        s_press_pt.x = s_press_pt.y = 0;
         if(indev) lv_indev_get_point(indev, &s_press_pt);
     }
     else if(code == LV_EVENT_PRESSING) {
-        if(indev == NULL || !lv_obj_has_state(o, LV_STATE_PRESSED)) return;
+        if(indev == NULL || o != s_armed || !lv_obj_has_state(o, LV_STATE_PRESSED)) return;
         lv_point_t p;
         lv_indev_get_point(indev, &p);
         int dx = p.x - s_press_pt.x, dy = p.y - s_press_pt.y;
         if(dx < 0) dx = -dx;
         if(dy < 0) dy = -dy;
-        if(dx >= RA_W_DRAG_SLOP || dy >= RA_W_DRAG_SLOP) lv_obj_remove_state(o, LV_STATE_PRESSED);
+        int d = dx > dy ? dx : dy;
+        if(d > s_travel) s_travel = d;
+        if(s_travel >= RA_W_DRAG_SLOP) {
+            lv_obj_remove_state(o, LV_STATE_PRESSED);   /* STATE_CHANGED ends it as a drag */
+            return;
+        }
+        if(!s_shown && ra_w_press_settled(s_press_t0, s_travel)) {
+            s_shown = 1;
+            s_shown_ms = lv_tick_elaps(s_press_t0);
+            s_stats.shown++;
+            lv_obj_add_state(o, RA_W_STATE_DOWN);
+        }
     }
     else if(code == LV_EVENT_RELEASED) {
-        /* Still pressed at the release (not dragged off): hold the well. */
-        if(lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;
-        if(lv_obj_has_state(o, LV_STATE_PRESSED)) hold_over(o);
+        /* Registered as PREPROCESS: LVGL's own handler has not yet removed
+         * PRESSED, so a release still on the control (not dragged, not
+         * scrolled) is told apart from one after a drag. */
+        if(o != s_armed) return;
+        int still = lv_obj_has_state(o, LV_STATE_PRESSED) && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN);
+        /* A hold (RA_W_HOLD_MS) already acted: no hold-over after it. */
+        if(still && lv_tick_elaps(s_press_t0) < RA_W_HOLD_MS) hold_over(o);
+        if(lv_obj_has_state(o, RA_W_STATE_DOWN)) lv_obj_remove_state(o, RA_W_STATE_DOWN);
+        press_end(o, still ? END_TAP : (s_travel >= RA_W_DRAG_SLOP ? END_DRAG : END_LOST));
     }
     else if(code == LV_EVENT_STATE_CHANGED) {
+        lv_state_t st = lv_obj_get_state(o);
+        if(!(st & LV_STATE_PRESSED)) {
+            /* The finger left it some other way: a drag, a scroll LVGL took
+             * over, an indev reset, a snapshot that cleared it. */
+            if(o == s_armed) {
+                lv_indev_t *in = lv_indev_active();
+                int scrolled = in && lv_indev_get_scroll_obj(in) != NULL;
+                press_end(o, (s_travel >= RA_W_DRAG_SLOP || scrolled) ? END_DRAG : END_LOST);
+            }
+            if(st & RA_W_STATE_DOWN) {
+                lv_obj_remove_state(o, RA_W_STATE_DOWN);   /* re-enters with the new state */
+                return;
+            }
+        }
         /* The well (or a body's sunk elevation) is drawn by the draw
          * callbacks, not by a style: LVGL invalidates nothing when only
-         * PRESSED / HELD change (no style differs), and the device's
-         * DIRECT framebuffer then kept a half-drawn well (only the
-         * children's areas redrawn) or kept it after the hold-over. */
+         * DOWN / HELD change (no style differs), and the device's DIRECT
+         * framebuffer then kept a half-drawn well (only the children's
+         * areas redrawn) or kept it after the hold-over. */
         const lv_state_t *prev = lv_event_get_param(e);
         lv_state_t was = prev ? *prev : 0;
-        int was_sunk = (was & (LV_STATE_PRESSED | RA_W_STATE_HELD)) != 0;
-        if(was_sunk != sunk(o)) lv_obj_invalidate(o);
+        if(((was & LOOK) != 0) != ((st & LOOK) != 0)) lv_obj_invalidate(o);
     }
     else if(code == LV_EVENT_DELETE) {
+        if(s_armed == o) press_end(o, END_LOST);
         if(s_held == o) {
             s_held = NULL;
             if(s_held_timer) lv_timer_pause(s_held_timer);
         }
     }
     else if(code == LV_EVENT_DRAW_MAIN_BEGIN) {
-        if(!sunk(o)) return;
+        if(!ra_w_sunk(o)) return;
         lv_area_t a;
-        lv_obj_get_coords(o, &a);
-        a.x1 += 4; a.y1 += 4; a.x2 -= 4; a.y2 -= 4;
-        int w = lv_area_get_width(&a), h = lv_area_get_height(&a);
-        if(w <= 0 || h <= 0) return;
-        ra_comp_draw_body(lv_event_get_layer(e), &a, RA_E_SUNK, (w <= 64 && h <= 64) ? RA_R_L : RA_R_M, RA_C_WELL,
-                          RA_CORNERS_ALL);
+        int r;
+        if(!well_of(o, &a, &r)) return;
+        ra_comp_draw_body(lv_event_get_layer(e), &a, RA_E_SUNK, r, RA_C_WELL, RA_CORNERS_ALL);
     }
+}
+
+static int has_cb(lv_obj_t *o, lv_event_cb_t cb)
+{
+    uint32_t n = lv_obj_get_event_count(o);
+    for(uint32_t i = 0; i < n; i++) {
+        lv_event_dsc_t *d = lv_obj_get_event_dsc(o, i);
+        if(d && lv_event_dsc_get_cb(d) == cb) return 1;
+    }
+    return 0;
+}
+
+int ra_w_press_tracked(lv_obj_t *o)
+{
+    return o != NULL && has_cb(o, press_cb);
+}
+
+int ra_w_well_shape(lv_obj_t *o, lv_area_t *area, int *radius)
+{
+    if(o == NULL || area == NULL || radius == NULL) return 0;
+    uint32_t n = lv_obj_get_event_count(o);
+    for(uint32_t i = 0; i < n; i++) {
+        lv_event_dsc_t *d = lv_obj_get_event_dsc(o, i);
+        if(d && lv_event_dsc_get_cb(d) == press_cb && (d->filter & ~(uint32_t)LV_EVENT_PREPROCESS) == LV_EVENT_DRAW_MAIN_BEGIN)
+            return well_of(o, area, radius);
+    }
+    return 0;
 }
 
 static void press_events(lv_obj_t *btn, int well);
@@ -243,11 +368,14 @@ void ra_w_press_events(lv_obj_t *btn)
 
 static void press_events(lv_obj_t *btn, int well)
 {
-    lv_obj_add_event_cb(btn, press_cb, LV_EVENT_PRESSED, NULL);
-    lv_obj_add_event_cb(btn, press_cb, LV_EVENT_PRESSING, NULL);
-    lv_obj_add_event_cb(btn, press_cb, LV_EVENT_RELEASED, NULL);
-    lv_obj_add_event_cb(btn, press_cb, LV_EVENT_DELETE, NULL);
-    lv_obj_add_event_cb(btn, press_cb, LV_EVENT_STATE_CHANGED, NULL);
+    if(btn == NULL) return;
+    if(!has_cb(btn, press_cb)) {
+        lv_obj_add_event_cb(btn, press_cb, LV_EVENT_PRESSED, NULL);
+        lv_obj_add_event_cb(btn, press_cb, LV_EVENT_PRESSING, NULL);
+        lv_obj_add_event_cb(btn, press_cb, (lv_event_code_t)(LV_EVENT_RELEASED | LV_EVENT_PREPROCESS), NULL);
+        lv_obj_add_event_cb(btn, press_cb, LV_EVENT_DELETE, NULL);
+        lv_obj_add_event_cb(btn, press_cb, LV_EVENT_STATE_CHANGED, NULL);
+    }
     if(well) lv_obj_add_event_cb(btn, press_cb, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
 }
 
@@ -288,7 +416,7 @@ const ra_w_depth_t ra_w_depth_card = { RA_E2, RA_R_L, RA_C_RAISED, RA_B_PRESS };
  * (CHECKED, accent fill) content takes the on-accent colour. */
 static void sink_style(lv_obj_t *o)
 {
-    lv_obj_set_style_translate_y(o, 1, LV_STATE_PRESSED);
+    lv_obj_set_style_translate_y(o, 1, RA_W_STATE_DOWN);
     lv_obj_set_style_translate_y(o, 1, RA_W_STATE_HELD);
 }
 

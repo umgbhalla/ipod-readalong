@@ -151,3 +151,5 @@ void ra_rotate_stats(ra_rotate_stats_t *out)
     out->angle = R.angle;
     out->attached = R.d != NULL;
 }
+
+uint32_t *ra_rotate_canvas(void) { return R.angle ? R.canvas : NULL; }

@@ -164,16 +164,40 @@ static void rim_top(lv_layer_t *l, const lv_area_t *a, int r, uint8_t corners, u
     if(c) corners4(l, a, rr, c->h, corners & (RA_CORNER_TL | RA_CORNER_TR), hex, opa);
 }
 
+/* The shadow 9-slice of a body: the asset of its elevation whose radius is
+ * the body's (clamped to h / 2) or the next larger, never a smaller one. A
+ * shadow made for a tighter corner has its dense under-body part reach past
+ * a rounder body's curve: a dark wedge outside the shape at each corner (the
+ * pressed pill, r 20 on the r 8 shadow). A pill-height asset (fixed h 40)
+ * serves only a body of that height. */
 static int shadow_kind(ra_elev_t e, int r, uint8_t corners, int h)
 {
+    if(h > 0 && r > h / 2) r = h / 2;
     switch(e) {
-        case RA_E1: return r <= 4 ? RA_DS_E1_R4 : RA_DS_E1_R8;
+        case RA_E1:
+            if(r <= 4) return RA_DS_E1_R4;
+            if(r <= 8) return RA_DS_E1_R8;
+            if(r <= 12) return RA_DS_E1_R12;
+            if(r <= 16 || h != RA_PILL_H) return RA_DS_E1_R16;
+            return RA_DS_E1_R20_H40;
         case RA_E2: return RA_DS_E2_R12;
         case RA_E3:
             return ((corners & RA_CORNER_BL) && !(corners & RA_CORNER_TR)) ? RA_DS_E3_R16_LEFT : RA_DS_E3_R16_TOP;
-        case RA_E4: return (h == RA_PILL_H && r >= RA_R_PILL) ? RA_DS_E4_R20_H40 : RA_DS_E4_R12;
+        case RA_E4:
+            /* No E4 r16 (the 32 px notice pill): its 21 KB is not worth the
+             * sigma-9 blur's sub-pixel corner difference; r12 serves. */
+            return (h == RA_PILL_H && r >= RA_R_PILL) ? RA_DS_E4_R20_H40 : RA_DS_E4_R12;
         default: return -1;
     }
+}
+
+/* Dark lifts a body's fill with its elevation (components.md 1.2: raised
+ * E1 / E2, sheet E3, float E4): a body that sinks a level takes the tone of
+ * the level it sinks to, not the one it left. Other roles keep theirs. */
+static ra_color_t tone_at(ra_color_t role, ra_elev_t e)
+{
+    if(role != RA_C_RAISED && role != RA_C_SHEET && role != RA_C_FLOAT) return role;
+    return e == RA_E4 ? RA_C_FLOAT : e == RA_E3 ? RA_C_SHEET : RA_C_RAISED;
 }
 
 int ra_comp_reach(ra_elev_t e, int radius, uint8_t corners, int h)
@@ -296,9 +320,10 @@ lv_obj_t *ra_comp_box(lv_obj_t *parent, int x, int y, int w, int h)
     return o;
 }
 
+/* The pressed look (delayed press, ra_widgets.h): DOWN or the hold-over. */
 static int is_sunk(const lv_obj_t *o)
 {
-    return lv_obj_has_state(o, LV_STATE_PRESSED) || lv_obj_has_state(o, RA_W_STATE_HELD);
+    return ra_w_sunk(o);
 }
 
 static void body_cb(lv_event_t *e);
@@ -350,15 +375,16 @@ static void body_cb(lv_event_t *e)
         ra_elev_t de = el;
         if(sunk && (flags & (RA_B_PRESS | RA_B_SELECT))) de = (flags & RA_B_SELECT) ? RA_E0 : ra_comp_sink(el);
         int thumb = (flags & SP_THUMB) ? 1 : (flags & SP_PILL) ? 2 : 0;
+        ra_color_t fr = de != el && de != RA_E_SUNK ? tone_at(SP_FILL(s), de) : SP_FILL(s);
         if(de == RA_E0 && thumb) body_paint(l, &a, RA_E0, r, RA_C_RAISED, corners, 1, 1);
-        else body_paint(l, &a, de, r, SP_FILL(s), corners, (flags & RA_B_NOEDGE) != 0, thumb);
+        else body_paint(l, &a, de, r, fr, corners, (flags & RA_B_NOEDGE) != 0, thumb);
     }
     if(lv_obj_has_state(o, LV_STATE_FOCUS_KEY)) ra_comp_draw_focus(l, &a, r);
 }
 
 static void sink_style(lv_obj_t *o)
 {
-    lv_obj_set_style_translate_y(o, 1, LV_STATE_PRESSED);
+    lv_obj_set_style_translate_y(o, 1, RA_W_STATE_DOWN);
     lv_obj_set_style_translate_y(o, 1, RA_W_STATE_HELD);
 }
 
@@ -768,6 +794,65 @@ lv_obj_t *ra_comp_text_button(lv_obj_t *parent, int x, int y, int w, const char 
                                 RA_C_ACCENT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
     if(out_label) *out_label = l;
     return b;
+}
+
+int ra_comp_pressed_shape(lv_obj_t *o, lv_area_t *area, int *radius, ra_elev_t *elev)
+{
+    if(o == NULL || area == NULL || radius == NULL || elev == NULL) return 0;
+    lv_obj_get_coords(o, area);
+    lv_event_dsc_t *d = body_dsc(o);
+    if(d != NULL) {
+        uintptr_t s = (uintptr_t)lv_event_dsc_get_user_data(d);
+        int flags = SP_FLAGS(s), r = SP_R(s);
+        ra_elev_t el = (ra_elev_t)SP_E(s);
+        if((flags & RA_B_SELECT) && !lv_obj_has_state(o, LV_STATE_CHECKED)) {
+            *radius = r;
+            *elev = RA_E0;                       /* the patch */
+            return 1;
+        }
+        if((flags & RA_B_ROW) && el == RA_E0) {
+            area->x1 += 4;
+            area->x2 -= 4;
+            *radius = RA_R_M;
+            *elev = RA_E_SUNK;
+            return 1;
+        }
+        if(!(flags & (RA_B_PRESS | RA_B_SELECT))) return 0;
+        *radius = r;
+        *elev = (flags & RA_B_SELECT) ? RA_E0 : ra_comp_sink(el);
+        return 1;
+    }
+    uint32_t n = lv_obj_get_event_count(o);
+    for(uint32_t i = 0; i < n; i++) {
+        lv_event_dsc_t *x = lv_obj_get_event_dsc(o, i);
+        if(x == NULL || lv_event_dsc_get_cb(x) != icon_btn_cb) continue;
+        int kind = (int)(intptr_t)lv_event_dsc_get_user_data(x);
+        int in = kind == RA_BTN_PRIMARY ? 4 : 2;
+        area->x1 += in; area->y1 += in; area->x2 -= in; area->y2 -= in;
+        *radius = kind == RA_BTN_PRIMARY ? RA_R_PILL : RA_R_L;
+        *elev = kind == RA_BTN_PRIMARY ? RA_E0 : RA_E_SUNK;
+        return 1;
+    }
+    if(ra_w_well_shape(o, area, radius)) {
+        *elev = RA_E_SUNK;
+        return 1;
+    }
+    ra_comp_shape_t q;
+    lv_memset(&q, 0, sizeof(q));
+    q.area = *area;
+    lv_obj_send_event(o, (lv_event_code_t)ra_comp_shape_event(), &q);
+    if(!q.ok) return 0;
+    *area = q.area;
+    *radius = q.radius;
+    *elev = q.elev;
+    return 1;
+}
+
+uint32_t ra_comp_shape_event(void)
+{
+    static uint32_t id;
+    if(id == 0) id = lv_event_register_id();
+    return id;
 }
 
 /* ---- pill ---------------------------------------------------------------------- */

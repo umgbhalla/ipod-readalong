@@ -899,6 +899,7 @@ static void create_row(ra_library_t *ui, int i)
     ra_w_follow_state(row);
     lv_obj_add_event_cb(row, card_cb, LV_EVENT_DRAW_MAIN_BEGIN, r);
     lv_obj_add_event_cb(row, card_cb, LV_EVENT_REFR_EXT_DRAW_SIZE, r);
+    lv_obj_add_event_cb(row, card_cb, (lv_event_code_t)ra_comp_shape_event(), r);
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_CLICKED, r);
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_PRESSING, r);
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_PRESSED, r);
@@ -966,10 +967,15 @@ static void card_cb(lv_event_t *e)
         return;
     }
     if(r == NULL || r->ui == NULL) return;
-    int down = lv_obj_has_state(r->row, LV_STATE_PRESSED) || lv_obj_has_state(r->row, RA_W_STATE_HELD);
+    int down = ra_w_sunk(r->row);   /* the delayed press look (ra_widgets.h) */
     lv_area_t a;
     lv_obj_get_coords(r->row, &a);
     a.x1 += 8; a.x2 -= 8; a.y1 += 4; a.y2 -= 5;
+    if(lv_event_get_code(e) == (lv_event_code_t)ra_comp_shape_event()) {
+        ra_comp_shape_t *q = lv_event_get_param(e);   /* tests: the pressed body */
+        if(q) { q->area = a; q->radius = RA_R_L; q->elev = RA_E1; q->ok = 1; }
+        return;
+    }
     ra_comp_draw_body(lv_event_get_layer(e), &a, down ? RA_E1 : RA_E2, RA_R_L, RA_C_RAISED, RA_CORNERS_ALL);
 }
 

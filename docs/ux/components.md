@@ -161,7 +161,13 @@ made by `tools/font_prep.py` with digits, caps and the dot only.
 
 One curve: `ra_transition` 180 ms ease-out. Every screen change from a
 component (drawer row, card, pill "Back") goes through `ra_present` with the
-F11 slide; nothing cuts (feedback 6). Press feedback: 0 ms in, 80 ms hold-over.
+F11 slide; nothing cuts (feedback 6). Press feedback is a delayed press
+(UIScrollView `delaysContentTouches`): the look shows once the finger has
+stayed within 6 px for 120 ms, so a scroll or drag that starts on a row,
+card or button never flashes it; a tap released before then shows it at the
+release; 80 ms hold-over after any tap (not after a 600 ms hold, which has
+acted). One mechanism for every control (`ra_widgets.c`, `RA_W_STATE_DOWN`),
+the reader's sentence tint included.
 Equaliser bars in the playing disc (optional): 3 bars, 4 frames, 200 ms per
 frame, redrawing only the 16 x 16 glyph; off while the screen is idle-dimmed
 or the drawer is open.
@@ -171,7 +177,7 @@ or the drawer is open.
 | State | Look (all baked; nothing computed on device) |
 |---|---|
 | **rest** | as the component defines |
-| **pressed** | the body **sinks one level** (E2 -> E-1 well inset 4 px, r_m; E4 -> E1; E0 row -> well inset 4 px); content 1 px down. Never an accent flood. A press that travels 10 px clears at once. |
+| **pressed** | the body **sinks one level** (E2 -> E-1 well inset 4 px, r_m; E4 -> E1; E0 row -> well inset 4 px); content 1 px down. Never an accent flood. A press that travels 10 px clears at once. Shown after the press delay (1.6), never during a drag. A body that sinks keeps its radius: its shadow is the lower level's 9-slice made for that radius (or rounder), and in Dark its fill takes the lower level's tone (E4 `float` -> E1 `raised`); nothing is drawn outside the rounded shape. |
 | **selected** | raised thumb (E1) on a sunk track (segmented) or the current card (E2 + ribbon); text `t_ui_sb` `ink` |
 | **disabled** | content `ink_faint`, body unchanged, no press look, never hidden |
 | **focus** | (hardware-key navigation, `app/ra_key_nav.h`; also the emulator) 2 px `accent` ring, 2 px outside the body, radius body + 2, from the pre-rendered ring mask; never on touch |

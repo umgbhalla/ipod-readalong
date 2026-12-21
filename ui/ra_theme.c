@@ -543,16 +543,20 @@ static int recolor_obj(lv_obj_t *obj, const ra_palette_t *from, const ra_palette
     static const lv_style_prop_t props[4] = {
         LV_STYLE_BG_COLOR, LV_STYLE_TEXT_COLOR, LV_STYLE_BORDER_COLOR, LV_STYLE_IMAGE_RECOLOR
     };
-    static const lv_style_selector_t sels[6] = {
+    /* USER_1 / USER_2: the delayed press look (ra_widgets.h RA_W_STATE_HELD,
+     * RA_W_STATE_DOWN). */
+    static const lv_style_selector_t sels[8] = {
         LV_PART_MAIN | LV_STATE_DEFAULT,
         LV_PART_MAIN | LV_STATE_PRESSED,
         LV_PART_MAIN | LV_STATE_CHECKED,
         LV_PART_MAIN | LV_STATE_CHECKED | LV_STATE_PRESSED,
+        LV_PART_MAIN | LV_STATE_USER_1,
+        LV_PART_MAIN | LV_STATE_USER_2,
         LV_PART_INDICATOR | LV_STATE_DEFAULT,
         LV_PART_SCROLLBAR | LV_STATE_DEFAULT,
     };
     int writes = 0;
-    for(int s = 0; s < 6; s++) {
+    for(int s = 0; s < 8; s++) {
         for(int p = 0; p < 4; p++) {
             lv_style_value_t v;
             if(lv_obj_get_local_style_prop(obj, props[p], &v, sels[s]) != LV_STYLE_RES_FOUND) continue;

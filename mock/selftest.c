@@ -3283,13 +3283,13 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
             lv_obj_get_coords(wd, &ad);
             lv_obj_get_coords(wl, &al);
             ptr_step(app, (al.x1 + al.x2) / 2, (al.y1 + al.y2) / 2, 1, 0);
-            ptr_step(app, (al.x1 + al.x2) / 2, (al.y1 + al.y2) / 2, 1, 30);
+            for(int t = 0; t < RA_W_PRESS_DELAY_MS + 30; t += 30) ptr_step(app, (al.x1 + al.x2) / 2, (al.y1 + al.y2) / 2, 1, 30);
             st_check(st, ra_ui_pressed_sentence(ui) == s_td, "press on the right cell presses it (%d, want %d)",
                      ra_ui_pressed_sentence(ui), s_td);
             ptr_step(app, (al.x1 + al.x2) / 2, (al.y1 + al.y2) / 2, 0, 30);
             advance_ms(st, app, 50);
             ptr_step(app, (ad.x1 + ad.x2) / 2, (al.y1 + al.y2) / 2, 1, 0);
-            ptr_step(app, (ad.x1 + ad.x2) / 2, (al.y1 + al.y2) / 2, 1, 30);
+            for(int t = 0; t < RA_W_PRESS_DELAY_MS + 30; t += 30) ptr_step(app, (ad.x1 + ad.x2) / 2, (al.y1 + al.y2) / 2, 1, 30);
             st_check(st, ra_ui_pressed_sentence(ui) == s_dusk, "press beside 'Dusk' (same band, left column) presses it (%d, want %d)",
                      ra_ui_pressed_sentence(ui), s_dusk);
             ptr_step(app, (ad.x1 + ad.x2) / 2, (al.y1 + al.y2) / 2, 0, 30);
@@ -4969,7 +4969,8 @@ static void pol_clear_pressed(lv_obj_t *o)
 static void pol_pressed_shot(st_t *st, app_t *app, int x, int y, const char *name)
 {
     ptr_step(app, x, y, 1, 0);
-    ptr_step(app, x, y, 1, 30);
+    /* held still past the delayed-press threshold: the look shows */
+    for(int t = 0; t < RA_W_PRESS_DELAY_MS + 30; t += 30) ptr_step(app, x, y, 1, 30);
     lv_timer_handler();
     st_shot(st, app, name);
     lv_indev_reset(s_ptr, NULL);
@@ -5094,7 +5095,8 @@ static void pol_reader_matrix(st_t *st, app_t *app, const char *tn, const char *
             int hi0 = ra_ui_highlighted_sentence(ui);
             int before = st_look_is(ui, 0, P->mark_tint, P->mark_ink);
             ptr_step(app, px, cy, 1, 0);
-            ptr_step(app, px, cy, 1, 30);
+            /* still past the delayed-press threshold: the tint shows */
+            for(int t = 0; t < RA_W_PRESS_DELAY_MS + 30; t += 30) ptr_step(app, px, cy, 1, 30);
             lv_timer_handler();
             uint32_t tint = 0, ink = 0;
             ra_ui_sentence_look(ui, 0, &tint, &ink, NULL);
@@ -10855,6 +10857,44 @@ static void step_perm(st_t *st)
                 (double)(mono_us() - t0) / 1e6);
 }
 
+/* Step 44: the press sweep (mock/st_perm.c perm_press_sweep): every
+ * pressable control, Light / Dark x accent x orientation, on the device
+ * frame loop. A drag from a control never draws its pressed look (the
+ * delayed press), a still press draws it in its own shape, a quick tap
+ * draws it at the release. */
+static void step_press(st_t *st)
+{
+    const char *id = "44";
+    int fb = st_step_begin(st, id, "press sweep: drag never shows the pressed look, still press shows it in its "
+                                   "shape (theme x accent x orientation x screen x control)");
+    if(st->o->figures_package_dir == NULL || access(st->o->figures_package_dir, F_OK) != 0) {
+        st_check(st, 0, "figures fixture missing for the press sweep");
+        st_step_end(st, id, fb, NULL, "no figures fixture");
+        return;
+    }
+    perm_opts_t po = { st->o->figures_package_dir, st->sandbox, st->o->evidence_dir, 0, perm_log };
+    perm_press_result_t pr;
+    s_perm_st = st;
+    uint64_t t0 = mono_us();
+    perm_press_sweep(&po, &pr);
+    st_check(st, pr.setup_fail == 0, "press sweep: every screen reached (%d misses)", pr.setup_fail);
+    st_check(st, pr.presses > 100 && pr.shapes > 50, "press sweep: controls pressed %d, shapes checked %d", pr.presses,
+             pr.shapes);
+    st_check(st, pr.flashes == 0, "press sweep: a drag from a control never shows its pressed look (%d of %d)", pr.flashes,
+             pr.presses);
+    st_check(st, pr.noshow == 0, "press sweep: a still press shows the look after %d ms (%d without)", RA_W_PRESS_DELAY_MS,
+             pr.noshow);
+    st_check(st, pr.stale == 0, "press sweep: the pressed frame equals a clean redraw (%d differ)", pr.stale);
+    st_check(st, pr.outside == 0, "press sweep: nothing changes outside the control's reach (%d)", pr.outside);
+    st_check(st, pr.wedge == 0, "press sweep: nothing drawn outside the pressed rounded shape (%d of %d)", pr.wedge,
+             pr.shapes);
+    st_check(st, pr.taps > 0 && pr.tapfail == 0, "press sweep: a quick tap shows the look at the release (%d of %d fail)",
+             pr.tapfail, pr.taps);
+    st_step_end(st, id, fb, NULL, "%d presses, %d shapes, %d taps: %d flashes, %d no look, %d stale, %d outside, %d wedge, "
+                "%.1f s", pr.presses, pr.shapes, pr.taps, pr.flashes, pr.noshow, pr.stale, pr.outside, pr.wedge,
+                (double)(mono_us() - t0) / 1e6);
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -10907,6 +10947,12 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* RA_SELFTEST_ONLY=perm: just the permutation sweep (RA_PERM_FULL=1: every combination). */
     const char *only = getenv("RA_SELFTEST_ONLY");
+    if(only != NULL && strcmp(only, "press") == 0) {
+        step_press(&st);
+        st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps, only %s)", st.failures ? "FAIL" : "PASS", st.checks,
+               st.failures, st.steps, only);
+        return st.failures ? 1 : 0;
+    }
     if(only != NULL && strcmp(only, "perm") == 0) {
         step_perm(&st);
         st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps, only %s)", st.failures ? "FAIL" : "PASS", st.checks,
@@ -11051,6 +11097,7 @@ int selftest_run(const selftest_opts_t *opts)
     step_toast_pixels(&st, &base);
     /* ---------------- Phase V: permutation sweep (artifacts) ---------------- */
     step_perm(&st);
+    step_press(&st);
 
 
     /* ---------------- Summary ---------------- */

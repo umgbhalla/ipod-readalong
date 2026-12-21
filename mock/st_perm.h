@@ -23,6 +23,22 @@ typedef struct {
     long worst_px;
 } perm_result_t;
 int perm_sweep(const perm_opts_t *o, perm_result_t *r);
+/* The press sweep: every pressable control on every screen, Light / Dark x
+ * accent x orientation, on the device frame loop: a drag never shows the
+ * pressed look, a still press shows it after the delay in its own shape
+ * (nothing outside the rounded body, shadow one level lower), a quick tap
+ * shows it at the release. */
+typedef struct {
+    int presses, shapes, taps;
+    int flashes;      /* drags that showed the look (pixels, state or count) */
+    int noshow;       /* still presses that never showed it */
+    int stale;        /* pressed frame != clean redraw */
+    int outside;      /* pixels changed outside the control's reach */
+    int wedge;        /* drawn outside the pressed rounded shape */
+    int tapfail;      /* quick taps without the release look */
+    int setup_fail;
+} perm_press_result_t;
+int perm_press_sweep(const perm_opts_t *o, perm_press_result_t *r);
 #ifdef __cplusplus
 }
 #endif

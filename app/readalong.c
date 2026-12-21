@@ -3173,7 +3173,9 @@ static void transitions_env(void)
     /* Only a synchronous direct surface may skip the SDK's alpha pass. */
     if (hb_lv_framebuffer() == lv_display_get_user_data(lv_display_get_default()))
         env.surface = hb_lv_framebuffer();
+    env.at_rest = ra_w_clear_held;   /* a snapshot shows no tap hold-over */
     ra_trans_set_env(&env);
+    ra_w_set_trace(tr_trace);   /* RAPRESS: one line per press (delayed press look) */
 }
 
 /* The Library under a left-edge slide: its root, hidden behind the reader. */

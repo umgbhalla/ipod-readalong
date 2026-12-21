@@ -173,6 +173,11 @@ typedef struct {
      * what the owner can spare (the Home picture) and return nonzero to
      * have it tried once more. */
     int (*reclaim)(uint32_t bytes);
+    /* Optional: called before a screen is snapshotted. A snapshot is the
+     * screen at rest: the owner drops transient press looks here (the
+     * hold-over a tap leaves, ra_w_clear_held), else the slide carries a
+     * pressed control along. */
+    void (*at_rest)(void);
 } ra_trans_env_t;
 
 typedef struct {

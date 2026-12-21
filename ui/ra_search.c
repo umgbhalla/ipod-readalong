@@ -130,8 +130,11 @@ static void build_rows(ra_search_t *s, int n)
         lv_obj_add_flag(r->btn, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
         lv_obj_add_flag(r->btn, LV_OBJ_FLAG_EVENT_BUBBLE);
         /* Press: the row sinks into the well (depth 5), content follows. */
-        lv_obj_set_style_bg_color(r->btn, HEX(tone_well()), LV_STATE_PRESSED);
-        lv_obj_set_style_bg_opa(r->btn, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(r->btn, HEX(tone_well()), RA_W_STATE_DOWN);
+        lv_obj_set_style_bg_opa(r->btn, LV_OPA_COVER, RA_W_STATE_DOWN);
+        lv_obj_set_style_bg_color(r->btn, HEX(tone_well()), RA_W_STATE_HELD);
+        lv_obj_set_style_bg_opa(r->btn, LV_OPA_COVER, RA_W_STATE_HELD);
+        ra_w_press_events(r->btn);   /* delayed look: a scroll from a row never flashes it */
         ra_w_follow_state(r->btn);
         ra_w_tap_track(r->btn, &s->tap);
         char t[64];
@@ -142,8 +145,10 @@ static void build_rows(ra_search_t *s, int n)
                               LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
         r->text = ra_w_label(r->btn, 16, ROW_PAD + lh_ui + 2, ROW_TEXT_W, 2 * lh_row, "\xE2\x80\xA6", FONT_ROW,
                              PAL->ink_body, LV_LABEL_LONG_MODE_WRAP, LV_TEXT_ALIGN_LEFT);
-        lv_obj_set_style_translate_y(r->title, 1, LV_STATE_PRESSED);
-        lv_obj_set_style_translate_y(r->text, 1, LV_STATE_PRESSED);
+        lv_obj_set_style_translate_y(r->title, 1, RA_W_STATE_DOWN);
+        lv_obj_set_style_translate_y(r->text, 1, RA_W_STATE_DOWN);
+        lv_obj_set_style_translate_y(r->title, 1, RA_W_STATE_HELD);
+        lv_obj_set_style_translate_y(r->text, 1, RA_W_STATE_HELD);
         ra_w_rule(r->btn, 16, s->row_h - 1, RA_SEARCH_W - 16);
         lv_obj_add_event_cb(r->btn, row_event, LV_EVENT_CLICKED, s);
     }

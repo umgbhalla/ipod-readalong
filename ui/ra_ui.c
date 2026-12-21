@@ -256,6 +256,7 @@ struct ra_ui {
     lv_obj_t *bm_mark[BM_MARKS];
     int marks_page, marks_serial;
     int pressed_sentence;       /* tinted under the finger, -1 none */
+    int press_cand;             /* under the finger, tinted once the press settles (ra_w_press_settled) */
 
     /* status strip */
     lv_obj_t *chrome_bottom;
@@ -913,7 +914,7 @@ static void build_sheet(ra_ui_t *ui)
 /* Toast / band (components.md 3.12): E4 r12 float; the notice pill E4 r16;
  * hint cards E4 r12. */
 static const ra_w_depth_t k_band_depth = { RA_E4, RA_R_L, RA_C_FLOAT, RA_B_PRESS };
-static const ra_w_depth_t k_pill_depth = { RA_E4, 16, RA_C_FLOAT, 0 };
+static const ra_w_depth_t k_pill_depth = { RA_E4, 16, RA_C_FLOAT, RA_B_PRESS };   /* 3.9: sinks to E1 */
 static const ra_w_depth_t k_hint_depth = { RA_E4, RA_R_L, RA_C_FLOAT, 0 };
 
 static void band_cb(lv_event_t *e);
@@ -1044,6 +1045,7 @@ static void build_reader(ra_ui_t *ui)
     ui->marks_page = -1;
     ui->marks_serial = -1;
     ui->pressed_sentence = -1;
+    ui->press_cand = -1;
 }
 
 /* F13: the landscape state rail 408..432 (Rev 3/4): surface, a 1 px rule
@@ -3616,7 +3618,8 @@ static void build_tag_chip(ra_ui_t *ui, lv_obj_t *row, int k)
     lv_obj_set_style_radius(pill, 13, 0);
     lv_obj_set_style_border_color(pill, HEX(PAL->line_strong), 0);
     lv_obj_set_style_border_width(pill, 1, 0);
-    lv_obj_set_style_bg_color(pill, HEX(COL_ACCENT_DOWN), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(pill, HEX(COL_ACCENT_DOWN), RA_W_STATE_DOWN);
+    lv_obj_set_style_bg_color(pill, HEX(COL_ACCENT_DOWN), RA_W_STATE_HELD);
     ui->brow[k].chip = chip;
     ui->brow[k].chip_label = ra_w_label(pill, 0, (26 - lh) / 2 - 1, BM_CHIP_W - 18, lh, "", FONT_UI, COL_INK_SOFT,
                                         LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
@@ -5989,6 +5992,7 @@ static int press_page_changed(const ra_ui_t *ui)
 
 static void set_pressed_sentence(ra_ui_t *ui, int s)
 {
+    if(s < 0) ui->press_cand = -1;   /* whatever ends the tint ends the press's claim to it */
     if(ui->pressed_sentence == s) return;
     ui->pressed_sentence = s;
     apply_highlight(ui);
@@ -6293,7 +6297,10 @@ static void text_area_event_cb(lv_event_t *e)
         }
         ui->sw.at_press = ui->scroll;
         vel_push(ui, p.y);
-        if(!ui->sw.stopped) set_pressed_sentence(ui, ra_ui_column_hit_xy(ui, (int)p.x, (int)p.y));
+        /* The tint waits for the press to settle (ra_widgets.h, delayed
+         * press): a scroll that starts on a sentence never flashes it. */
+        set_pressed_sentence(ui, -1);
+        if(!ui->sw.stopped) ui->press_cand = ra_ui_column_hit_xy(ui, (int)p.x, (int)p.y);
     }
     else if(code == LV_EVENT_PRESSING) {
         lv_point_t p = { 0, 0 };
@@ -6312,6 +6319,9 @@ static void text_area_event_cb(lv_event_t *e)
             if(mx > moved) moved = mx;
             if(my > moved) moved = my;
         }
+        if(ui->press_cand >= 0 && ui->pressed_sentence < 0 && moved < RA_UI_TAP_SLOP && !ui->sw.held &&
+           ra_w_press_settled(ui->sw.t0, (int)moved) && !press_page_changed(ui))
+            set_pressed_sentence(ui, ui->press_cand);
         if(moved >= RA_UI_TAP_SLOP) {
             set_pressed_sentence(ui, -1);
             /* Up or down past the slop: the column follows the finger. A
