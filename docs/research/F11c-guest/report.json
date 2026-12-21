@@ -1,0 +1,109 @@
+{
+  "work": "/private/tmp/claude-501/s/125296650444/scratchpad/hg2/guest/home-fxexffsx",
+  "runtime": 1797840662,
+  "book": "the-lantern-keeper",
+  "snapshot": [
+    [
+      1,
+      6513
+    ]
+  ],
+  "home": [
+    [
+      1,
+      1
+    ]
+  ],
+  "home_slides": [
+    [
+      1245207,
+      4294967295
+    ]
+  ],
+  "unload": [
+    [
+      31,
+      154387972
+    ]
+  ],
+  "launches": [
+    [
+      269079886,
+      1
+    ]
+  ],
+  "opens": [
+    [
+      0,
+      0
+    ],
+    [
+      2,
+      1864
+    ]
+  ],
+  "p8open": [
+    [
+      511363104,
+      1
+    ]
+  ],
+  "bg": [],
+  "fps": [
+    [
+      12,
+      182
+    ],
+    [
+      14,
+      359
+    ],
+    [
+      17,
+      372
+    ]
+  ],
+  "heap": [
+    [
+      6895688,
+      6446092
+    ],
+    [
+      5843316,
+      5843344
+    ],
+    [
+      5843344,
+      5425008
+    ]
+  ],
+  "swipes": [
+    [
+      3,
+      3
+    ]
+  ],
+  "mixer_last_s": 16.5,
+  "mixer_events": 104,
+  "home_release_s": 39.56,
+  "takes_before_home": 19,
+  "takes_after_home": 33,
+  "last_take_s": 49.98,
+  "gaps_after_home": 0,
+  "shots": [
+    "home.png",
+    "home_later.png",
+    "library.png",
+    "library_playing.png",
+    "reader.png",
+    "reader_playing.png"
+  ],
+  "checks": {
+    "snapshot_copied": true,
+    "home_requested_once": true,
+    "home_slide_done": true,
+    "app_left": true,
+    "narrating_before_home": true,
+    "narrating_at_home": true
+  }
+}

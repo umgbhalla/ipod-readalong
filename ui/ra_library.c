@@ -124,6 +124,11 @@ typedef struct {
     int tr;                     /* 0 undecided, 1 the slide is dragged, 2 instant rules */
     lv_point_t p0;
     uint32_t t0;
+    /* The last reads (travel, tick), so a release without the overlay
+     * (Instant, refused, a lead drop) has the same fling rule as the slide. */
+    int16_t sx[8];
+    uint32_t st[8];
+    uint32_t sn;
 } ra_library_edge_t;
 
 struct ra_library {
@@ -599,6 +604,33 @@ uint32_t ra_library_home_requests(const ra_library_t *ui)
 
 /* Returns 1 when the press belongs to the Home swipe (the caller then
  * leaves it alone). */
+static void edge_sample(ra_library_edge_t *g, int dx)
+{
+    unsigned k = g->sn % 8;
+    g->sx[k] = (int16_t)dx;
+    g->st[k] = lv_tick_get();
+    g->sn++;
+}
+
+/* Forward speed (px/s) over the last RA_TR_VEL_WINDOW_MS, as the slide
+ * measures it; 0 when the finger has been still that long. */
+static int edge_speed(const ra_library_edge_t *g)
+{
+    if(g->sn < 2) return 0;
+    unsigned newest = (g->sn - 1) % 8, count = g->sn < 8 ? g->sn : 8;
+    uint32_t tn = g->st[newest];
+    int old = -1;
+    for(unsigned i = 1; i < count; i++) {
+        unsigned k = (g->sn - 1 - i) % 8;
+        if(tn - g->st[k] > RA_TR_VEL_WINDOW_MS) break;
+        old = (int)k;
+    }
+    if(old < 0) return 0;
+    uint32_t dt = tn - g->st[old];
+    if(dt == 0) return 0;
+    return (int)((g->sx[newest] - g->sx[old]) * 1000 / (int)dt);
+}
+
 static int edge_event(ra_library_t *ui, lv_event_code_t code)
 {
     ra_library_edge_t *g = &ui->edge;
@@ -617,6 +649,7 @@ static int edge_event(ra_library_t *ui, lv_event_code_t code)
     if(!g->down || !g->edge) return 0;
     int dx = p.x - g->p0.x, dy = p.y - g->p0.y;
     int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    if(code == LV_EVENT_PRESSING || code == LV_EVENT_RELEASED) edge_sample(g, dx);
     if(code == LV_EVENT_PRESSING) {
         if(g->tr == 1) {
             if(ra_trans_dragging()) ra_trans_drag(dx);
@@ -655,8 +688,8 @@ static int edge_event(ra_library_t *ui, lv_event_code_t code)
             if(ra_trans_release_home(lib_go_home, ui) <= 0) library_status(ui, "home slide: back");
             return 1;
         }
-        /* No overlay (Instant, refused, snapped): the same 1/3 rule. */
-        if(code == LV_EVENT_RELEASED && dx * 3 >= RA_LIB_W && ax > ay) lib_go_home(ui);
+        /* No overlay (Instant, refused, snapped): the same 1/3-or-fling rule. */
+        if(code == LV_EVENT_RELEASED && ax > ay && ra_trans_commits(RA_TR_HOME, dx, edge_speed(g))) lib_go_home(ui);
         return 1;
     }
     return 0;

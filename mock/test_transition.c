@@ -50,6 +50,14 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *data)
     lv_display_flush_ready(disp);
 }
 
+static int home_calls;
+static int home_ok(void *ctx)
+{
+    (void)ctx;
+    home_calls++;
+    return 1;
+}
+
 static int destination(void *ctx, int kind, int on)
 {
     return 1;
@@ -286,10 +294,25 @@ int main(void)
     assert(ra_trans_begin(RA_TR_LIBRARY, screen, destination, NULL));
     ra_trans_drag(130);
     ra_trans_present();
+    uint32_t done0 = ra_trans_count(RA_TR_OUT_DONE);
     assert(ra_trans_release() == 1);
     ra_trans_unload();
     ra_trans_unload();
     assert(!allocations && !ra_trans_bytes_held());
+    /* Unload mid-settle publishes the result once (the trace's RATRANS). */
+    assert(ra_trans_last()->kind == RA_TR_LIBRARY && ra_trans_last()->outcome == RA_TR_OUT_DONE &&
+           ra_trans_count(RA_TR_OUT_DONE) == done0 + 1);
+    ra_trans_abort();
+    assert(ra_trans_count(RA_TR_OUT_DONE) == done0 + 1);
+    /* F11c: RetailOS takes Home while the Library still slides off. */
+    assert(ra_trans_begin_home(screen));
+    ra_trans_drag(130);
+    ra_trans_present();
+    assert(ra_trans_release_home(home_ok, NULL) == 1 && home_calls == 1);
+    ra_trans_unload();
+    assert(!allocations && !ra_trans_bytes_held());
+    assert(ra_trans_last()->kind == RA_TR_HOME && ra_trans_last()->outcome == RA_TR_OUT_DONE &&
+           ra_trans_last()->committed && ra_trans_count(RA_TR_OUT_DONE) == done0 + 2);
     /* Only remove the LVGL objects here. On the device the resident
      * discards the entire app arena. */
     ra_trans_abort();

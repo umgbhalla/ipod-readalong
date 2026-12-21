@@ -7309,8 +7309,17 @@ static void step_home_swipe(st_t *st, const app_opts_t *base)
         tr_hold_release(app, &edge, 120, 0);
         st_check(st, app_home_requests(app) == req0 + 1, "Instant: the release past 1/3 requests Home");
         tr_press_move(app, &edge, 60, 8, 16);
-        tr_hold_release(app, &edge, 60, 0);
-        st_check(st, app_home_requests(app) == req0 + 1, "Instant: a release short of 1/3 requests nothing");
+        tr_hold_release(app, &edge, 60, 120);
+        st_check(st, app_home_requests(app) == req0 + 1, "Instant: a still release short of 1/3 requests nothing");
+        /* The spec's "1/3 or fling" holds without the overlay too. */
+        tr_press_move(app, &edge, 60, 3, 16);
+        ptr_step(app, edge.x0 + 60, edge.y0, 0, 16);
+        lv_timer_handler();
+        st_check(st, !ra_trans_active() && app_home_requests(app) == req0 + 2, "Instant: a 60 px fling requests Home");
+        tr_press_move(app, &edge, RA_TR_FLING_MIN_PX - 8, 2, 16);
+        ptr_step(app, edge.x0 + RA_TR_FLING_MIN_PX - 8, edge.y0, 0, 16);
+        lv_timer_handler();
+        st_check(st, app_home_requests(app) == req0 + 2, "Instant: a flick shorter than %d px requests nothing", RA_TR_FLING_MIN_PX);
         ra_trans_set_enabled(1);
         advance_ms(st, app, 60);
     }
@@ -7327,6 +7336,14 @@ static void step_home_swipe(st_t *st, const app_opts_t *base)
                  "lead %d ms: no Home slide (outcome %d)", (int)s_tr_lead, ra_trans_last()->outcome);
         tr_hold_release(app, &edge, 120, 0);
         st_check(st, app_home_requests(app) == req0 + 1, "low lead: the release past 1/3 still requests Home");
+        tr_press_move(app, &edge, 60, 3, 16);
+        ptr_step(app, edge.x0 + 60, edge.y0, 0, 16);
+        lv_timer_handler();
+        st_check(st, !ra_trans_active() && app_home_requests(app) == req0 + 2, "low lead: a 60 px fling still requests Home");
+        tr_press_move(app, &edge, 60, 8, 16);
+        tr_hold_release(app, &edge, 60, 120);
+        st_check(st, app_home_requests(app) == req0 + 2, "low lead: a still release short of 1/3 requests nothing");
+        req0 += 1;
         /* The lead drops mid-drag: torn down at once, the release decides. */
         s_tr_lead = 2000;
         tr_press_move(app, &edge, 40, 4, 16);
@@ -7338,6 +7355,17 @@ static void step_home_swipe(st_t *st, const app_opts_t *base)
         ptr_step(app, edge.x0 + 120, edge.y0, 0, 16);
         lv_timer_handler();
         st_check(st, app_home_requests(app) == req0 + 2, "... and the release past 1/3 requests Home");
+        /* The lead drops mid-drag on a short fast flick: the fling still counts. */
+        s_tr_lead = 2000;
+        tr_press_move(app, &edge, 20, 2, 16);
+        st_check(st, ra_trans_dragging(), "lead 2000 ms: the Home slide runs (flick)");
+        s_tr_lead = 100;
+        ptr_step(app, edge.x0 + 60, edge.y0, 1, 16);
+        lv_timer_handler();
+        st_check(st, !ra_trans_active(), "lead 100 ms mid-flick: overlay gone at once");
+        ptr_step(app, edge.x0 + 60, edge.y0, 0, 16);
+        lv_timer_handler();
+        st_check(st, app_home_requests(app) == req0 + 3, "... and the 60 px fling requests Home");
         s_tr_lead = -1;
         ra_trans_set_env(&env0);
         advance_ms(st, app, 60);
@@ -9964,10 +9992,12 @@ int selftest_run(const selftest_opts_t *opts)
     base.create_ui = 1;
     base.quiet = 0;
 
-    /* RA_SELFTEST_ONLY=search|slides: just that phase (quick iteration). */
+    /* RA_SELFTEST_ONLY=search|slides|classic|home: just that phase (quick iteration). */
     const char *only = getenv("RA_SELFTEST_ONLY");
-    if(only != NULL && (strcmp(only, "search") == 0 || strcmp(only, "slides") == 0 || strcmp(only, "classic") == 0)) {
+    if(only != NULL && (strcmp(only, "search") == 0 || strcmp(only, "slides") == 0 || strcmp(only, "classic") == 0 ||
+                         strcmp(only, "home") == 0)) {
         if(strcmp(only, "slides") == 0) step_slides_everywhere(&st, &base);
+        else if(strcmp(only, "home") == 0) step_home_swipe(&st, &base);
         else if(strcmp(only, "classic") == 0) step_classic(&st, &base);
         else step_search(&st, &base);
         st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps)", st.failures ? "FAIL" : "PASS", st.checks, st.failures, st.steps);

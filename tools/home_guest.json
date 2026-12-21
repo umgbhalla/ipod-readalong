@@ -24,6 +24,10 @@
 ["wait",6500],
 ["assert-trace","^P8OPEN"],
 ["shot","reader.png"],
+["key","play-pause",210],
+["wait",4000],
+["assert-trace","^RAPOS"],
+["shot","reader_playing.png"],
 ["swipe",4,214,200,214,400],
 ["wait",1500],
 ["shot","library_playing.png"],
@@ -31,5 +35,5 @@
 ["wait",2600],
 ["shot","home.png"],
 ["assert-trace","^RAHOME"],
-["wait",6000],
+["wait",8000],
 ["shot","home_later.png"]]

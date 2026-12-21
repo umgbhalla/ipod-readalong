@@ -36,6 +36,7 @@ static struct {
     int presented;
     int dst_borrowed;        /* F11c: dst is the owner's Home picture */
     int parked;              /* F11c: committed Home slide holds Home */
+    int published;           /* the result was published at unload */
     lv_timer_t *park_timer;
     lv_image_dsc_t img_dst, img_cur;
     lv_anim_t anim;
@@ -139,6 +140,15 @@ static void free_buffers(void)
 void ra_trans_unload(void)
 {
     uint32_t bytes = ra_trans_bytes_held();
+    /* The app can leave mid-settle (F11c: RetailOS takes Home while the
+     * Library is still sliding off): publish that result once now, so the
+     * trace has the slide's RATRANS, never at a later teardown. */
+    if((s.ov != NULL || s.cur != NULL) && !s.parked && !s.published && s_st.kind != RA_TR_NONE) {
+        if(s_st.outcome == RA_TR_OUT_NONE) s_st.outcome = s_st.committed ? RA_TR_OUT_DONE : RA_TR_OUT_ABORT;
+        s_st.heap_after = heap_free();
+        publish();
+        s.published = 1;
+    }
     if(bytes) {
         free_buffers();
         trace("RATRFREE", bytes, heap_free());
@@ -149,8 +159,9 @@ void ra_trans_unload(void)
 static void teardown(int outcome)
 {
     /* A parked Home slide already published its result. */
-    int had = (s.ov != NULL || s.cur != NULL) && !s.parked;
+    int had = (s.ov != NULL || s.cur != NULL) && !s.parked && !s.published;
     s.parked = 0;
+    s.published = 0;
     if(s.park_timer) lv_timer_delete(s.park_timer);
     s.park_timer = NULL;
     if(s.settling) lv_anim_delete(&s, NULL);
