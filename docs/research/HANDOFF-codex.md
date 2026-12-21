@@ -41,7 +41,7 @@ runs and older controls. The newest sections supersede older trials.
 | G4 | Single release confirmed by operator. Multi-click uses the shared P2 dispatcher with v1 fallback. r0a9586 executed the relocated app and dispatcher in Unicorn. | Human tests of double and triple clicks, holds, wired center and Music ownership. No platform install by this agent. |
 | G5 | Retaining the reader rows avoids a one-second rebuild when a figure appears. r5c44dd checked 27431 page visits at both fonts with figures on and off. | Listen across real segment, chapter and figure boundaries. |
 | G6 | 115 additions reviewed by ear. Thinking 3156/3354, Art 4548/5217. Across 76 joins the recordings omit 74 and 190 printed sentences. Best possible in order 97.79% and 96.36%. | Reaching 98% requires different sources. Earlier automatic matches have no whole-book listening guarantee. |
-| G7 | r89dd28 held the 4 MiB class for 122 guest minutes. All 323147000 frames exact and 445483 us reserve. rc43192 and r18317e each checked both revised books at three rates over 67.75 simulated hours. | At least two hours of physical playback with RAHEAP, RAHEXT, RAHFREE and RAHSPAN. |
+| G7 | r89dd28 held the 4 MiB class for 122 guest minutes. All 323147000 frames exact and 445483 us reserve. r84ad7b checked both books with 115 reviewed additions at all three rates, 67.75 simulated hours per host build. | At least two hours of physical playback with RAHEAP, RAHEXT, RAHFREE and RAHSPAN. |
 | G8 | rfe4ae4 verified the guest CPU reduction from 12.81% to 9.44% in the fixed 1x replay. Worker occupancy fell from 4.705% to 2.892%. | Physical CPU and battery comparison. RABUSY reports worker wall occupancy, including preemption. |
 
 Keep sentence highlighting. The two Duet word-index sets have no word
@@ -56,19 +56,22 @@ The sidecars and the books are private. A plain packer run without
 
 - Test the worker and host with the app test-host target, core test,
   host/tests and tools unit tests, and the software SDL mock selftest.
-  rdd8d0d passed 529, 893, 123, 39 and 2282 checks respectively.
+  r52a989 passed 529, 893, 142, 39 and 2351 checks respectively.
+  rc6e45d passed all 144 host tests after the caption prefix changes.
   See U11 and G7 to repeat book-pages and book-soak.
-- The 12-book scenario uses the same selected ZIP at all rates.
-  See evidence/emulator/audio/library/live for JSON, trace, event CSV
-  and screen samples. r559c7c measured 199152 us at half speed,
-  211370 us at normal speed and 47910 us at double speed. All PCM
-  frames agreed at each rate, with all eight Settings actions.
-  r57690f passed E10 10/10. That gate uses a modeled output path.
-  U3 covers the captured mixer separately.
+- The 12-book scenario compares the RC3.1 release with 818f4f2.
+  See evidence/emulator/audio/library/gear for input, traces and mixer
+  events. re517d9 measured 450157 us at half speed, 474744 us at
+  normal speed and 433979 us at double speed. All frames and eight
+  Settings actions agreed. Only RC3.1 needed a synchronous layout
+  at 2x. Its separate E10 gate passed 10/10 in rc801c4.
 - For operator traces run `python3 tools/trace_check.py --require-hwpos --require-perf TRACE`
   then `python3 tools/audio_budget.py TRACE`. Use
   `python3 tools/audio_budget.py --heap TRACE` and
   `python3 tools/audio_budget.py --power TRACE` on the separate long run.
+  Use the local worker for the power check, for example Thinking
+  with figures. The RC3.1 background service has heap reports but
+  does not emit the local worker's RABATT and RACUM pair.
   Include the final ring before reconnecting power. Hold display duty,
   volume, output route, initial charge and playing time constant when
   comparing builds. A voltage change alone cannot establish battery life.
