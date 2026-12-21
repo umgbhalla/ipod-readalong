@@ -303,7 +303,7 @@ def analyze(run, guest, out):
         stop = min([up + 1_500_000] + [d - 1 for d in later])
         rows[label] = measure(frames, bursts, down, up, stop)
     return dict(rows=rows, lost=lost, underruns=audio.get("underruns"), starves=audio.get("starves"),
-                audio=audio.get("status"), min_lead=audio.get("min_lead_ms"),
+                audio=audio.get("status"), min_lead=(audio.get("raperf") or {}).get("worst_min_lead_ms"),
                 failures=audio.get("failures"), guest=str(guest), lcd_frames=len(frames))
 
 
