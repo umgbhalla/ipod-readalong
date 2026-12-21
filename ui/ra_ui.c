@@ -1409,7 +1409,8 @@ static void glide_to(ra_ui_t *ui, int32_t y, uint32_t ms, int kind)
     ui->mo.an_from = ui->scroll;
     ui->mo.an_to = y;
     ui->mo.an_t0 = lv_tick_get();
-    ui->mo.an_ms = ms;
+    /* A one-pixel correction should take one frame, not a full bounce. */
+    ui->mo.an_ms = (uint32_t)far < ms / 16 ? (uint32_t)far * 16 : ms;
     ui->mo.an_kind = kind;
     if(kind == RA_UI_SCROLL_GLIDE) ui->scroll_stats.glides++;
     else ui->scroll_stats.bounces++;
