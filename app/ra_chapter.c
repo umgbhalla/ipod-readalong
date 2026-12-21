@@ -15,9 +15,13 @@ static int parse_u32(const char *s, uint32_t *out)
     return 1;
 }
 
-/* Parse a cue line "text_id\tstart\tend\tkind". */
-static int parse_cue_line(ra_chapter_t *chapter, char *line)
+static char *next_line(char **cursor);
+
+/* One parser for the active chapter and the optional Home key map. */
+int chapter_next_cue(char **cursor, const char **id, ra_cue_t *cue)
 {
+    char *line = next_line(cursor);
+    if (!*line || *line == '#') return 0;
     char *cols[4];
     int nc = 0;
     char *p = line;
@@ -26,16 +30,17 @@ static int parse_cue_line(ra_chapter_t *chapter, char *line)
         if (*p == '\t') { *p = 0; cols[nc++] = p + 1; }
         p++;
     }
-    if (nc != 4) return 0;
+    if (nc != 4) return -1;
     uint32_t a = 0, b = 0;
-    if (!parse_u32(cols[1], &a) || !parse_u32(cols[2], &b) || b <= a || b > 0x7fffffffu) return 0;
+    if (!parse_u32(cols[1], &a) || !parse_u32(cols[2], &b) || b <= a || b > INT32_MAX) return -1;
     ra_cue_kind_t kind;
     if (!strcmp(cols[3], "text")) kind = RA_CUE_TEXT;
     else if (!strcmp(cols[3], "unmatched")) kind = RA_CUE_UNMATCHED;
     else if (!strcmp(cols[3], "gap")) kind = RA_CUE_GAP;
-    else return 0;
-    const char *id = kind == RA_CUE_TEXT ? cols[0] : 0;
-    return ra_chapter_add_cue(chapter, id, a, b, kind) >= 0;
+    else return -1;
+    *id = kind == RA_CUE_TEXT ? cols[0] : NULL;
+    *cue = (ra_cue_t){.start_ms = a, .end_ms = b, .sentence = -1, .kind = kind};
+    return 1;
 }
 
 static int safe_rel(const char *rel)
@@ -182,8 +187,11 @@ int chapter_step(chapter_load_t *job, chapter_read_fn read, chapter_pages_fn pag
         return 0;
     case CH_ROWS:
         for (int n = 0; n < 24 && *job->cursor; ++n) {
-            char *line = next_line(&job->cursor);
-            if (*line && *line != '#' && !parse_cue_line(ch, line)) goto fail;
+            const char *id;
+            ra_cue_t cue;
+            int row = chapter_next_cue(&job->cursor, &id, &cue);
+            if (row < 0 || (row && ra_chapter_add_cue(ch, id, cue.start_ms,
+                                                      cue.end_ms, cue.kind) < 0)) goto fail;
         }
         if (!*job->cursor) job->phase = CH_FINISH;
         return 0;

@@ -56,6 +56,9 @@ typedef struct {
 } chapter_load_t;
 
 typedef int (*chapter_read_fn)(const char *, char *, int);
+/* Consume one .cues line in place. Return 1 for a row, 0 for a comment
+ * or blank line and -1 on malformed data. The ID borrows the line. */
+int chapter_next_cue(char **cursor, const char **id, ra_cue_t *cue);
 /* Positive while more slices remain, zero on publication, negative on failure. */
 typedef int (*chapter_pages_fn)(ra_chapter_t *, const char *const *, const uint8_t *, ra_pagination_t *);
 
