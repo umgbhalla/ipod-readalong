@@ -25,7 +25,6 @@
 #include "ra_theme.h"
 #include "ra_fonts.h"
 #include "ra_figure.h"
-#include "ra_edge.h"
 
 #include <math.h>
 
@@ -537,7 +536,7 @@ static void step_tap_sentence(st_t *st, app_t *app)
                target_page + 1, target);
         while(app_state(app)->page != target_page) {
             int dir = target_page > app_state(app)->page ? +1 : -1;
-            do_click(st, ra_ui_button(ui, dir > 0 ? RA_UI_BTN_PAGE_NEXT : RA_UI_BTN_PAGE_PREV), "page zone");
+            ra_ui_browse(ui, dir);   /* pages turn by swipe; the swipe tests drive the pointer */
             lv_timer_handler();
         }
     }
@@ -611,8 +610,7 @@ static void step_browse_ahead(st_t *st, app_t *app)
     int32_t seeks_before = mock_backend_seek_count(app_backend(app));
     int total_before = ch->sentence_count;
 
-    st_check(st, do_click(st, ra_ui_button(ui, dir > 0 ? RA_UI_BTN_PAGE_NEXT : RA_UI_BTN_PAGE_PREV),
-                          dir > 0 ? "page next" : "page prev") == 0, "click page zone failed");
+    ra_ui_browse(ui, dir);   /* same path as a page swipe (step 15 drives the real pointer) */
     lv_timer_handler();
 
     s = app_state(app);
@@ -1104,7 +1102,7 @@ static void step_chapter_switch_unmatched(st_t *st, const app_opts_t *base)
         int upage = (int)ch->sentence_page[unmatched_s];
         while(app_state(app)->page != upage) {
             int dir = upage > app_state(app)->page ? +1 : -1;
-            do_click(st, ra_ui_button(ui, dir > 0 ? RA_UI_BTN_PAGE_NEXT : RA_UI_BTN_PAGE_PREV), "page zone (to unmatched)");
+            ra_ui_browse(ui, dir);
             lv_timer_handler();
         }
         s = app_state(app);
@@ -1617,7 +1615,6 @@ static const th_pair_t th_pairs[] = {
     { "warn on paper", PO(warn), PO(paper), 4.5 },
     { "warn on surface", PO(warn), PO(surface), 4.5 },
     { "toast_ink on toast_bg", PO(toast_ink), PO(toast_bg), 7.0 },
-    { "bezel on paper", PO(bezel), PO(paper), 2.0 },
     { "check_ink on cream", PO(check_ink), PO(cream), 3.0 },
 };
 #undef PO
@@ -1639,7 +1636,6 @@ static void th_palette_checks(st_t *st)
                      th_pairs[k].min, r);
         }
         st_out(st, "%s", line);
-        st_check(st, p->bezel == p->accent_fill, "%s: bezel = accent_fill (the dent matches the tile)", nm);
         /* The reader recolour maps fields by value: they must be unique. */
         const uint32_t *f = (const uint32_t *)p;
         int dup = 0;
@@ -1999,7 +1995,7 @@ static void step_fonts(st_t *st, const app_opts_t *base)
              "S1: idle polls with book fonts must do 0 LVGL sets (sets=%u)", (unsigned)ra_ui_lv_set_count(ui));
 
     /* Page 2 holds the en dash / multiply / plus-minus / degree sentence. */
-    do_click(st, ui ? ra_ui_button(ui, RA_UI_BTN_PAGE_NEXT) : NULL, "typography Next page");
+    if(ui) ra_ui_browse(ui, +1);
     lv_timer_handler();
     lv_obj_t *w2 = ft_find_label(lv_screen_active(), S3n);
     st_check(st, w2 != NULL, "en dash, multiply, plus-minus and degree must reach page 2 unfolded");
@@ -2250,10 +2246,16 @@ static void step_figures(st_t *st, const app_opts_t *base)
     lv_obj_t *mw = fg_show_sentence(st, app, ms);
     st_check(st, mw != NULL, "marker row must be on a page");
     st_check(st, th_text_is(mw, L->accent), "marker text must use the accent colour");
-    st_check(st, mw != NULL && lv_obj_get_child_count(mw) == 1 && lv_obj_check_type(lv_obj_get_child(mw, 0), &lv_image_class) &&
-             strncmp(lv_label_get_text(mw), "[Figure", 7) != 0,
-             "marker row: figure icon instead of the '[Figure N]' prefix");
-    st_check(st, mw != NULL && lv_obj_get_width(mw) >= RA_UI_TEXT_COL_W && lv_obj_get_height(mw) >= 24, "marker must be a full-width tap target");
+    st_check(st, mw != NULL && lv_obj_get_child_count(mw) == 2 && lv_obj_check_type(lv_obj_get_child(mw, 0), &lv_image_class) &&
+             lv_obj_check_type(lv_obj_get_child(mw, 1), &lv_image_class) && strcmp(lv_label_get_text(mw), "Figure 1") == 0,
+             "marker row: figure icon, 'Figure 1' and a chevron (is '%s')", mw ? lv_label_get_text(mw) : "?");
+    st_check(st, mw != NULL && lv_obj_get_width(mw) >= RA_UI_TEXT_COL_W && lv_obj_get_height(mw) == RA_UI_FIG_ROW_H &&
+             RA_UI_FIG_ROW_H >= 44,
+             "marker is a full-width row %d px tall (>= 44; is %dx%d)", RA_UI_FIG_ROW_H, mw ? (int)lv_obj_get_width(mw) : 0,
+             mw ? (int)lv_obj_get_height(mw) : 0);
+    st_check(st, mw != NULL && lv_obj_get_style_bg_opa(mw, LV_PART_MAIN) == LV_OPA_COVER &&
+             lv_obj_get_style_border_width(mw, LV_PART_MAIN) == 1 && th_bg_is(mw, L->surface),
+             "marker row is filled (surface) with a 1 px rule, so it reads as a control");
     st_check(st, ra_ui_layout_overflow_px(ui) == 0, "page with a marker must not overflow (%d)", ra_ui_layout_overflow_px(ui));
     /* Browsing to the marker page turns the strip into Follow; play with
      * the physical-key path instead. */
@@ -2732,17 +2734,16 @@ static int sw_gap(lv_obj_t *a, lv_obj_t *b)
     return LV_MAX(gx, gy);
 }
 
-/* Every pair of visible tappables at least 8 px apart; all but the two
- * page margins (24 px wide by spec) at least 44 x 44. */
-static void sw_check_targets(st_t *st, lv_obj_t **t, const char **names, int n, int margins_from)
+/* Every pair of visible tappables at least 8 px apart and at least 44 x 44
+ * (there are no page-turn margins any more). */
+static void sw_check_targets(st_t *st, lv_obj_t **t, const char **names, int n, int unused)
 {
+    (void)unused;
     for(int i = 0; i < n; i++) {
         if(t[i] == NULL) { st_check(st, 0, "target %s missing", names[i]); continue; }
         lv_obj_update_layout(t[i]);
         int w = lv_obj_get_width(t[i]), h = lv_obj_get_height(t[i]);
-        if(i < margins_from) st_check(st, w >= 44 && h >= 44, "%s must be >= 44x44 (is %dx%d)", names[i], w, h);
-        else st_check(st, w >= RA_UI_MARGIN_W && h >= 200, "%s margin must be %d px wide, full height (is %dx%d)",
-                      names[i], RA_UI_MARGIN_W, w, h);
+        st_check(st, w >= 44 && h >= 44, "%s must be >= 44x44 (is %dx%d)", names[i], w, h);
         for(int j = 0; j < i; j++) {
             if(t[j] == NULL) continue;
             int g = sw_gap(t[i], t[j]);
@@ -2829,19 +2830,32 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     /* 1. Layout: one strip, page number in the top bar, target sizes/gaps. */
     {
         lv_obj_t *t[] = { ra_ui_button(ui, RA_UI_BTN_LIBRARY), ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE),
-                          ra_ui_button(ui, RA_UI_BTN_SETTINGS), ra_ui_button(ui, RA_UI_BTN_STRIP),
-                          ra_ui_button(ui, RA_UI_BTN_PAGE_PREV), ra_ui_button(ui, RA_UI_BTN_PAGE_NEXT) };
-        const char *nm[] = { "Library", "Ch/page", "Settings", "status strip", "prev margin", "next margin" };
-        sw_check_targets(st, t, nm, 6, 4);
-        /* The text column (24..216) is the one seek target; sentence rows
-         * are not clickable (7.3). The page margins sit beside it (rule 2
-         * exception). */
+                          ra_ui_button(ui, RA_UI_BTN_SETTINGS), ra_ui_button(ui, RA_UI_BTN_STRIP) };
+        const char *nm[] = { "Library", "Ch/page", "Settings", "status strip" };
+        sw_check_targets(st, t, nm, 4, 4);
+        /* The text column is the one seek target and spans the whole width
+         * (0..240 x 52..376, no page-turn margins); the words are set in
+         * 16..224 (208 px). Sentence rows are not clickable (7.3). */
         int nsent = 0;
         for(int s = 0; s < ch->sentence_count; s++) {
             lv_obj_t *sl = ra_ui_sentence_widget(ui, s);
             if(sl == NULL || lv_obj_has_flag(sl, LV_OBJ_FLAG_HIDDEN)) continue;
             nsent++;
             st_check(st, !lv_obj_has_flag(sl, LV_OBJ_FLAG_CLICKABLE), "sentence %d row is not its own target", s);
+            lv_area_t sa;
+            lv_obj_get_coords(sl, &sa);
+            if(nsent == 1) {
+                lv_obj_t *colw = lv_obj_get_parent(sl);
+                lv_area_t ca;
+                lv_obj_get_coords(colw, &ca);
+                st_check(st, ca.x1 == 0 && ca.x2 == RA_UI_W - 1 && ca.y1 == RA_UI_TEXT_COL_Y &&
+                             ca.y2 == RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H - 1 && lv_obj_has_flag(colw, LV_OBJ_FLAG_CLICKABLE),
+                         "text column target is 0..240 x 52..376 (got %d..%d x %d..%d)", (int)ca.x1, (int)ca.x2 + 1,
+                         (int)ca.y1, (int)ca.y2 + 1);
+                st_check(st, sa.x1 == RA_UI_TEXT_COL_X && sa.x2 == RA_UI_TEXT_COL_X + RA_UI_TEXT_COL_W - 1 &&
+                             RA_UI_TEXT_COL_X == 16 && RA_UI_TEXT_COL_W == 208,
+                         "sentence rows are set in 16..224 (208 px; got %d..%d)", (int)sa.x1, (int)sa.x2 + 1);
+            }
         }
         st_check(st, nsent > 0, "page shows sentences");
         lv_obj_t *strip = t[3];
@@ -2971,13 +2985,38 @@ static void step_swipes(st_t *st, const app_opts_t *base)
         st_check(st, app_state(app)->playing == pl0, "strip restored");
     }
 
-    /* 4. Margin taps (fallback for page turns). */
-    int pg = ra_ui_built_page(ui);
-    ptr_tap(app, RA_UI_W - 6, 200);
-    st_check(st, ra_ui_built_page(ui) == (pg + 1 < ch->page_count ? pg + 1 : pg), "right margin tap: next page");
-    ptr_tap(app, 6, 200);
-    st_check(st, ra_ui_built_page(ui) == pg, "left margin tap: previous page");
-    st_check(st, mock_backend_seek_count(app_backend(app)) == seeks0, "margin taps never seek");
+    /* 4. No page-turn margins: pages turn by swipe only. The paper beside
+     * the text belongs to the sentence at that height, so a tap at x 6 or
+     * x 234 seeks to that sentence like a tap on its words and never turns
+     * the page (real pointer input). */
+    {
+        int pg = ra_ui_built_page(ui);
+        int xs[2] = { 6, RA_UI_W - 6 };
+        int done = 0;
+        for(int s = 0; s < ch->sentence_count && done < 2; s++) {
+            lv_obj_t *sl = ra_ui_sentence_widget(ui, s);
+            if(sl == NULL || lv_obj_has_flag(sl, LV_OBJ_FLAG_HIDDEN) || ch->sentence_cue[s] < 0 ||
+               s == app_state(app)->active_sentence || ra_ui_figure_slot(ui, s) >= 0)
+                continue;
+            lv_area_t a;
+            lv_obj_get_coords(sl, &a);
+            int cy = (a.y1 + a.y2) / 2;
+            if(ra_ui_column_hit(ui, cy) != s) continue;
+            int32_t sk = mock_backend_seek_count(app_backend(app));
+            ptr_tap(app, xs[done], cy);
+            advance_ms(st, app, 200);
+            st_check(st, ra_ui_built_page(ui) == pg, "a tap at x %d never turns the page (%d -> %d)", xs[done], pg,
+                     ra_ui_built_page(ui));
+            st_check(st, mock_backend_seek_count(app_backend(app)) == sk + 1 && app_state(app)->active_sentence == s,
+                     "a tap at x %d, y %d seeks to sentence %d beside it (active %d)", xs[done], cy, s,
+                     (int)app_state(app)->active_sentence);
+            done++;
+        }
+        st_check(st, done == 2, "two narrated sentences tapped from the side margins (%d)", done);
+        /* Let "Back to where I was" (offered by the seek) time out. */
+        advance_ms(st, app, RA_UI_BACK_TO_MS + 200);
+        seeks0 = mock_backend_seek_count(app_backend(app));
+    }
 
     /* 4b. Paged away and back onto the spoken sentence's page: follow is on
      * again, the strip shows state and time; its tap toggles. */
@@ -3059,13 +3098,13 @@ static void step_swipes(st_t *st, const app_opts_t *base)
         lv_obj_t *back[2] = { ra_ui_button(ui, RA_UI_BTN_SETTINGS_DONE), t[0] };
         const char *bn[2] = { "Settings Back", "Light" };
         sw_check_targets(st, back, bn, 2, 2);
-        /* All 15 segments, Theme and Font sharing the first line (F8). */
-        lv_obj_t *all[15];
-        const char *an[15] = { "Light", "Dark", "1/2x", "1x", "2x", "Off", "15", "30", "60", "Fig on", "Fig off",
-                               "Motion full", "Motion reduced", "Font Vibes", "Font Inter" };
-        for(int i = 0; i < 15; i++) all[i] = ra_ui_button(ui, RA_UI_BTN_SET_LIGHT + i);
-        sw_check_targets(st, all, an, 15, 15);
-        for(int i = 0; i < 15; i++) {
+        /* All 13 segments, Theme and Font sharing the first line (F8). */
+        lv_obj_t *all[13];
+        const char *an[13] = { "Light", "Dark", "1/2x", "1x", "2x", "Off", "15", "30", "60", "Fig on", "Fig off",
+                               "Font Vibes", "Font Inter" };
+        for(int i = 0; i < 13; i++) all[i] = ra_ui_button(ui, RA_UI_BTN_SET_LIGHT + i);
+        sw_check_targets(st, all, an, 13, 13);
+        for(int i = 0; i < 13; i++) {
             lv_area_t a;
             if(all[i] == NULL) continue;
             lv_obj_get_coords(all[i], &a);
@@ -3272,14 +3311,14 @@ static void step_swipes(st_t *st, const app_opts_t *base)
 }
 
 /* ======================================================================== *
- *  Phase L: F7 hardware-key echo (edge press)                               *
+ *  Shared helpers: invalidated areas, evidence pixels                       *
  * ======================================================================== */
 
-/* Invalidated areas on the left edge (x < RA_UI_MARGIN_W) while counting. */
+/* Invalidated areas while counting. */
 static struct {
     int on;
     int areas, left_areas, left_max_w, left_max_h, full;
-    int bar;   /* areas inside the current-mark bar strip (x 20..23) */
+    int bar;   /* areas inside the current-mark bar strip (x 12..15) */
     long left_px;
 } s_inv;
 
@@ -3295,10 +3334,8 @@ static void ep_invalidate_cb(lv_event_t *e)
     int w = lv_area_get_width(a), h = lv_area_get_height(a);
     if(w >= RA_UI_W && h >= RA_UI_H) s_inv.full++;
     if(a->x1 >= RA_UI_MARK_BAR_X && a->x2 < RA_UI_MARK_BAR_X + RA_UI_MARK_BAR_W) s_inv.bar++;
-    /* The edge layer lives left of the page margin; the strip text and
-     * the like (full width) are the play state, not the echo. */
-    if(a->x2 >= RA_UI_MARGIN_W) return;
-    if(a->x1 >= RA_UI_MARK_BAR_X) return;   /* the current-mark bar (20..24) is the page, not the echo */
+    /* Left of the text: the mark bar and the side margin (x < 16). */
+    if(a->x2 >= RA_UI_TEXT_COL_X) return;
     s_inv.left_areas++;
     s_inv.left_px += (long)w * h;
     if(w > s_inv.left_max_w) s_inv.left_max_w = w;
@@ -3327,391 +3364,252 @@ static int ep_near(uint32_t a, uint32_t b, int tol)
     return 1;
 }
 
-/* Shot (with or without an evidence dir) to a known path for pixel checks. */
-static const char *ep_shot(st_t *st, app_t *app, const char *name)
+
+/* ========================================================================
+ * Step 22 (rc3.1 device feedback): figures are found from Contents, the
+ * in-text figure row is an obvious 44 px control, pages turn by swipe only
+ * (no tap margins) and the F7 key echo and its setting are gone. Real LVGL
+ * pointer input throughout; goldens in light and dark.
+ * ======================================================================== */
+
+static lv_obj_t *cf_label_prefix(lv_obj_t *o, const char *prefix)
 {
-    static char path[1400];
-    int counting = s_inv.on;
-    s_inv.on = 0;                 /* a snapshot is not a redraw */
-    if(st->o->evidence_dir != NULL) {
-        st_shot(st, app, name);
-        snprintf(path, sizeof(path), "%s/%s.bmp", st->o->evidence_dir, name);
+    if(o == NULL || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return NULL;
+    if(lv_obj_check_type(o, &lv_label_class) && strncmp(lv_label_get_text(o), prefix, strlen(prefix)) == 0) return o;
+    for(uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
+        lv_obj_t *r = cf_label_prefix(lv_obj_get_child(o, (int32_t)i), prefix);
+        if(r) return r;
     }
-    else {
-        snprintf(path, sizeof(path), "%s/%s.bmp", st->sandbox, name);
-        app_screenshot(app, path);
-    }
-    s_inv.on = counting;
-    return path;
+    return NULL;
 }
 
-/* Name of the icon the tile shows ("play", "next_sentence", ...). */
-static const char *ep_tile_text(ra_edge_t *e)
+static void cf_tap_obj(app_t *app, lv_obj_t *o, int x_or_neg)
 {
-    lv_obj_t *t = ra_edge_tile(e);
-    lv_obj_t *im = t && lv_obj_get_child_count(t) ? lv_obj_get_child(t, 0) : NULL;
-    const void *src = im ? lv_image_get_src(im) : NULL;
-    for(int g = RA_EDGE_GLYPH_PLAY; src && g <= RA_EDGE_GLYPH_NA; g++)
-        if(src == (const void *)ra_icon(ra_edge_glyph_icon(g), 16)) return ra_edge_glyph_text(g);
-    return "";
+    lv_area_t a;
+    lv_obj_update_layout(o);
+    lv_obj_get_coords(o, &a);
+    ptr_tap(app, x_or_neg >= 0 ? x_or_neg : (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
 }
 
-/* Run one press through its frames, one evidence shot per frame. Returns the
- * number of 10 ms ticks in which the left edge was invalidated. */
-static int ep_press_frames(st_t *st, app_t *app, int code, int low_lead, const char *prefix,
-                           const char *want_glyph, int want_action)
+static void step_contents_figures(st_t *st, const app_opts_t *base)
 {
-    ra_ui_t *ui = ui_of(app);
-    ra_edge_t *e = ra_ui_edge(ui);
-    const ra_palette_t *p = ra_theme();
-    int ky = ra_edge_key_y(e, RA_EDGE_KEY_PLAY);
-    ra_edge_stats_t es;
-    memset(&s_inv, 0, sizeof(s_inv));
-    s_inv.on = 1;
-    int action = app_key_press(app, code, low_lead);
-    st_check(st, action == want_action, "%s: key %d shows echo action %d (got %d)", prefix, code, want_action, action);
-    lv_timer_handler();
-    ra_edge_stats(e, &es);
-    int ticks = s_inv.left_areas ? 1 : 0;
-    char name[96];
-    if(es.level == 4) {
-        snprintf(name, sizeof(name), "%s_1_tick", prefix);
-        const char *b = ep_shot(st, app, name);
-        st_check(st, ep_near(ep_pixel(b, 0, ky - 30), p->bezel, 8) && ep_near(ep_pixel(b, 1, ky + 30), p->bezel, 8),
-                 "%s: static tick in the bezel colour around the key", prefix);
-        st_check(st, ep_near(ep_pixel(b, 2, ky - 40), p->bezel, 8) && !ep_near(ep_pixel(b, 4, ky - 30), p->bezel, 40),
-                 "%s: the tick is 3 px wide over the whole region, no curve", prefix);
-    }
-    else {
-        st_check(st, es.level == 0 && es.glyph == RA_EDGE_GLYPH_NONE, "%s: contact frame is the half-depth dent (level %d)", prefix, es.level);
-        snprintf(name, sizeof(name), "%s_1_contact", prefix);
-        const char *b = ep_shot(st, app, name);
-        st_check(st, ep_near(ep_pixel(b, 0, ky), p->bezel, 8), "%s: contact dent at the key in the bezel colour (%06x vs %06x)",
-                 prefix, (unsigned)ep_pixel(b, 0, ky), (unsigned)p->bezel);
-        st_check(st, ep_near(ep_pixel(b, 4, ky), p->bezel, 24) && ep_near(ep_pixel(b, 7, ky), p->paper, 8),
-                 "%s: contact dent is 6 px deep (x4 %06x x7 %06x)", prefix, (unsigned)ep_pixel(b, 4, ky), (unsigned)ep_pixel(b, 7, ky));
-        int s0 = s_inv.left_areas;
-        advance_ms(st, app, ra_edge_preset(RA_EDGE_KEY_PLAY)->attack_ms / 2);
-        ticks += s_inv.left_areas > s0;
-    }
-    ra_edge_stats(e, &es);
-    st_check(st, es.glyph != RA_EDGE_GLYPH_NONE && strcmp(ep_tile_text(e), want_glyph) == 0,
-             "%s: tile shows the glyph (%s)", prefix, ep_tile_text(e));
-    if(es.level != 4) {
-        st_check(st, es.level == 1, "%s: hold frame is the full-depth dent", prefix);
-        snprintf(name, sizeof(name), "%s_2_hold", prefix);
-        const char *b = ep_shot(st, app, name);
-        st_check(st, ep_near(ep_pixel(b, 8, ky - 19), p->bezel, 24), "%s: full dent ~12 px deep beside the tile", prefix);
-        st_check(st, ep_near(ep_pixel(b, 1, ky + 50), p->paper, 8), "%s: dent ends within its 96 px span", prefix);
-        st_check(st, ep_near(ep_pixel(b, 1, ky), p->accent_fill, 8), "%s: the tile is accent_fill", prefix);
-        lv_obj_update_layout(ra_edge_tile(e));
-        lv_area_t ta;
-        lv_obj_get_coords(ra_edge_tile(e), &ta);
-        int flat = ra_edge_preset(RA_EDGE_KEY_PLAY)->flat;
-        st_check(st, ta.x2 == RA_EDGE_TILE_W - 1 && ta.y1 == ky - flat / 2 && ta.y2 == ta.y1 + flat - 1,
-                 "%s: tile sits in the dent at the key (x2 %d, y %d..%d)", prefix, (int)ta.x2, (int)ta.y1, (int)ta.y2);
-        int s1 = s_inv.left_areas;
-        advance_ms(st, app, RA_EDGE_TILE_MS);
-        ticks += s_inv.left_areas > s1;
-        ra_edge_stats(e, &es);
-        st_check(st, es.level == 2 && es.glyph == RA_EDGE_GLYPH_NONE, "%s: after 600 ms the tile goes and the edge springs back", prefix);
-        snprintf(name, sizeof(name), "%s_3_release", prefix);
-        ep_shot(st, app, name);
-        int s2 = s_inv.left_areas;
-        advance_ms(st, app, ra_edge_preset(RA_EDGE_KEY_PLAY)->release_ms / 2);
-        ticks += s_inv.left_areas > s2;
-        ra_edge_stats(e, &es);
-        st_check(st, es.level == 3, "%s: rest-up frame", prefix);
-        snprintf(name, sizeof(name), "%s_4_restup", prefix);
-        ep_shot(st, app, name);
-        int s3 = s_inv.left_areas;
-        advance_ms(st, app, ra_edge_preset(RA_EDGE_KEY_PLAY)->release_ms - ra_edge_preset(RA_EDGE_KEY_PLAY)->release_ms / 2);
-        ticks += s_inv.left_areas > s3;
-    }
-    else {
-        int s1 = s_inv.left_areas;
-        advance_ms(st, app, RA_EDGE_TILE_MS);
-        ticks += s_inv.left_areas > s1;
-    }
-    ra_edge_stats(e, &es);
-    st_check(st, !ra_edge_busy(e) && es.level == -1 && es.glyph == RA_EDGE_GLYPH_NONE, "%s: edge at rest after the press", prefix);
-    snprintf(name, sizeof(name), "%s_5_rest", prefix);
-    const char *b = ep_shot(st, app, name);
-    st_check(st, ep_near(ep_pixel(b, 1, ky - 20), p->paper, 8) || ra_edge_tab_visible(e),
-             "%s: nothing left on the edge at rest", prefix);
-    st_check(st, es.steps_last <= RA_EDGE_MAX_STEPS, "%s: %d redraw steps (max %d)", prefix, es.steps_last, RA_EDGE_MAX_STEPS);
-    st_check(st, s_inv.left_max_w <= RA_EDGE_TILE_W && s_inv.left_max_h <= RA_EDGE_REGION_H,
-             "%s: left-edge invalidations stay small (max %dx%d)", prefix, s_inv.left_max_w, s_inv.left_max_h);
-    st_check(st, s_inv.full == 0, "%s: no full-screen redraw (%d)", prefix, s_inv.full);
-    st_out(st, "    %s: steps %d, edge px %u, left-edge invalidations %d areas / %ld px (max %dx%d) in %d ticks",
-           prefix, es.steps_last, (unsigned)es.px_last, s_inv.left_areas, s_inv.left_px, s_inv.left_max_w,
-           s_inv.left_max_h, ticks);
-    s_inv.on = 0;
-    return ticks;
-}
+    const char *id = "22";
+    int fb = st_step_begin(st, id, "rc3.1 feedback: Contents Figures section, 44 px figure row, swipe-only pages, no key echo (real pointer, light + dark)");
+    char root[1400], books[1500], statedir[1500], cmd[3400], spath[1500];
+    char err[512];
 
-static app_t *ep_launch(st_t *st, const app_opts_t *base, const char *booksdir, const char *statedir)
-{
+    /* 1. A book with no figures: no Figures section; Settings has no key
+     * echo row; the physical keys still act (no on-screen echo). */
+    {
+        snprintf(spath, sizeof(spath), "%s/contents-nofig.state", st->sandbox);
+        remove(spath);
+        app_opts_t ao = *base;
+        ao.state_path = spath;
+        ao.fresh = 1;
+        ao.start_playing = 0;
+        ao.headless = st->o->use_window ? 0 : 1;
+        err[0] = '\0';
+        app_t *app = app_create(&ao, err, sizeof(err));
+        if(st_check(st, app != NULL, "plain book app failed: %s", err)) {
+            lv_timer_handler();
+            ptr_attach();
+            ra_ui_t *ui = ui_of(app);
+            SWIPE_FAST(app, 120, RA_UI_H - 6, 120, RA_UI_H - 120);
+            advance_ms(st, app, 40);
+            st_check(st, ra_ui_drawer_open(ui), "swipe up opens Contents (plain book)");
+            st_check(st, ra_ui_figure_row_count(ui) == 0 && cf_label_prefix(ra_ui_root(ui), "Figures") == NULL,
+                     "a book without figures shows no Figures section (%d rows)", ra_ui_figure_row_count(ui));
+            ptr_tap(app, 40, 22);                                   /* Contents Back */
+            advance_ms(st, app, 40);
+            st_check(st, !ra_ui_drawer_open(ui), "Contents Back closes it");
+            /* Swipe-only paging: a tap in the free rows under the last item
+             * of the page (and beside the text) never turns the page. */
+            {
+                int pg = ra_ui_built_page(ui), seeks = mock_backend_seek_count(app_backend(app));
+                int zy = RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H - 8;
+                int zone = ra_ui_column_hit(ui, zy);
+                ptr_tap(app, 120, zy);
+                advance_ms(st, app, 60);
+                ptr_tap(app, RA_UI_W - 6, zy);
+                advance_ms(st, app, 60);
+                st_check(st, zone == -2 && ra_ui_built_page(ui) == pg && mock_backend_seek_count(app_backend(app)) == seeks,
+                         "a tap under the last sentence (y %d, hit %d) neither turns the page (%d -> %d) nor seeks", zy, zone, pg,
+                         ra_ui_built_page(ui));
+            }
+            ra_ui_set_settings_open(ui, 1);
+            advance_ms(st, app, 40);
+            int echo_rows = 0;
+            for(int k = 0; k < RA_SETPANEL_SEGS; k++) {
+                const char *t = th_button_text(ra_setpanel_segment(ra_ui_settings_panel(ui), k));
+                if(strcmp(t, "Animated") == 0 || strcmp(t, "Still") == 0) echo_rows++;
+            }
+            st_check(st, echo_rows == 0 && cf_label_prefix(ra_ui_root(ui), "Play key") == NULL && RA_SETPANEL_SEGS == 13,
+                     "Settings has no key-press-at-screen-edge row (%d segments, %d echo)", RA_SETPANEL_SEGS, echo_rows);
+            ra_ui_set_settings_open(ui, 0);
+            advance_ms(st, app, 40);
+            int pl0 = app_state(app)->playing;
+            int act = app_key_press(app, APP_KEY_TOGGLE, 0);
+            advance_ms(st, app, 100);
+            st_check(st, app_state(app)->playing != pl0 && act == (pl0 ? APP_KEY_ACT_PAUSE : APP_KEY_ACT_PLAY),
+                     "the physical Play/Pause key still toggles narration (action %d)", act);
+            if(app_state(app)->playing) app_key_press(app, APP_KEY_TOGGLE, 0);
+            advance_ms(st, app, 40);
+            ptr_detach();
+            app_destroy(app);
+        }
+    }
+
+    /* 2. The illustrated book (two figures, one per chapter). */
+    if(st->o->figures_package_dir == NULL || access(st->o->figures_package_dir, F_OK) != 0) {
+        st_check(st, 0, "figures fixture missing for the Contents Figures section");
+        st_step_end(st, id, fb, NULL, "no figures fixture");
+        return;
+    }
+    snprintf(root, sizeof(root), "%s/contents-figs", st->sandbox);
+    snprintf(books, sizeof(books), "%s/books", root);
+    snprintf(statedir, sizeof(statedir), "%s/state", root);
+    st_rm_rf_sandbox(root);
+    mkdir(root, 0755);
+    mkdir(books, 0755);
+    mkdir(statedir, 0755);
+    snprintf(cmd, sizeof(cmd), "cp -RL '%s' '%s/'", st->o->figures_package_dir, books);
+    st_check(st, system(cmd) == 0, "could not stage the figures package under %s", books);
     app_opts_t ao = *base;
     ao.package_dir = NULL;
-    ao.library_dir = booksdir;
+    ao.library_dir = books;
     ao.state_dir = statedir;
     ao.state_path = NULL;
     ao.fresh = 1;
     ao.start_playing = 0;
+    ao.theme = APP_THEME_LIGHT;
     ao.headless = st->o->use_window ? 0 : 1;
-    ao.theme = APP_THEME_FILE;
-    char err[512];
     err[0] = '\0';
     app_t *app = app_create(&ao, err, sizeof(err));
-    if(!st_check(st, app != NULL, "edge app failed: %s", err)) return NULL;
+    if(!st_check(st, app != NULL, "illustrated app failed: %s", err)) {
+        st_step_end(st, id, fb, NULL, "no app");
+        return;
+    }
     lv_timer_handler();
-    sw_open_book(st, app);
-    if(!st_check(st, ui_of(app) != NULL, "reader must open from the Library")) {
-        app_destroy(app);
-        return NULL;
-    }
-    return app;
-}
-
-static void step_edge_press(st_t *st, const app_opts_t *base)
-{
-    const char *id = "22";
-    int fb = st_step_begin(st, id, "F7 edge press: dent, glyph tile, paused tab, Reduce motion, low lead, key calibration");
-
-    char libdir[1400], statedir[1400], booksdir[1500], b1[1500], cmd[3200], cfg[1500];
-    snprintf(libdir, sizeof(libdir), "%s/edge-lib", st->sandbox);
-    snprintf(statedir, sizeof(statedir), "%s/edge-lib/state", st->sandbox);
-    snprintf(booksdir, sizeof(booksdir), "%s/books", libdir);
-    snprintf(b1, sizeof(b1), "%s/the-lantern-keeper", booksdir);
-    snprintf(cfg, sizeof(cfg), "%s/settings.cfg", statedir);
-    st_rm_rf_sandbox(libdir);
-    mkdir(libdir, 0755);
-    mkdir(statedir, 0755);
-    mkdir(booksdir, 0755);
-    snprintf(cmd, sizeof(cmd), "cp -R '%s' '%s'", st->o->package_dir, b1);
-    st_check(st, system(cmd) == 0, "could not stage the edge library");
-    st_write_text(cfg, "theme=light\n");
-    ra_theme_set(RA_THEME_LIGHT);
-
-    /* 0. The curve (edge.js), precomputed once, and the presets. */
-    {
-        const ra_edge_preset_t *pp = ra_edge_preset(RA_EDGE_KEY_PLAY), *pv = ra_edge_preset(RA_EDGE_KEY_VOLUP);
-        st_check(st, pp->depth == 12 && pp->span == 96 && pp->flat == 32 && pp->attack_ms == 88 && pp->release_ms == 145,
-                 "Play/Pause preset is 12/96/32, 88/145 ms (polish spec 12)");
-        st_check(st, pv->depth == 12 && pv->span == 96 && pv->flat == 32 && pv->attack_ms == 75,
-                 "volume preset is 12/96/32 with the side-key timing");
-        st_check(st, RA_EDGE_REGION_W == 14 && RA_EDGE_REGION_H == 96 && RA_EDGE_TILE_W == 20 && RA_EDGE_TICK_W == 3 &&
-                     RA_EDGE_TAB_W == 6 && RA_EDGE_TAB_H == 40, "edge sizes: region 14 x 96, tile 20 x 32, tick 3, notch 6 x 40");
-        st_check(st, RA_EDGE_Y_VOLUP == 40 && RA_EDGE_Y_PLAY == 115 && RA_EDGE_Y_VOLDOWN == 189, "default key centres 40/115/189");
-    }
-
-    app_t *app = ep_launch(st, base, booksdir, statedir);
-    if(app == NULL) { st_out(st, "  %s FAIL | (no app)", id); return; }
+    ptr_attach();
+    do_click(st, app_library_row(app, 0), "open illustrated book");
+    lv_timer_handler();
     ra_ui_t *ui = ui_of(app);
-    ra_edge_t *e = ra_ui_edge(ui);
-    st_check(st, e != NULL, "the reader owns an edge-press layer");
-    if(e == NULL) { app_destroy(app); return; }
-    {
-        int ok = 1, mono = 1;
-        for(int dy = -48; dy < 48; dy++) {
-            int c = ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, dy);
-            int m = ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, -dy - 1);
-            if(c != m) ok = 0;
-            if(dy >= 0 && dy < 47 && ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, dy + 1) > c) mono = 0;
+    const ra_chapter_t *ch = ch_of(app);
+    int opened = 0;
+    if(ui != NULL && ch != NULL) {
+        /* One bookmark, so the order chapters / Figures / Bookmarks shows. */
+        for(int s = 0; s < ch->sentence_count && ra_ui_bookmark_count(ui) == 0; s++)
+            if(ra_ui_figure_slot(ui, s) < 0) ra_ui_on_hold_sentence(ui, s);
+        ra_ui_clear_notice(ui);
+        advance_ms(st, app, 40);
+    }
+    for(int theme = 0; ui != NULL && theme < 2; theme++) {
+        const char *tn = theme ? "dark" : "light";
+        const ra_palette_t *P = ra_theme_palette(theme);
+        ra_ui_choose_setting(ui, RA_UI_SET_THEME, theme ? RA_THEME_DARK : RA_THEME_LIGHT);
+        advance_ms(st, app, 40);
+        char nm[96];
+
+        /* Contents through its top-bar button (a real tap). */
+        cf_tap_obj(app, ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE), -1);
+        advance_ms(st, app, 40);
+        st_check(st, ra_ui_drawer_open(ui), "%s: the Contents button opens Contents", tn);
+        st_check(st, ra_ui_figure_row_count(ui) == 2, "%s: Contents lists both figures of the book (%d rows)", tn,
+                 ra_ui_figure_row_count(ui));
+        lv_obj_t *r0 = ra_ui_button(ui, RA_UI_BTN_FIGURE_ROW0), *r1 = ra_ui_button(ui, RA_UI_BTN_FIGURE_ROW0 + 1);
+        lv_obj_t *hdr = cf_label_prefix(ra_ui_root(ui), "Figures");
+        lv_obj_t *bmh = cf_label_prefix(ra_ui_root(ui), "Bookmarks");
+        lv_obj_t *lastch = ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE + ra_ui_chapter_button_count(ui) - 1);
+        if(st_check(st, r0 && r1 && hdr && bmh && lastch, "%s: Figures header, rows, last chapter and Bookmarks found", tn)) {
+            lv_obj_t *list = lv_obj_get_parent(r0);
+            lv_obj_scroll_to_y(list, 0, LV_ANIM_OFF);
+            lv_obj_update_layout(list);
+            int yc = lv_obj_get_y(lastch), yh = lv_obj_get_y(lv_obj_get_parent(hdr)), y0 = lv_obj_get_y(r0),
+                y1 = lv_obj_get_y(r1), yb = lv_obj_get_y(lv_obj_get_parent(bmh));
+            st_check(st, yc < yh && yh < y0 && y0 < y1 && y1 < yb,
+                     "%s: order is chapters (%d) < Figures (%d) < figure rows (%d, %d) < Bookmarks (%d)", tn, yc, yh, y0, y1, yb);
+            const char *t0 = lv_label_get_text(lv_obj_get_child(r0, 0)), *t1 = lv_label_get_text(lv_obj_get_child(r1, 0));
+            const char *c0 = lv_label_get_text(lv_obj_get_child(r0, 1));
+            st_check(st, strcmp(t0, "Figure 1 \xC2\xB7 Ch 1") == 0 && strcmp(t1, "Figure 2 \xC2\xB7 Ch 2") == 0,
+                     "%s: rows read number and chapter ('%s', '%s')", tn, t0, t1);
+            st_check(st, strncmp(c0, "The lighthouse on the", 21) == 0, "%s: row 1 shows its caption ('%s')", tn, c0);
+            st_check(st, lv_obj_get_height(r0) >= 44 && lv_obj_get_width(r0) == RA_UI_W, "%s: figure rows are full-width >= 44 px (%dx%d)",
+                     tn, (int)lv_obj_get_width(r0), (int)lv_obj_get_height(r0));
+            st_check(st, th_text_is(lv_obj_get_child(r0, 0), P->ink), "%s: row title in ink", tn);
+            /* Show the section, then shoot it. */
+            lv_obj_scroll_to_y(list, yh - 60 > 0 ? yh - 60 : 0, LV_ANIM_OFF);
+            advance_ms(st, app, 40);
+            snprintf(nm, sizeof(nm), "81_contents_figures_%s", tn);
+            st_shot(st, app, nm);
+            /* Tap figure 2 (a real tap): the viewer opens on it. */
+            lv_obj_scroll_to_view(r1, LV_ANIM_OFF);
+            advance_ms(st, app, 40);
+            cf_tap_obj(app, r1, -1);
+            fg_wait_loaded(st, app, 2000);
+            advance_ms(st, app, 40);
+            ra_figure_t *fig = app_figure(app);
+            const lv_image_dsc_t *d = fig ? ra_figure_dsc(fig) : NULL;
+            st_check(st, fig != NULL && strcmp(ra_figure_title_text(fig), "Figure 2") == 0 && d && d->header.w == 240 &&
+                         d->header.h == 120,
+                     "%s: tapping 'Figure 2' in Contents opens the viewer on figure 2 (title '%s')", tn,
+                     fig ? ra_figure_title_text(fig) : "-");
+            if(fig) opened++;
+            if(fig && theme == 0) st_shot(st, app, "83_contents_figure_viewer_light");
+            if(fig) cf_tap_obj(app, ra_figure_back_button(fig), -1);
+            advance_ms(st, app, 60);
+            st_check(st, app_figure(app) == NULL && ra_ui_drawer_open(ui) &&
+                         !lv_obj_has_flag(ra_ui_root(ui), LV_OBJ_FLAG_HIDDEN),
+                     "%s: viewer Back returns to Contents", tn);
         }
-        st_check(st, ok, "the dent is symmetric about the key centre");
-        st_check(st, mono, "the dent shoulders fall off monotonically");
-        st_check(st, ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 0) == 12 * 256 && ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 15) == 12 * 256,
-                 "the flat 32 px middle is at full 12 px depth");
-        int sh = ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 32);
-        st_check(st, sh > 0 && sh < 12 * 256, "the shoulder is a curve, not a step (%d/256 px at dy 32)", sh);
-        st_check(st, ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 47) < 256 && ra_edge_curve_q8(e, RA_EDGE_KEY_PLAY, 48) == 0,
-                 "the dent spans 96 px");
-        st_check(st, ra_edge_curve_q8(e, RA_EDGE_KEY_VOLUP, 0) == 12 * 256, "the volume dent shares the curve");
-        for(int g = RA_EDGE_GLYPH_PLAY; g <= RA_EDGE_GLYPH_NA; g++)
-            st_check(st, ra_edge_glyph_icon(g) >= 0 && ra_icon(ra_edge_glyph_icon(g), 16) != NULL &&
-                         ra_icon(ra_edge_glyph_icon(g), 16)->header.w == 16,
-                     "edge glyph %d is a 16 px icon (%s)", g, ra_edge_glyph_text(g));
-    }
+        cf_tap_obj(app, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), -1);
+        advance_ms(st, app, 40);
+        st_check(st, !ra_ui_drawer_open(ui), "%s: Contents Back returns to the reader", tn);
 
-    /* 1. Paused: a static tab beside Play/Pause; nothing runs while idle. */
-    lv_display_add_event_cb(lv_display_get_default(), ep_invalidate_cb, LV_EVENT_INVALIDATE_AREA, NULL);
-    advance_ms(st, app, 300);
-    st_check(st, app_state(app)->playing == 0 && ra_edge_tab_visible(e), "paused: the tab is shown beside Play/Pause");
-    {
-        lv_area_t a;
-        lv_obj_update_layout(ra_edge_tab(e));
-        lv_obj_get_coords(ra_edge_tab(e), &a);
-        st_check(st, a.x2 == RA_EDGE_TAB_W - 1 && a.y2 - a.y1 + 1 == RA_EDGE_TAB_H && (a.y1 + a.y2 + 1) / 2 == RA_EDGE_Y_PLAY,
-                 "tab: 6 x 40 at the left edge, centred on y %d (x2 %d, %d..%d)", RA_EDGE_Y_PLAY, (int)a.x2, (int)a.y1, (int)a.y2);
-        st_check(st, lv_color_eq(lv_obj_get_style_bg_color(ra_edge_tab(e), LV_PART_MAIN), lv_color_hex(ra_theme()->accent)),
-                 "the paused notch is accent (a graphic on paper)");
-        /* WCAG 1.4.11: the notch is >= 3:1 against paper in both themes. */
-        for(int t = 0; t < 2; t++) {
-            const ra_palette_t *pp = ra_theme_palette(t ? RA_THEME_DARK : RA_THEME_LIGHT);
-            double cr = th_ratio(pp->accent, pp->paper);
-            st_check(st, cr >= 3.0, "paused notch %s: %.2f:1 on paper (>= 3:1)", t ? "dark" : "light", cr);
+        /* The in-text figure row: 44 px, icon + "Figure 1" + chevron; a real
+         * tap anywhere across the screen width at its height opens it. */
+        int slot = -1;
+        int ms = fg_find_marker(app, &slot);
+        lv_obj_t *mw = fg_show_sentence(st, app, ms);
+        if(st_check(st, mw != NULL, "%s: figure row on a page", tn)) {
+            lv_area_t a;
+            lv_obj_update_layout(mw);
+            lv_obj_get_coords(mw, &a);
+            st_check(st, lv_area_get_height(&a) == RA_UI_FIG_ROW_H && a.x1 == RA_UI_TEXT_COL_X &&
+                         lv_area_get_width(&a) == RA_UI_TEXT_COL_W && strcmp(lv_label_get_text(mw), "Figure 1") == 0,
+                     "%s: figure row %dx%d at x %d reads '%s' (want 208x44 at 16, 'Figure 1')", tn, (int)lv_area_get_width(&a),
+                     (int)lv_area_get_height(&a), (int)a.x1, lv_label_get_text(mw));
+            st_check(st, th_bg_is(mw, P->surface) && th_text_is(mw, P->accent) &&
+                         lv_color_eq(lv_obj_get_style_border_color(mw, LV_PART_MAIN), lv_color_hex(P->line)),
+                     "%s: figure row is surface with a line rule and accent words", tn);
+            int cy = (a.y1 + a.y2) / 2;
+            int h1 = ra_ui_column_hit(ui, a.y1), h2 = ra_ui_column_hit(ui, a.y2);
+            st_check(st, h1 == ms && h2 == ms, "%s: the whole 44 px row height (%d..%d) maps to the figure %d (got %d, %d)", tn,
+                     (int)a.y1, (int)a.y2, ms, h1, h2);
+            snprintf(nm, sizeof(nm), "82_reader_figure_row_%s", tn);
+            st_shot(st, app, nm);
+            static const int xs[3] = { 4, 120, RA_UI_W - 4 };
+            for(int k = 0; k < 3; k++) {
+                int pg = ra_ui_built_page(ui);
+                ptr_tap(app, xs[k], cy);
+                fg_wait_loaded(st, app, 2000);
+                advance_ms(st, app, 40);
+                ra_figure_t *fig = app_figure(app);
+                st_check(st, fig != NULL && strcmp(ra_figure_title_text(fig), "Figure 1") == 0,
+                         "%s: a real tap at x %d on the figure row opens Figure 1", tn, xs[k]);
+                if(fig) cf_tap_obj(app, ra_figure_back_button(fig), -1);
+                advance_ms(st, app, 60);
+                st_check(st, app_figure(app) == NULL && ra_ui_built_page(ui) == pg,
+                         "%s: Back returns to the same page (x %d)", tn, xs[k]);
+            }
         }
     }
-    ra_ui_reset_counters(ui);
-    ra_edge_stats_t es0, es1;
-    ra_edge_stats(e, &es0);
-    memset(&s_inv, 0, sizeof(s_inv));
-    s_inv.on = 1;
-    advance_ms(st, app, 1500);
-    s_inv.on = 0;
-    ra_edge_stats(e, &es1);
-    st_check(st, ra_ui_lv_set_count(ui) == 0 && es1.steps_total == es0.steps_total && !ra_edge_busy(e) && s_inv.areas == 0,
-             "idle paused: 0 LVGL sets, 0 edge steps, 0 invalidations (%u, %u, %d)", (unsigned)ra_ui_lv_set_count(ui),
-             (unsigned)(es1.steps_total - es0.steps_total), s_inv.areas);
-    ep_shot(st, app, "48_edge_paused_tab_light");
-
-    /* 2. Light: Play click -> ▶ in the dent, five frames. */
-    int t_play = ep_press_frames(st, app, APP_KEY_TOGGLE, 0, "49_edge_play_light", "play", RA_UI_ECHO_PLAY);
-    st_check(st, app_state(app)->playing == 1 && !ra_edge_tab_visible(e), "the click plays and the paused tab goes");
-    st_check(st, t_play <= RA_EDGE_MAX_STEPS, "light press redraws the edge in %d frames (max %d)", t_play, RA_EDGE_MAX_STEPS);
-    ra_edge_stats(e, &es0);
-    advance_ms(st, app, 2000);
-    ra_edge_stats(e, &es1);
-    st_check(st, es1.steps_total == es0.steps_total && !ra_edge_busy(e), "playing: no edge work between presses");
-
-    /* 3. Dark: Pause click -> ❚❚; the ink follows the theme. */
-    ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
-    lv_timer_handler();
-    st_check(st, ra_theme_get() == RA_THEME_DARK, "dark theme for the dark goldens");
-    int t_pause = ep_press_frames(st, app, APP_KEY_TOGGLE, 0, "50_edge_pause_dark", "pause", RA_UI_ECHO_PAUSE);
-    st_check(st, app_state(app)->playing == 0 && ra_edge_tab_visible(e), "the click pauses and the tab returns");
-    st_check(st, t_pause <= RA_EDGE_MAX_STEPS, "dark press redraws the edge in %d frames", t_pause);
-    {
-        lv_obj_t *tab = ra_edge_tab(e);
-        st_check(st, lv_color_eq(lv_obj_get_style_bg_color(tab, LV_PART_MAIN), lv_color_hex(ra_theme_palette(RA_THEME_DARK)->accent)),
-                 "the notch takes the dark accent");
-        const char *b = ep_shot(st, app, "51_edge_paused_tab_dark");
-        st_check(st, ep_near(ep_pixel(b, 1, RA_EDGE_Y_PLAY), ra_theme_palette(RA_THEME_DARK)->accent, 8), "dark notch drawn at the key");
-    }
-
-    /* 4. Double and triple click: » next sentence, « back (dark, then light). */
-    int32_t pos0 = mock_backend_position(app_backend(app));
-    ep_press_frames(st, app, APP_KEY_NEXT, 0, "52_edge_next_dark", "next_sentence", RA_UI_ECHO_NEXT);
-    int32_t pos1 = mock_backend_position(app_backend(app));
-    st_check(st, pos1 > pos0, "two clicks move to the next sentence (%d -> %d ms)", (int)pos0, (int)pos1);
-    ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_LIGHT);
-    lv_timer_handler();
-    ep_press_frames(st, app, APP_KEY_BACK, 0, "53_edge_prev_light", "prev_sentence", RA_UI_ECHO_PREV);
-    st_check(st, mock_backend_position(app_backend(app)) < pos1, "three clicks go back a sentence");
-
-    /* 5. A press during a running sequence restarts it within the budget. */
-    app_key_press(app, APP_KEY_TOGGLE, 0);
-    advance_ms(st, app, 100);
-    app_key_press(app, APP_KEY_TOGGLE, 0);
-    advance_ms(st, app, 1200);
-    ra_edge_stats(e, &es1);
-    st_check(st, !ra_edge_busy(e) && es1.steps_last <= RA_EDGE_MAX_STEPS && es1.steps_max <= RA_EDGE_MAX_STEPS,
-             "a second press restarts the echo (last %d, max %d steps)", es1.steps_last, es1.steps_max);
-
-    /* 6. Low audio lead: static tick + tile, two steps, no motion. */
-    {
-        ra_edge_stats(e, &es0);
-        ep_press_frames(st, app, APP_KEY_TOGGLE, 1, "54_edge_lowlead_light", app_state(app)->playing ? "pause" : "play",
-                        app_state(app)->playing ? RA_UI_ECHO_PAUSE : RA_UI_ECHO_PLAY);
-        ra_edge_stats(e, &es1);
-        st_check(st, es1.statics == es0.statics + 1 && es1.steps_last == 2, "low lead: static echo in 2 steps (%d)", es1.steps_last);
-    }
-
-    /* 7. Settings: Reduce motion (new Key echo motion row), persisted. */
-    ra_ui_set_settings_open(ui, 1);
-    {
-        lv_obj_t *t[13];
-        const char *nm[13] = { "Light", "Dark", "1/2x", "1x", "2x", "Off", "15", "30", "60", "Fig on", "Fig off",
-                               "Motion full", "Motion reduced" };
-        for(int i = 0; i < 13; i++) t[i] = ra_ui_button(ui, RA_UI_BTN_SET_LIGHT + i);
-        sw_check_targets(st, t, nm, 13, 13);
-        lv_area_t a;
-        lv_obj_get_coords(t[12], &a);
-        st_check(st, a.y2 < RA_UI_H, "the fifth Settings row fits on screen (ends at y %d)", (int)a.y2);
-    }
-    do_click(st, ra_ui_button(ui, RA_UI_BTN_SET_MOTION_REDUCED), "Motion: Reduced");
-    st_check(st, ra_ui_settings(ui)->reduce_motion == 1 && sw_file_has(cfg, "motion=reduce\n"), "Reduce motion persists (motion=reduce)");
-    ep_shot(st, app, "55_settings_reduce_motion_light");
-    /* A press with Settings open still shows on top of the panel. */
-    app_key_press(app, APP_KEY_TOGGLE, 0);
-    lv_timer_handler();
-    {
-        lv_obj_t *panel = lv_obj_get_parent(ra_ui_button(ui, RA_UI_BTN_SETTINGS_DONE));
-        st_check(st, lv_obj_get_index(ra_edge_dent(e, RA_EDGE_KEY_PLAY)) > lv_obj_get_index(panel) &&
-                     lv_obj_get_index(ra_edge_tile(e)) > lv_obj_get_index(panel),
-                 "the echo draws above an open Settings panel");
-    }
-    advance_ms(st, app, 700);
-    ra_ui_set_settings_open(ui, 0);
-    ra_edge_stats(e, &es0);
-    ep_press_frames(st, app, APP_KEY_TOGGLE, 0, "56_edge_reduced_light", app_state(app)->playing ? "pause" : "play",
-                    app_state(app)->playing ? RA_UI_ECHO_PAUSE : RA_UI_ECHO_PLAY);
-    ra_edge_stats(e, &es1);
-    st_check(st, es1.statics == es0.statics + 1 && es1.steps_last == 2, "Reduce motion: static tick, 2 steps");
-    ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
-    lv_timer_handler();
-    ep_press_frames(st, app, APP_KEY_TOGGLE, 0, "57_edge_reduced_dark", app_state(app)->playing ? "pause" : "play",
-                    app_state(app)->playing ? RA_UI_ECHO_PAUSE : RA_UI_ECHO_PLAY);
-    ra_ui_choose_setting(ui, RA_UI_SET_MOTION, 0);
-    ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_LIGHT);
-    st_check(st, !sw_file_has(cfg, "motion="), "Full motion is the default (no line)");
-
-    /* 8. Under the Library the reader is hidden: no echo work at all. */
-    ra_edge_stats(e, &es0);
-    app_show_library(app);
-    ra_ui_key_echo(ui, RA_UI_ECHO_PLAY);
-    ra_edge_stats(e, &es1);
-    st_check(st, es1.presses == es0.presses, "no echo work while the Library is shown");
-    app_destroy(app);
-
-    /* 9. Calibration: key_y_* in settings.cfg move the keys; a later Settings
-     * write keeps them; out-of-range values fall back to the defaults. */
-    st_write_text(cfg, "theme=light\nkey_y_volup=999\nkey_y_play=150\nkey_y_voldown=230\n");
-    app = ep_launch(st, base, booksdir, statedir);
-    if(app != NULL) {
-        ui = ui_of(app);
-        e = ra_ui_edge(ui);
-        st_check(st, ra_edge_key_y(e, RA_EDGE_KEY_PLAY) == 150 && ra_edge_key_y(e, RA_EDGE_KEY_VOLDOWN) == 230 &&
-                     ra_edge_key_y(e, RA_EDGE_KEY_VOLUP) == RA_EDGE_Y_VOLUP,
-                 "settings.cfg calibrates the keys (play %d, vol- %d, bad vol+ -> %d)", ra_edge_key_y(e, RA_EDGE_KEY_PLAY),
-                 ra_edge_key_y(e, RA_EDGE_KEY_VOLDOWN), ra_edge_key_y(e, RA_EDGE_KEY_VOLUP));
-        advance_ms(st, app, 200);
-        lv_area_t a;
-        lv_obj_update_layout(ra_edge_tab(e));
-        lv_obj_get_coords(ra_edge_tab(e), &a);
-        st_check(st, (a.y1 + a.y2 + 1) / 2 == 150, "the paused tab follows the calibrated key (%d..%d)", (int)a.y1, (int)a.y2);
-        app_key_press(app, APP_KEY_TOGGLE, 0);
-        advance_ms(st, app, 50);
-        lv_obj_get_coords(ra_edge_dent(e, RA_EDGE_KEY_PLAY), &a);
-        st_check(st, a.y1 == 150 - RA_EDGE_REGION_H / 2 && a.x1 == 0 && lv_area_get_width(&a) == RA_EDGE_REGION_W,
-                 "the dent region sits at the calibrated key (y %d, %dx%d)", (int)a.y1, (int)lv_area_get_width(&a),
-                 (int)lv_area_get_height(&a));
-        ep_shot(st, app, "58_edge_calibrated_play150");
-        advance_ms(st, app, 1000);
-        ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
-        st_check(st, sw_file_has(cfg, "theme=dark\n") && sw_file_has(cfg, "key_y_play=150\n") &&
-                     sw_file_has(cfg, "key_y_voldown=230\n") && !sw_file_has(cfg, "key_y_volup"),
-                 "a Settings write keeps the calibration (and drops the invalid line)");
+    if(ui != NULL) {
         ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_LIGHT);
-        app_destroy(app);
+        advance_ms(st, app, 40);
     }
-    {
-        ra_settings_t s;
-        const char *t = "key_y_play=12x\nkey_y_voldown=-4\nkey_y_volup=0\nmotion=reduce\n";
-        ra_settings_parse(t, (int)strlen(t), &s);
-        st_check(st, s.key_y[RA_EDGE_KEY_PLAY] == RA_EDGE_Y_PLAY && s.key_y[RA_EDGE_KEY_VOLDOWN] == RA_EDGE_Y_VOLDOWN &&
-                     s.key_y[RA_EDGE_KEY_VOLUP] == 0 && s.reduce_motion == 1,
-                 "settings parser: malformed key_y lines ignored, 0 accepted, motion=reduce");
-        char buf[192];
-        ra_settings_defaults(&s);
-        int n = ra_settings_write(&s, buf, (int)sizeof(buf));
-        st_check(st, n > 0 && strcmp(buf, "theme=light\n") == 0, "defaults still write exactly 'theme=light' (%s)", buf);
-    }
-    ra_theme_set(RA_THEME_LIGHT);
-    st_step_end(st, id, fb, NULL, "edge press: <= %d steps per press, region %dx%d, tile %d ms, static tick on Reduce motion / low lead",
-                RA_EDGE_MAX_STEPS, RA_EDGE_REGION_W, RA_EDGE_REGION_H, RA_EDGE_TILE_MS);
+    ptr_detach();
+    app_destroy(app);
+    st_step_end(st, id, fb, NULL, "figures section rows 2, %d opened from Contents, figure row 44 px, swipe-only pages", opened);
 }
 
 /* ======================================================================== *
@@ -3992,7 +3890,7 @@ static void pol_hit_scan(st_t *st, lv_obj_t *panel, const char *what)
 }
 
 /* 16.3: tappables (objects with an event handler) >= 44 x 44 and >= 8 px
- * apart, except rows (>= 180 px wide) and the two page margins. */
+ * apart, except rows (>= 180 px wide). There are no page margins. */
 #define POL_MAX_T 256
 static int s_pol_overflow;   /* clickables seen past POL_MAX_T (must stay 0) */
 /* A list row: a child of a scrolling list (rule 2 exception a). */
@@ -4003,17 +3901,8 @@ static int pol_is_row(lv_obj_t *o)
 }
 
 /* Every clickable object, with or without a handler, at any width, except
- * full-screen panel roots (they swallow taps, rule 4), scrolling list
- * containers (their rows are the targets) and the 24 px page margins
- * (rule 2 exception b). */
-/* The two page margins by identity (rule 2 exception b), never by width:
- * any other 24 px wide target is still measured. */
-static lv_obj_t *s_pol_margins[2];
-
-static int pol_is_margin(lv_obj_t *o)
-{
-    return o != NULL && (o == s_pol_margins[0] || o == s_pol_margins[1]);
-}
+ * full-screen panel roots (they swallow taps, rule 4) and scrolling list
+ * containers (their rows are the targets). */
 
 static int pol_collect(lv_obj_t *o, lv_obj_t **out, int n)
 {
@@ -4022,7 +3911,7 @@ static int pol_collect(lv_obj_t *o, lv_obj_t **out, int n)
         int w = lv_obj_get_width(o), h = lv_obj_get_height(o);
         int panel = w >= 240 && h >= 432;
         int list = lv_obj_has_flag(o, LV_OBJ_FLAG_SCROLLABLE) && lv_obj_get_child_count(o) > 0 && h > 300;
-        if(!panel && !list && !pol_is_margin(o)) {
+        if(!panel && !list) {
             if(n < POL_MAX_T) out[n++] = o;
             else s_pol_overflow++;      /* never dropped silently: pol_targets fails */
         }
@@ -4263,8 +4152,6 @@ static void pol_reader_matrix(st_t *st, app_t *app, const char *tn, const char *
     ra_ui_on_play_pause(ui);
     advance_ms(st, app, 300);
     POL_SHOT("76_reader", "following_playing");
-    st_check(st, !ra_edge_tab_visible(ra_ui_edge(ui)), "the paused tab hides while playing (%s %s, playing=%d)", tn, fn,
-             app_state(app)->playing);
     ra_ui_on_play_pause(ui);
     advance_ms(st, app, 40);
     ra_ui_browse(ui, +1);
@@ -4843,9 +4730,9 @@ static void step_polish(st_t *st, const app_opts_t *base)
                  ra_ui_bookmark_count(ui));
         ra_ui_follow(ui);
         advance_ms(st, app, 40);
-        /* 800 ms holds on the margins and the strip: no page turn, no toggle. */
+        /* 800 ms holds beside the text and on the strip: no page turn, no toggle. */
         static const struct { int x, y; const char *nm; } hold[4] = {
-            { 10, 200, "left margin" }, { RA_UI_W - 10, 200, "right margin" },
+            { 10, 200, "the left side of the text" }, { RA_UI_W - 10, 200, "the right side of the text" },
             { 24, RA_UI_STRIP_Y + 24, "strip A" }, { 150, RA_UI_STRIP_Y + 24, "strip B" },
         };
         for(int k = 0; k < 4; k++) {
@@ -4858,13 +4745,14 @@ static void step_polish(st_t *st, const app_opts_t *base)
                      "probe: an 800 ms hold on %s is not a tap (page %d -> %d, follow %d -> %d, playing %d -> %d)",
                      hold[k].nm, pg, ra_ui_built_page(ui), fl, app_state(app)->follow, pl, app_state(app)->playing);
         }
-        /* A short tap still works right after. */
+        /* A swipe still turns the page right after (pages turn by swipe only). */
         {
             int pg = ra_ui_built_page(ui);
             const ra_chapter_t *cc = ch_of(app);
-            ptr_tap(app, RA_UI_W - 6, 200);
+            SWIPE_FAST(app, 200, 200, 80, 200);
+            advance_ms(st, app, 20);
             st_check(st, cc && ra_ui_built_page(ui) == (pg + 1 < cc->page_count ? pg + 1 : pg),
-                     "probe: a short right-margin tap after the holds turns the page");
+                     "probe: a swipe after the holds turns the page");
             ra_ui_follow(ui);
             advance_ms(st, app, 40);
         }
@@ -4872,7 +4760,7 @@ static void step_polish(st_t *st, const app_opts_t *base)
          * then a fast drag (LVGL's gesture fires): never a swipe. */
         {
             static const struct { int x, y, dx, dy; const char *nm; } hd[4] = {
-                { RA_UI_W - 10, 200, -150, 0, "the right margin, then left" },
+                { RA_UI_W - 10, 200, -150, 0, "the right side of the text, then left" },
                 { 150, RA_UI_STRIP_Y + 36, 0, -150, "the strip, then up" },
                 { 138, 20, 0, 150, "the top bar, then down" },
                 { 4, 220, 100, 0, "the left edge, then right" },
@@ -5068,8 +4956,7 @@ static void step_polish(st_t *st, const app_opts_t *base)
             { RA_UI_BTN_SET_SPEED_2X, 188, 160, 44 },  { RA_UI_BTN_SET_FIG_ON, 84, 214, 70 },
             { RA_UI_BTN_SET_FIG_OFF, 162, 214, 70 },   { RA_UI_BTN_SET_SLEEP_OFF, 84, 268, 70 },
             { RA_UI_BTN_SET_SLEEP_15, 162, 268, 70 },  { RA_UI_BTN_SET_SLEEP_30, 84, 320, 70 },
-            { RA_UI_BTN_SET_SLEEP_60, 162, 320, 70 },  { RA_UI_BTN_SET_MOTION_FULL, 84, 374, 70 },
-            { RA_UI_BTN_SET_MOTION_REDUCED, 162, 374, 70 },
+            { RA_UI_BTN_SET_SLEEP_60, 162, 320, 70 },
         };
         ra_ui_set_settings_open(ui, 1);
         advance_ms(st, app, 40);
@@ -5085,7 +4972,7 @@ static void step_polish(st_t *st, const app_opts_t *base)
                          b ? (int)a.x1 : -1, b ? (int)a.y1 : -1, b ? (int)lv_area_get_width(&a) : 0,
                          b ? (int)lv_area_get_height(&a) : 0)) bad++;
         }
-        st_out(st, "    Settings table: 15 segments, %d off the spec", bad);
+        st_out(st, "    Settings table: 13 segments, %d off the spec", bad);
 
         /* MISFIRE: a drift that goes out 30 px and comes back before the
          * release is a drift, not a tap: Dark is not chosen (no full-screen
@@ -5115,17 +5002,8 @@ static void step_polish(st_t *st, const app_opts_t *base)
         st_check(st, ra_ui_settings(ui)->theme == th0, "misfire: a 15 px out-and-back on Dark chooses nothing");
         ra_ui_on_play_pause(ui);
         advance_ms(st, app, 100);
-
-        /* Rule 4: the paused notch hides under Contents and Settings. */
-        st_check(st, !app_state(app)->playing && !ra_edge_tab_visible(ra_ui_edge(ui)),
-                 "rule 4: the paused notch is hidden under the Settings panel");
         ra_ui_set_settings_open(ui, 0);
-        ra_ui_set_drawer_open(ui, 1);
         advance_ms(st, app, 40);
-        st_check(st, !ra_edge_tab_visible(ra_ui_edge(ui)), "rule 4: the paused notch is hidden under Contents");
-        ra_ui_set_drawer_open(ui, 0);
-        advance_ms(st, app, 40);
-        st_check(st, ra_edge_tab_visible(ra_ui_edge(ui)), "the paused notch is back when the panel closes");
     }
 
     for(int theme = 0; theme < 2; theme++) {
@@ -5179,16 +5057,6 @@ static void step_polish(st_t *st, const app_opts_t *base)
         /* 16.1 hit-scan and 16.3 targets per screen. */
         char what[64];
         snprintf(what, sizeof(what), "reader %s", tn);
-        s_pol_margins[0] = ra_ui_button(ui, RA_UI_BTN_PAGE_PREV);
-        s_pol_margins[1] = ra_ui_button(ui, RA_UI_BTN_PAGE_NEXT);
-        for(int k = 0; k < 2; k++) {
-            lv_area_t ma;
-            lv_obj_get_coords(s_pol_margins[k], &ma);
-            st_check(st, lv_area_get_width(&ma) == RA_UI_MARGIN_W && ma.y1 == RA_UI_TEXT_COL_Y &&
-                         lv_area_get_height(&ma) == RA_UI_TEXT_COL_H && ma.x1 == (k ? RA_UI_W - RA_UI_MARGIN_W : 0),
-                     "%s: page margin %d is %dx%d at %d,%d (24 x 324 at the edge, rule 2b)", what, k,
-                     (int)lv_area_get_width(&ma), (int)lv_area_get_height(&ma), (int)ma.x1, (int)ma.y1);
-        }
         pol_targets(st, ra_ui_root(ui), what);
         /* Every page of every chapter, in both book fonts (Inter pages are
          * laid out differently and had the smallest next-page zones). */
@@ -5404,8 +5272,8 @@ static void step_polish(st_t *st, const app_opts_t *base)
 
 
 /* ========================================================================
- * Step 25: section 13/14 press rules that the review found broken: margin
- * taps and swipes across an auto-turn, holds and drifts on the Library gear
+ * Step 25: section 13/14 press rules that the review found broken: column
+ * taps beside the text and swipes across an auto-turn, holds and drifts on the Library gear
  * and the figure viewer's buttons, the viewer's edge swipe, and no animated
  * scroll back from a Library fling while narration plays.
  * ======================================================================== */
@@ -5508,8 +5376,8 @@ static void pr_auto_turn(st_t *st, const app_opts_t *base)
          * is dropped on release (section 13), so the page shown is the
          * spoken page and follow stays on. */
         static const struct { const char *what; int pts[8][2]; int n, ms; } g[] = {
-            { "a 100 ms tap on the right margin", { { 230, 200 }, { 230, 200 }, { 230, 200 }, { 230, 200 } }, 4, 33 },
-            { "a 300 ms tap on the left margin", { { 8, 200 }, { 8, 200 }, { 8, 200 }, { 8, 200 } }, 4, 100 },
+            { "a 100 ms tap beside the text (x 230)", { { 230, 200 }, { 230, 200 }, { 230, 200 }, { 230, 200 } }, 4, 33 },
+            { "a 300 ms tap beside the text (x 8)", { { 8, 200 }, { 8, 200 }, { 8, 200 }, { 8, 200 } }, 4, 100 },
             { "a 400 ms swipe left", { { 200, 200 }, { 186, 200 }, { 171, 200 }, { 157, 200 }, { 143, 200 }, { 129, 200 },
                                         { 114, 200 }, { 100, 200 } }, 8, 57 },
         };
@@ -5548,7 +5416,7 @@ static void pr_auto_turn(st_t *st, const app_opts_t *base)
         int p0 = ra_ui_built_page(ui);
         ptr_tap(app, 230, 200);
         advance_ms(st, app, 20);
-        st_check(st, p0 == 0 && ra_ui_built_page(ui) == 1, "a right-margin tap with no auto-turn still turns the page (%d -> %d)",
+        st_check(st, p0 == 0 && ra_ui_built_page(ui) == 0, "a tap beside the text with no auto-turn never turns the page (%d -> %d)",
                  p0 + 1, ra_ui_built_page(ui) + 1);
         ra_ui_follow(ui);
         lv_timer_handler();
@@ -6016,8 +5884,8 @@ int selftest_run(const selftest_opts_t *opts)
     /* ---------------- Phase K: swipes, strip, Settings ---------------- */
     step_swipes(&st, &base);
 
-    /* ---------------- Phase L: F7 edge press ---------------- */
-    step_edge_press(&st, &base);
+    /* ---------------- Phase L: rc3.1 feedback (figures in Contents) ---------------- */
+    step_contents_figures(&st, &base);
 
     /* ---------------- Phase M: F8 Vibes Mono ---------------- */
     step_vibes(&st, &base);

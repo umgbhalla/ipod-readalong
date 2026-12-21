@@ -101,8 +101,10 @@ struct app {
     int figures_on;                /* global setting (settings.cfg figures=) */
     int speed;                     /* global setting (settings.cfg speed=), RA_SPEED_* */
     int sleep_min;                 /* global setting (settings.cfg sleep=) */
-    ra_settings_t cfg;             /* the rest of settings.cfg: motion=, key_y_* (F7) */
+    ra_settings_t cfg;             /* the rest of settings.cfg (font=) */
     volatile int key_pending;      /* window: pending simulated physical key (RA key code) */
+    ra_book_figure_t book_figs[RA_UI_MAX_FIGURES];   /* Contents Figures section */
+    int book_fig_count;
     ra_figure_t *fig;
     int fig_slot;
     ra_figure_meta_t fig_meta;     /* copy: survives a chapter change */
@@ -486,31 +488,27 @@ int app_key_press(app_t *app, int code, int low_lead)
 {
     if(app == NULL || app->ui == NULL || app->backend == NULL) return -1;
     const ra_state_t *s = ra_ui_state(app->ui);
-    int flags = low_lead ? RA_UI_ECHO_LOW_LEAD : 0;
+    (void)low_lead;
     if(s == NULL || s->chapter == NULL) return -1;
     if(!s->audio_ok) {
-        ra_ui_key_echo_flags(app->ui, RA_UI_ECHO_UNAVAILABLE, flags);
         ra_ui_set_notice(app->ui, s->has_audio ? RA_UI_ERR_WRONG_AUDIO : "Audio not linked");
-        return RA_UI_ECHO_UNAVAILABLE;
+        return APP_KEY_ACT_UNAVAILABLE;
     }
     if(code == APP_KEY_TOGGLE) {
         int playing = mock_backend_playing(app->backend);
-        int action = playing ? RA_UI_ECHO_PAUSE : RA_UI_ECHO_PLAY;
-        ra_ui_key_echo_flags(app->ui, action, flags);
+        int action = playing ? APP_KEY_ACT_PAUSE : APP_KEY_ACT_PLAY;
         cb_set_playing(app, !playing);
         if(playing) cb_save_position(app, "pause");
-        app_log(app, "key: play/pause -> %s (echo %s)", playing ? "pause" : "play", low_lead ? "static" : "dent");
+        app_log(app, "key: play/pause -> %s", playing ? "pause" : "play");
         return action;
     }
     int dir = code == APP_KEY_NEXT ? 1 : -1;
     int32_t target = app->loaded ? key_target(&app->loaded->ch, mock_backend_position(app->backend), dir) : -1;
     if(target < 0) {
-        ra_ui_key_echo_flags(app->ui, RA_UI_ECHO_UNAVAILABLE, flags);
         ra_ui_set_notice(app->ui, dir > 0 ? "The end" : "Start of book");
-        return RA_UI_ECHO_UNAVAILABLE;
+        return APP_KEY_ACT_UNAVAILABLE;
     }
-    int action = dir > 0 ? RA_UI_ECHO_NEXT : RA_UI_ECHO_PREV;
-    ra_ui_key_echo_flags(app->ui, action, flags);
+    int action = dir > 0 ? APP_KEY_ACT_NEXT : APP_KEY_ACT_PREV;
     cb_seek(app, target);
     ra_ui_follow(app->ui);
     app_log(app, "key: %s sentence -> %d ms", dir > 0 ? "next" : "previous", (int)target);
@@ -1003,13 +1001,12 @@ static void fig_cb_status(void *ctx, const char *text)
     app_log((app_t *)ctx, "figure ui: %s", text);
 }
 
-static void cb_open_figure(void *ctx, int slot, int sentence)
+/* Open the viewer on meta, titled "Figure number". */
+static void open_figure_meta(app_t *a, const ra_figure_meta_t *meta, int number, int slot, int sentence)
 {
-    app_t *a = (app_t *)ctx;
-    if(a == NULL || a->loaded == NULL || slot < 0 || slot >= a->loaded->fig_count) return;
     if(a->fig != NULL) fig_close_now(a);
     a->fig_slot = slot;
-    a->fig_meta = a->loaded->figs[slot];
+    a->fig_meta = *meta;
     copy_str(a->fig_pkg, sizeof(a->fig_pkg), a->current_package_dir);
     ra_figure_cbs_t fc;
     memset(&fc, 0, sizeof(fc));
@@ -1024,7 +1021,7 @@ static void cb_open_figure(void *ctx, int slot, int sentence)
     a->fig_opens++;
     {
         char ft[24];
-        snprintf(ft, sizeof(ft), "Figure %d", slot + 1);
+        snprintf(ft, sizeof(ft), "Figure %d", number > 0 ? number : slot + 1);
         ra_figure_set_title(a->fig, ft, a->ui ? ra_ui_state(a->ui)->playing : 0);
     }
     /* The opaque viewer covers the reader; hiding the reader keeps its 10 Hz
@@ -1035,6 +1032,42 @@ static void cb_open_figure(void *ctx, int slot, int sentence)
     int rc = fig_start_load(a, a->fig_meta.file, a->fig_meta.w, a->fig_meta.h, 0);
     if(rc == -1) ra_figure_set_message(a->fig, "Not enough memory for this figure");
     else if(rc != 0) ra_figure_set_message(a->fig, "Could not read this figure");
+}
+
+static void cb_open_figure(void *ctx, int slot, int sentence)
+{
+    app_t *a = (app_t *)ctx;
+    if(a == NULL || a->loaded == NULL || slot < 0 || slot >= a->loaded->fig_count) return;
+    const char *t = sentence >= 0 && sentence < a->loaded->sentence_count ? a->loaded->texts[sentence] : NULL;
+    int number = (t && strncmp(t, "[Figure ", 8) == 0) ? atoi(t + 8) : 0;
+    open_figure_meta(a, &a->loaded->figs[slot], number, slot, sentence);
+}
+
+/* Contents Figures section: the whole book's list. */
+static int cb_figure_count(void *ctx)
+{
+    app_t *a = (app_t *)ctx;
+    return a ? a->book_fig_count : 0;
+}
+
+static int cb_figure_info(void *ctx, int index, ra_ui_figure_info_t *out)
+{
+    app_t *a = (app_t *)ctx;
+    if(a == NULL || out == NULL || index < 0 || index >= a->book_fig_count) return -1;
+    const ra_book_figure_t *bf = &a->book_figs[index];
+    out->chapter = bf->chapter;
+    out->number = bf->number;
+    copy_str(out->caption, sizeof(out->caption), bf->caption);
+    return 0;
+}
+
+static void cb_open_book_figure(void *ctx, int index)
+{
+    app_t *a = (app_t *)ctx;
+    if(a == NULL || index < 0 || index >= a->book_fig_count) return;
+    const ra_book_figure_t *bf = &a->book_figs[index];
+    app_log(a, "figure: from Contents, figure %d (chapter %d)", bf->number, bf->chapter + 1);
+    open_figure_meta(a, &bf->meta, bf->number, index, -1);
 }
 
 static ra_ui_callbacks_t make_callbacks(app_t *a)
@@ -1053,6 +1086,9 @@ static ra_ui_callbacks_t make_callbacks(app_t *a)
     cbs.status = cb_status;
     cbs.exit_to_library = cb_exit_to_library;
     cbs.open_figure = cb_open_figure;
+    cbs.figure_count = cb_figure_count;
+    cbs.figure_info = cb_figure_info;
+    cbs.open_book_figure = cb_open_book_figure;
     cbs.settings_changed = cb_settings_changed;
     cbs.bookmarks_changed = cb_bookmarks_changed;
     return cbs;
@@ -1065,6 +1101,7 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
 
     if(ra_manifest_load(pkg_dir, &a->manifest, err, err_cap) != 0) return -1;
     copy_str(a->current_package_dir, sizeof(a->current_package_dir), pkg_dir);
+    a->book_fig_count = ra_book_figures(pkg_dir, &a->manifest, a->book_figs, RA_UI_MAX_FIGURES);
 
     if(state_override != NULL && state_override[0] != '\0')
         copy_str(a->state_path, sizeof(a->state_path), state_override);
@@ -1255,7 +1292,6 @@ static void lib_set_chose(void *ctx, int what, int value)
         case RA_UI_SET_SPEED: s.speed = value; break;
         case RA_UI_SET_SLEEP: s.sleep_min = value; break;
         case RA_UI_SET_FIGURES: s.figures_on = value ? 1 : 0; break;
-        case RA_UI_SET_MOTION: s.reduce_motion = value ? 1 : 0; break;
         case RA_UI_SET_FONT: s.font = value; ra_font_family_set(value); break;
         default: return;
     }

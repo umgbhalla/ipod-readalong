@@ -34,7 +34,6 @@
 #include "ra_fonts.h"
 #include "ra_audio_out.h"
 #include "ra_figure.h"
-#include "ra_edge.h"
 #include "hb_heap.h"
 
 #define PKG_ROOT       "/Data/ReadAlong"
@@ -184,9 +183,8 @@ static struct {
 static int s_figures_on = 1;
 static int s_speed = RA_SPEED_1X;   /* settings.cfg speed= (RA_SPEED_*) */
 static int s_sleep_min = 0;         /* settings.cfg sleep= (minutes, 0 = off) */
-static ra_settings_t s_cfg = {       /* the rest of settings.cfg (F7 motion, key_y) */
+static ra_settings_t s_cfg = {       /* the rest of settings.cfg (font=) */
     .figures_on = 1, .speed = RA_SPEED_1X,
-    .key_y = { RA_EDGE_Y_VOLUP, RA_EDGE_Y_PLAY, RA_EDGE_Y_VOLDOWN },
 };
 
 static ra_figure_t *s_fig;
@@ -466,12 +464,168 @@ static void fig_cb_view_free(void *ctx, void *p)
 
 static void fig_cb_status(void *ctx, const char *text) { (void)ctx; (void)text; }
 
+/* N of a "[Figure N]" marker line, 0 otherwise. */
+static int marker_number(const char *t)
+{
+    if (!t || strncmp(t, "[Figure ", 8)) return 0;
+    int n = 0;
+    for (t += 8; *t >= '0' && *t <= '9' && n < 100000; t++) n = n * 10 + (*t - '0');
+    return n;
+}
+
+static void open_fig_meta(const fig_meta_t *meta, int number, int slot, int sentence);
+
 static void cb_open_figure(void *ctx, int slot, int sentence)
 {
     (void)ctx;
     if (!s_view || slot < 0 || slot >= s_view->fig_count) return;
+    int number = sentence >= 0 && sentence < s_view->chapter.sentence_count ? marker_number(s_view->lines[sentence]) : 0;
+    open_fig_meta(&s_view->figs[slot], number, slot, sentence);
+}
+
+/* ---- Contents Figures section ----------------------------------------------
+ * Every figure of the book in reading order, found after the book opens one
+ * chapter per frame (only chapters whose manifest names a .figs file), never
+ * while a chapter is being prepared or a figure is open. A step reads that
+ * chapter's .figs into the idle cue scratch and its text into the idle
+ * second view (or, with none, a short-lived OS heap block), then keeps each
+ * listed marker: chapter, N, a caption and the .figs row. */
+typedef struct {
+    uint8_t chapter;
+    uint16_t number;
+    char caption[64];
+    fig_meta_t meta;
+} book_fig_t;
+static book_fig_t s_bfig[RA_UI_MAX_FIGURES];
+static int s_bfig_count;
+static int s_bfig_next = -1;        /* next chapter to look at, -1 when done */
+
+/* Caption: the next line "Figure N. text" when it is this figure's own
+ * caption, else the marker's words after "[Figure N] ". Cut at a UTF-8
+ * character boundary. */
+static void bfig_caption(book_fig_t *b, const char *marker, const char *next)
+{
+    const char *c = strchr(marker, ']');
+    c = c ? c + 1 : marker;
+    if (next && !strncmp(next, "Figure ", 7)) {
+        const char *p = next + 7;
+        int n = 0, digits = 0;
+        for (; *p >= '0' && *p <= '9' && digits < 6; p++, digits++) n = n * 10 + (*p - '0');
+        if (digits && n == b->number && (*p == '.' || *p == ':')) c = p + 1;
+    }
+    while (*c == ' ') c++;
+    int n = 0;
+    while (c[n] && n < (int)sizeof b->caption - 1) n++;
+    if (c[n]) while (n > 0 && ((unsigned char)c[n] & 0xc0) == 0x80) n--;
+    memcpy(b->caption, c, (size_t)n);
+    b->caption[n] = 0;
+}
+
+static void bfig_scan_chapter(int ci)
+{
+    const chapter_meta_t *m = &s_pkg.chapters[ci];
+    chapter_view_t *spare = s_view == &s_primary ? s_extra : &s_primary;
+    /* The .figs rows of this chapter, parsed by the loader's own rules. */
+    static fig_meta_t rows[RA_FIG_MAX];
+    int nrows = 0;
+    char *fbuf = s_loading.cues;           /* idle: s_preparing < 0 */
+    if (read_pkg_file(m->figs, fbuf, sizeof s_loading.cues) <= 0) return;
+    for (char *cur = fbuf; *cur && nrows < RA_FIG_MAX;) {
+        char *line = cur;
+        while (*cur && *cur != '\n') cur++;
+        if (*cur) *cur++ = 0;
+        int len = (int)strlen(line);
+        while (len && (line[len - 1] == '\r' || line[len - 1] == ' ')) line[--len] = 0;
+        if (!*line || *line == '#') continue;
+        if (fig_parse_row(&rows[nrows], line)) nrows++;
+    }
+    if (!nrows) return;
+    char *text = spare ? spare->text : 0;
+    uint32_t cap = spare ? sizeof spare->text : 0;
+    void *heap = 0;
+    if (!text) {
+        cap = sizeof s_primary.text;
+        if (hb_os_heap_largest() < cap + 128u * 1024u) return;
+        heap = hb_os_alloc(cap);
+        if (!heap) return;
+        text = heap;
+    }
+    if (read_pkg_file(m->text, text, (int)cap) > 0) {
+        int pending = -1;
+        const char *prev = 0;
+        for (char *cur = text; *cur;) {
+            char *line = cur;
+            while (*cur && *cur != '\n') cur++;
+            if (*cur) *cur++ = 0;
+            int len = (int)strlen(line);
+            while (len && (line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t')) line[--len] = 0;
+            if (!*line) continue;
+            if (pending >= 0) { bfig_caption(&s_bfig[pending], prev, line); pending = -1; }
+            if (s_bfig_count >= RA_UI_MAX_FIGURES || strncmp(line, "[Figure ", 8)) continue;
+            char tid[RA_TEXT_ID_CAP];
+            if (ra_make_text_id(m->id, line, tid) != 0) continue;
+            for (int k = 0; k < nrows; k++) {
+                if (strcmp(rows[k].id, tid)) continue;
+                book_fig_t *b = &s_bfig[s_bfig_count];
+                b->chapter = (uint8_t)ci;
+                b->number = (uint16_t)marker_number(line);
+                b->meta = rows[k];
+                bfig_caption(b, line, 0);
+                prev = line;
+                pending = s_bfig_count++;
+                break;
+            }
+        }
+    }
+    if (heap) hb_os_free(heap);
+}
+
+/* One chapter with figures per frame; Contents rebuilds when it is done. */
+static void book_figures_step(void)
+{
+    if (s_bfig_next < 0 || !s_ui || s_preparing >= 0 || s_fig || s_bfig_count >= RA_UI_MAX_FIGURES) return;
+    while (s_bfig_next < s_pkg.chapter_count && !(s_pkg.chapters[s_bfig_next].figs &&
+                                                  s_pkg.chapters[s_bfig_next].figs[0]))
+        s_bfig_next++;
+    if (s_bfig_next < s_pkg.chapter_count) {
+        uint32_t t0 = hb_time_uptime_us();
+        bfig_scan_chapter(s_bfig_next++);
+        playback_checkpoint();
+        hb_trace_log("RAFIGIX", (uint32_t)s_bfig_count, hb_time_uptime_us() - t0);
+        return;
+    }
+    s_bfig_next = -1;
+    hb_trace_log("RAFIGIX", (uint32_t)s_bfig_count | 0x10000u, 0);
+    ra_ui_figures_changed(s_ui);
+}
+
+static int cb_figure_count(void *ctx)
+{
+    (void)ctx;
+    return s_bfig_count;
+}
+
+static int cb_figure_info(void *ctx, int index, ra_ui_figure_info_t *out)
+{
+    (void)ctx;
+    if (!out || index < 0 || index >= s_bfig_count) return -1;
+    out->chapter = s_bfig[index].chapter;
+    out->number = s_bfig[index].number;
+    memcpy(out->caption, s_bfig[index].caption, sizeof out->caption);
+    return 0;
+}
+
+static void cb_open_book_figure(void *ctx, int index)
+{
+    (void)ctx;
+    if (index < 0 || index >= s_bfig_count) return;
+    open_fig_meta(&s_bfig[index].meta, s_bfig[index].number, index, -1);
+}
+
+static void open_fig_meta(const fig_meta_t *meta, int number, int slot, int sentence)
+{
     if (s_fig) fig_close_now();
-    s_fig_cur = s_view->figs[slot];
+    s_fig_cur = *meta;
     ra_out_init();                        /* installs prepare_unload for fig_free_all */
     ra_out_set_app_unload(fig_free_all);
     ra_figure_cbs_t fc;
@@ -486,7 +640,7 @@ static void cb_open_figure(void *ctx, int slot, int sentence)
     s_fig_max_us = 0;
     {
         char ft[24];
-        lv_snprintf(ft, sizeof ft, "Figure %d", slot + 1);
+        lv_snprintf(ft, sizeof ft, "Figure %d", number > 0 ? number : slot + 1);
         ra_figure_set_title(s_fig, ft, s_ui ? ra_ui_state(s_ui)->playing : 0);
     }
     if (s_ui) lv_obj_add_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN);
@@ -1148,63 +1302,14 @@ static void ra_media_claim(int on)
     if (abi == 2) hb_trace_log("RAKEYABI", 2, RA_KEYS_COUNT);
 }
 
-/* F7 owns the LVGL feedback layer. Never move a widget from the worker.
- * A reader without that layer still reports the exact action in the ring. */
+/* The key action taken, in the trace ring only: there is no on-screen key
+ * echo (F7 was dropped after the device session). Never touches LVGL. */
 enum { KEY_UNAVAILABLE, KEY_PLAY, KEY_PAUSE, KEY_FORWARD, KEY_BACK };
-/* F7: the echo animates (≤ 6 small redraw steps) only with at least two
- * PCM blocks queued; with less it shows a static tick (no motion). */
-#define EDGE_LOW_LEAD_FRAMES (2u * 7056u)
-static uint32_t s_edge_steps_seen;   /* RAEDGEUS: refreshes that drew an edge step */
 static void key_feedback(int action)
 {
-#ifdef RA_UI_KEY_ECHO
-    _Static_assert(KEY_UNAVAILABLE == RA_UI_ECHO_UNAVAILABLE && KEY_PLAY == RA_UI_ECHO_PLAY &&
-                   KEY_PAUSE == RA_UI_ECHO_PAUSE && KEY_FORWARD == RA_UI_ECHO_NEXT &&
-                   KEY_BACK == RA_UI_ECHO_PREV, "key echo actions");
-    if (!s_ui) return;
     uint32_t lead = s_audio_active ? ra_out_lead_frames() : 0xffffffffu;
-    int flags = lead < EDGE_LOW_LEAD_FRAMES ? RA_UI_ECHO_LOW_LEAD : 0;
-    ra_ui_key_echo_flags(s_ui, action, flags);
-    ra_edge_stats_t es;
-    ra_edge_stats(ra_ui_edge(s_ui), &es);
-    hb_trace_log("RAEDGE", (uint32_t)action | ((uint32_t)flags << 8) |
-                 ((uint32_t)ra_ui_settings(s_ui)->reduce_motion << 9), lead);
-#else
-    (void)action;
-#endif
+    hb_trace_log("RAKEYACT", (uint32_t)action, lead);
 }
-
-#ifdef RA_EDGE_RAW_KEYS
-/* Platform P2b drop-in (NanoApps-platform sdk/hb_key_edges.h): physical
- * down/up of the three side keys, frame-sampled. Off by default; the click
- * event above stays the input of record. */
-#include "hb_key_edges.h"
-static hb_edges_t s_raw_edges;
-static void raw_key_frame(void)
-{
-    hb_edge_t ev[3];
-    unsigned n = hb_key_edges(&s_raw_edges, ev);
-    for (unsigned i = 0; i < n && s_ui; ++i) {
-        int key = (int)(ev[i].code - 1) / 2;          /* PLUS, PLAY, MINUS */
-        int down = (ev[i].code & 1u) != 0;
-        uint32_t lead = s_audio_active ? ra_out_lead_frames() : 0xffffffffu;
-        ra_ui_key_edge(s_ui, key, down, lead < EDGE_LOW_LEAD_FRAMES ? RA_UI_ECHO_LOW_LEAD : 0);
-        hb_trace_log("RAEDGRAW", ev[i].code, ev[i].seq);
-    }
-}
-#endif
-
-#ifdef RA_EDGE_EMU_STRIP
-/* Emulator evidence build only: NanoEmu's stock resident has no ReadAlong
- * key mailbox (RAKEY 2), so the status-strip play/pause stands in for the
- * physical click and runs the same key_feedback() echo. Never shipped. */
-static void cb_set_playing(void *ctx, int playing);
-static void cb_strip_set_playing(void *ctx, int playing)
-{
-    key_feedback(playing ? KEY_PLAY : KEY_PAUSE);
-    cb_set_playing(ctx, playing);
-}
-#endif
 
 static void key_notice(const char *message)
 {
@@ -1322,15 +1427,6 @@ static void measure_display(lv_event_t *e)
             draw.full_area = 1;
     } else if (code == LV_EVENT_REFR_READY && draw.flushed) {
         uint32_t cost = hb_time_uptime_us() - draw.refresh_start;
-        if (s_ui) {
-            /* F7 redraw cost: a refresh that drew a new edge-press step. */
-            ra_edge_stats_t es;
-            ra_edge_stats(ra_ui_edge(s_ui), &es);
-            if (es.steps_total != s_edge_steps_seen) {
-                s_edge_steps_seen = es.steps_total;
-                hb_trace_log("RAEDGEUS", cost, (uint32_t)es.steps_last | (es.px_last << 8));
-            }
-        }
         if (draw.full_area) {
             ++draw.full;
             if (cost > draw.max_full) draw.max_full = cost;
@@ -1389,9 +1485,7 @@ static void on_frame_work(void)
         return;
     }
     key_frame();
-#ifdef RA_EDGE_RAW_KEYS
-    raw_key_frame();
-#endif
+    book_figures_step();
 
     if (s_be.mock) {
         if (now - s_last_poll_ms < 100) return;
@@ -1575,7 +1669,7 @@ static void load_theme_setting(void)
     buf[n] = 0;
     ra_settings_t s;
     ra_settings_parse(buf, (int)n, &s);
-    s_cfg = s;                 /* motion= and key_y_* (F7) ride along */
+    s_cfg = s;
     int theme = s.theme;
     ra_theme_set(theme);
     ra_w_set_yield(playback_checkpoint);
@@ -1672,7 +1766,6 @@ static void lib_set_chose(void *ctx, int what, int value)
         break;
     case RA_UI_SET_SLEEP: s.sleep_min = value; break;
     case RA_UI_SET_FIGURES: s.figures_on = value ? 1 : 0; break;
-    case RA_UI_SET_MOTION: s.reduce_motion = value ? 1 : 0; break;
     case RA_UI_SET_FONT: s.font = value; ra_font_family_set(value); break;
     default: return;
     }
@@ -1743,7 +1836,7 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
     (void)ctx;
     if (!s) return;
     if (what == RA_UI_SET_SPEED && !accept_speed(s->speed)) return;
-    s_cfg = *s;                              /* motion=, key_y_* */
+    s_cfg = *s;
     s_figures_on = s->figures_on ? 1 : 0;   /* next chapter load */
     if (s_preparing >= 0 && (what == RA_UI_SET_FONT || what == RA_UI_SET_FIGURES))
         chapter_settings_changed(&s_loading, s_figures_on, what == RA_UI_SET_FONT);
@@ -1780,11 +1873,7 @@ static ra_ui_callbacks_t make_reader_cbs(void)
     static ra_ui_callbacks_t cbs;
     memset(&cbs, 0, sizeof cbs);
     cbs.seek = cb_seek;
-#ifdef RA_EDGE_EMU_STRIP
-    cbs.set_playing = cb_strip_set_playing;
-#else
     cbs.set_playing = cb_set_playing;
-#endif
     cbs.save_position = cb_save_position;
     cbs.chapter_count = cb_chapter_count;
     cbs.chapter_title = cb_chapter_title;
@@ -1794,6 +1883,9 @@ static ra_ui_callbacks_t make_reader_cbs(void)
     cbs.status = cb_status;
     cbs.exit_to_library = cb_exit_to_library;
     cbs.open_figure = cb_open_figure;
+    cbs.figure_count = cb_figure_count;
+    cbs.figure_info = cb_figure_info;
+    cbs.open_book_figure = cb_open_book_figure;
     cbs.settings_changed = cb_settings_changed;
     cbs.swiped = cb_swiped;
     cbs.bookmarks_changed = cb_bookmarks_changed;
@@ -1971,6 +2063,8 @@ static void open_book_index(int i, int auto_start)
         return;
     }
     ra_ui_callbacks_t cbs = make_reader_cbs();
+    s_bfig_count = 0;                        /* Contents Figures: found in steps */
+    s_bfig_next = 0;
     s_ui = ra_ui_create(lv_screen_active(), &cbs);
     int rows = ra_ui_chapter_button_count(s_ui);
     hb_trace_log("RACHMAP", (uint32_t)s_pkg.chapter_count, (uint32_t)rows);

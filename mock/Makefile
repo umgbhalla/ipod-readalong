@@ -71,14 +71,14 @@ LV_SRCS  := $(shell find $(LVGL_DIR)/src -name '*.c' | sort)
 LV_OBJS  := $(patsubst $(LVGL_DIR)/src/%.c,$(LVOBJ)/%.o,$(LV_SRCS))
 
 CORE_SRCS := $(REPO_DIR)/core/readalong.c
-UI_SRCS   := $(REPO_DIR)/ui/ra_setpanel.c $(REPO_DIR)/ui/ra_widgets.c $(REPO_DIR)/ui/ra_ui.c $(REPO_DIR)/ui/ra_edge.c $(REPO_DIR)/ui/ra_library.c $(REPO_DIR)/ui/ra_theme.c $(REPO_DIR)/ui/ra_figure.c
+UI_SRCS   := $(REPO_DIR)/ui/ra_setpanel.c $(REPO_DIR)/ui/ra_widgets.c $(REPO_DIR)/ui/ra_ui.c $(REPO_DIR)/ui/ra_library.c $(REPO_DIR)/ui/ra_theme.c $(REPO_DIR)/ui/ra_figure.c
 HOST_SRCS := $(MOCK_DIR)/mock_backend.c $(MOCK_DIR)/ra_package.c $(MOCK_DIR)/app.c \
              $(MOCK_DIR)/selftest.c $(MOCK_DIR)/main.c
 HOST_OBJS := $(patsubst $(MOCK_DIR)/%.c,$(OBJ)/%.o,$(HOST_SRCS))
 CORE_OBJS := $(OBJ)/core_readalong.o
 FONT_SRCS := $(sort $(wildcard $(REPO_DIR)/ui/fonts/*.c))
 FONT_OBJS := $(patsubst $(REPO_DIR)/ui/fonts/%.c,$(OBJ)/font_%.o,$(FONT_SRCS))
-UI_OBJS   := $(OBJ)/ui_ra_ui.o $(OBJ)/ui_ra_edge.o $(OBJ)/ui_ra_library.o $(OBJ)/ui_ra_theme.o $(OBJ)/ui_ra_figure.o $(OBJ)/ui_ra_icons.o $(OBJ)/ui_ra_widgets.o $(OBJ)/ui_ra_setpanel.o $(FONT_OBJS)
+UI_OBJS   := $(OBJ)/ui_ra_ui.o $(OBJ)/ui_ra_library.o $(OBJ)/ui_ra_theme.o $(OBJ)/ui_ra_figure.o $(OBJ)/ui_ra_icons.o $(OBJ)/ui_ra_widgets.o $(OBJ)/ui_ra_setpanel.o $(FONT_OBJS)
 
 .PHONY: all clean run selftest lvgl-only print-config
 
@@ -109,10 +109,6 @@ $(OBJ)/core_readalong.o: $(CORE_SRCS) $(REPO_DIR)/core/readalong.h
 $(OBJ)/ui_ra_ui.o: $(REPO_DIR)/ui/ra_ui.c $(REPO_DIR)/ui/ra_ui.h $(REPO_DIR)/ui/ra_theme.h $(REPO_DIR)/core/readalong.h $(MOCK_DIR)/lv_conf.h
 	@mkdir -p $(dir $@) $(DEPS)
 	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_ui.d -c $< -o $@
-
-$(OBJ)/ui_ra_edge.o: $(REPO_DIR)/ui/ra_edge.c $(REPO_DIR)/ui/ra_edge.h $(REPO_DIR)/ui/ra_theme.h $(MOCK_DIR)/lv_conf.h
-	@mkdir -p $(dir $@) $(DEPS)
-	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_edge.d -c $< -o $@
 
 $(OBJ)/ui_ra_library.o: $(REPO_DIR)/ui/ra_library.c $(REPO_DIR)/ui/ra_library.h $(REPO_DIR)/ui/ra_theme.h $(MOCK_DIR)/lv_conf.h
 	@mkdir -p $(dir $@) $(DEPS)

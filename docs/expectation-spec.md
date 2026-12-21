@@ -30,7 +30,8 @@ against the highlight tint, and text on the tint is at 7:1 or more. Disabled
 ink and control borders are at 3:1 or more.
 
 Figures on or off is global too (saved as `figures=off` in the same file). Off
-leaves the figure rows out of every chapter opened afterwards.
+leaves the figure rows out of every chapter opened afterwards; the Contents
+Figures section still lists every figure.
 
 ## Reader
 
@@ -39,14 +40,16 @@ One screen, 240 × 432. From top to bottom:
 | Area | Shows |
 | --- | --- |
 | Top bar (44 px) | Back icon and `Library` on the left, a Contents icon and `Ch N · p/n` (chapter and page, in Inter; shorter forms when it cannot fit), the settings gear on the right; all icons are images (`ui/icons`), not font glyphs |
-| Text | The current page in Vibes Mono 14 by default, or Inter 16 when Settings → Font is Inter (the book font set, docs/fonts.md): curly quotes, dashes, ellipsis and the accents the packaged books use draw as themselves, never as boxes. The narrated sentence is highlighted with a solid marker. The narrated sentence has a tint and a 4 px bar on its left. The outer 24 px on the left and right are page-turn tap margins; the text column is x 24..216 (192 px). A tap picks the sentence under the finger or within 8 px of it, so a one-line sentence gets a 44 px band; a tap more than 8 px below the last sentence turns the page. Leftover space at the bottom previews the first whole lines of the next sentence in body ink, without "..." |
+| Text | The current page in Vibes Mono 14 by default, or Inter 16 when Settings → Font is Inter (the book font set, docs/fonts.md): curly quotes, dashes, ellipsis and the accents the packaged books use draw as themselves, never as boxes. The narrated sentence is highlighted with a solid marker. The narrated sentence has a tint and a 4 px bar on its left. The text is set in x 16..224 (208 px, 16 px side margins); there are no tap margins, and the sentences own the full 240 px width as tap targets. A tap picks the sentence under the finger or within 8 px of it, so a one-line sentence gets a 44 px band; a tap more than 8 px below the last sentence does nothing. Leftover space at the bottom previews the first whole lines of the next sentence in body ink, without "..." |
 | Status strip (48 px) | A (0..48): the play or pause icon (tap plays or pauses); audio_off, not clickable, in every audio error. B (56..240): the state, highest first, a target only while it is slate-filled and its tap navigates (browsing, "Back to where I was"); otherwise a status label: error (warning icon, two lines), notice (icon, one line, 2.5 s), `Now reading · p 3` while browsing (tap returns to the spoken sentence; a gap between cues keeps it), `Back to where I was` (5 s after a jump: a Contents chapter, a bookmark or a sentence tap that seeks), `Resumed · 12:04` (3 s), book end, or `Playing` / `Paused` with `0:32 left`. The strip text is reported as icon ids, not ▶ ❚❚ glyphs |
 
-Every tappable control is at least 44 × 44 px with at least 8 px to its neighbour (the two page margins are 24 px wide by design). There is no page bar: pages turn with a horizontal swipe in the page, or a tap on the left/right margin. Contents and Settings open as full-screen panels with no sliding animation. A swipe right that starts within 16 px of the left edge and travels 60 px or more goes to the Library (40..59 px turns back a page); any other horizontal swipe turns the page, along the dominant axis. Swipes are recognised from LVGL gestures and, as a fallback, from the press/release movement (≥ 40 px within 1 s), so slow swipes count too. A press that travels under 10 px is a tap (or a hold at 600 ms); 10..39 px does nothing, so a drift never seeks or turns. A hold has one meaning: a drag after it is not a swipe, and a button held 600 ms does not act as a tap. A hold on a sentence adds a bookmark (on one that has a bookmark it says `Already bookmarked`; with 16 it says `Bookmarks full`); bookmarks are saved per book and come back when the book reopens. Removing one is done from Contents, which asks first.
+Every tappable control is at least 44 × 44 px with at least 8 px to its neighbour. There is no page bar and no page-turn tap zone: pages turn only with a horizontal swipe in the page. Contents and Settings open as full-screen panels with no sliding animation. A swipe right that starts within 16 px of the left edge and travels 60 px or more goes to the Library (40..59 px turns back a page); any other horizontal swipe turns the page, along the dominant axis. Swipes are recognised from LVGL gestures and, as a fallback, from the press/release movement (≥ 40 px within 1 s), so slow swipes count too. A press that travels under 10 px is a tap (or a hold at 600 ms); 10..39 px does nothing, so a drift never seeks or turns. A hold has one meaning: a drag after it is not a swipe, and a button held 600 ms does not act as a tap. A hold on a sentence adds a bookmark (on one that has a bookmark it says `Already bookmarked`; with 16 it says `Bookmarks full`); bookmarks are saved per book and come back when the book reopens. Removing one is done from Contents, which asks first.
 
-A figure shows in the text as its own row, `[Figure N] caption`, in the accent
-colour with a thin rule on its left. It is laid out like any other line and is
-never highlighted.
+A figure shows in the text as its own 44 px row across the text column: a
+1 px `line` border on `surface`, the 16 px picture icon, `Figure N` in the
+accent colour (with `· caption` cut to one line when the book has no caption
+line after it) and a chevron on the right. It is never highlighted; it darkens
+to `line` while pressed. The whole row height, at any x, opens the figure.
 
 During audio-only passages the highlight clears and the page stays put.
 Pages are worked out when the chapter loads. Keep each sentence together
@@ -60,26 +63,26 @@ Follow returns to the first part because the cue times the whole sentence.
 | --- | --- |
 | Physical Play/Pause (primary), or the status strip while following | Play or pause |
 | Tap a sentence | Seek to its narration and follow it. Unnarrated sentence: shows `Not narrated` |
-| Swipe left / right in the page, or tap the right / left margin | Next / previous page. Audio keeps playing, follow turns off |
+| Swipe left / right in the page | Next / previous page (the only way to turn a page). Audio keeps playing, follow turns off |
 | The status strip while browsing (`Now reading · p N`) | Return to the narrated page |
-| `Ch N · p/n` | Contents. Pick a chapter to jump there |
+| `Ch N · p/n` | Contents. Pick a chapter to jump there, a figure to open it, or a bookmark |
 | `‹ Library`, or swipe right from the left edge | Save and go back to the Library. Narration keeps playing; the Library shows a "Now reading" row that returns to the book |
 | Swipe up from the bottom edge | Contents, full screen (Book ▸ Chapter ▸ page) |
-| Swipe down from the top edge, or tap the gear | Open Settings. Choose Light or Dark, Mono (Vibes Mono) or Sans (Inter) book text, speed 0.5x, 1x or 2x, sleep timer off, 15, 30 or 60 minutes, figures on or off, and Animated or Still "Play key feedback" (how a Play/Pause key press is echoed at the screen edge). Choices persist in `settings.cfg`. |
-| Tap a `[Figure N]` row | Open the figure viewer. Audio keeps playing |
+| Swipe down from the top edge, or tap the gear | Open Settings. Choose Light or Dark, Mono (Vibes Mono) or Sans (Inter) book text, speed 0.5x, 1x or 2x, sleep timer off, 15, 30 or 60 minutes, and figures on or off. Choices persist in `settings.cfg`. |
+| Tap a `Figure N` row in the text, or a figure in Contents → Figures | Open the figure viewer. Audio keeps playing; Back returns to where it was opened |
 
 The sleep timer counts uninterrupted playback. When it pauses, the strip
 shows the play icon with `Paused · Sleep timer` for two seconds. Tap the strip to resume.
 The settings file stores non-default choices such as `font=inter`,
 `speed=0.5` or `speed=2`, `sleep=15`, `sleep=30` or `sleep=60`,
-`figures=off` and `motion=reduce`.
+and `figures=off`. Older `motion=` and `key_y_*=` lines are ignored and dropped on the next save.
 
 For F6, Classic 2012 is an optional third theme alongside Light and Dark.
 Choose the theme in Settings. Keep it across launches and apply it to
-the Library, Reader, Settings, Contents, figure viewer and key feedback.
+the Library, Reader, Settings, Contents and figure viewer.
 The current build offers Light and Dark.
 
-Physical Play/Pause belongs to ReadAlong while a book is open or narrating: 1 click plays or pauses, 2 clicks go to the next narrated sentence, 3 clicks go back a sentence (or restart the current one if more than 2 s in). Each press is echoed at the left screen edge beside the physical key (F7, docs/ux/edge-press): the edge (a 14 × 96 region) dents in up to 12 px like glass pushed by the key (in accent_fill, the slate of the tile, in both themes), a 20 × 32 tile in accent_fill with a 16 px play, pause, next-sentence or previous-sentence icon (an unavailable icon when the action cannot run) sits in the dent for 600 ms, then the edge springs back; at most 6 small redraws per press and nothing while idle. With "Play key feedback" set to Still, or when less than two blocks of audio are queued, the dent is replaced by a static 3 px tick under the same tile. While a book is paused a 6 × 40 notch in the accent colour (at least 3:1 on the page in both themes) marks the Play/Pause key; it is a mark, not a button (it steps aside while a press shows, and is hidden in an audio error, at the end of the book and under Contents and Settings). The key centres default to y 40 / 115 / 189 (Vol+, Play/Pause, Vol−, `ui/ra_edge.h`) and a device calibration can override them with `key_y_volup=`, `key_y_play=`, `key_y_voldown=` in `settings.cfg`. Everywhere else, Play/Pause, Home, volume and sleep behave as stock; volume always uses the stock overlay.
+Physical Play/Pause belongs to ReadAlong while a book is open or narrating: 1 click plays or pauses, 2 clicks go to the next narrated sentence, 3 clicks go back a sentence (or restart the current one if more than 2 s in). A key press has no on-screen echo (the F7 edge-press feedback was dropped after the rc3.1 device test). Everywhere else, Play/Pause, Home, volume and sleep behave as stock; volume always uses the stock overlay.
 
 ## Figure viewer
 

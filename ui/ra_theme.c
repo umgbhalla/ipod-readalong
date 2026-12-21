@@ -18,7 +18,6 @@
  */
 #include "ra_theme.h"
 #include "ra_widgets.h"
-#include "ra_edge.h"
 
 static const ra_palette_t s_light = {
     .paper       = 0xF6F0E4u,
@@ -42,7 +41,6 @@ static const ra_palette_t s_light = {
     .toast_ink   = 0x26211Cu,
     .cream       = 0xFFF9EEu,
     .check_ink   = 0x394A5Cu,
-    .bezel       = 0x4A5E72u,   /* = accent_fill: the dent is the tile's slate */
 };
 
 static const ra_palette_t s_dark = {
@@ -67,7 +65,6 @@ static const ra_palette_t s_dark = {
     .toast_ink   = 0xF3EBDCu,
     .cream       = 0xFFF9EEu,
     .check_ink   = 0x394A5Cu,   /* cream disc stays light: keep the dark ink */
-    .bezel       = 0x3D5166u,   /* = accent_fill */
 };
 
 static int s_theme = RA_THEME_LIGHT;
@@ -200,25 +197,7 @@ void ra_settings_defaults(ra_settings_t *s)
     s->figures_on = 1;
     s->speed = RA_SPEED_1X;
     s->sleep_min = 0;
-    s->reduce_motion = 0;
     s->font = RA_FONT_VIBES;
-    s->key_y[RA_EDGE_KEY_VOLUP] = RA_EDGE_Y_VOLUP;
-    s->key_y[RA_EDGE_KEY_PLAY] = RA_EDGE_Y_PLAY;
-    s->key_y[RA_EDGE_KEY_VOLDOWN] = RA_EDGE_Y_VOLDOWN;
-}
-
-static const char *const s_key_y_names[RA_EDGE_KEYS] = { "key_y_volup", "key_y_play", "key_y_voldown" };
-
-/* Decimal 0..RA_EDGE_Y_MAX, or -1. */
-static int parse_y(const char *v, int n)
-{
-    if(n <= 0 || n > 3) return -1;
-    int y = 0;
-    for(int i = 0; i < n; i++) {
-        if(v[i] < '0' || v[i] > '9') return -1;
-        y = y * 10 + (v[i] - '0');
-    }
-    return y <= RA_EDGE_Y_MAX ? y : -1;
 }
 
 int ra_settings_valid_sleep(int minutes)
@@ -267,20 +246,9 @@ void ra_settings_parse(const char *buf, int len, ra_settings_t *s)
             else if(word_eq(v, vn, "30")) s->sleep_min = 30;
             else if(word_eq(v, vn, "60")) s->sleep_min = 60;
         }
-        else if(word_eq(buf + ls, ke - ls, "motion")) {
-            if(word_eq(v, vn, "reduce")) s->reduce_motion = 1;
-            else if(word_eq(v, vn, "full")) s->reduce_motion = 0;
-        }
         else if(word_eq(buf + ls, ke - ls, "font")) {
             if(word_eq(v, vn, "inter")) s->font = RA_FONT_INTER;
             else if(word_eq(v, vn, "vibes")) s->font = RA_FONT_VIBES;
-        }
-        else {
-            for(int k = 0; k < RA_EDGE_KEYS; k++) {
-                if(!word_eq(buf + ls, ke - ls, s_key_y_names[k])) continue;
-                int y = parse_y(v, vn);
-                if(y >= 0) s->key_y[k] = y;
-            }
         }
     }
 }
@@ -307,24 +275,7 @@ int ra_settings_write(const ra_settings_t *s, char *buf, int cap)
     if(s->sleep_min == 15) o = put_str(buf, cap, o, "sleep=15\n");
     else if(s->sleep_min == 30) o = put_str(buf, cap, o, "sleep=30\n");
     else if(s->sleep_min == 60) o = put_str(buf, cap, o, "sleep=60\n");
-    if(s->reduce_motion) o = put_str(buf, cap, o, "motion=reduce\n");
     if(s->font == RA_FONT_INTER) o = put_str(buf, cap, o, "font=inter\n");
-    /* Calibrated key positions survive every rewrite of the file. */
-    static const int defaults[RA_EDGE_KEYS] = { RA_EDGE_Y_VOLUP, RA_EDGE_Y_PLAY, RA_EDGE_Y_VOLDOWN };
-    for(int k = 0; k < RA_EDGE_KEYS; k++) {
-        int y = s->key_y[k];
-        if(y == defaults[k] || y < 0 || y > RA_EDGE_Y_MAX) continue;
-        char line[24];
-        int m = 0;
-        for(const char *p = s_key_y_names[k]; *p; p++) line[m++] = *p;
-        line[m++] = '=';
-        if(y >= 100) line[m++] = (char)('0' + y / 100);
-        if(y >= 10) line[m++] = (char)('0' + y / 10 % 10);
-        line[m++] = (char)('0' + y % 10);
-        line[m++] = '\n';
-        line[m] = 0;
-        o = put_str(buf, cap, o, line);
-    }
     if(o < 0) { buf[0] = 0; return 0; }
     return o;
 }

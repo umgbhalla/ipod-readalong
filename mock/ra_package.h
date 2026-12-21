@@ -94,6 +94,19 @@ typedef struct {
     int fig_dropped;              /* markers left out because figures are off */
 } ra_loaded_chapter_t;
 
+/* F2: one figure of the book (Contents Figures section): its chapter, the N
+ * of its "[Figure N]" marker, a caption (the next line "Figure N. ..." when
+ * the book prints one, else the marker's own words) and its .figs row. */
+typedef struct {
+    int chapter;
+    int number;
+    char caption[64];
+    ra_figure_meta_t meta;
+} ra_book_figure_t;
+/* Every figure of the book in reading order: for each chapter with a .figs
+ * file, the marker lines listed there. Returns the count (<= cap). */
+int ra_book_figures(const char *package_dir, const ra_manifest_t *m, ra_book_figure_t *out, int cap);
+
 /* Parse <package_dir>/manifest.json. Returns 0 on success, -1 on error with a
  * message in err. */
 int ra_manifest_load(const char *package_dir, ra_manifest_t *out,

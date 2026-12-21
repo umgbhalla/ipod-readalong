@@ -987,3 +987,80 @@ int ra_state_save(const char *path, const ra_saved_pos_t *pos)
     if(rename(tmp, path) != 0) { remove(tmp); return -1; }
     return 0;
 }
+
+/* Caption of a marker: the next line "Figure N. text" when it is this
+ * figure's own caption, else the marker's words after "[Figure N] ". */
+static void figure_caption_of(const char *marker, const char *next, int number, char *out, size_t cap)
+{
+    const char *c = strchr(marker, ']');
+    c = c ? c + 1 : marker;
+    while(*c == ' ') c++;
+    if(next != NULL && strncmp(next, "Figure ", 7) == 0) {
+        char *end = NULL;
+        long n = strtol(next + 7, &end, 10);
+        if(end != next + 7 && n == number && (*end == '.' || *end == ':')) {
+            c = end + 1;
+            while(*c == ' ') c++;
+        }
+    }
+    char tmp[256];
+    display_sanitize(c, tmp, sizeof(tmp));
+    /* Cut at a character boundary. */
+    size_t n = strlen(tmp);
+    if(n >= cap) {
+        n = cap - 1;
+        while(n > 0 && ((unsigned char)tmp[n] & 0xC0) == 0x80) n--;
+    }
+    memcpy(out, tmp, n);
+    out[n] = '\0';
+}
+
+int ra_book_figures(const char *package_dir, const ra_manifest_t *m, ra_book_figure_t *out, int cap)
+{
+    if(package_dir == NULL || m == NULL || out == NULL || cap <= 0) return 0;
+    ra_loaded_chapter_t *scratch = (ra_loaded_chapter_t *)calloc(1, sizeof(*scratch));
+    static char ids[RA_PKG_MAX_FIGURES][RA_TEXT_ID_CAP];
+    if(scratch == NULL) return 0;
+    int count = 0;
+    for(int ci = 0; ci < m->chapter_count && count < cap; ci++) {
+        const ra_chapter_meta_t *meta = &m->chapters[ci];
+        if(load_figs(package_dir, meta, scratch, ids) <= 0) continue;
+        char path[RA_PKG_PATH_CAP + 512];
+        snprintf(path, sizeof(path), "%s/%s", package_dir, meta->text);
+        FILE *f = fopen(path, "rb");
+        if(f == NULL) continue;
+        char *line = NULL, *prev = NULL;
+        size_t linecap = 0;
+        int pending = -1;            /* figure waiting for a look at the next line */
+        while(getline(&line, &linecap, f) >= 0) {
+            char *t = trim_ws(line);
+            if(*t == '\0') continue;
+            if(pending >= 0) {
+                figure_caption_of(prev, t, out[pending].number, out[pending].caption, sizeof(out[pending].caption));
+                pending = -1;
+            }
+            if(count >= cap || strncmp(t, "[Figure ", 8) != 0) continue;
+            char tid[RA_TEXT_ID_CAP];
+            if(ra_make_text_id(meta->id, t, tid) != 0) continue;
+            for(int k = 0; k < scratch->fig_count; k++) {
+                if(strcmp(ids[k], tid) != 0) continue;
+                ra_book_figure_t *bf = &out[count];
+                memset(bf, 0, sizeof(*bf));
+                bf->chapter = ci;
+                bf->number = atoi(t + 8);
+                bf->meta = scratch->figs[k];
+                free(prev);
+                prev = strdup(t);
+                figure_caption_of(t, NULL, bf->number, bf->caption, sizeof(bf->caption));
+                pending = prev ? count : -1;
+                count++;
+                break;
+            }
+        }
+        free(line);
+        free(prev);
+        fclose(f);
+    }
+    free(scratch);
+    return count;
+}

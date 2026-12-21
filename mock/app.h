@@ -134,16 +134,21 @@ void app_set_frame_work_us(app_t *app, uint32_t us);
 const ra_figure_pace_t *app_figure_pace(const app_t *app);
 size_t app_figure_got(const app_t *app);
 
-/* ---- F7 physical keys ------------------------------------------------------ */
+/* ---- Physical keys -------------------------------------------------------- */
 /* Synthetic physical Play/Pause events, the same codes the device mailbox
  * carries (app/ra_keys.h RA_KEY_*): 1 click toggles, 2 clicks = next
- * sentence, 3 clicks = previous sentence (restart after 2 s). Each shows
- * the edge-press echo like the device key path. low_lead stands in for
- * "fewer than 2 PCM blocks queued" (static echo). Returns the RA_UI_ECHO_*
- * action shown, or -1 with no book open. In the window: P/space, ], [. */
+ * sentence, 3 clicks = previous sentence (restart after 2 s). Returns the
+ * APP_KEY_ACT_* action taken (the device key_feedback codes), or -1 with
+ * no book open. low_lead is ignored (kept for callers). In the window:
+ * P/space, ], [. There is no on-screen echo (F7 was dropped). */
 #define APP_KEY_TOGGLE 1
 #define APP_KEY_NEXT   2
 #define APP_KEY_BACK   3
+#define APP_KEY_ACT_UNAVAILABLE 0
+#define APP_KEY_ACT_PLAY        1
+#define APP_KEY_ACT_PAUSE       2
+#define APP_KEY_ACT_NEXT        3
+#define APP_KEY_ACT_PREV        4
 int app_key_press(app_t *app, int code, int low_lead);
 
 /* Logging helper: prints "[readalong-mock] ..." to stdout unless quiet. */

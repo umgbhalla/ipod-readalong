@@ -20,6 +20,9 @@ typedef struct {
     int16_t sentence;
 } fig_meta_t;
 
+/* Parse one .figs row (the line is split in place); 1 when valid. */
+int fig_parse_row(fig_meta_t *f, char *line);
+
 /* The UI borrows these pointers. Keep each view at a stable address. */
 typedef struct {
     ra_chapter_t chapter;

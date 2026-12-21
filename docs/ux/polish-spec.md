@@ -33,11 +33,9 @@ measured from the advance widths in ui/fonts/*.c.
    non-target space to the next control. Exceptions, stated once: (a) list rows
    (Contents, Library, Settings is not a list) stack with no gap and a 1 px rule,
    and show a full-row pressed state; every list starts 8 px below its top bar
-   (y 52), so the first row keeps the gap to Back and the gear; (b) the two
-   page-turn margins are 24 px wide because they are a fallback to swipes, and
-   they adjoin the text column with no gap (the column and the margins are one
-   continuous tap surface whose zones are told apart by x, 7.3). The selftest
-   exempts the margins by identity, never by width.
+   (y 52), so the first row keeps the gap to Back and the gear. There are no
+   page-turn tap margins (dropped after the rc3.1 device test: pages turn by
+   swipe only), so the selftest has no exemption by width or identity.
 3. **One meaning per target.** A target never changes what it does without also
    changing how it looks (fill colour and icon), and the play/pause target never
    changes meaning at all.
@@ -64,7 +62,6 @@ measured from the advance widths in ui/fonts/*.c.
 | Chrome font | F8 made Vibes Mono the UI font. Glyph and native-fit audits: chrome in Inter. | Vibes Mono stays the default **book** face and the screen-title face. All controls, lists, times and the strip use Inter. | Monospace widths caused every clip in the review ('Vibes', 'Ch1·1/3', the strip). Vibes' dotted zero misreads in times. The human's choice still shapes every page of text. |
 | Pressed state | Contrast: a darker paper (#E2D6BE). Native-fit: accent fill. | Accent fill + on_accent content for buttons, rows, strip and segments; tint for sentences. | 1.15-1.25:1 paper shifts are invisible under a finger; accent is 5.3:1+ and matches stock blue selection. |
 | Strip | Hit-test: split play/pause from Follow. Native-fit/F9: whole strip accent "Now reading". | Two fixed targets always: play/pause A and slot B. B is accent-filled only when its action is "go somewhere". | Play/pause never moves or changes meaning; browsing still gets the loud F9 cue. |
-| Edge dent ink | Contrast: palette ink. Native-fit: accent. | Dent in ink (glass edge), tile and paused tab in accent fill with on_accent icon. | Dent reads as the edge pressing in; tile/tab read as UI in the theme. |
 | Library-by-edge-swipe | Hit-test: make it deliberate or drop it. Human: swipes did not work. | Keep, deliberate: start x < 16 and travel >= 60 px. A shorter edge swipe is "previous page". | Library keeps narration, so a mistaken trigger is recoverable from the Now reading row. |
 | Settings layout | Native-fit: drill-down rows. Hit-test/contrast: one segmented group per row. | One labelled row per setting, segments on the right; sleep timer gets its own two-line row. Fits without scrolling. | Drill-down adds screens and taps for two-value settings. |
 | Panel title position | Glyph/native-fit: back on the left. Native-fit: centred title. | Back on the left on every bar; every title (Library, Contents, Settings, Figure N) centred on the screen (x 120) in `64..176` in Inter SemiBold 20. | One header system on every screen: a title centred in 88..188 sat at x 138 and read as left-aligned next to Back on Contents and Settings while Library (no Back) read as centred. The 112 px box clears the "Back" ink (ends x 63) and the gear / Fit (start x 196); a title is not a target, so it may sit over Back's empty hitbox. |
@@ -92,8 +89,8 @@ palette so `ra_theme_recolor_tree` still maps light to dark one to one;
 | ink_body | #332C25 | #D6CCBA | book text | 12.11 / 11.03 |
 | ink_soft | #6E6455 | #A99E8C | secondary text, times, row labels, chevrons, preview lines | 5.12 / 6.65; 4.63 / 6.00 on surface |
 | ink_faint | #857964 | #7A7062 | disabled icons and labels | 3.76 / 3.61; 3.41 / 3.26 on surface |
-| accent | #4A5E73 | #9DB4CC | nav text (Library, Back), icons on bars, progress fill, the paused edge notch | 5.89 / 8.21; 5.34 / 7.42 on surface |
-| accent_fill | #4A5E72 | #3D5166 | selected segment, pressed fill, strip B when it navigates, edge tile and dent | deep slate in both themes with light text, so selected never reads as disabled; only 2.14:1 on dark paper, so never a graphic on paper by itself (the paused notch is accent) |
+| accent | #4A5E73 | #9DB4CC | nav text (Library, Back), icons on bars, progress fill, figure row words | 5.89 / 8.21; 5.34 / 7.42 on surface |
+| accent_fill | #4A5E72 | #3D5166 | selected segment, pressed fill, strip B when it navigates | deep slate in both themes with light text, so selected never reads as disabled; only 2.14:1 on dark paper, so never a graphic on paper by itself (the paused notch is accent) |
 | accent_down | #394A5C | #2C3B4B | pressed fill on an already-selected segment, pressed progress track | |
 | on_accent | #FFFAF0 | #F4ECDE | text and icons on accent_fill / accent_down, pressed progress fill | 6.44 / 6.97 on accent_fill; 8.75 / 9.76 on accent_down |
 | mark_tint | #DCE4EB | #2A3440 | current sentence, current chapter row, Now reading row, sentence pressed | |
@@ -103,7 +100,6 @@ palette so `ra_theme_recolor_tree` still maps light to dark one to one;
 | warn | #9A4A1E | #E0A070 | problem text and warning icon (always with an icon) | 5.49 / 7.88; 4.97 / 7.11 on surface |
 | toast_bg | #E5DBC8 | #36312A | Library toast, a raised panel with a 1 px line_strong border in both themes | |
 | toast_ink | #26211C | #F3EBDC | text on toast | 11.62 / 10.88 |
-| bezel | = accent_fill | = accent_fill | edge dent and tick (not in the recolour walk); the slate of the tile, not ink | 6.4 / 2.1 (decoration) |
 | cream, check_ink, cover hues | unchanged | unchanged | covers and cover badge; covers get a 1 px line border in dark | |
 
 Removed roles: `paper_hover`, `row_current`, `hilite`, `ink_active`, `badge`,
@@ -162,13 +158,11 @@ once; state change is one `lv_image_set_src`.
 | settings (gear, 6 teeth, open centre) | 20 | Reader and Library top bar | accent |
 | chevron_right | 16, 20 | Contents, Library rows (16); strip B while browsing, spoken page later (20) | ink_soft / on_accent |
 | chevron_left | 20 | strip B while browsing, spoken page earlier | on_accent |
-| play, pause | 20, 16 | strip A (20), edge tile (16), pause 16 on the paused Contents current row and Library Now reading row | ink (A), on_accent (tile), accent (rows) |
-| next_sentence, prev_sentence | 16 | edge tile | on_accent |
-| unavailable (dash) | 16 | edge tile | on_accent |
+| play, pause | 20, 16 | strip A (20), pause 16 on the paused Contents current row and Library Now reading row | ink (A), accent (rows) |
 | now_reading (speaker, two waves) | 16, 20 | Contents current row and Library Now reading meta line while narration plays (16; pause 16 when paused, so the icon never contradicts "Paused"), strip B browsing and resumed (20) | accent / on_accent |
 | return (curved arrow) | 20 | strip B "Back to where I was" | on_accent |
 | bookmark (filled) | 16, 20 | Contents Bookmarks header and right-margin mark (16), notice (20) | accent |
-| figure (picture) | 16 | reader figure row | accent |
+| figure (picture) | 16 | reader figure row, Contents Figures header | accent |
 | audio_off (speaker with cross) | 20 | Not narrated, Audio unavailable, Audio not linked | ink_soft / warn |
 | warning (triangle) | 20 | Audio doesn't match, Could not load, Not enough memory | warn |
 | check | 16, 20 | Library "Finished" and cover badge (16), Position saved (20) | ink_soft / accent |
@@ -212,25 +206,23 @@ selected = accent_fill, no border, on_accent content.
 | Back "Library" | `0..80 x 0..44` | icon `8..28 x 12..32`, label x 30..76 | saves, goes to Library, narration continues |
 | Contents button | `88..188 x 0..44` | flex centred: contents 16 + 4 px + label (ui, ink), max label 80 px (16 + 4 + 80 fills the 100 px button) | label forms, the first that fits 80 on every page of the chapter (measured with the widest page number, so a page turn never changes the form): `Ch 2 · p 3/3` (79), `12 · p 14/22`, `p 128/384`, `128/384` ("p" says the count is pages) |
 | Settings button | `196..240 x 0..44` | gear 20 at `208..228 x 12..32` | |
-| Left page margin | `0..24 x 52..376` | nothing | tap = previous page |
-| Right page margin | `216..240 x 52..376` | nothing (bookmark marks may sit here, not clickable) | tap = next page |
-| Text column | `24..216 x 52..376` | sentences | one clickable container; hit-test in 7.3 |
-| Sentence label | x `24..216`, height per layout | pad 6 left/right, 4 top/bottom; text x 30..210 (180 px) | not clickable itself |
+| Text column | `0..240 x 52..376` (the full width: no tap margins) | sentences set in `16..224` (208 px, 16 px paper each side) | one clickable container; hit-test in 7.3 by y only, so a tap beside the text picks the sentence at that height |
+| Sentence label | x `16..224`, height per layout | pad 6 left/right, 4 top/bottom; text x 22..218 (196 px) | not clickable itself |
 | Highlight tint | the current sentence's box | mark_tint fill, radius 0 | text switches to mark_ink |
-| Highlight bar | `20..24` x the current sentence's y range | mark_bar | in the margin, not a target |
-| Bookmark mark | `220..236` x first line of a bookmarked sentence (16 px) | bookmark 16 accent | static, not clickable |
-| Figure row | like a sentence | figure 16 accent at x 30 + caption without the "[Figure N]" prefix, accent | tap opens the viewer; never highlighted |
+| Highlight bar | `12..16` x the current sentence's y range | mark_bar | in the side margin, not a target |
+| Bookmark mark | `224..240` x first line of a bookmarked sentence (16 px) | bookmark 16 accent | static, not clickable |
+| Figure row | `16..224` x 44 (RA_UI_FIG_ROW_H), one per figure, alone on its line | surface fill, 1 px line border; figure 16 accent at `22..38`, "Figure N" body font accent in `42..198` (with " · caption" cut to one line with "…" only when no "Figure N. caption" line follows), chevron_right 16 ink_soft at `202..218`, all centred in the 44 px | tap anywhere on its 44 px height (any x) opens the viewer; never highlighted; pressed: line fill |
 | Status strip | `0..240 x 384..432` | see 7.5 | |
-| Edge layer | `0..20` around each key y | see section 12 | never clickable |
 
-The 8 px dead gap between margin and column (RA_UI_TARGET_GAP) is removed: the
-column grows from 176 to 192 px (about 21 Vibes cells). The margin/column seam is
-unambiguous because the column container is the only target between x 24 and 216.
+rc3.1 device feedback: the 24 px page-turn tap margins are gone (swipes worked;
+the margins only stole taps meant for sentences). The text is set 208 px wide with
+16 px of paper each side, and the column container is the only target across the
+whole 240 px width, so sentences own the full width.
 
 ### 7.2 Highlight
 
 - Current sentence: mark_tint behind the full sentence box, mark_ink text, and a
-  4 px mark_bar in `20..24` spanning the same y range. Square corners, no padding
+  4 px mark_bar in `12..16` spanning the same y range. Square corners, no padding
   change, so it never reflows. Moving the highlight = restyle two labels and move
   one bar object: three invalidations, as today.
 - Audio-only passage: tint and bar clear; the strip keeps "Playing" and its time.
@@ -251,11 +243,12 @@ Taps on the column resolve by the finger's y, not by object boxes:
    boundary sits in the gap between the boxes and each band then grows away
    from it, into a neighbour that keeps 44 px or into free rows down to the
    next-page zone, so both keep 44 px (239..283 and 283..327, zone 49 px).
-3. y below the last item's band: next page. Pages are laid out in
+3. y below the last item's band: nothing (pages turn by swipe only). Pages are laid out in
    `RA_UI_PAGE_BUDGET` = 324 - 4 - 44 - 10 = 266 px, so this zone is at least
    `RA_UI_NEXT_MIN_PX` = 44 px tall on every page in both fonts (it was 6..18 px
    on full pages when the text could run to the column end) and the last item
-   keeps a 44 px band of its own. Every row of the column does one of the three.
+   keeps a 44 px band of its own. A figure row's band is its own 44 px box: the
+   neighbours' bands stop at its edges. Every row of the column does one of the three.
 Release with travel >= 10 px is never a tap (section 13).
 
 ### 7.4 Page fill (fix for the empty bottom)
@@ -297,14 +290,14 @@ States of B, highest priority first. Text is ui unless stated.
   with slate and a tap right after a swipe cannot pause by surprise.
 - While browsing the strip's B fill and its left/right chevron are the F9 cue. No
   chevron is drawn in the page margins: pages turn sideways, and a 10 px up/down
-  mark at the margin read as "scroll vertically" and crowded the edge notch.
+  mark at the margin read as "scroll vertically".
 - Time text changes at most once per second; the label is fixed width, so a tick is
   one small invalidation. Word and icon change only on play-state change.
 - Sleep timer end: state 2 "Sleep timer · Paused", A shows play.
 
 ### 7.6 Screens to render (both themes, both fonts where text differs)
 
-following playing; following paused (paused tab visible); browsing earlier page;
+following playing; following paused; browsing earlier page;
 browsing later page; resumed; each notice; each error; book end; Back to where I
 was; figure row; bookmark mark; preview lines at page end; pressed sentence;
 pressed A; pressed B (browsing: accent_down; following: unchanged, B is a label
@@ -323,12 +316,20 @@ in its surface states, 7.5).
 | Chapter row i | `0..240 x 52+72i .. 52+72i+72` (72 px: 71 of content + the 1 px rule, end-exclusive) | number ui ink_soft right-aligned in `16..36` on every row; title row font ink `44..204` at row y+8, up to two lines (dots after the second); a one-line title is centred in the row with its second line right below it (no empty line between them); second line ui ink_soft `44..204` at y+50..68 under a two-line title: duration "18:02" (36), current "12:40 left · 22%" (104), finished check 16 + duration; chevron_right 16 at `216..232`, centred |
 | Current chapter row | same | mark_tint fill, mark_bar `0..4` full row height, the number stays, now_reading 16 accent (pause 16 while paused) in front of the second line at `44..60` (the line moves to x 64), title mark_ink, second line ink_soft (4.52 / 4.78 on tint) |
 | Loading row | same | second line "Loading…" (65) until CH_READY (`ra_ui_set_chapter_loading`); the panel stays open until then |
-| Bookmarks header | `0..240 x h..h+36`, not a target | surface; bookmark 16 accent at `16..32`, "Bookmarks" (74) ui ink_soft at x 38 |
+| Figures header | `0..240 x f..f+36` (f = end of the chapter rows), not a target | surface; figure 16 accent at `16..32`, "Figures" ui ink_soft at x 38 |
+| Figure row k | 58 pitch, hitbox `f+36+58k .. +58` with the rule inside, full width | "Figure 2 · Ch 2" row font ink at x 16; the caption ui ink_soft `16..204` one line ending in "…"; chevron_right 16 at `216..232`; tap opens the figure viewer on it (Back returns to Contents); pressed: full-row accent_fill |
+| Bookmarks header | `0..240 x h..h+36` (h = end of the Figures section, or of the chapters), not a target | surface; bookmark 16 accent at `16..32`, "Bookmarks" (74) ui ink_soft at x 38 |
 | Bookmark row | 58 pitch (RA_UI_BOOKMARK_ROW_H, hitbox `h+36+58k .. +58` with the rule inside) | "Ch 3 · 12:04" (79) row font ink at x 16; snippet ui ink_soft `16..204` one line ending in "…"; chevron_right |
 | Bookmark row, long-press 600 ms | | a confirmation, not a link: warn "Tap again to remove" (156, row font) over ink_soft "Tap elsewhere to keep it" (163), and the chevron is hidden; a tap on the row within 3000 ms removes (notice "Bookmark removed"), any other tap or the timeout restores it |
 
-No 32-row cap (scrolling list, `RA_MAX_CHAPTERS`). The Bookmarks section exists only
-when the book has bookmarks; it follows the chapters. On open, the list scrolls (no
+No 32-row cap (scrolling list, `RA_MAX_CHAPTERS`). Order: chapters, Figures,
+Bookmarks. The Figures section (rc3.1 device feedback: no figure could be found)
+lists every figure of the book, up to 64 (`RA_UI_MAX_FIGURES`), in book order,
+whatever Settings → Figures says (Off only drops the rows from the text); it is
+absent when the book has none. The host builds the list (mock at load; device one
+chapter per frame after the book opens, trace `RAFIGIX`) and calls
+`ra_ui_figures_changed`; the section is rebuilt only when the count changes. The
+Bookmarks section exists only when the book has bookmarks. On open, the list scrolls (no
 animation) so the current row is visible.
 
 ---
@@ -349,10 +350,10 @@ this table):
 | Speed | "Speed" | 0.5× `84..128 x 160..204`, 1× `136..180`, 2× `188..232` | text; "0.5×" not "½×": the ½ glyph drew smaller than 1 and 2 and spaced the × differently |
 | Figures | "Figures" | On `84..154 x 214..258`, Off `162..232` | text |
 | Sleep timer | "Sleep" / "timer" | Off `84..154 x 268..312`, 15 min `162..232`; 30 min `84..154 x 320..364`, 60 min `162..232` | text |
-| Play key feedback | "Play key" / "feedback" | Animated `84..154 x 374..418`, Still `162..232` | text: how a press of the physical Play/Pause key is echoed at the screen edge beside it (a moving dent, or a still tick); was "Key press at screen edge: Animated / Simple" |
 
 Rows are 10 px apart vertically, segments 8 px apart horizontally (gaps >= 8 px
-everywhere); `418..432` is panel paper (opaque). No scrolling. Theme switch: the panel restyles at once and stays open; the hidden
+everywhere); `364..432` is panel paper (opaque). The "Play key feedback" row
+(Animated / Still) went with F7. No scrolling. Theme switch: the panel restyles at once and stays open; the hidden
 reader under it is restyled when the panel closes (one tree walk, not during the
 tap: a full walk plus the panel redraw cost a 430 ms loop while narrating). Speed shows the existing
 not-wired-on-device caveat until codex wires it. A press on a segment that
@@ -417,22 +418,13 @@ refused). Figure labels are drawn at 11 px or more in the 1x copy.
 
 ---
 
-## 12. Edge press (F7, revised)
+## 12. Edge press (F7): dropped
 
-| Part | Rect | Ink | Change from today |
-|---|---|---|---|
-| Dent region | `0..14 x key_y-48..key_y+48` | bezel (= accent_fill, the tile's slate) | was 6 x 80 near-black / off-white; an ink crescent read as a rendering tear; depth at hold 12 px (was 4) |
-| Tile | `0..20 x key_y-16..key_y+16`, radius 4 on the right corners | accent_fill, icon 16 on_accent centred at x 2..18 | was 18 x 26 in bezel colour with » « font glyphs |
-| Tile icon | 16 px | play, pause, next_sentence, prev_sentence, unavailable | was font glyphs |
-| Paused notch | `0..6 x key_y_play-20..key_y_play+20`, radius 3 | accent (5.89:1 light, 8.21:1 dark on paper; accent_fill was 2.14:1 on dark paper, below the 3:1 floor for graphics), no icon; a mark that points at the physical key, not a control (the left margin under it still turns the page); hidden while a press shows its dent and tile, in error, at book end and under Contents and Settings (rule 4) | the 18 x 32 tab with a play icon read as an on-screen play button, but taps on it turned the page |
-| Reduce motion / low lead tick | `0..3 x key_y-48..key_y+48` | bezel | was 2 px |
-
-Precomputed A8 frames: 14 x 96 at 50 %, 100 %, 60 %, 25 % depth and the tick
-(about 6.7 KB, once at create). Sequence and budget unchanged: at most 6 region
-redraws per press, the tile's show and hide, nothing while idle, static when the
-audio lead is under 2 blocks. The tile overlaps the highlight bar column (x 20..24)
-by 0 px. Key centres stay 40 / 115 / 189 with settings.cfg calibration. Reads at
-arm length: the hold dent is 1.5 mm deep and 12 mm tall, the tile 2.5 x 4 mm.
+Dropped after the rc3.1 device test (2026-12-21): the dent, tile, paused notch,
+the "Play key feedback" setting and the `motion=` / `key_y_*=` settings are
+gone (old lines in settings.cfg are ignored and dropped on the next save). The
+physical Play/Pause key still plays, pauses and steps sentences; the device
+logs each action as `RAKEYACT` but draws nothing for it.
 
 ---
 
@@ -440,7 +432,7 @@ arm length: the hold dent is 1.5 mm deep and 12 mm tall, the tile 2.5 x 4 mm.
 
 Constants (ra_ui.h): `RA_UI_TAP_SLOP 10` (px, about 1.25 mm), `RA_UI_SWIPE_MIN_PX 40`,
 `RA_UI_EDGE_PX 16`, `RA_UI_EDGE_TRAVEL 60`, `RA_UI_SWIPE_MAX_MS 1000`,
-`RA_UI_LONG_PRESS_MS 600`, `RA_UI_KEY_GUARD_MS 300`.
+`RA_UI_LONG_PRESS_MS 600`.
 
 Classification of one press (the same tracker for LVGL gestures and the release
 delta; the LVGL gesture path uses the real dx, dy, never a synthetic axis).
@@ -450,7 +442,7 @@ press, not the distance at the release: a drift out and back is still a drift
 - travel < 10 px and released before 600 ms: **tap** (`LV_EVENT_SHORT_CLICKED`).
 - travel < 10 px and held 600 ms: **hold** (CLICKED afterwards is swallowed). A
   hold has one meaning: a drag that follows it is not a swipe, and on a control
-  (margins, strip, buttons, segments) a press held 600 ms is not a tap.
+  (strip, buttons, segments, figure rows) a press held 600 ms is not a tap.
 - a press whose page turned under the finger (auto-turn) is dropped on release.
 - 10 <= travel < 40: **nothing** (`lv_indev_reset` on release; no tap, no swipe).
 - travel >= 40 within 1000 ms: **swipe** along the dominant axis (|dx| >= |dy|
@@ -458,17 +450,16 @@ press, not the distance at the release: a drift out and back is still a drift
   release delta) check the 1000 ms, so a press held and then flicked is never a
   swipe, whatever the finger speed.
 - the hold is tracked for every press (reader, Contents, Settings), not only on a
-  sentence or a bookmark row: a still press past 600 ms on a margin, the strip, the
+  sentence or a bookmark row: a still press past 600 ms on the strip, the
   top bar, a segment or a chapter row followed by a drag does nothing.
 - a still press released on the first read at or past 600 ms is a hold (on a
   sentence it bookmarks; on a bookmark row it asks to remove), never nothing.
 
 | Screen | Input | Zone (press start) | Action |
 |---|---|---|---|
-| Reader | tap | sentence band (7.3) | seek, follow on |
-| Reader | tap | column below last sentence/preview | next page |
-| Reader | tap | left margin `0..24 x 52..376` | previous page; ignored within 300 ms after any hardware key event (thumb on the keys) |
-| Reader | tap | right margin `216..240 x 52..376` | next page |
+| Reader | tap | sentence band (7.3), any x `0..240` | seek, follow on |
+| Reader | tap | figure row (its 44 px height, any x) | open the figure viewer |
+| Reader | tap | column below last sentence/preview | nothing (pages turn by swipe only) |
 | Reader | hold | sentence | bookmark added (notice 2), mark appears; on an existing bookmark: notice "Already bookmarked", nothing removed (removal only from Contents, which asks first); with 16 bookmarks: notice "Bookmarks full", nothing added or dropped |
 | Reader | swipe left | x >= 16, any y (the top bar too) | next page |
 | Reader | swipe right | x >= 16, any y (the top bar too) | previous page |
@@ -485,7 +476,7 @@ press, not the distance at the release: a drift out and back is still a drift
 | Figure viewer | double tap | image | Fit / 2x |
 | Figure viewer | pinch | image | zoom about the fingers |
 | Figure viewer | swipe right from x < 16, travel >= 60, at Fit only | | back |
-| Any | Play/Pause key 1 / 2 / 3 clicks | | play-pause / next sentence / back rule, with edge echo |
+| Any | Play/Pause key 1 / 2 / 3 clicks | | play-pause / next sentence / back rule (no on-screen echo) |
 
 LVGL's gesture event comes on the read that crosses its threshold: the tracker
 uses that read's point (not the previous PRESSING one), and a right swipe from
@@ -509,8 +500,8 @@ on release, no animation. Allowed while audio plays (user-initiated, bounded).
 | Strip B (accent states 3 and 4) | accent_down |
 | Strip B (surface states) | none: B is a status label there, not a target (7.5), so a press shows nothing and the hit test resolves to the reader root |
 | Sentence | line fill (ink_body text, no bar) while the finger is down, the current sentence too (its bar stays), so a press never looks like the highlight moved |
-| Figure row | mark_tint |
-| Page margins | none (fallback targets; the page turn is the feedback) |
+| Figure row (reader) | line fill, words stay accent |
+| Figure row (Contents) | full-row accent_fill, text and icons on_accent (a list row) |
 | List rows (Contents, Library, Now reading) | full-row accent_fill, all text and icons on_accent |
 | Segment unselected | accent_fill, on_accent |
 | Segment selected | accent_down, on_accent |
@@ -528,9 +519,11 @@ side.
 
 Reader (all states in 7.6), Contents (current, loading, bookmarks, remove-bookmark
 prompt), Settings (each selection once), Library (rows, Now reading row, finished,
-new, empty, toast), figure viewer (fit, zoomed, low memory, loading), edge press
-(each frame of play/pause/next/prev, paused tab, reduced tick), pressed state of
-every target class in section 14.
+new, empty, toast), Contents Figures section (`81_contents_figures_<theme>`), reader figure row
+(`82_reader_figure_row_<theme>`), figure viewer (fit, zoomed, low memory,
+loading; `83_contents_figure_viewer_light` opened from Contents), pressed state
+of every target class in section 14. The edge-press goldens (48-58) were deleted
+with F7.
 
 Removed: the old on-demand chrome golden `16_persistent_chrome.png` and its
 `step_on_demand_chrome` selftest step (fix 16); 00-21 and 40-41b are regenerated or
@@ -548,12 +541,12 @@ deleted so no review judges a stale layout.
    the dominant axis; a swipe on the Library list opens nothing).
 3. **Target geometry**: every clickable object (with or without a handler, at any
    width; an ADV_HITTEST area by its real touch area) is >= 44 x 44 and >= 8 px from
-   its neighbours, except list rows and page margins (rule 2), on the Reader,
+   its neighbours, except list rows (rule 2), on the Reader,
    Contents, Settings, the Library (with and without Now reading), Library Settings
    and the figure viewer at Fit and zoomed, in both themes. The scan holds 256
    targets and fails (never drops them) past that. The text column is scanned row
    by row on every page of every chapter in both book fonts: no row does nothing,
-   the next-page zone is >= 44 px and the item above it owns >= 44 px (7.3). The
+   the free zone under the last item is >= 44 px and inert, and the item above it owns >= 44 px (7.3). The
    Settings segments are checked against the section 9 table.
 4. **Glyph coverage**: walk every `lv_label` on every screen, both themes, both
    font families, and fail on any `is_placeholder` glyph through the fallback chain.
@@ -569,8 +562,7 @@ deleted so no review judges a stale layout.
 9. **Misfires**: a 30 px out-and-back drift and a 15 px out-and-back in three
    reads open nothing on a Library row and choose nothing on a Settings segment;
    a still 700 ms press on a row is a hold, a still 460 ms press is a tap; strip B
-   is not clickable while it shows a status; the paused notch is hidden under
-   Contents and Settings and is >= 3:1 on paper in both themes; one Library row
+   is not clickable while it shows a status; one Library row
    reads the same in light and dark for the same saved position.
 
 ---
@@ -581,7 +573,7 @@ deleted so no review judges a stale layout.
 |---|---|---|
 | 1 | Chapter label | 7.1 Contents button (icon + Inter, fallback forms) |
 | 2 | Highlight | 7.2 |
-| 3 | Dead space | 7.1 column 192 px, 7.3 tap below = next page, 7.4 preview lines |
+| 3 | Dead space | 7.1 column 208 px (was 192 with tap margins), 7.4 preview lines |
 | 4 | Strip: play/pause separate | 7.5 target A |
 | 5 | Strip: no clipping, Inter times | 7.5, 4 |
 | 6 | Strip: browsing cue | 7.5 state 4 (B fill and its left/right chevron) |
@@ -605,20 +597,18 @@ deleted so no review judges a stale layout.
 ## 18. Cut (adds idle work or complexity for little gain)
 
 Stock gradient bars; chapter-end "Next: Ch 4" prompt; chapter title flash after a
-switch; looping or periodic marquee; marquee while playing; pulsing paused tab;
+switch; looping or periodic marquee; marquee while playing; the F7 edge echo;
 pinned page-turn chevrons in the margins; momentum scrolling; drill-down Settings
 screens; speed, library and bookmark-outline icons; a separate 27 px status bar;
-words in the edge tile; Library hero mode; the "Dark"/"Light" word and "Figures"
+page-turn tap margins; Library hero mode; the "Dark"/"Light" word and "Figures"
 footer in the Library.
 
 ## 19. Edits other docs need when this is built (not part of this commit)
 
 - docs/expectation-spec.md: highlight contrast rule (section 3 wording); Library
   top/bottom bar table (gear, no footer, rows always); Reader top-bar and strip rows
-  (two targets, B states, icon ids instead of ▶ ❚❚); text column 24..216; swipe
-  thresholds (section 13); edge dent ink and sizes; Settings key echo "Full / Less".
-- docs/goals.md: F7 tile glyphs and ink; F8 "Inter fallback for ▶ ❚❚" (false:
+  (two targets, B states, icon ids instead of ▶ ❚❚); text column 16..224 with no tap
+  margins; swipe thresholds (section 13).
+- docs/goals.md: F7 dropped; F8 "Inter fallback for ▶ ❚❚" (false:
   icons are images) and "UI font" scope; F9 strip text as icon ids.
-- docs/ux/edge-press/README.md and ui/ra_edge.h: region 14 x 96, tile 20 x 32,
-  tab 6 x 40, ink roles.
 - ui/ra_theme.c header contrast table and the selftest contrast checks.

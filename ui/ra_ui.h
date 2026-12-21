@@ -30,25 +30,25 @@ extern "C" {
 /* Geometry (docs/ux/polish-spec.md section 7.1), 240 x 432:
  *   top bar      0..44   Back "Library" 0..80 | Contents 88..188 | gear 196..240
  *                        (panel titles elsewhere: centred on the screen in 64..176)
- *   text        52..376  page-turn margins 0..24 and 216..240 (tap = prev /
- *                        next page); the text column 24..216 is the only
- *                        target between them (no dead gap)
+ *   text        52..376  ONE target 0..240 wide: taps resolve by y alone
+ *                        (sentences own the full width); text is set in
+ *                        16..224 (16 px side margins, 208 px column). Pages
+ *                        turn by swipe only (no tap margins).
  *   status strip 384..432 two fixed targets: A play/pause 0..48, B slot 56..240
  * Every tappable control is at least 44 x 44 with 8 px between neighbours;
- * the two page margins (24 px, a fallback to swipes) and list rows are the
- * stated exceptions. */
+ * list rows are the stated exception. */
 #define RA_UI_HEADER_H          44
-#define RA_UI_TEXT_COL_X        24
+#define RA_UI_TEXT_COL_X        16    /* text inset; the tap target spans 0..240 */
 #define RA_UI_TEXT_COL_Y        52
-#define RA_UI_TEXT_COL_W        192
+#define RA_UI_TEXT_COL_W        208
 #define RA_UI_TEXT_COL_H        324   /* 52 .. 376 */
 #define RA_UI_STRIP_Y           384
 #define RA_UI_STRIP_H           48
 #define RA_UI_STRIP_A_W         48    /* play/pause target 0..48 */
 #define RA_UI_STRIP_B_X         56    /* slot target 56..240 */
-#define RA_UI_MARGIN_W          24    /* page-turn tap margins left and right */
+#define RA_UI_SIDE_MARGIN       16    /* paper beside the text; part of the column target */
 #define RA_UI_TARGET_GAP        8
-#define RA_UI_MARK_BAR_X        20    /* 4 px current-sentence bar 20..24 */
+#define RA_UI_MARK_BAR_X        12    /* 4 px current-sentence bar 12..16 */
 #define RA_UI_MARK_BAR_W        4
 /* Strip errors (7.5 state 1): line 1 says what is wrong, line 2 what still
  * works. Each fits B's 144 px. */
@@ -75,7 +75,6 @@ extern "C" {
 #define RA_UI_EDGE_TRAVEL       60
 #define RA_UI_SWIPE_MAX_MS      1000
 #define RA_UI_LONG_PRESS_MS     600
-#define RA_UI_KEY_GUARD_MS      300   /* left-margin taps ignored after a key event */
 #define RA_UI_HIT_BAND          8     /* a tap within 8 px of a sentence picks it */
 #define RA_UI_MIN_TAP_PX        44    /* a sentence shorter than this gets a band this tall */
 #define RA_UI_HIT_EXT_MAX       10    /* how far that band reaches past a one-line box (>= 24 px) */
@@ -91,7 +90,10 @@ extern "C" {
 #define RA_UI_SENT_PAD_H        6
 #define RA_UI_SENT_PAD_V        4
 #define RA_UI_SENT_TEXT_W       (RA_UI_TEXT_COL_W - 2 * RA_UI_SENT_PAD_H)
-#define RA_UI_FIG_ICON_W        20    /* figure row: 16 px icon + 4 px before the caption */
+#define RA_UI_FIG_ICON_W        20    /* figure row: 16 px icon + 4 px before "Figure N" */
+#define RA_UI_FIG_ROW_H         44    /* figure row: one line, a full 44 px target */
+#define RA_UI_FIG_CHEV_W        20    /* figure row: 16 px chevron at the right + 4 px */
+#define RA_UI_MAX_FIGURES       64    /* Contents Figures section rows */
 #define RA_UI_SENT_GAP          2
 #define RA_UI_PARA_EXTRA        5
 #define RA_UI_SENT_RADIUS       0
@@ -105,6 +107,8 @@ extern "C" {
 #define RA_UI_CONTENTS_TITLE_CHILD  3
 
 #define RA_UI_MAX_CHAPTER_BUTTONS RA_MAX_CHAPTERS
+
+struct ra_ui_figure_info;
 
 typedef struct {
     void *ctx;
@@ -163,20 +167,36 @@ typedef struct {
      * Contents removed one). The host persists ra_ui_bookmarks(). */
     void (*bookmarks_changed)(void *ctx);
 
+    /* Optional: the Contents "Figures" section (below the chapters, above
+     * Bookmarks) lists every figure of the book in reading order. The
+     * section is hidden while figure_count returns 0 (or is NULL).
+     * figure_info fills row i and returns 0, or -1 to leave it out;
+     * open_book_figure opens the viewer on figure i (the reader stays where
+     * it is; closing the viewer returns to the reader). A host that learns
+     * its list in steps calls ra_ui_figures_changed() when it grows. */
+    int (*figure_count)(void *ctx);
+    int (*figure_info)(void *ctx, int index, struct ra_ui_figure_info *out);
+    void (*open_book_figure)(void *ctx, int index);
+
 } ra_ui_callbacks_t;
+
+/* One Contents Figures row: "Figure 3 · Ch 2" over a one-line caption. */
+typedef struct ra_ui_figure_info {
+    int chapter;        /* 0-based chapter index */
+    int number;         /* N of the book's "[Figure N]" marker */
+    char caption[64];   /* caption snippet (UTF-8), "" when the book has none */
+} ra_ui_figure_info_t;
 
 #define RA_UI_SET_THEME   1
 #define RA_UI_SET_SPEED   2
 #define RA_UI_SET_SLEEP   3
 #define RA_UI_SET_FIGURES 4
-#define RA_UI_SET_MOTION  5
+/* 5 was the F7 key-echo motion setting (dropped). */
 #define RA_UI_SET_FONT    6   /* F8: Vibes Mono / Inter */
 
 typedef enum {
     RA_UI_BTN_DRAWER_TOGGLE = 0,
     RA_UI_BTN_FOLLOW,
-    RA_UI_BTN_PAGE_PREV,
-    RA_UI_BTN_PAGE_NEXT,
     RA_UI_BTN_PLAY_PAUSE,
     RA_UI_BTN_REWIND15,
     RA_UI_BTN_BOOKMARK,
@@ -196,13 +216,12 @@ typedef enum {
     RA_UI_BTN_SET_SLEEP_60,
     RA_UI_BTN_SET_FIG_ON,
     RA_UI_BTN_SET_FIG_OFF,
-    RA_UI_BTN_SET_MOTION_FULL,  /* F7: key echo animates */
-    RA_UI_BTN_SET_MOTION_REDUCED, /* F7: static tick instead of the dent */
     RA_UI_BTN_SET_FONT_VIBES,   /* F8: Vibes Mono (default) */
     RA_UI_BTN_SET_FONT_INTER,   /* F8: Inter */
     RA_UI_BTN_STRIP_A,          /* strip play/pause (0..48), = RA_UI_BTN_PLAY_PAUSE */
     RA_UI_BTN_BOOKMARK_ROW0,    /* Contents bookmark rows (RA_UI_MAX_BOOKMARKS) */
-    RA_UI_BTN_CHAPTER_BASE = RA_UI_BTN_BOOKMARK_ROW0 + RA_UI_MAX_BOOKMARKS,
+    RA_UI_BTN_FIGURE_ROW0 = RA_UI_BTN_BOOKMARK_ROW0 + RA_UI_MAX_BOOKMARKS, /* Contents figure rows */
+    RA_UI_BTN_CHAPTER_BASE = RA_UI_BTN_FIGURE_ROW0 + RA_UI_MAX_FIGURES,
     RA_UI_BTN_COUNT = RA_UI_BTN_CHAPTER_BASE + RA_UI_MAX_CHAPTER_BUTTONS
 } ra_ui_button_id_t;
 
@@ -214,9 +233,9 @@ typedef struct {
     int playing;
     int start_following;
     /* Optional (F2), borrowed like texts: per sentence 0 = text, k + 1 =
-     * marker line of the chapter's figure k. Markers render as a tappable
-     * accent row ("[Figure N] caption", 2 px accent rule on the left), are
-     * paginated like any line, never highlight and open the viewer on tap. */
+     * marker line of the chapter's figure k. Markers render as one 44 px
+     * tappable row (figure icon, "Figure N", chevron, tinted with a rule),
+     * are paginated as one item, never highlight and open the viewer. */
     const uint8_t *figure_slot;
 } ra_ui_open_opts_t;
 
@@ -320,26 +339,11 @@ typedef struct {
 } ra_ui_swipe_stats_t;
 void ra_ui_swipe_stats(const ra_ui_t *ui, ra_ui_swipe_stats_t *out);
 
-/* F7 hardware-key echo (ui/ra_edge.h, docs/ux/edge-press): a dent on the
- * left screen edge beside the physical key, an accent tile with the play,
- * pause, next_sentence or prev_sentence icon for 600 ms, and a static tab
- * beside Play/Pause while paused. The host calls
- * ra_ui_key_echo() from its existing Play/Pause click event. Actions match
- * the device key path (app/readalong.c key_feedback). */
-#define RA_UI_KEY_ECHO 1
-#define RA_UI_ECHO_UNAVAILABLE 0
-#define RA_UI_ECHO_PLAY        1   /* narration starts: play icon */
-#define RA_UI_ECHO_PAUSE       2   /* narration pauses: pause icon */
-#define RA_UI_ECHO_NEXT        3   /* next sentence: next_sentence icon */
-#define RA_UI_ECHO_PREV        4   /* previous sentence / restart: prev_sentence icon */
-/* Flags: the host's audio lead is low (< 2 blocks): never animate. */
-#define RA_UI_ECHO_LOW_LEAD    1
-void ra_ui_key_echo(ra_ui_t *ui, int action);
-void ra_ui_key_echo_flags(ra_ui_t *ui, int action, int flags);
-/* Raw key edges (platform adapter, RA_EDGE_KEY_*): down 1 / up 0. */
-void ra_ui_key_edge(ra_ui_t *ui, int key, int down, int flags);
-struct ra_edge;
-struct ra_edge *ra_ui_edge(const ra_ui_t *ui);
+/* Contents Figures section: the host's list changed (more figures known).
+ * Rebuilds the section on the next refresh of an open Contents. */
+void ra_ui_figures_changed(ra_ui_t *ui);
+/* Rows built in the Figures section (0 when hidden). */
+int ra_ui_figure_row_count(const ra_ui_t *ui);
 
 /* Bottom status strip (section 7.5). A (0..48) is always play/pause; B
  * (56..240) shows one state, highest priority first: */

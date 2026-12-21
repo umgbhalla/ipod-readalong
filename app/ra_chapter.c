@@ -54,26 +54,30 @@ static int fig_u16(const char *s, uint16_t *out)
     return 1;
 }
 
-/* Parse one .figs row into v->figs[v->fig_count]; bad rows are skipped. */
-static void parse_fig_line(chapter_view_t *v, char *line)
+int fig_parse_row(fig_meta_t *f, char *line)
 {
     char *col[7];
     int nc = 0;
     char *q = line;
     col[nc++] = q;
     for (; *q && nc < 7; q++) if (*q == '\t') { *q = 0; col[nc++] = q + 1; }
-    if (nc != 4 && nc != 7) return;
-    fig_meta_t *f = &v->figs[v->fig_count];
+    if (nc != 4 && nc != 7) return 0;
     memset(f, 0, sizeof *f);
     f->sentence = -1;
-    if (strlen(col[0]) >= sizeof f->id || strlen(col[1]) >= sizeof f->file || !safe_rel(col[1])) return;
-    if (!fig_u16(col[2], &f->w) || !fig_u16(col[3], &f->h)) return;
+    if (strlen(col[0]) >= sizeof f->id || strlen(col[1]) >= sizeof f->file || !safe_rel(col[1])) return 0;
+    if (!fig_u16(col[2], &f->w) || !fig_u16(col[3], &f->h)) return 0;
     if (nc == 7 && (strlen(col[4]) >= sizeof f->file2x || !safe_rel(col[4]) ||
-                    !fig_u16(col[5], &f->w2) || !fig_u16(col[6], &f->h2))) return;
+                    !fig_u16(col[5], &f->w2) || !fig_u16(col[6], &f->h2))) return 0;
     strcpy(f->id, col[0]);
     strcpy(f->file, col[1]);
     if (nc == 7) strcpy(f->file2x, col[4]);
-    v->fig_count++;
+    return 1;
+}
+
+/* Parse one .figs row into v->figs[v->fig_count]; bad rows are skipped. */
+static void parse_fig_line(chapter_view_t *v, char *line)
+{
+    if (fig_parse_row(&v->figs[v->fig_count], line)) v->fig_count++;
 }
 
 /* Figure index for a "[Figure N] ..." line listed in the .figs file, else -1. */

@@ -63,7 +63,7 @@ static void usage(FILE *f)
         "  Headless selftest and --screenshot do not need SDL video at all.\n"
         "\n"
         "Mouse/touch in the window:\n"
-        "  tap sentence = seek to its narration | tap left/right edge arrows (or drag) = browse pages\n"
+        "  tap sentence = seek to its narration | swipe left/right = browse pages\n"
         "  Follow button = return to playhead | Menu = playback drawer (Play/Pause, Rewind 15s, Chapters, Save position)\n"
         "  Close window = save position and quit\n");
 }

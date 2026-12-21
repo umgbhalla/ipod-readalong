@@ -38,7 +38,6 @@ static const struct { int what, value; } k_choice[RA_SETPANEL_SEGS] = {
     { RA_UI_SET_SPEED, RA_SPEED_HALF }, { RA_UI_SET_SPEED, RA_SPEED_1X }, { RA_UI_SET_SPEED, RA_SPEED_2X },
     { RA_UI_SET_SLEEP, 0 }, { RA_UI_SET_SLEEP, 15 }, { RA_UI_SET_SLEEP, 30 }, { RA_UI_SET_SLEEP, 60 },
     { RA_UI_SET_FIGURES, 1 }, { RA_UI_SET_FIGURES, 0 },
-    { RA_UI_SET_MOTION, 0 }, { RA_UI_SET_MOTION, 1 },
     { RA_UI_SET_FONT, RA_FONT_VIBES }, { RA_UI_SET_FONT, RA_FONT_INTER },
 };
 
@@ -167,15 +166,14 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
      * are samples: each word is set in the face it picks. */
     static const struct { const char *label; int y, first, n, w; } rows[] = {
         { "Theme",              RA_SETPANEL_ROW0_Y,       0, 2, 70 },
-        { "Font",               RA_SETPANEL_ROW0_Y + 54,  13, 2, 70 },
+        { "Font",               RA_SETPANEL_ROW0_Y + 54,  11, 2, 70 },
         { "Speed",              RA_SETPANEL_ROW0_Y + 108, 2, 3, 44 },
         { "Figures",            RA_SETPANEL_ROW0_Y + 162, 9, 2, 70 },
         { "Sleep\ntimer",       RA_SETPANEL_ROW0_Y + 216, 5, 4, 70 },
-        { RA_SETPANEL_MOTION_LABEL, RA_SETPANEL_ROW0_Y + 322, 11, 2, 70 },
     };
     static const char *const names[RA_SETPANEL_SEGS] = {
         "Light", "Dark", "0.5\xC3\x97", "1\xC3\x97", "2\xC3\x97", "Off", "15 min", "30 min", "60 min",
-        "On", "Off", "Animated", "Still", "Mono", "Sans",
+        "On", "Off", "Mono", "Sans",
     };
     for(unsigned r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
         int per = rows[r].n == 4 ? 2 : rows[r].n;            /* segments per line */
@@ -252,7 +250,6 @@ int ra_setpanel_sync(ra_setpanel_t *p, const ra_settings_t *s)
             case RA_UI_SET_SPEED:   on = s->speed == v; break;
             case RA_UI_SET_SLEEP:   on = s->sleep_min == v; break;
             case RA_UI_SET_FIGURES: on = (s->figures_on != 0) == (v != 0); break;
-            case RA_UI_SET_MOTION:  on = (s->reduce_motion != 0) == (v != 0); break;
             case RA_UI_SET_FONT:    on = (s->font == RA_FONT_INTER) == (v == RA_FONT_INTER); break;
             default: break;
         }

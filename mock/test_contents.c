@@ -147,7 +147,7 @@ static void check_pages(void)
     opts.figure_slot = markers;
     ra_ui_open_chapter(ui, &chapter, text, para, &opts);
     second = ra_ui_sentence_widget(ui, 1);
-    assert(second && lv_obj_get_child_count(second) == 1);   /* the figure icon */
+    assert(second && lv_obj_get_child_count(second) == 2);   /* the figure icon and chevron */
     first = ra_ui_sentence_widget(ui, 0);
     lv_obj_add_event_cb(first, deleted, LV_EVENT_DELETE, NULL);
     lv_obj_add_event_cb(second, deleted, LV_EVENT_DELETE, NULL);
@@ -168,7 +168,7 @@ static void check_pages(void)
         ra_theme_set(i % 2 ? RA_THEME_LIGHT : RA_THEME_DARK);
         ra_ui_update(ui, "main", 0, 1);
         assert(row_deleted == 1 && ra_ui_sentence_widget(ui, 1) == second);
-        assert(lv_obj_get_child_count(second) == 1 && !ra_ui_layout_overflow_px(ui));
+        assert(lv_obj_get_child_count(second) == 2 && !ra_ui_layout_overflow_px(ui));
         assert(lv_color_eq(lv_obj_get_style_image_recolor(lv_obj_get_child(second, 0), 0),
                            lv_color_hex(ra_theme()->accent)));
     }
@@ -183,8 +183,10 @@ static void check_pages(void)
     ra_ui_destroy(ui);
 }
 
-/* A registered figure consumes the icon's width on every continuation.
- * A literal prefix in a sentence has neither the icon nor a figure tap. */
+/* A registered figure is one 44 px row on one page: icon, "Figure 5 · "
+ * and as much of a long caption as fits one line, then a chevron. A literal
+ * prefix in a sentence has neither the icon nor a figure tap, and its long
+ * text continues over pages. */
 static void check_caption(int family, int illustrated)
 {
     ra_font_family_set(family);
@@ -204,6 +206,23 @@ static void check_caption(int family, int illustrated)
                               .audio_id = "main", .figure_slot = markers};
     ra_ui_t *ui = ra_ui_create(lv_screen_active(), &cb);
     ra_ui_open_chapter(ui, &chapter, text, NULL, &opts);
+    if(illustrated) {
+        assert(chapter.sentence_page[0] == 0 && chapter.sentence_page[1] == 0);
+        lv_obj_t *label = ra_ui_sentence_widget(ui, 0);
+        assert(label);
+        lv_obj_update_layout(label);
+        assert(lv_obj_get_height(label) == RA_UI_FIG_ROW_H && lv_obj_get_child_count(label) == 2);
+        const char *t = lv_label_get_text(label);
+        assert(!strncmp(t, "Figure 5 \xC2\xB7 Caf", 15) && strstr(t, "\xE2\x80\xA6"));
+        lv_obj_t *icon = lv_obj_get_child(label, 0);
+        assert(icon && lv_obj_is_visible(icon) && lv_image_get_src(icon) == ra_icon(RA_ICON_FIGURE, 16));
+        assert(lv_image_get_src(lv_obj_get_child(label, 1)) == ra_icon(RA_ICON_CHEVRON_RIGHT, 16));
+        int before = figures;
+        lv_obj_send_event(label, LV_EVENT_CLICKED, NULL);
+        assert(figures == before + 1 && !ra_ui_layout_overflow_px(ui));
+        ra_ui_destroy(ui);
+        return;
+    }
     int parts = chapter.sentence_page[1];
     assert(parts > 5);
     const char *cursor = illustrated ? tall + strlen("[Figure 5] ") : tall;

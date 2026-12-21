@@ -60,8 +60,6 @@ typedef struct {
     uint32_t toast_ink;
     uint32_t cream;        /* text on generated covers / check badge disc    */
     uint32_t check_ink;    /* check on the cream disc (real covers)          */
-    /* -- F7 edge press (ui/ra_edge.c, recoloured by ra_edge_apply_theme) -- */
-    uint32_t bezel;        /* the edge dent: = ink (the glass edge pressing in) */
 } ra_palette_t;
 
 #define RA_THEME_RECOLOR_FIELDS 17
@@ -95,8 +93,9 @@ int ra_settings_format(int theme, int figures_on, char *buf, int cap);
 /* All global settings in settings.cfg (Reader Settings panel + Library).
  * Lines are written only when they differ from the default, so a light,
  * figures-on, 1x, no-sleep file stays exactly "theme=light\n":
- *   theme=light|dark   figures=off   speed=0.5|2   sleep=15|30|60
- *   motion=reduce   key_y_volup=N   key_y_play=N   key_y_voldown=N
+ *   theme=light|dark   figures=off   speed=0.5|2   sleep=15|30|60   font=inter
+ * (lines a newer or older build wrote, such as the dropped F7 motion= and
+ * key_y_*=, are ignored and not written back).
  * speed is the narration rate choice (RA_SPEED_*); sleep_min is the sleep
  * timer in minutes (0 = off) that pauses narration after that much
  * uninterrupted playback. */
@@ -108,10 +107,7 @@ typedef struct {
     int figures_on;   /* 1 / 0 */
     int speed;        /* RA_SPEED_* */
     int sleep_min;    /* 0, 15, 30 or 60 */
-    int reduce_motion;/* motion=reduce: the key echo never animates (F7) */
     int font;         /* RA_FONT_VIBES (default) / RA_FONT_INTER: font= (F8) */
-    int key_y[3];     /* key_y_volup/_play/_voldown: physical key centres in
-                         display y, RA_EDGE_Y_* (ui/ra_edge.h) by default */
 } ra_settings_t;
 #ifndef RA_FONT_VIBES
 #define RA_FONT_VIBES 0   /* same values as ui/fonts/ra_fonts.h */
