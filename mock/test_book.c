@@ -132,10 +132,25 @@ static void show_chapter(ra_ui_t *ui, chapter_view_t *view, int pos)
     ra_ui_open_chapter(ui, &view->chapter, view->lines, view->para, &opts);
 }
 
+static uint64_t pages_ns, pages_max_ns;
+
+static uint64_t mono_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
 static int step(void)
 {
     int phase = load.phase;
+    uint64_t t0 = mono_ns();
     int rc = chapter_step(&load, read_text, ra_ui_paginate_step);
+    if (phase == CH_PAGES) {
+        uint64_t d = mono_ns() - t0;   /* host time of one layout slice */
+        pages_ns += d;
+        if (d > pages_max_ns) pages_max_ns = d;
+    }
     if (rc < 0) fprintf(stderr, "Failed to prepare %s at phase %d\n", load.meta->id, phase);
     return rc;
 }
@@ -154,11 +169,15 @@ static void refill_sleep(uint32_t delay)
     if (g_now_us < wake) sim_advance((uint32_t)(wake - g_now_us));
 }
 
-/* F12: scroll the whole column of the chapter, half a view at a time, and
- * check every row comes into view bound to a label with its whole text
- * (figure rows "Figure N", image rows no words), the bound labels never
- * overflow, and the row pool stays within RA_UI_MAX_LIVE_ROWS. */
-static int max_live, rich_rows, cells_side, shots_on;
+/* F12 + paragraph flow: scroll the whole column of the chapter, half a view
+ * at a time, and check every sentence comes into view drawn whole: its
+ * pieces on the lines in view join to exactly its (composed) bytes, in
+ * order; its glyph runs (what the tint covers) never overlap another
+ * sentence's run on a shared line and each one, tapped in its middle, hits
+ * that sentence (no sentence unreachable). Figure rows show "Figure N",
+ * image rows no words; the lines never overflow and the pools stay
+ * bounded. */
+static int max_live, rich_rows, cells_side, shots_on, flowed_lines, max_line_objs;
 
 /* RA_SHOT_DIR: evidence of the F5 layout on a real book. The first
  * side-by-side table row and the first list item of each chapter, scrolled
@@ -239,12 +258,24 @@ static int check_tables(ra_ui_t *ui, chapter_view_t *v)
 static int check_column(ra_ui_t *ui, chapter_view_t *v)
 {
     ra_chapter_t *ch = &v->chapter;
-    static uint8_t seen[RA_MAX_SENTENCES];
+    static uint8_t seen[RA_MAX_SENTENCES], hit[RA_MAX_SENTENCES];
+    static char shown[RA_RICH_COMPOSE_CAP * 2];
     memset(seen, 0, sizeof seen);
+    memset(hit, 0, sizeof hit);
     show_chapter(ui, v, ch->start_ms);
-    REQUIRE(ch->page_count > 0 && ra_ui_column_h(ui) > 0);
+    lv_obj_update_layout(lv_screen_active());   /* screen coords for the hit test, as after a frame */
+    REQUIRE(ch->page_count > 0 && ra_ui_column_h(ui) > 0 && ch->line_count > 0);
+    /* The items only move forward through the text. */
+    for (int k = 1; k < ch->line_count; ++k)
+        REQUIRE(ch->line_s[k] > ch->line_s[k - 1] || (ch->line_s[k] == ch->line_s[k - 1] && ch->line_off[k] > ch->line_off[k - 1]));
+    flowed_lines += ch->line_count;
     int32_t view_h = ra_ui_layout(ui) == RA_LAYOUT_LANDSCAPE ? RA_UI_LAND_H : RA_UI_TEXT_COL_H;   /* F13 */
     int32_t step_px = view_h / 2, max = ra_ui_scroll_max(ui);
+    /* The text column on screen in this layout (F13). */
+    int land = ra_ui_layout(ui) == RA_LAYOUT_LANDSCAPE;
+    lv_area_t ta;
+    lv_obj_get_coords(ra_ui_text_area(ui), &ta);
+    int col_x0 = land ? 18 : RA_UI_TEXT_COL_X, col_w = land ? 372 : RA_UI_TEXT_COL_W, col_y0 = ta.y1;
     for (int32_t y = 0;; y += step_px) {
         if (y > max) y = max;
         ra_ui_scroll_to(ui, y);
@@ -253,44 +284,112 @@ static int check_column(ra_ui_t *ui, chapter_view_t *v)
             fprintf(stderr, "DBG overflow ch=%d y=%d over=%d\n", current + 1, (int)y, ra_ui_layout_overflow_px(ui));
             REQUIRE(0);
         }
-        REQUIRE(ra_ui_row_objects(ui) <= RA_UI_MAX_LIVE_ROWS);
+        REQUIRE(ra_ui_line_objects(ui) <= RA_UI_MAX_LIVE_LINES);
+        REQUIRE(ra_ui_row_objects(ui) <= RA_UI_MAX_LIVE_ROWS + RA_UI_MAX_LIVE_LINES);
+        if (ra_ui_line_objects(ui) > max_line_objs) max_line_objs = ra_ui_line_objects(ui);
         if (ra_ui_live_rows(ui) > max_live) max_live = ra_ui_live_rows(ui);
         for (int i = ra_ui_first_visible(ui); i >= 0 && i < ch->sentence_count &&
                                                ra_ui_row_top(ui, i) - ra_ui_scroll_y(ui) < view_h; ++i) {
-            if (ra_ui_row_top(ui, i) + ra_ui_row_height(ui, i) <= ra_ui_scroll_y(ui)) continue;   /* above the view */
-            lv_obj_t *label = ra_ui_sentence_widget(ui, i);
-            REQUIRE(label && !lv_obj_has_flag(label, LV_OBJ_FLAG_HIDDEN));
-            REQUIRE(lv_obj_get_height(label) == ra_ui_row_height(ui, i));
+            int32_t top = ra_ui_row_top(ui, i) - ra_ui_scroll_y(ui), bot = top + ra_ui_row_height(ui, i);
+            if (bot <= 0) continue;   /* above the view */
+            int whole = top >= 0 && bot <= view_h;
             if (v->fig_slot[i]) {
+                lv_obj_t *label = ra_ui_sentence_widget(ui, i);
+                REQUIRE(label && !lv_obj_has_flag(label, LV_OBJ_FLAG_HIDDEN));
+                REQUIRE(lv_obj_get_height(label) == ra_ui_row_height(ui, i));
                 lv_obj_t *icon = lv_obj_get_child(label, 0);
                 REQUIRE(icon && !lv_obj_has_flag(icon, LV_OBJ_FLAG_HIDDEN));
                 REQUIRE(lv_image_get_src(icon) == ra_icon(RA_ICON_FIGURE, 16));
                 REQUIRE(ra_ui_figure_slot(ui, i) == v->fig_slot[i] - 1);
                 REQUIRE(!strncmp(lv_label_get_text(label), "Figure ", 7));
+                seen[i] = hit[i] = 1;
+                continue;
             }
-            else {
-                REQUIRE(ra_ui_figure_slot(ui, i) == -1);
-                if (ra_ui_inline_slot(ui, i) < 0) {
-                    /* F5: a styled row shows its composed text (same characters, styled codepoints). */
-                    static char comp[RA_RICH_COMPOSE_CAP];
-                    const char *want = v->lines[i];
-                    if (ra_rich_has(&v->rich, i) &&
-                        ra_rich_compose(&v->rich, i, v->lines[i], comp, (int)sizeof comp, NULL, NULL, NULL, 0) >= 0)
-                        want = comp;
-                    REQUIRE(!strcmp(lv_label_get_text(label), want));
-                    if (ra_rich_has(&v->rich, i)) ++rich_rows;
+            REQUIRE(ra_ui_figure_slot(ui, i) == -1);
+            if (ra_ui_inline_slot(ui, i) >= 0) {
+                REQUIRE(ra_ui_sentence_widget(ui, i) != NULL);
+                seen[i] = hit[i] = 1;
+                continue;
+            }
+            {   /* F5: a side-by-side table cell is a label in its column of the row */
+                ra_rich_row_t rr;
+                ra_rich_row(&v->rich, i, &rr);
+                if (rr.grp) {
+                    lv_obj_t *label = ra_ui_sentence_widget(ui, i);
+                    REQUIRE(label && !lv_obj_has_flag(label, LV_OBJ_FLAG_HIDDEN));
+                    REQUIRE(lv_obj_get_height(label) == ra_ui_row_height(ui, i));
+                    lv_area_t a;
+                    lv_obj_get_coords(label, &a);
+                    int cx = (a.x1 + a.x2) / 2, cy = a.y1 + (a.y2 - a.y1) / 2;
+                    if (cy >= col_y0 && cy < col_y0 + view_h) {
+                        int got = ra_ui_column_hit_xy(ui, cx, cy);
+                        if (got != i) {
+                            fprintf(stderr, "DBG cell hit ch=%d s=%d (%d,%d) got %d\n", current + 1, i, cx, cy, got);
+                            REQUIRE(0);
+                        }
+                        hit[i] = 1;
+                    }
+                    if (whole) { seen[i] = 1; ++rich_rows; }
+                    continue;
                 }
             }
+            /* The runs in view: each hit in its middle is this sentence. */
+            lv_area_t run[64];
+            int nr = ra_ui_sentence_runs(ui, i, run, 64);
+            for (int r = 0; r < nr; ++r) {
+                REQUIRE(run[r].x2 >= run[r].x1 - 1);
+                if (!(run[r].x1 >= ta.x1 + col_x0 && run[r].x2 < ta.x1 + col_x0 + col_w)) {
+                    fprintf(stderr, "DBG run ch=%d s=%d run %d/%d x %d..%d y %d '%.60s'\n", current + 1, i, r, nr, run[r].x1, run[r].x2,
+                            run[r].y1, v->lines[i]);
+                    REQUIRE(0);
+                }
+                if (r) REQUIRE(run[r].y1 > run[r - 1].y1);
+                int cy = (run[r].y1 + run[r].y2) / 2;
+                if (cy < col_y0 || cy >= col_y0 + view_h) continue;
+                int cx = (run[r].x1 + run[r].x2) / 2;
+                int got = ra_ui_column_hit_xy(ui, cx, cy);
+                if (got != i) {
+                    fprintf(stderr, "DBG hit ch=%d s=%d run %d (%d,%d)-(%d,%d) got %d\n", current + 1, i, r,
+                            run[r].x1, run[r].y1, run[r].x2, run[r].y2, got);
+                    REQUIRE(0);
+                }
+                hit[i] = 1;
+                /* A run never overlaps the next sentence's run on its line. */
+                if (i + 1 < ch->sentence_count && r == nr - 1) {
+                    lv_area_t nx[64];
+                    int nn = ra_ui_sentence_runs(ui, i + 1, nx, 64);
+                    if (nn > 0 && nx[0].y1 == run[r].y1) REQUIRE(nx[0].x1 > run[r].x2);
+                }
+            }
+            if (!whole) continue;
+            /* Drawn whole: the pieces join to the sentence's exact bytes. */
+            static char comp[RA_RICH_COMPOSE_CAP];
+            const char *want = v->lines[i];
+            if (ra_rich_has(&v->rich, i) &&
+                ra_rich_compose(&v->rich, i, v->lines[i], comp, (int)sizeof comp, NULL, NULL, NULL, 0) >= 0)
+                want = comp;
+            int pieces = ra_ui_sentence_shown(ui, i, shown, (int)sizeof shown);
+            if (pieces < 1 || strcmp(shown, want) || pieces != nr) {
+                fprintf(stderr, "DBG shown ch=%d s=%d pieces=%d runs=%d\n want '%s'\n  got '%s'\n", current + 1, i, pieces, nr, want, shown);
+                REQUIRE(0);
+            }
+            if (ra_rich_has(&v->rich, i)) ++rich_rows;
             seen[i] = 1;
         }
         if (y == max) break;
     }
     cells_side += check_tables(ui, v);
     for (int i = 0; i < ch->sentence_count; ++i) {
-        if (!seen[i]) fprintf(stderr, "DBG unseen ch=%d s=%d/%d h=%d top=%d max=%d fig=%d inl=%d '%.40s'\n", current + 1, i,
-                              ch->sentence_count, ra_ui_row_height(ui, i), (int)ra_ui_row_top(ui, i), (int)max, v->fig_slot[i],
-                              ra_ui_inline_slot(ui, i), v->lines[i]);
-        REQUIRE(seen[i]);
+        if (!seen[i] && ra_ui_row_height(ui, i) <= view_h) {
+            fprintf(stderr, "DBG unseen ch=%d s=%d/%d h=%d top=%d max=%d fig=%d inl=%d '%.40s'\n", current + 1, i,
+                    ch->sentence_count, ra_ui_row_height(ui, i), (int)ra_ui_row_top(ui, i), (int)max, v->fig_slot[i],
+                    ra_ui_inline_slot(ui, i), v->lines[i]);
+            REQUIRE(0);
+        }
+        if (!hit[i]) {
+            fprintf(stderr, "DBG unreachable ch=%d s=%d '%.40s'\n", current + 1, i, v->lines[i]);
+            REQUIRE(0);
+        }
     }
     return ch->sentence_count;
 }
@@ -299,7 +398,10 @@ static void visit_book(const ra_ui_callbacks_t *callbacks)
 {
     chapter_view_t *views[] = {&primary, hb_os_alloc(sizeof primary)};
     REQUIRE(views[1]);
-    puts("font,figures,chapters,rows,max_live_rows,rich_rows_seen,side_by_side_cells,layout");
+    /* RA_RAG=0: the label's own wrap (compare layout time and rows). */
+    const char *rag = getenv("RA_RAG");
+    if (rag && !strcmp(rag, "0")) ra_ui_set_rag(0);
+    puts("font,figures,chapters,sentences,max_live_rows,rich_rows_seen,lines,max_line_objects,layout_us,max_slice_us,side_by_side_cells,layout");
     /* F13: every chapter in both layouts (portrait 240 x 432, landscape
      * 432 x 240 at the 360 px measure). */
     for (int layout = RA_LAYOUT_PORTRAIT; layout <= RA_LAYOUT_LANDSCAPE; ++layout)
@@ -318,6 +420,9 @@ static void visit_book(const ra_ui_callbacks_t *callbacks)
             rich_rows = 0;
             cells_side = 0;
             shots_on = font == RA_FONT_VIBES && figures == 1;
+            flowed_lines = 0;
+            max_line_objs = 0;
+            pages_ns = pages_max_ns = 0;
             for (; current < book.chapter_count; ++current) {
                 chapter_view_t *v = views[current % 2];
                 chapter_begin(&load, v, &book.chapters[current]);
@@ -325,7 +430,9 @@ static void visit_book(const ra_ui_callbacks_t *callbacks)
                 while (load.phase != CH_READY) REQUIRE(step() >= 0);
                 rows += check_column(ui, v);
             }
-            printf("%d,%d,%d,%d,%d,%d,%d,%d\n", font, figures, book.chapter_count, rows, max_live, rich_rows, cells_side, layout);
+            printf("%d,%d,%d,%d,%d,%d,%d,%d,%llu,%llu,%d,%d\n", font, figures, book.chapter_count, rows, max_live, rich_rows, flowed_lines,
+                   max_line_objs,
+                   (unsigned long long)(pages_ns / 1000), (unsigned long long)(pages_max_ns / 1000), cells_side, layout);
             ra_ui_destroy(ui);
         }
     }

@@ -33,6 +33,16 @@ extern "C" {
  * timed words per chapter; cues past it share their time by word length. */
 #define RA_MAX_WORDS        12288
 #define RA_WORD_UNIT_MS        20
+/* Column items one chapter layout keeps (paragraph flow): every line of
+ * flowed book text plus every block row. The longest packaged chapter
+ * (Thinking in Systems ch12, about 3,300 lines at 22 columns) fits. */
+#define RA_MAX_LINES         4096
+
+/* Column item flags (ra_chapter_t.line_flags). */
+#define RA_LINE_FIRST   0x01u   /* first line of its block (top padding above it) */
+#define RA_LINE_LAST    0x02u   /* last line of its block (bottom padding and gap below) */
+#define RA_LINE_BLOCK   0x04u   /* a whole row of its own: a figure or an inline image */
+#define RA_LINE_PARA    0x08u   /* the block opens a paragraph (paragraph spacing above) */
 
 typedef enum {
     RA_CUE_TEXT = 1,        /* mapped to one chapter sentence */
@@ -69,10 +79,25 @@ typedef struct {
      * turns to page p once that share of the sentence's narration is spoken. */
     uint32_t page_offset[RA_MAX_PAGES];
     uint16_t page_frac[RA_MAX_PAGES];
-    /* F12 scrolling reader: each item's row height in the continuous
-     * chapter column (px, padding included), written by the UI layout pass
-     * with the page map; 0 until a layout ran. */
+    /* F12 scrolling reader: the height of the box a sentence's text spans
+     * in the continuous chapter column (px, from the top of its first line's
+     * item to the bottom of its last, padding included), written by the UI
+     * layout pass with the page map; 0 until a layout ran. Sentences that
+     * share a line overlap. */
     uint32_t sentence_h[RA_MAX_SENTENCES];
+    /* Paragraph flow: the column's items, top to bottom, written by the UI
+     * layout pass. Sentences of one paragraph run together, so an item is
+     * one line of flowed text that starts in sentence line_s[k] at byte
+     * line_off[k] (of the plain text) and runs to where item k + 1 starts
+     * (a start at byte 0 of a later sentence: to the end of the sentence
+     * before it); a block item (RA_LINE_BLOCK) is a whole figure or image
+     * row. line_h[k] is the item's height in px, padding and the gap below
+     * a block included, so the items tile the column. */
+    uint16_t line_count;
+    uint16_t line_s[RA_MAX_LINES];
+    uint16_t line_off[RA_MAX_LINES];
+    uint8_t line_h[RA_MAX_LINES];
+    uint8_t line_flags[RA_MAX_LINES];
     ra_cue_t cues[RA_MAX_CUES];
     /* Word timings (optional): cue_word[c] is 1 + the index in word_dt of
      * text cue c's first word, 0 when the package gave none for that cue (the
@@ -98,6 +123,12 @@ typedef struct {
     uint32_t heights[RA_MAX_SENTENCES];   /* F12 column row heights */
     uint32_t offsets[RA_MAX_PAGES];
     uint16_t fracs[RA_MAX_PAGES];
+    int32_t col_y;                         /* column height laid out so far */
+    uint16_t line_count;                   /* column items, as in ra_chapter_t */
+    uint16_t line_s[RA_MAX_LINES];
+    uint16_t line_off[RA_MAX_LINES];
+    uint8_t line_h[RA_MAX_LINES];
+    uint8_t line_flags[RA_MAX_LINES];
 } ra_pagination_t;
 
 typedef struct {
@@ -237,6 +268,31 @@ int ra_word_at(const ra_chapter_t *ch, int cue, const char *text, int32_t media_
 /* Start of word k of text cue `cue` in media ms (as ra_word_at reads it),
  * or -1. For tests and tools. */
 int32_t ra_word_start_ms(const ra_chapter_t *ch, int cue, const char *text, int k);
+
+/* ---- Balanced line breaks (Good Rag, docs/research/good-rag.md) -------- */
+
+/* Paragraphs longer than this keep the greedy wrap (the back pointers are
+ * one byte: at most 255 words). */
+#define RA_RAG_MAX_WORDS      255
+#define RA_RAG_MAX_LINES       72
+
+/* Width in px of bytes [s, s + len) as the label draws them (one line). */
+typedef int32_t (*ra_text_width_fn)(const char *s, uint32_t len, void *ctx);
+
+/* Choose where `text` breaks into exactly `lines` lines no wider than
+ * max_w, looking at the whole row at once (Knuth-Plass minimum raggedness
+ * with Good Rag's costs): lines that stop short of the edge cost the square
+ * of the gap, more past 4 %; a break that splits "a | party", "of | the" or
+ * a name costs extra; a one-word last line is never chosen; the edge may
+ * sit up to 10 % inside max_w when that evens the rag. Spacing is never
+ * changed and breaks fall only on single spaces, so a caller can swap those
+ * spaces for '\n' and keep every byte offset. Keeping the caller's line
+ * count keeps row heights. Writes lines - 1 ascending byte offsets of the
+ * break spaces to out. Returns lines - 1 (0 for one line), or -1 when there
+ * is no such layout or the row is outside the limits above (keep the
+ * label's own wrap). Static scratch: one call at a time. */
+int ra_rag_breaks(const char *text, int32_t max_w, int lines,
+                  ra_text_width_fn width, void *ctx, uint16_t *out);
 
 /* ---- Session state ------------------------------------------------------ */
 

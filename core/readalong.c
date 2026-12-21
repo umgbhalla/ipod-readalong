@@ -1123,3 +1123,222 @@ const char *ra_state_active_text_id(const ra_state_t *st)
     }
     return st->chapter->text_id[st->active_sentence];
 }
+
+/* ---- Balanced line breaks (Good Rag) ----------------------------------- */
+/* Costs from good-rag 0.4.2 (MIT, Jean Chen, https://goodrag.design), the
+ * "natural" level of its paragraph solver, in units of (0.1 % of the
+ * measure)^2: a gap of d tenths of a percent costs d^2, plus 3 (d - 40)^2
+ * past 4 %. See docs/research/good-rag.md. */
+enum { RAG_BOND_NONE, RAG_BOND_MEDIUM, RAG_BOND_NAME, RAG_BOND_PREP, RAG_BOND_STRONG };
+static const int32_t rag_bond_cost[] = { 0, 400, 1000, 1400, 2500 };
+#define RAG_DENT        3
+#define RAG_LONELY      200000000   /* a one-word last line: never */
+#define RAG_STUB        6000        /* a last line under a quarter of the measure */
+#define RAG_OVER        40000       /* a lone word wider than the edge (still fits max_w) */
+#define RAG_EDGE_STEP   150         /* per (edge inset in %)^2 */
+
+static const char *const rag_strong[] = { "a", "an", "the", "my", "your", "his", "her", "its", "our", "their",
+    "this", "these", "those", "every", "each", "no", "mr", "mrs", "ms", "dr", "st", "mt", "vs", "p", "pp", "fig", NULL };
+static const char *const rag_prep[] = { "of", "to", "in", "on", "at", "by", "for", "with", "from", "into", "onto",
+    "upon", "about", "over", "under", "than", "via", "per", "like", NULL };
+static const char *const rag_medium[] = { "and", "or", "but", "nor", "as", "if", "so", "i", "we", "you", "he", "she",
+    "it", "they", "is", "am", "are", "was", "were", "be", "been", "not", "very", "more", "most", "such", NULL };
+static const char *const rag_abbrev[] = { "mr.", "mrs.", "ms.", "dr.", "st.", "mt.", "no.", "p.", "pp.", "fig.", NULL };
+
+/* Opening quote or bracket at s (ASCII or curly), its byte length or 0. */
+static int rag_open_at(const char *s, const char *e)
+{
+    if(s < e && (*s == '(' || *s == '[' || *s == '"' || *s == '\'')) return 1;
+    if(e - s >= 3 && (uint8_t)s[0] == 0xE2 && (uint8_t)s[1] == 0x80 && ((uint8_t)s[2] == 0x98 || (uint8_t)s[2] == 0x9C)) return 3;
+    return 0;
+}
+
+/* Closing quote or bracket ending at e, its byte length or 0. */
+static int rag_close_at(const char *s, const char *e)
+{
+    if(e > s && (e[-1] == ')' || e[-1] == ']' || e[-1] == '"' || e[-1] == '\'')) return 1;
+    if(e - s >= 3 && (uint8_t)e[-3] == 0xE2 && (uint8_t)e[-2] == 0x80 && ((uint8_t)e[-1] == 0x99 || (uint8_t)e[-1] == 0x9D)) return 3;
+    return 0;
+}
+
+static int rag_in(const char *s, const char *e, const char *const *list)
+{
+    size_t n = (size_t)(e - s);
+    for(; *list; list++) {
+        size_t k = 0;
+        while(k < n && (*list)[k] && ((s[k] >= 'A' && s[k] <= 'Z') ? s[k] + 32 : s[k]) == (*list)[k]) k++;
+        if(k == n && (*list)[k] == 0) return 1;
+    }
+    return 0;
+}
+
+static int rag_is_cap(const char *s, const char *e)
+{
+    int k;
+    while((k = rag_open_at(s, e)) > 0) s += k;
+    return s < e && *s >= 'A' && *s <= 'Z';
+}
+
+static int rag_ends_sentence(const char *s, const char *e)
+{
+    int k;
+    while((k = rag_close_at(s, e)) > 0) e -= k;
+    return e > s && (e[-1] == '.' || e[-1] == '!' || e[-1] == '?');
+}
+
+static int rag_is_number(const char *s, const char *e)
+{
+    if(s < e && (*s == '(' || *s == '$')) s++;
+    if(s >= e || *s < '0' || *s > '9') return 0;
+    for(; s < e; s++)
+        if(!((*s >= '0' && *s <= '9') || *s == '.' || *s == ',' || *s == ':' || *s == '/' || *s == '%')) return 0;
+    return 1;
+}
+
+/* Good Rag's breakPenalty class for a break between word w and the next. */
+static int rag_bond(const char *ws, const char *we, const char *ns, const char *ne, const char *ps, const char *pe)
+{
+    const char *cs = ws, *ce = we;
+    int k;
+    if(ns < ne && (*ns == '-' || (ne - ns >= 3 && (uint8_t)ns[0] == 0xE2 && (uint8_t)ns[1] == 0x80 &&
+                                   ((uint8_t)ns[2] == 0x93 || (uint8_t)ns[2] == 0x94))))
+        return RAG_BOND_STRONG;                                   /* never start a line with a dash */
+    while((k = rag_open_at(cs, ce)) > 0) cs += k;
+    while((k = rag_close_at(cs, ce)) > 0) ce -= k;
+    int punct = ce > cs && (ce[-1] == ',' || ce[-1] == ';' || ce[-1] == ':' || ce[-1] == '.' || ce[-1] == '!' || ce[-1] == '?');
+    if(!punct && rag_in(cs, ce, rag_strong)) return RAG_BOND_STRONG;
+    if(rag_in(cs, ce, rag_abbrev)) return RAG_BOND_STRONG;
+    if(!punct && rag_is_number(ws, we)) return RAG_BOND_STRONG;
+    if(we - ws == 1 && (((*ws | 32) >= 'a' && (*ws | 32) <= 'z') || *ws == '&')) return RAG_BOND_STRONG;
+    if(!punct && rag_in(cs, ce, rag_prep)) return RAG_BOND_PREP;
+    if(!punct && rag_in(cs, ce, rag_medium)) return RAG_BOND_MEDIUM;
+    if(rag_ends_sentence(ws, we) || punct) return RAG_BOND_NONE;
+    if(ps && rag_is_cap(ws, we) && rag_is_cap(ns, ne) && !rag_ends_sentence(ps, pe)) return RAG_BOND_NAME;
+    return RAG_BOND_NONE;
+}
+
+int ra_rag_breaks(const char *text, int32_t max_w, int lines,
+                  ra_text_width_fn width, void *ctx, uint16_t *out)
+{
+    static uint16_t ws[RA_RAG_MAX_WORDS], we[RA_RAG_MAX_WORDS];
+    static int32_t pw[RA_RAG_MAX_WORDS + 1], bond[RA_RAG_MAX_WORDS];
+    static int32_t cost[2][RA_RAG_MAX_WORDS + 1];
+    static uint8_t back[RA_RAG_MAX_LINES + 1][RA_RAG_MAX_WORDS + 1];
+    static uint8_t best_end[RA_RAG_MAX_LINES + 1];
+    if(!text || !width || !out || max_w <= 0 || lines < 1) return -1;
+    if(lines == 1) return 0;
+    if(lines > RA_RAG_MAX_LINES) return -1;
+    /* Words: runs between single spaces; any other whitespace keeps LVGL. */
+    int n = 0;
+    uint32_t i = 0;
+    if(text[0] == ' ' || text[0] == 0) return -1;
+    while(text[i]) {
+        if(n >= RA_RAG_MAX_WORDS || i > 0xFFF0) return -1;
+        ws[n] = (uint16_t)i;
+        while(text[i] && text[i] != ' ') {
+            if(text[i] == '\n' || text[i] == '\r' || text[i] == '\t') return -1;
+            i++;
+        }
+        we[n++] = (uint16_t)i;
+        if(text[i] == ' ') {
+            i++;
+            if(text[i] == ' ' || text[i] == 0) return -1;
+        }
+    }
+    if(n < lines) return -1;
+    int32_t sp = width(" ", 1, ctx);
+    pw[0] = 0;
+    for(int k = 0; k < n; k++) {
+        int32_t w = width(text + ws[k], (uint32_t)(we[k] - ws[k]), ctx);
+        if(w > max_w) return -1;
+        pw[k + 1] = pw[k] + w;
+        bond[k] = k + 1 < n ? rag_bond_cost[rag_bond(text + ws[k], text + we[k], text + ws[k + 1], text + we[k + 1],
+                                                     k ? text + ws[k - 1] : NULL, k ? text + we[k - 1] : NULL)] : 0;
+    }
+    /* int32 holds every sum: at most 48 lines of 3.8e6 plus RAG_LONELY. */
+    int64_t best = -1;
+    /* (edge - L) * 1000 / max_w by multiply and shift (no divide on the ARM9). */
+    uint32_t inv = (uint32_t)((1000u << 16) / (uint32_t)max_w);
+    for(int e = 0; e <= 10; e++) {
+        int32_t edge = max_w - max_w * e / 100;
+        /* Line j can only end between the latest start the rest still fits
+         * after (packing the end) and the farthest first fit reaches. */
+        static int16_t lo[RA_RAG_MAX_LINES + 1], hi[RA_RAG_MAX_LINES + 1];
+        hi[0] = 0;
+        for(int j = 1; j <= lines; j++) {
+            int b = hi[j - 1] + 1;
+            if(b > n) b = n;
+            while(b < n && pw[b + 1] - pw[hi[j - 1]] + (b - hi[j - 1]) * sp <= edge) b++;
+            hi[j] = (int16_t)b;
+        }
+        lo[lines] = (int16_t)n;
+        for(int j = lines - 1; j >= 0; j--) {
+            int a = lo[j + 1] - 1;
+            if(a < 0) a = 0;
+            while(a > 0 && pw[lo[j + 1]] - pw[a - 1] + (lo[j + 1] - a) * sp <= edge) a--;
+            lo[j] = (int16_t)a;
+        }
+        if(hi[lines] < n || lo[0] > 0) break;   /* a narrower edge fits no better */
+        int32_t *prev = cost[0], *cur = cost[1];
+        for(int b = 0; b <= n; b++) prev[b] = -1;
+        prev[0] = 0;
+        for(int j = 1; j <= lines; j++) {
+            int last_line = j == lines;
+            int bmin = lo[j] > j ? lo[j] : j, bmax = last_line ? n : n - (lines - j);
+            if(hi[j] < bmax) bmax = hi[j];
+            for(int b = 0; b <= n; b++) cur[b] = -1;
+            for(int b = last_line ? n : bmin; b <= bmax; b++) {
+                int a0 = b - 1 < hi[j - 1] ? b - 1 : hi[j - 1];
+                for(int a = a0; a >= j - 1 && a >= lo[j - 1]; a--) {
+                    int32_t L = pw[b] - pw[a] + (b - a - 1) * sp;
+                    int32_t c;
+                    if(L > edge) {
+                        if(b - a > 1 || L > max_w) break;            /* longer lines only grow */
+                        c = RAG_OVER;
+                    }
+                    else c = 0;
+                    if(prev[a] < 0) continue;
+                    if(b < n) {
+                        int32_t q = L > edge ? 0 : (int32_t)(((uint32_t)(edge - L) * inv) >> 16);
+                        int32_t o = q > 40 ? q - 40 : 0;
+                        c += q * q + RAG_DENT * o * o + bond[b - 1];
+                    }
+                    else if(n > 3) {
+                        if(b - a == 1) c += RAG_LONELY;
+                        if(L * 4 < max_w) c += RAG_STUB;
+                    }
+                    c += prev[a];
+                    if(cur[b] < 0 || c < cur[b]) {
+                        cur[b] = c;
+                        back[j][b] = (uint8_t)(b - a);
+                    }
+                }
+            }
+            int32_t *t = prev;
+            prev = cur;
+            cur = t;
+        }
+        if(prev[n] < 0) break;                  /* a narrower edge fits no better */
+        int64_t total = prev[n] + (int64_t)RAG_EDGE_STEP * e * e;
+        if(best < 0 || total < best) {
+            best = total;
+            int b = n;
+            for(int j = lines; j >= 1; j--) {
+                best_end[j] = (uint8_t)b;
+                b -= back[j][b];
+            }
+        }
+    }
+    if(best < 0) return -1;
+    /* A line near max_w is measured again as one string (kerning around
+     * its spaces): the label must agree. */
+    int a = 0;
+    for(int j = 1; j <= lines; j++) {
+        int b = best_end[j];
+        int32_t L = pw[b] - pw[a] + (b - a - 1) * sp;
+        if(L > max_w - 4 && width(text + ws[a], (uint32_t)(we[b - 1] - ws[a]), ctx) > max_w) return -1;
+        if(j < lines) out[j - 1] = we[b - 1];
+        a = b;
+    }
+    return lines - 1;
+}

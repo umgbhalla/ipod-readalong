@@ -69,6 +69,15 @@ void ra_rich_layout(ra_rich_map_t *m, const char *const *texts, int n, int col_w
 int ra_rich_compose(const ra_rich_map_t *m, int s, const char *plain, char *out, int cap,
                     uint32_t *marks, uint16_t *refs, int *mark_count, int mark_cap);
 
+/* Same, and cmap[i] (cmap_cap >= strlen(plain) + 1 entries) receives the
+ * byte of out where plain byte i's character is drawn (cmap[len] = the end),
+ * mark_at the byte of out where each footnote marker starts (refs_out its
+ * note). A marker at plain byte i is drawn before cmap[i]. -1 as above, or
+ * when the line is longer than cmap_cap - 1. */
+int ra_rich_compose_map(const ra_rich_map_t *m, int s, const char *plain, char *out, int cap,
+                        uint16_t *cmap, int cmap_cap, uint16_t *mark_at, uint16_t *refs_out,
+                        int *mark_count, int mark_cap);
+
 /* The wrapper font over base (one per base; static, no heap). */
 const lv_font_t *ra_rich_font(const lv_font_t *base);
 /* Private codepoint of cp in style flags (RA_RICH_*), or cp when kept plain. */

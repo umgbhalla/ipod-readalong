@@ -1823,6 +1823,91 @@ static void test_words(void)
     CHECK(g_fix.word_used == 0 && g_fix.cue_word[1] == 0);
 }
 
+/* ---- Balanced line breaks ---------------------------------------------- */
+
+/* A monospace label: 9 px per character (UTF-8 lead bytes). */
+static int32_t mono9(const char *s, uint32_t len, void *ctx)
+{
+    int32_t w = 0;
+    (void)ctx;
+    for (uint32_t i = 0; i < len; i++)
+        if (((uint8_t)s[i] & 0xC0) != 0x80) w += 9;
+    return w;
+}
+
+/* First-fit line count at spaces, like the label's own wrap. */
+static int greedy_lines(const char *t, int32_t max_w, int32_t *sq_gap)
+{
+    int lines = 1;
+    uint32_t a = 0, i = 0, last_end = 0;
+    *sq_gap = 0;
+    for (;;) {
+        uint32_t e = i;
+        while (t[e] && t[e] != ' ') e++;
+        if (mono9(t + a, e - a, NULL) > max_w && last_end > a) {
+            int32_t g = max_w - mono9(t + a, last_end - a, NULL);
+            *sq_gap += g * g;
+            lines++;
+            a = i;
+        }
+        last_end = e;
+        if (!t[e]) break;
+        i = e + 1;
+    }
+    return lines;
+}
+
+static void test_rag_breaks(void)
+{
+    static const char *const rows[] = {
+        "The function of a thermostat-furnace system is to keep a building at a given temperature.",
+        "We\xe2\x80\x99re always on the alert to see where delays occur in systems, how long they are, whether they are delays in information streams or in physical processes.",
+        "And we are aware that some delays can be powerful policy levers.",
+        ("Dana died quite unexpectedly in 2001\xe2\x80\x94" "before she completed this book."),
+    };
+    const int32_t W = 198;   /* 22 columns of Vibes Mono 14 */
+    for (size_t r = 0; r < sizeof rows / sizeof rows[0]; r++) {
+        const char *t = rows[r];
+        int32_t sq_greedy, sq = 0;
+        int k = greedy_lines(t, W, &sq_greedy);
+        uint16_t br[RA_RAG_MAX_LINES];
+        int n = ra_rag_breaks(t, W, k, mono9, NULL, br);
+        CHECK(n == k - 1);
+        if (n != k - 1) continue;
+        uint32_t a = 0;
+        for (int j = 0; j <= n; j++) {
+            uint32_t e = j < n ? br[j] : (uint32_t)strlen(t);
+            if (j < n) CHECK(t[e] == ' ' && e > a);
+            CHECK(mono9(t + a, e - a, NULL) <= W);
+            if (j < n) sq += (W - mono9(t + a, e - a, NULL)) * (W - mono9(t + a, e - a, NULL));
+            if (j == n) CHECK(memchr(t + a, ' ', e - a) != NULL);   /* never one word alone */
+            a = e + 1;
+        }
+        (void)sq;
+    }
+    /* The greedy wrap leaves "temperature." alone; the balanced one does not
+     * and keeps five lines. */
+    {
+        uint16_t br[8];
+        int32_t g;
+        const char *t = rows[0];
+        CHECK(greedy_lines(t, W, &g) == 5);
+        CHECK(ra_rag_breaks(t, W, 5, mono9, NULL, br) == 4);
+        CHECK(strcmp(t + br[3] + 1, "given temperature.") == 0);
+    }
+    /* Inputs it leaves to the label. */
+    {
+        uint16_t br[8];
+        CHECK(ra_rag_breaks("one line", W, 1, mono9, NULL, br) == 0);
+        CHECK(ra_rag_breaks("two  spaces here and there and more words to wrap", W, 3, mono9, NULL, br) == -1);
+        CHECK(ra_rag_breaks("a line\nbreak inside and some more words here", W, 3, mono9, NULL, br) == -1);
+        CHECK(ra_rag_breaks("supercalifragilisticexpialidocious word", W, 2, mono9, NULL, br) == -1);
+        CHECK(ra_rag_breaks("too few words", W, 5, mono9, NULL, br) == -1);
+        CHECK(ra_rag_breaks(" leading space and more words", W, 2, mono9, NULL, br) == -1);
+        CHECK(ra_rag_breaks(NULL, W, 2, mono9, NULL, br) == -1);
+    }
+}
+
 int main(void)
 {
     static const test_case_t tests[] = {
@@ -1843,7 +1928,8 @@ int main(void)
         {"idempotent_feed", test_idempotent_feed},
         {"state_clear", test_state_clear},
         {"repeated_cues", test_repeated_cues},
-        {"words", test_words}
+        {"words", test_words},
+        {"rag_breaks", test_rag_breaks}
     };
     size_t i;
 
