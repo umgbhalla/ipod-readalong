@@ -272,7 +272,19 @@ static int parse_audio_file(jcur_t *c)
         if (!strcmp(key, "id")) { if (!j_string(c, f.id, sizeof f.id)) return 0; }
         else if (!strcmp(key, "file")) { if (!j_string(c, f.file, sizeof f.file)) return 0; }
         else if (!strcmp(key, "duration_ms")) { int32_t v; if (!j_int(c, &v) || v < 0) return 0; f.duration_ms = (uint32_t)v; }
-        else if (!strcmp(key, "sha256")) { char tmp[72]; if (!j_string(c, tmp, sizeof tmp)) return 0; }
+        else if (!strcmp(key, "sha256")) {
+            /* j_string truncates. A longer value with a valid prefix must
+             * never become the identity of an unrelated recording. */
+            char hash[66];
+            j_ws(c);
+            const char *begin = c->p;
+            if (!j_string(c, hash, sizeof hash)) return 0;
+            int i = 0;
+            while ((hash[i] >= '0' && hash[i] <= '9') ||
+                   (hash[i] >= 'a' && hash[i] <= 'f')) ++i;
+            if (i == 64 && c->p - begin == 66) memcpy(f.sha256, hash, 65);
+            else f.sha256[0] = 0;
+        }
         else if (!strcmp(key, "stream")) { if (!parse_stream(c, &f.stream)) return 0; }
         else if (!j_skip(c)) return 0;
         if (j_take(c, '}')) break;

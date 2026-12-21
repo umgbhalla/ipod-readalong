@@ -12,6 +12,7 @@ typedef struct {
     char id[RA_AUDIO_ID_CAP];
     char file[64];
     uint32_t duration_ms;
+    char sha256[65];              /* original recording, empty if missing or invalid */
     ra_stream_info_t stream;
 } audio_file_t;
 

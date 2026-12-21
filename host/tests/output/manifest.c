@@ -10,7 +10,7 @@ static char data[150000];
 
 int main(int argc, char **argv)
 {
-    assert(argc == 2);
+    assert(argc == 2 || argc == 3);
     int expected = atoi(argv[1]);
     size_t size = fread(data, 1, sizeof data, stdin);
     assert(size > 0 && size < sizeof data);
@@ -22,6 +22,7 @@ int main(int argc, char **argv)
     }
     assert(ok && pkg.chapter_count == expected);
     assert(pkg.files[0].duration_ms == 200000);
+    assert(!strcmp(pkg.files[0].sha256, argc == 3 ? argv[2] : ""));
     assert(chapter_at(pkg.chapters, expected, 0, expected * 1000 - 1) == expected - 1);
     for (int i = 0; i < expected; ++i) {
         char id[16], path[72];

@@ -83,6 +83,13 @@ class ChapterTests(unittest.TestCase):
                         self.assertGreater(len(blob), 24576)
                     subprocess.run([exe, str(n if n <= 128 else -1)], input=blob,
                                    check=True, timeout=5)
+            digest = "0123456789abcdef" * 4
+            for value in (digest, digest[:-1], digest + "1", digest + "\0", digest.upper(), "x" * 64):
+                file = dict(id="main", duration_ms=200000, sha256=value)
+                blob = json.dumps(dict(book={"id": "book"}, chapters=rows[:1],
+                                       audio={"files": [file]})).encode()
+                subprocess.run([exe, "1", digest if value == digest else ""], input=blob,
+                               check=True, timeout=5)
             for bad in ([], [dict(rows[0], id="")], [dict(rows[0], cues="")]):
                 blob = json.dumps(dict(book={"id": "book"}, chapters=bad)).encode()
                 subprocess.run([exe, "0"], input=blob, check=True, timeout=5)
