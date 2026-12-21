@@ -227,6 +227,12 @@ const ra_comp_blur_stats_t *ra_comp_blur_stats(void);
 void ra_comp_set_clock_us(uint32_t (*clock_us)(void));
 /* The strip areas (screen coords) of an edges object; 0 when hidden. */
 int ra_comp_edges_strips(lv_obj_t *edges, lv_area_t *top, lv_area_t *bottom);
+/* The fading rows of each strip (the strip less its solid band); 0 when hidden. */
+int ra_comp_edges_fades(lv_obj_t *edges, lv_area_t *top, lv_area_t *bottom);
+/* Scroll motion: while moving the strips draw the fade alone (no blur, no
+ * widening to the whole strip), so a scroll frame redraws only the fading
+ * rows; back at rest the fading rows redraw once with the blur. */
+void ra_comp_edges_motion(lv_obj_t *edges, int moving);
 
 /* Scroll thumb: a thin rounded overlay at the right edge of a viewport that
  * appears while its content scrolls and fades out after 1 s. set() places

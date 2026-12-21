@@ -965,6 +965,7 @@ typedef struct {
     lv_obj_t *obj;
     int16_t top, top_solid, bottom, bottom_solid;
     uint8_t blur;
+    uint8_t moving;     /* scroll frames: fade only, the blur waits for rest */
 } edges_t;
 
 #define EDGES_MAX 8
@@ -1012,7 +1013,7 @@ static void inv_hook(lv_event_t *e)
     lv_area_t scr = { 0, 0, lv_display_get_horizontal_resolution(d) - 1, lv_display_get_vertical_resolution(d) - 1 };
     for(int i = 0; i < EDGES_MAX; i++) {
         edges_t *g = &s_edges[i];
-        if(g->obj == NULL || !g->blur) continue;
+        if(g->obj == NULL || !g->blur || g->moving) continue;
         lv_area_t st[2], x;
         if(!ra_comp_edges_strips(g->obj, &st[0], &st[1])) continue;
         for(int k = 0; k < 2; k++) {
@@ -1082,6 +1083,58 @@ static void blur_band(lv_layer_t *l, int32_t x0, int32_t x1, int32_t y0, int32_t
     uint32_t stride = b->header.stride;
     uint8_t *base = b->data + (uint32_t)(y0 - l->buf_area.y1) * stride + (uint32_t)(x0 - l->buf_area.x1) * (uint32_t)bpp;
     static uint8_t row[BLUR_MAXW][3];
+    if(bpp == 4 && ((uintptr_t)base & 3) == 0 && (stride & 3) == 0) {
+        /* XRGB8888 (the device): the same sums on whole words, the X byte
+         * kept; identical output, without a call per channel. */
+        for(int j = 0; j < h; j++) {
+            int r = rad[j];
+            if(r <= 0) continue;
+            uint32_t *p = (uint32_t *)(base + (uint32_t)j * stride);
+            for(int i = 0; i < w; i++) {
+                uint32_t v = p[i];
+                row[i][0] = (uint8_t)(v >> 16);
+                row[i][1] = (uint8_t)(v >> 8);
+                row[i][2] = (uint8_t)v;
+            }
+            uint32_t s0 = 0, s1 = 0, s2 = 0, n = (uint32_t)(2 * r + 1);
+            for(int k = -r; k <= r; k++) {
+                int i = k < 0 ? 0 : k >= w ? w - 1 : k;
+                s0 += row[i][0];
+                s1 += row[i][1];
+                s2 += row[i][2];
+            }
+            for(int i = 0; i < w; i++) {
+                p[i] = (p[i] & 0xff000000u) | ((s0 / n) << 16) | ((s1 / n) << 8) | (s2 / n);
+                int out = i - r < 0 ? 0 : i - r, in = i + r + 1 >= w ? w - 1 : i + r + 1;
+                s0 += (uint32_t)row[in][0] - row[out][0];
+                s1 += (uint32_t)row[in][1] - row[out][1];
+                s2 += (uint32_t)row[in][2] - row[out][2];
+            }
+        }
+        uint32_t pre[BLUR_MAXH + 1][3];
+        uint32_t words = stride / 4;
+        for(int i = 0; i < w; i++) {
+            uint32_t *p = (uint32_t *)base + i;
+            pre[0][0] = pre[0][1] = pre[0][2] = 0;
+            for(int j = 0; j < h; j++) {
+                uint32_t v = p[(uint32_t)j * words];
+                pre[j + 1][0] = pre[j][0] + ((v >> 16) & 255);
+                pre[j + 1][1] = pre[j][1] + ((v >> 8) & 255);
+                pre[j + 1][2] = pre[j][2] + (v & 255);
+            }
+            for(int j = 0; j < h; j++) {
+                int r = rad[j];
+                if(r <= 0) continue;
+                int a0 = j - r < 0 ? 0 : j - r, a1 = j + r >= h ? h - 1 : j + r;
+                uint32_t n = (uint32_t)(a1 - a0 + 1);
+                uint32_t *q = p + (uint32_t)j * words;
+                *q = (*q & 0xff000000u) | (((pre[a1 + 1][0] - pre[a0][0]) / n) << 16) |
+                     (((pre[a1 + 1][1] - pre[a0][1]) / n) << 8) | ((pre[a1 + 1][2] - pre[a0][2]) / n);
+            }
+        }
+        s_blur.px += (uint32_t)(w * h);
+        return;
+    }
     /* horizontal: running sums with clamped ends, written back in place */
     for(int j = 0; j < h; j++) {
         int r = rad[j];
@@ -1119,6 +1172,44 @@ static void blur_band(lv_layer_t *l, int32_t x0, int32_t x1, int32_t y0, int32_t
     s_blur.px += (uint32_t)(w * h);
 }
 
+/* The fade ramp blended straight into an XRGB8888 layer: the same mix as
+ * ra_comp_draw_fade's row fills (LVGL's opacity fill into XRGB8888, the X
+ * byte kept), one pass over only the clipped rows, no draw task per row. */
+static int fade_direct(lv_layer_t *l, const lv_area_t *a, int top)
+{
+    lv_draw_buf_t *b = l->draw_buf;
+    lv_area_t c;
+    if(b == NULL || b->data == NULL || b->header.cf != LV_COLOR_FORMAT_XRGB8888 || (b->header.stride & 3) ||
+       ((uintptr_t)b->data & 3) || !lv_area_intersect(&c, a, &l->_clip_area) || !lv_area_intersect(&c, &c, &l->buf_area))
+        return 0;
+    flush_layer(l);
+    int n = lv_area_get_height(a);
+    const ra_depth_prof_t *f = fade_ramp(n);
+    int solid = n - f->len;
+    uint32_t pr = (PAL->paper >> 16) & 255, pg = (PAL->paper >> 8) & 255, pb = PAL->paper & 255;
+    uint32_t words = b->header.stride / 4;
+    for(int32_t y = c.y1; y <= c.y2; y++) {
+        int i = top ? y - a->y1 : a->y2 - y;
+        int d = i - solid;
+        uint32_t o = d < 0 ? LV_OPA_COVER : f->a[d];
+        if(o <= LV_OPA_MIN) continue;
+        uint32_t *p = (uint32_t *)b->data + (uint32_t)(y - l->buf_area.y1) * words + (c.x1 - l->buf_area.x1);
+        uint32_t *e = p + (c.x2 - c.x1 + 1);
+        if(o >= LV_OPA_MAX) {
+            uint32_t v = (pr << 16) | (pg << 8) | pb;
+            for(; p < e; p++) *p = (*p & 0xff000000u) | v;
+            continue;
+        }
+        uint32_t inv = 255 - o, sr = pr * o, sg = pg * o, sb = pb * o;
+        for(; p < e; p++) {
+            uint32_t v = *p;
+            *p = (v & 0xff000000u) | (((sr + ((v >> 16) & 255) * inv) >> 8) << 16) |
+                 (((sg + ((v >> 8) & 255) * inv) >> 8) << 8) | ((sb + (v & 255) * inv) >> 8);
+        }
+    }
+    return 1;
+}
+
 static void strip_paint(lv_layer_t *l, const edges_t *g, const lv_area_t *st, int top, int solid)
 {
     lv_area_t clip;
@@ -1132,7 +1223,7 @@ static void strip_paint(lv_layer_t *l, const edges_t *g, const lv_area_t *st, in
     lv_area_t f = *st;
     if(top) { f.y1 = st->y1 + solid; }
     else { f.y2 = st->y2 - solid; }
-    if(g->blur && fade_n > 2) {
+    if(g->blur && !g->moving && fade_n > 2) {
         /* only what this refresh redraws (the invalidate hook makes that the
          * whole strip whenever any of it changes, so no pixel is blurred
          * twice) */
@@ -1156,7 +1247,7 @@ static void strip_paint(lv_layer_t *l, const edges_t *g, const lv_area_t *st, in
             s_blur.passes++;
         }
     }
-    ra_comp_draw_fade(l, &f, top);
+    if(!fade_direct(l, &f, top)) ra_comp_draw_fade(l, &f, top);
     if(solid > 0) {
         lv_area_t s = *st;
         if(top) s.y2 = st->y1 + solid - 1;
@@ -1215,6 +1306,28 @@ void ra_comp_edges_place(lv_obj_t *o, int x, int y, int w, int h, int top, int t
         g->bottom_solid = (int16_t)bottom_solid;
     }
     lv_obj_invalidate(o);
+}
+
+int ra_comp_edges_fades(lv_obj_t *o, lv_area_t *top, lv_area_t *bottom)
+{
+    edges_t *g = edges_of(o);
+    if(g == NULL || !ra_comp_edges_strips(o, top, bottom)) return 0;
+    top->y1 += g->top_solid;
+    bottom->y2 -= g->bottom_solid;
+    return 1;
+}
+
+void ra_comp_edges_motion(lv_obj_t *o, int moving)
+{
+    edges_t *g = edges_of(o);
+    if(g == NULL || g->moving == (moving ? 1 : 0)) return;
+    g->moving = moving ? 1 : 0;
+    lv_area_t t, b;
+    /* At rest the fading rows get their blur back (one strip redraw). */
+    if(!moving && g->blur && ra_comp_edges_fades(o, &t, &b)) {
+        if(lv_area_get_height(&t) > 0) lv_obj_invalidate_area(o, &t);
+        if(lv_area_get_height(&b) > 0) lv_obj_invalidate_area(o, &b);
+    }
 }
 
 void ra_comp_edges_set_blur(lv_obj_t *o, int on)

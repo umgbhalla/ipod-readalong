@@ -32,6 +32,7 @@
 #include "src/misc/lv_text_private.h"   /* same line breaks as lv_text_get_size */
 #include "src/misc/lv_area_private.h"   /* lv_area_intersect (F11b zoom rect) */
 #include "src/core/lv_refr_private.h"   /* lv_inv_area: the word underline's strips */
+#include "src/core/lv_obj_draw_private.h" /* lv_obj_get_ext_draw_size: overlays over a scroll copy */
 #include "ra_icons.h"
 #include "ra_widgets.h"
 #include "ra_setpanel.h"
@@ -443,6 +444,9 @@ struct ra_ui {
         int on, kind;
         uint32_t frames, first, last, worst;
         int32_t min_lead, y0, dist;
+        uint16_t moved, full;   /* frames by pixel shift / by full redraw */
+        uint16_t why;           /* full redraw reasons (bits) */
+        uint32_t blur0;         /* blur passes at the episode's start */
     } ep;
     ra_ui_scroll_stats_t scroll_stats;
     uint32_t stat_binds, stat_pool_full;
@@ -1181,6 +1185,9 @@ static void setp_close(void *ctx)
     if(ui->settings_open) ui_play(ui, RA_TR_SETTINGS, RA_TR_PLAY_PUSH, sw_settings, 0);
 }
 
+#ifdef RA_TR_PROFILE
+static void rp_cb(lv_event_t *e);
+#endif
 ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
 {
     if(parent == NULL) parent = lv_screen_active();
@@ -1220,6 +1227,9 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     lv_obj_set_style_text_font(parent, FONT_UI, 0);
 
     ui->root = ra_w_box(parent, 0, 0, RA_UI_W, RA_UI_H, COL_PAPER, LV_OPA_COVER);
+#ifdef RA_TR_PROFILE
+    lv_display_add_event_cb(lv_obj_get_display(ui->root), rp_cb, LV_EVENT_ALL, ui);
+#endif
     lv_obj_set_style_text_font(ui->root, FONT_UI, 0);
     lv_obj_add_flag(ui->root, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(ui->root, LV_OBJ_FLAG_GESTURE_BUBBLE);
@@ -2731,6 +2741,41 @@ static void sbar_sync(ra_ui_t *ui)
 
 static void refresh_menu(ra_ui_t *ui);
 
+
+#ifdef RA_TR_PROFILE
+/* Scroll lab (profile builds): what each refresh of a scroll episode
+ * redraws and where its time goes (layout + join vs render). */
+static struct { uint32_t t0, t1, n, px, pxmax, areas, lay_us, ren_us; int render; } s_rp;
+static void rp_cb(lv_event_t *e)
+{
+    ra_ui_t *ui = lv_event_get_user_data(e);
+    const ra_trans_env_t *env = ra_trans_env();
+    if(!ui->ep.on || env == NULL || env->now_us == NULL) return;
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_display_t *d = lv_event_get_target(e);
+    uint32_t now = env->now_us();
+    if(code == LV_EVENT_REFR_START) { s_rp.t0 = now; s_rp.render = 0; }
+    else if(code == LV_EVENT_RENDER_START) {
+        s_rp.t1 = now;
+        s_rp.render = 1;
+        s_rp.lay_us += now - s_rp.t0;
+        uint32_t px = 0;
+        for(uint32_t i = 0; i < d->inv_p; i++) {
+            if(d->inv_area_joined[i]) continue;
+            px += lv_area_get_size(&d->inv_areas[i]);
+            s_rp.areas++;
+            if(ui->ep.frames == 8 && env->trace)
+                env->trace("RASCAR", (uint32_t)d->inv_areas[i].x1 | ((uint32_t)d->inv_areas[i].y1 << 16),
+                           (uint32_t)d->inv_areas[i].x2 | ((uint32_t)d->inv_areas[i].y2 << 16));
+        }
+        s_rp.px += px;
+        if(px > s_rp.pxmax) s_rp.pxmax = px;
+        s_rp.n++;
+    }
+    else if(code == LV_EVENT_REFR_READY && s_rp.render) s_rp.ren_us += now - s_rp.t1;
+}
+#endif
+
 /* ---- Scroll episodes: frames, worst frame, lead (RASCROLL) ---------------- */
 
 static void ep_begin(ra_ui_t *ui, int kind)
@@ -2744,6 +2789,8 @@ static void ep_begin(ra_ui_t *ui, int kind)
     ui->ep.kind = kind;
     ui->ep.y0 = ui->scroll;
     ui->ep.min_lead = -1;
+    ui->ep.blur0 = ra_comp_blur_stats()->passes;
+    ra_comp_edges_motion(ui->edges, 1);
     veil_sync(ui);                  /* moving: off (unless the pill shows) */
 }
 
@@ -2774,6 +2821,7 @@ static void ep_end(ra_ui_t *ui)
 {
     if(!ui->ep.on) return;
     ui->ep.on = 0;
+    ra_comp_edges_motion(ui->edges, 0);
     veil_sync(ui);                  /* at rest again: the cut line goes */
     if(ui->ep.frames == 0) return;
     uint32_t ms = ui->ep.last - ui->ep.first;
@@ -2793,6 +2841,17 @@ static void ep_end(ra_ui_t *ui)
         uint32_t wf = ui->ep.worst > 0xffff ? 0xffff : ui->ep.worst;
         e->trace("RASCROLL", (ui->ep.frames & 0xffffu) | (wf << 16), (ms & 0xffffffu) | ((uint32_t)ui->ep.kind << 28));
         e->trace("RASCRLD", ui->ep.min_lead < 0 ? 0xffffffffu : (uint32_t)ui->ep.min_lead, (uint32_t)ui->ep.dist);
+        /* RASCRP a = shifted frames | full-redraw frames << 16, b = full
+         * redraw reasons | blur passes in the episode << 16. */
+        e->trace("RASCRP", (uint32_t)ui->ep.moved | ((uint32_t)ui->ep.full << 16),
+                 (uint32_t)ui->ep.why | ((ra_comp_blur_stats()->passes - ui->ep.blur0) << 16));
+#ifdef RA_TR_PROFILE
+        if(s_rp.n) {
+            e->trace("RASCRT", (s_rp.lay_us / s_rp.n) | ((s_rp.ren_us / s_rp.n) << 16), s_rp.n | (s_rp.areas << 16));
+            e->trace("RASCRX", s_rp.px / s_rp.n, s_rp.pxmax);
+        }
+        lv_memzero(&s_rp, sizeof s_rp);
+#endif
     }
     char b[64];
     uint32_t fps10 = ms ? (ui->ep.frames - 1) * 10000u / ms : 0;
@@ -2803,6 +2862,44 @@ static void ep_end(ra_ui_t *ui)
 
 /* One scroll frame: move the column, bind rows that came into view, move
  * the position bar, update the percent. Returns 1 when it moved. */
+/* A stationary overlay over the moving text (the thumb, the notice pill,
+ * the error band, the veil): its pixels must not travel with the copy, so
+ * its area is invalidated before the shift; ra_present_move then redraws
+ * the area and the moved copy of it. */
+static void inv_overlay(lv_obj_t *o, const lv_area_t *mv)
+{
+    if(o == NULL || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    int32_t ext = lv_obj_get_ext_draw_size(o);
+    lv_area_increase(&a, ext, ext);
+    if(lv_area_intersect(&a, &a, mv)) lv_inv_area(lv_obj_get_display(o), &a);
+}
+
+/* The bottom fading rows of a scroll frame, less the status pill's opaque
+ * middle (the stadium's straight part: the round ends, the shadow and the
+ * rows above it redraw over the moved text). */
+static void fade_inv_bottom(ra_ui_t *ui, const lv_area_t *fb)
+{
+    lv_area_t pa;
+    if(ui->pill && lv_obj_is_visible(ui->pill)) {
+        lv_obj_get_coords(ui->pill, &pa);
+        int32_t r = lv_area_get_height(&pa) / 2;
+        if(pa.y1 > fb->y1 && pa.y1 <= fb->y2 && pa.y2 >= fb->y2 && lv_area_get_width(&pa) > 2 * r + 8) {
+            lv_area_t up = *fb, lf = *fb, rt = *fb;
+            up.y2 = pa.y1 - 1;
+            lf.y1 = rt.y1 = pa.y1;
+            lf.x2 = pa.x1 + r - 1;
+            rt.x1 = pa.x2 - r + 1;
+            lv_obj_invalidate_area(ui->edges, &up);
+            lv_obj_invalidate_area(ui->edges, &lf);
+            lv_obj_invalidate_area(ui->edges, &rt);
+            return;
+        }
+    }
+    lv_obj_invalidate_area(ui->edges, fb);
+}
+
 static int scroll_set(ra_ui_t *ui, int32_t y)
 {
     if(ui->col == NULL || y == ui->scroll) return 0;
@@ -2811,28 +2908,37 @@ static int scroll_set(ra_ui_t *ui, int32_t y)
     const ra_trans_env_t *env = ra_trans_env();
     lv_area_t view;
     lv_obj_get_coords(ui->text_area, &view);
-    /* The pixel shift needs nothing stationary over the viewport: not with
-     * the sheet, the band, the pill, the veil or the hints over the text. */
-    int over = ui->sheet_open || ui->hints || ra_ui_band(ui) || ra_ui_toast(ui) ||
-               (ui->veil && !lv_obj_has_flag(ui->veil, LV_OBJ_FLAG_HIDDEN));
-    /* Only the text between the fades moves as pixels; the fades, the
-     * thumb's lane and the pill over them redraw (the strips with their
-     * blur, from the moved text). */
+    /* A scroll frame copies the text between the fades by dy and draws only
+     * the exposed band, the fading rows (fade only while moving: the blur
+     * waits for rest) and the small stationary overlays over the text. A
+     * full-screen layer over the text (the sheet, the hints) redraws. */
+    int over = ui->sheet_open || ui->hints;
     lv_area_t mv = view;
     mv.y1 = RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP;
     mv.y2 = RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H - RA_UI_FADE_BOTTOM - 1;
-    mv.x2 = RA_UI_SCROLLBAR_X - 3;
-    if(ui->ep.on && !ui_panel(ui) && !over && !lead_low() && env &&
-       ra_present_move(ui->col, mv, 0, -y, env->surface)) {
-        lv_area_t lane = { RA_UI_SCROLLBAR_X - 2, mv.y1, geo.text_w - 1, mv.y2 };
-        lv_obj_invalidate_area(ui->text_area, &lane);
-        lv_area_t st_top, st_bot;
-        if(ra_comp_edges_strips(ui->edges, &st_top, &st_bot)) {
-            lv_obj_invalidate_area(ui->edges, &st_top);
-            lv_obj_invalidate_area(ui->edges, &st_bot);
+    int ok = ui->ep.on && !ui_panel(ui) && !over && !lead_low() && env;
+    if(ok) {
+        inv_overlay(ui->sbar, &mv);
+        inv_overlay(ui->toast, &mv);
+        inv_overlay(ui->band, &mv);
+        inv_overlay(ui->veil, &mv);
+    }
+    if(ok && ra_present_move(ui->col, mv, 0, -y, env->surface)) {
+        ui->ep.moved++;
+        lv_area_t ft, fb;
+        if(ra_comp_edges_fades(ui->edges, &ft, &fb)) {
+            if(lv_area_intersect(&ft, &ft, &view)) lv_obj_invalidate_area(ui->edges, &ft);
+            if(lv_area_intersect(&fb, &fb, &view)) fade_inv_bottom(ui, &fb);
         }
     }
-    else lv_obj_set_y(ui->col, -y);
+    else {
+        if(ui->ep.on) {
+            ui->ep.full++;
+            ui->ep.why |= (uint16_t)((ui_panel(ui) ? 1 : 0) | (over ? 2 : 0) | (lead_low() ? 32 : 0) | (!env ? 64 : 0) |
+                                     (ok ? ra_present_why() << 8 : 0));
+        }
+        lv_obj_set_y(ui->col, -y);
+    }
     col_sync(ui);
     sbar_sync(ui);
     refresh_menu(ui);

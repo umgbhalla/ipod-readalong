@@ -3,10 +3,15 @@
 #include "ra_present.h"
 #include "lvgl_private.h"
 
+#define RA_PRESENT_STALE_MAX 8
+
 static lv_display_t *pending;
 static int held;
 
 void ra_present_hold(int on) { held = on ? 1 : 0; }
+static int last_why;
+
+int ra_present_why(void) { return last_why; }
 
 static bool rotated(lv_display_t *d)
 {
@@ -86,18 +91,35 @@ bool ra_present_shift(lv_draw_buf_t *b, lv_area_t a, int32_t dx, int32_t dy)
 
 bool ra_present_move(lv_obj_t *obj, lv_area_t a, int32_t x, int32_t y, void *surface)
 {
+    last_why = 1;
     if(!surface || !obj) return false;
     lv_display_t *d = lv_obj_get_display(obj);
     lv_draw_buf_t *buf = ra_present_buffer(d, surface);
+    last_why = 2;
     if(!buf || !lv_obj_is_visible(obj)) return false;
     int32_t dx = x - lv_obj_get_x(obj), dy = y - lv_obj_get_y(obj);
+    last_why = 3;
     if(dx && dy) return false;
-    /* Never move stale content, e.g. after a highlight change. */
+    /* Pending invalidations over the viewport (a highlight change, the word
+     * underline, a stationary overlay the owner invalidated first) hold
+     * stale pixels: they move too, so their moved copies redraw as well
+     * as the areas themselves. Too many (or an overflowed list) redraw
+     * normally. */
+    last_why = 4;
+    lv_area_t stale[RA_PRESENT_STALE_MAX];
+    int ns = 0;
+    if(d->inv_p >= LV_INV_BUF_SIZE) return false;
     for(uint32_t i = 0; i < d->inv_p; i++) {
         lv_area_t dirty;
-        if(lv_area_intersect(&dirty, &a, &d->inv_areas[i])) return false;
+        if(d->inv_area_joined[i] || !lv_area_intersect(&dirty, &a, &d->inv_areas[i])) continue;
+        /* Never move stale content that redraws anyway (the whole viewport). */
+        if(ns == RA_PRESENT_STALE_MAX || lv_area_is_in(&a, &d->inv_areas[i], 0)) return false;
+        lv_area_move(&dirty, dx, dy);
+        if(lv_area_intersect(&dirty, &dirty, &a)) stale[ns++] = dirty;
     }
+    last_why = 5;
     if(!ra_present_shift(buf, a, dx, dy)) return false;
+    last_why = 0;
     lv_area_t moved = a;
     if(dx > 0) moved.x1 += dx;
     if(dx < 0) moved.x2 += dx;
@@ -113,6 +135,7 @@ bool ra_present_move(lv_obj_t *obj, lv_area_t a, int32_t x, int32_t y, void *sur
     if(dy > 0) a.y2 = a.y1 + dy - 1;
     if(dy < 0) a.y1 = a.y2 + dy + 1;
     lv_inv_area(d, &a);
+    for(int i = 0; i < ns; i++) lv_inv_area(d, &stale[i]);
     pending = d;
     return true;
 }

@@ -26,6 +26,10 @@ void ra_present_publish(lv_display_t *display, const lv_area_t *area);
  * Call ra_present_finish after lv_timer_handler, before composition. */
 bool ra_present_move(lv_obj_t *obj, lv_area_t viewport, int32_t x, int32_t y, void *surface);
 void ra_present_finish(void);
+/* Why the last ra_present_move returned false (0 = it moved): 1 no
+ * surface, 2 no trusted buffer or hidden, 3 diagonal, 4 a pending
+ * invalidation over the viewport, 5 the shift refused the move. */
+int ra_present_why(void);
 
 /* Scroll-by-blit for an LVGL scrolling container (render lab, F12): call
  * from its LV_EVENT_SCROLL with dy, the on-screen move of its content
