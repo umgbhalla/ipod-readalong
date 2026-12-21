@@ -154,9 +154,9 @@ class RichFixtureTest(unittest.TestCase):
         m = json.loads((self.pkg / "manifest.json").read_text())
         ch = m["chapters"][0]
         self.assertEqual((ch["rich"], ch["rich_count"], ch["notes"], ch["note_count"]),
-                         ("chapters/ch01.rich", 24, "chapters/ch01.notes", 1))
+                         ("chapters/ch01.rich", 25, "chapters/ch01.notes", 1))
         self.assertEqual(m["book"]["rich"]["notes"], 1)
-        self.assertEqual(rp.validate_package(str(self.pkg))["rich"]["rows"], 28)
+        self.assertEqual(rp.validate_package(str(self.pkg))["rich"]["rows"], 30)
 
     def test_wide_table_is_also_a_figure(self):
         # The five-column table cannot sit side by side in 208 px: a figure row

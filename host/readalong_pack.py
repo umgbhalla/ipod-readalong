@@ -530,6 +530,7 @@ class _XhtmlExtractor(HTMLParser):
             if self.skip_depth == 0 and not self.in_title:
                 self.buf.append(" ")
                 self._pad_ids()
+                self._heading_break()
             return
         if tag in BLOCK_TAGS and self.skip_depth == 0 and not self.in_title:
             self._flush_block()

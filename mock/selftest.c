@@ -3083,7 +3083,7 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
     ra_ui_t *ui = ui_of(app);
     ra_loaded_chapter_t *lc = app_loaded(app);
     if(!st_check(st, ui != NULL && lc != NULL, "reader open")) { ptr_detach(); app_destroy(app); return; }
-    st_check(st, lc->rich.rows == 24 && lc->rich.notes == 1, "ch01 has 24 rich rows and 1 note (got %d, %d)",
+    st_check(st, lc->rich.rows == 25 && lc->rich.notes == 1, "ch01 has 25 rich rows and 1 note (got %d, %d)",
              lc->rich.rows, lc->rich.notes);
     int s_em = rich_find(lc, "Every evening"), s_sc = rich_find(lc, "She carried"), s_fn = rich_find(lc, "Its warm golden");
     int s_h = rich_find(lc, "The Keeper"), s_li = rich_find(lc, "Trim the wick"), s_q = rich_find(lc, "A light that");
