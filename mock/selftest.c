@@ -3225,6 +3225,8 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
     st_check(st, fits, "every row's drawn text fits its measured height");
     st_check(st, ra_ui_layout_overflow_px(ui) == 0, "no overflow (%d)", ra_ui_layout_overflow_px(ui));
     fg_show_sentence(st, app, s_q);
+    ra_ui_scroll_to_sentence(ui, s_li);     /* the list's first line at the top: its bullet is on screen */
+    advance_ms(st, app, 50);
     st_shot(st, app, "90_rich_blocks_light");
     {
         /* The bullet is ink in the hang, left of the text (not in the text). */
@@ -3310,6 +3312,8 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
     fg_show_sentence(st, app, s_em);
     st_shot(st, app, "90_rich_reader_dark");
     fg_show_sentence(st, app, s_q);
+    ra_ui_scroll_to_sentence(ui, s_li);
+    advance_ms(st, app, 50);
     st_shot(st, app, "90_rich_blocks_dark");
     ra_ui_scroll_to_sentence(ui, s_dusk);
     advance_ms(st, app, 50);
