@@ -183,6 +183,16 @@ class BudgetTests(unittest.TestCase):
             with self.subTest(broken=broken):
                 self.assertTrue(ab.power(early + broken)["errors"])
 
+    def test_service_battery_trace_retains_both_endpoints(self):
+        path = ROOT / "evidence/emulator/audio/g8/service-battery.txt"
+        rows, header, skipped = ab.load_trace(path)
+        self.assertEqual((len(rows), header["lost"], skipped), (1019, 0, 0))
+        for capture, count in ((rows, 6), (rows[-256:], 2)):
+            self.assertEqual(ab.power(capture), dict(
+                errors=[], source="p8_foreground", reports=count, wall_ms=150781,
+                first=dict(mv=4087, level=14, charger=1),
+                last=dict(mv=4005, level=13, charger=1), charger_states=[1]))
+
     def test_background_service_battery_is_a_foreground_interval(self):
         first = 4100 << 16 | 14 << 8
         last = 4000 << 16 | 12 << 8 | 1

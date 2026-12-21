@@ -40,7 +40,7 @@ the stream to the local worker at that time. Reopen the book at 1x to
 use the service again. See [the P8 replay](../docs/research/P8.md)
 for the tested versions, compatibility limits and failure controls.
 
-Starting with 041bae9, ReadAlong can sample the cached battery value
+Starting with 6f4ee5b, ReadAlong can sample the cached battery value
 while attached to P8. The first playing position save starts a new
 interval. Further saves sample after at least 30 s and on a transition
 to a held or ended position. A new attachment or resumed playback
