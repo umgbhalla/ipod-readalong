@@ -1811,15 +1811,23 @@ def align_book(book: EpubBook, windows: list, min_match_ratio: float = DEFAULT_M
     W = windows
     if not E:
         raise PackError("EPUB has no narratable sentences")
-    ew = [e.words for e in E]
-    ww = [w.words for w in W]
+    pairs = match_windows([e.words for e in E], [w.words for w in W])
+    return alignment_from_pairs(book, E, W, pairs, min_match_ratio)
+
+
+def match_windows(ew: list, ww: list) -> list:
+    """Find ordered [sentence, first window, last window, similarity] matches."""
 
     pass1 = _dp_from_candidates(ew, ww, _global_candidates(ew, ww))
     gap_pairs = _fill_gaps(ew, ww, pass1)
     all_pairs = sorted(set(pass1) | set(gap_pairs), key=lambda p: (p[0], p[1]))
     pairs = _absorb_split_windows(ew, ww, [[i, j, j, s] for (i, j, s) in all_pairs])
     pairs.sort(key=lambda p: p[0])
+    return pairs
 
+
+def alignment_from_pairs(book, E, W, pairs, min_match_ratio=DEFAULT_MIN_MATCH_RATIO):
+    """Build the same package input for an alignment with stricter checks."""
     total = len(E)
     matched = len(pairs)
     pct = (100.0 * matched / total) if total else 0.0
@@ -1853,7 +1861,9 @@ def align_book(book: EpubBook, windows: list, min_match_ratio: float = DEFAULT_M
             continue
         owner = first_matched_ci
         for ci in sorted(ch_bounds):
-            if ch_bounds[ci][1] < j:
+            # A spoken aside inside a chapter belongs there as well. Using
+            # the last anchor sends it back into the preceding chapter.
+            if ch_bounds[ci][0] <= j:
                 owner = ci
         unmatched_idx[owner].append(j)
 
@@ -2832,7 +2842,7 @@ def insert_figure_markers(doc_figures, paragraphs, read_image, state: dict, warn
     return out, figs
 
 
-def cmd_pack(args) -> int:
+def cmd_pack(args, *, stream=None) -> int:
     mode_smil = bool(args.smil)
     if mode_smil == bool(args.alignment):
         raise PackError("pack requires exactly one of --alignment FILE or --smil / --epub-overlays")
@@ -3100,7 +3110,7 @@ def cmd_pack(args) -> int:
         if not same:
             shutil.copyfile(audio_path, dst)
             copied = True
-    else:
+    elif stream is None:
         warnings.append(
             "audio was not copied (pass --copy-audio); manifest declares %r - place the DRM-free audio there before validate" % audio_rel
         )
@@ -3156,6 +3166,12 @@ def cmd_pack(args) -> int:
         "chapters": manifest_chapters,
         "source": {"epub_sha256": epub_sha, "audio_sha256": audio_sha, "alignment": align_source},
     }
+    if stream is not None:
+        file = manifest["audio"]["files"][0]
+        file["stream"] = stream
+        if not copied:
+            file.pop("file")
+            file["original_file"] = audio_name
     if fig_total:
         manifest["book"]["figures"] = figures_book_block(fig_total)
     if inl_total:
@@ -3184,7 +3200,7 @@ def cmd_pack(args) -> int:
         "version": 1,
         "book_id": book_id,
         "mode": "smil" if mode_smil else "alignment",
-        "audio_file": audio_rel,
+        "audio_file": manifest["audio"]["files"][0].get("file"),
         "audio_copied": copied,
         "duration_ms": duration_ms,
         "summary": {
@@ -3216,6 +3232,8 @@ def cmd_pack(args) -> int:
 
     for w in warnings:
         print("warning: %s" % w, file=sys.stderr)
+    if stream is not None:
+        return 0  # The stream builder reports after validating and publishing.
     print(
         "packed: %s -> %s (%d chapters, %d/%d sentences narrated, %d cue rows, %d unmatched narration span(s), %d skipped chapter(s))"
         % (book_id, out_dir, len(pkg_chapters), total_narrated, total_sentences, total_rows, len(all_unm_narr), len(skipped_chapters))
@@ -3949,6 +3967,28 @@ def validate_package(pkg_dir: str) -> dict:
         "epub_sha256": source["epub_sha256"],
         "glyphs": package_glyphs(pkg_dir, manifest),
     }
+
+
+def validate_reader_package(pkg_dir: str) -> dict:
+    """Also check the fixed buffers and playback clock used by the Nano reader."""
+    summary = validate_package(pkg_dir)
+    # app/ra_manifest.h, app/ra_chapter.h and core/readalong.h
+    if os.path.getsize(os.path.join(pkg_dir, "manifest.json")) > 128 * 1024:
+        raise PackError("manifest exceeds the reader's 128 KiB buffer")
+    if len(summary["chapters"]) > 128:
+        raise PackError("more than 128 chapters in one book")
+    ends = {}
+    for ch in summary["chapters"]:
+        cid, aid = ch["id"], ch["audio_id"]
+        if ch["start_ms"] >= ch["end_ms"] or ch["start_ms"] < ends.get(aid, 0):
+            raise PackError(f"{cid}: empty or out-of-order chapter range on the playback clock")
+        ends[aid] = ch["end_ms"]
+        if ch["sentences"] > RA_MAX_SENTENCES or ch["cue_rows"] > RA_MAX_CUES:
+            raise PackError(f"{cid}: too many sentences or cues for the reader")
+        for key, capacity in (("text", 98304), ("cues", 36864)):
+            if os.path.getsize(os.path.join(pkg_dir, ch[key])) >= capacity:
+                raise PackError(f"{cid}: {key} must be smaller than {capacity} bytes")
+    return summary
 
 
 def cmd_validate(args) -> int:
