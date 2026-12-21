@@ -65,7 +65,7 @@ extern "C" {
 /* The moving layer's shadow is the const L3 profile of the edge it shows
  * (ui/ra_depth.h ra_depth_profile: 10 to 16 px, Light x 0.45), read per
  * line from .rodata (docs/ux/depth-system.md 6.4). */
-#define RA_TR_SHADOW_PX       16      /* longest profile */
+#define RA_TR_SHADOW_PX       26      /* longest profile (E3 Dark down, 25) */
 #define RA_TR_DIM_MAX_OPA     64      /* covered layer x0.749 at full cover (depth-system 6.3) */
 #define RA_TR_PARALLAX_DIV    3       /* destination moves at 1/3 speed */
 #define RA_TR_SETTLE_MAX_MS   200
@@ -127,6 +127,29 @@ extern "C" {
 #define RA_TR_OUT_LOW_LEAD   5   /* lead too low at the start: instant switch */
 #define RA_TR_OUT_ABORT      6   /* owner aborted (new press, destroy) */
 #define RA_TR_OUT_HOME_REFUSED 7 /* F11c: released past 1/3 but the Home request failed: sprang back */
+
+/* Why a gesture or a played switch ended up instant (feedback 3): every
+ * fallback path names itself once in a "RATRANS reason=" trace (the trace
+ * sink gets tag "RATRANS", a = RA_TR_WHY_MARK | why << 8 | kind, b = detail). */
+#define RA_TR_WHY_MARK       0xEE000000u
+#define RA_TR_WHY_NONE       0
+#define RA_TR_WHY_SETTING    1   /* Transitions: Instant */
+#define RA_TR_WHY_DISABLED   2   /* ra_trans_set_enabled(0) (no surface, host) */
+#define RA_TR_WHY_HELD       3   /* a hold came first (long press) */
+#define RA_TR_WHY_LATE       4   /* the move came after RA_UI_SWIPE_MAX_MS */
+#define RA_TR_WHY_PANEL      5   /* a panel is up or the reader is hidden */
+#define RA_TR_WHY_AXIS       6   /* the first move past the slop did not match an edge (detail: x0 << 16 | y0) */
+#define RA_TR_WHY_LEAD       7   /* audio lead too low */
+#define RA_TR_WHY_NO_MEM     8   /* snapshot allocation failed (detail: heap free) */
+#define RA_TR_WHY_ABORT      9   /* a snapshot render failed or the owner aborted */
+#define RA_TR_WHY_BUSY      10   /* a switch inside a switch */
+#define RA_TR_WHY_EVENT     11   /* the release came without a dragged slide (detail: x0 << 16 | dx) */
+#define RA_TR_WHY_COUNT     12
+void ra_trans_why(int kind, int why, uint32_t detail);
+const char *ra_trans_why_name(int why);
+/* The last reason noted (RA_TR_WHY_*), and how often each was. */
+int ra_trans_last_why(void);
+uint32_t ra_trans_why_count(int why);
 
 typedef struct {
     /* Snapshot memory (device: the OS heap; default lv_malloc / lv_free).

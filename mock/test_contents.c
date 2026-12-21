@@ -6,6 +6,7 @@
 #include "ra_theme.h"
 #include "ra_fonts.h"
 #include "ra_widgets.h"
+#include "ra_comp.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -463,16 +464,15 @@ static void check_column(int family, int theme)
         int pct = ra_ui_scroll_percent(ui);
         assert(pct >= last_pct && strstr(ra_ui_position_text(ui), "%"));
         last_pct = pct;
-        lv_obj_update_layout(bar);
-        assert(lv_obj_is_visible(bar) && lv_obj_get_y(bar) >= bar_y);
-        bar_y = lv_obj_get_y(bar);
+        /* the scroll thumb shows only under a finger or a fling (selftest) */
+        assert(!lv_obj_is_visible(bar) && ra_comp_scroll_thumb_opa(bar) == 0);
+        (void)bar_y;
         steps++;
         if(top >= ra_ui_scroll_max(ui)) break;
     }
     for(int s = 0; s < N; s++) assert(seen[s]);
     assert(last_pct == 100 && ra_ui_live_rows_max(ui) <= RA_UI_MAX_LIVE_ROWS);
     assert(ra_ui_row_objects(ui) <= RA_UI_MAX_LIVE_ROWS);
-    assert(bar_y + lv_obj_get_height(bar) == RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H);
     printf("column %s %s: %d rows, %d px, %d positions, at most %d row labels (pool %d)\n",
            family == RA_FONT_VIBES ? "vibes" : "inter", theme == RA_THEME_DARK ? "dark" : "light",
            N, (int)ra_ui_column_h(ui), steps, ra_ui_live_rows_max(ui), ra_ui_row_objects(ui));

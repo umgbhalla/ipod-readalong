@@ -71,6 +71,46 @@
     "U+2032",
     "U+2033"
    ]
+  },
+  {
+   "name": "ra_font_ui14sb",
+   "source": "Inter-SemiBold.ttf",
+   "size": 14,
+   "bpp": 4,
+   "glyphs": 126,
+   "bitmap_bytes": 4262,
+   "compressed": false,
+   "set": "ui"
+  },
+  {
+   "name": "ra_font_row16sb",
+   "source": "Inter-SemiBold.ttf",
+   "size": 16,
+   "bpp": 4,
+   "glyphs": 129,
+   "bitmap_bytes": 5435,
+   "compressed": false,
+   "set": "book"
+  },
+  {
+   "name": "ra_font_cap12",
+   "source": "Inter-Regular.ttf",
+   "size": 12,
+   "bpp": 4,
+   "glyphs": 126,
+   "bitmap_bytes": 2962,
+   "compressed": false,
+   "set": "ui"
+  },
+  {
+   "name": "ra_font_over11",
+   "source": "Inter-SemiBold.ttf",
+   "size": 11,
+   "bpp": 4,
+   "glyphs": 42,
+   "bitmap_bytes": 1119,
+   "compressed": false,
+   "set": "caps"
   }
  ],
  "covered": [

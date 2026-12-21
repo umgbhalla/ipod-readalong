@@ -141,9 +141,9 @@ def pin():
 SETS = [
     # kind, maker, heights
     ("BAR", bar, [8, 36, 44, 48]),   # 8: the Rev 4 state bar ledge
-    ("SEG", seg, [26, 34, 36, 40, 44]),   # 26: a bookmark note chip, 34: a Search key cap
-    ("ACC", acc, [26, 36, 40, 44]),
-    ("ACC_DOWN", acc_down, [26, 36, 40, 44]),
+    ("SEG", seg, [26, 32, 34, 36, 40, 44]),   # 26: a bookmark note chip, 32: the segmented thumb (ra_comp), 34: a Search key cap
+    ("ACC", acc, [26, 32, 36, 40, 44]),
+    ("ACC_DOWN", acc_down, [26, 32, 36, 40, 44]),
     ("PRESS", press, [192]),
     ("SEG_DOWN", seg_down, [26, 34, 36, 40, 44]),
     ("WELL", well, [192]),

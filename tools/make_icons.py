@@ -41,8 +41,8 @@ STROKE_PX = {16: 1.5, 20: 1.75, 24: 2.0}
 # name -> sizes (polish spec section 5). Order fixes the enum.
 ICONS = [
     ("back", (20,)),
-    ("contents", (16,)),
-    ("settings", (20,)),
+    ("contents", (16, 20, 24)),
+    ("settings", (20, 24)),
     ("chevron_right", (16, 20)),
     ("chevron_left", (20,)),
     ("play", (16, 20)),
@@ -52,9 +52,9 @@ ICONS = [
     ("unavailable", (16,)),
     ("now_reading", (16, 20)),
     ("return", (20,)),
-    ("bookmark", (16, 20)),
+    ("bookmark", (16, 20, 24)),
     ("figure", (16,)),
-    ("audio_off", (20,)),
+    ("audio_off", (16, 20)),
     ("warning", (20,)),
     ("check", (16, 20)),
     ("sleep_timer", (20,)),
@@ -65,9 +65,11 @@ ICONS = [
     ("fit", (24,)),
     ("chevron_down", (20,)),
     ("chevron_up", (20,)),
-    ("search", (16, 20)),
+    ("search", (16, 20, 24)),
     ("backspace", (20,)),
     ("voice", (16,)),
+    ("library", (20, 24)),     # components.md 3.3: drawer row
+    ("eq", (16,)),             # components.md 3.2: playing book status
 ]
 
 NUM = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")

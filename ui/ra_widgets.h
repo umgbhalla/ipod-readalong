@@ -105,12 +105,14 @@ void ra_w_clear_held(void);
 
 /* A depth body drawn by the object itself (RA_DK_* / RA_DS_*, 0xff none):
  * at rest body + shadow, pressed down, selected checked / checked_down. */
-#define RA_W_DEPTH_NONE 0xff
-typedef struct { uint8_t body, down, checked, checked_down, shadow; } ra_w_depth_t;
+typedef struct { uint8_t elev, radius, fill, flags; } ra_w_depth_t;   /* ra_comp_paint's arguments */
 void ra_w_depth(lv_obj_t *o, const ra_w_depth_t *d);
 extern const ra_w_depth_t ra_w_depth_segment, ra_w_depth_fig_row, ra_w_depth_card;
 
 void ra_w_pressable(lv_obj_t *btn, uint32_t pressed_bg);
+/* Press tracking only (sink state, 80 ms hold-over, drag cancel): the
+ * component draws its own pressed look (ra_comp.c). */
+void ra_w_press_events(lv_obj_t *btn);
 void ra_w_follow_state(lv_obj_t *btn);
 /* Child colours: normal, and while the control is pressed or checked. */
 void ra_w_text_states(lv_obj_t *label, uint32_t normal, uint32_t active);

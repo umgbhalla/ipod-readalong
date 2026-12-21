@@ -1,5 +1,6 @@
 /* ra_widgets.c — shared chrome components, see ra_widgets.h. */
 #include "ra_widgets.h"
+#include "ra_comp.h"
 #include "ra_depth.h"
 #include "src/misc/lv_text_private.h"   /* the line breaks lv_label uses */
 
@@ -218,8 +219,15 @@ static void press_cb(lv_event_t *e)
         a.x1 += 4; a.y1 += 4; a.x2 -= 4; a.y2 -= 4;
         int w = lv_area_get_width(&a), h = lv_area_get_height(&a);
         if(w <= 0 || h <= 0) return;
-        ra_depth_well(lv_event_get_layer(e), &a, (w <= 64 && h <= 64) ? 12 : 8);
+        ra_comp_draw_body(lv_event_get_layer(e), &a, RA_E_SUNK, (w <= 64 && h <= 64) ? RA_R_L : RA_R_M, RA_C_WELL,
+                          RA_CORNERS_ALL);
     }
+}
+
+static void press_events(lv_obj_t *btn, int well);
+void ra_w_press_events(lv_obj_t *btn)
+{
+    press_events(btn, 0);
 }
 
 static void press_events(lv_obj_t *btn, int well)
@@ -239,24 +247,7 @@ void ra_w_pressable(lv_obj_t *btn, uint32_t pressed_bg)
     ra_w_follow_state(btn);
 }
 
-/* ---- Depth bodies ------------------------------------------------------- */
-static void depth_cb(lv_event_t *e)
-{
-    lv_obj_t *o = lv_event_get_current_target(e);
-    const ra_w_depth_t *d = lv_event_get_user_data(e);
-    if(lv_event_get_code(e) == LV_EVENT_REFR_EXT_DRAW_SIZE) {
-        if(d->shadow != RA_W_DEPTH_NONE) lv_event_set_ext_draw_size(e, ra_depth_shadow_ext(d->shadow));
-        return;
-    }
-    lv_area_t a;
-    lv_obj_get_coords(o, &a);
-    lv_layer_t *layer = lv_event_get_layer(e);
-    int down = sunk(o), on = lv_obj_has_state(o, LV_STATE_CHECKED);
-    int body = on ? (down ? d->checked_down : d->checked) : (down ? d->down : d->body);
-    if(!on && !down && d->shadow != RA_W_DEPTH_NONE) ra_depth_shadow(layer, &a, d->shadow);
-    if(body != RA_W_DEPTH_NONE) ra_depth_body(layer, &a, body);
-}
-
+/* ---- Depth bodies: components (ra_comp.c) ------------------------------- */
 void ra_w_depth(lv_obj_t *o, const ra_w_depth_t *d)
 {
     if(o == NULL || d == NULL) return;
@@ -267,22 +258,17 @@ void ra_w_depth(lv_obj_t *o, const ra_w_depth_t *d)
     lv_obj_set_style_border_width(o, 0, 0);
     lv_obj_set_style_border_width(o, 0, LV_STATE_CHECKED);
     lv_obj_set_style_border_width(o, 0, LV_STATE_PRESSED);
-    lv_obj_add_event_cb(o, depth_cb, LV_EVENT_DRAW_MAIN_BEGIN, (void *)d);
-    lv_obj_add_event_cb(o, depth_cb, LV_EVENT_REFR_EXT_DRAW_SIZE, (void *)d);
-    lv_obj_refresh_ext_draw_size(o);
+    lv_obj_set_style_radius(o, 0, 0);
+    ra_comp_paint(o, (ra_elev_t)d->elev, d->radius, (ra_color_t)d->fill, RA_CORNERS_ALL, d->flags);
     press_events(o, 0);
     ra_w_follow_state(o);
 }
 
-const ra_w_depth_t ra_w_depth_segment = {
-    RA_DK_SEG_RAISED, RA_DK_SEG_PRESS, RA_DK_SEG_ACCENT, RA_DK_SEG_ACCENT_DOWN, RA_DS_L2_R6_H44,
-};
-const ra_w_depth_t ra_w_depth_fig_row = {
-    RA_DK_FIG_ROW, RA_DK_SEG_PRESS, RA_DK_FIG_ROW, RA_DK_SEG_PRESS, RA_DS_L2_R6_H44,
-};
-const ra_w_depth_t ra_w_depth_card = {
-    RA_DK_CARD, RA_DK_WELL8, RA_DK_CARD, RA_DK_WELL8, RA_DS_L2_R8,
-};
+/* segment: E1 r8 raised thumb when selected; fig row: E1 r8 raised, sinks;
+ * card: L2 E2 r12. */
+const ra_w_depth_t ra_w_depth_segment = { RA_E1, RA_R_M, RA_C_RAISED, RA_B_SELECT };
+const ra_w_depth_t ra_w_depth_fig_row = { RA_E1, RA_R_M, RA_C_RAISED, RA_B_PRESS };
+const ra_w_depth_t ra_w_depth_card = { RA_E2, RA_R_L, RA_C_RAISED, RA_B_PRESS };
 
 /* Pressed content keeps its colour on the well and sits 1 px lower (the
  * 96% scale of the spec is not done: a scaled glyph would need a layer per

@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -506,7 +507,11 @@ static uint32_t mock_tr_heap_free(void)
 static int s_mock_tr_quiet;
 static void mock_tr_trace(const char *tag, uint32_t a, uint32_t b)
 {
-    if(!s_mock_tr_quiet) printf("[trace] %-8s 0x%08x 0x%08x\n", tag, (unsigned)a, (unsigned)b);
+    if(s_mock_tr_quiet) return;
+    if(strcmp(tag, "RATRANS") == 0 && (a & 0xff000000u) == RA_TR_WHY_MARK)
+        printf("[trace] RATRANS reason=%s kind=%u detail=0x%08x\n", ra_trans_why_name((int)((a >> 8) & 0xffu)),
+               (unsigned)(a & 0xffu), (unsigned)b);
+    else printf("[trace] %-8s 0x%08x 0x%08x\n", tag, (unsigned)a, (unsigned)b);
 }
 
 static void mock_transitions_env(const app_t *a)
@@ -729,10 +734,29 @@ static void mock_reconcile_export(app_t *a)
     else mock_flush_export(a, "reconcile on open");
 }
 
+/* The local hour for Theme Auto: RA_MOCK_HOUR pins it (goldens), else
+ * the host clock. */
+static int mock_hour(void)
+{
+    const char *e = getenv("RA_MOCK_HOUR");
+    if(e && *e) return atoi(e);
+    time_t t = time(NULL);
+    struct tm tmv;
+    localtime_r(&t, &tmv);
+    return tmv.tm_hour;
+}
+
+static int cb_clock_hour(void *ctx)
+{
+    (void)ctx;
+    return mock_hour();
+}
+
 static void mock_current_settings(const app_t *a, ra_settings_t *s)
 {
     *s = a->cfg;
-    s->theme = ra_theme_get();
+    if(s->theme != RA_THEME_AUTO) s->theme = ra_theme_get();   /* Auto stays the setting */
+    s->accent = ra_theme_accent();
     s->figures_on = a->figures_on;
     s->speed = a->speed;
     s->sleep_min = a->sleep_min;
@@ -765,7 +789,7 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
     a->speed = s->speed;
     a->sleep_min = s->sleep_min;
     if(a->backend) mock_backend_set_speed(a->backend, ra_speed_permille(a->speed));
-    if(what == RA_UI_SET_THEME && a->lib) ra_library_apply_theme(a->lib);
+    if((what == RA_UI_SET_THEME || what == RA_UI_SET_ACCENT) && a->lib) ra_library_apply_theme(a->lib);
     if(what == RA_UI_SET_FONT && a->lib_narrating) ra_library_apply_fonts(a->lib);
     if(what == RA_UI_SET_ORIENT) mock_orient_setting(a, s->orientation);
     int ok = mock_save_settings(a);
@@ -1546,6 +1570,7 @@ static ra_ui_callbacks_t make_callbacks(app_t *a)
     memset(&cbs, 0, sizeof(cbs));
     cbs.ctx = a;
     cbs.seek = cb_seek;
+    cbs.clock_hour = cb_clock_hour;
     cbs.set_playing = cb_set_playing;
     cbs.save_position = cb_save_position;
     cbs.chapter_count = cb_chapter_count;
@@ -1755,7 +1780,8 @@ static void mock_load_theme(app_t *a)
         ra_settings_t s;
         ra_settings_parse(buf, (int)n, &s);
         a->cfg = s;
-        theme = s.theme;
+        theme = ra_theme_resolve(s.theme, mock_hour());
+        ra_theme_set_accent(s.accent);
         font = s.font;
         a->figures_on = s.figures_on;
         a->speed = s.speed;
@@ -1784,7 +1810,8 @@ static void lib_set_chose(void *ctx, int what, int value)
     ra_settings_t s;
     mock_current_settings(a, &s);
     switch(what) {
-        case RA_UI_SET_THEME: s.theme = value; ra_theme_set(value); break;
+        case RA_UI_SET_THEME: s.theme = value; ra_theme_set(ra_theme_resolve(value, mock_hour())); break;
+        case RA_UI_SET_ACCENT: s.accent = value; ra_theme_set_accent(value); break;
         case RA_UI_SET_SPEED: s.speed = value; break;
         case RA_UI_SET_SLEEP: s.sleep_min = value; break;
         case RA_UI_SET_FIGURES: s.figures_on = value ? 1 : 0; break;
@@ -1800,7 +1827,7 @@ static void lib_set_chose(void *ctx, int what, int value)
     a->sleep_min = s.sleep_min;
     if(a->backend) mock_backend_set_speed(a->backend, ra_speed_permille(a->speed));
     if(a->lib_set) {
-        if(what == RA_UI_SET_THEME) ra_setpanel_apply_theme(a->lib_set);
+        if(what == RA_UI_SET_THEME || what == RA_UI_SET_ACCENT) ra_setpanel_apply_theme(a->lib_set);
         if(what == RA_UI_SET_FONT) ra_setpanel_apply_fonts(a->lib_set);
         ra_setpanel_sync(a->lib_set, &s);
     }

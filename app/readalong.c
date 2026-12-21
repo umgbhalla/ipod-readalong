@@ -2263,6 +2263,21 @@ static void lib_resume_reader(void *ctx)
 /* ---- global settings (theme) --------------------------------------------- */
 
 /* Read once at launch, before any widget exists. Missing file: light. */
+/* The local hour for Theme Auto (dark 18:00..06:00, as hb_prefs "auto"). */
+static int clock_hour(void)
+{
+    hb_rtc_time_t t;
+    memset(&t, 0, sizeof t);
+    hb_rtc_read(&t);
+    return t.hours <= 23 ? (int)t.hours : -1;
+}
+
+static int cb_clock_hour(void *ctx)
+{
+    (void)ctx;
+    return clock_hour();
+}
+
 static void load_theme_setting(void)
 {
     char buf[192];
@@ -2272,7 +2287,8 @@ static void load_theme_setting(void)
     ra_settings_t s;
     ra_settings_parse(buf, (int)n, &s);
     s_cfg = s;
-    int theme = s.theme;
+    ra_theme_set_accent(s.accent);
+    int theme = ra_theme_resolve(s.theme, clock_hour());
     ra_theme_set(theme);
     ra_w_set_yield(playback_checkpoint);
     ra_font_family_set(s.font);            /* F8: before any widget exists */
@@ -2311,7 +2327,8 @@ static void trace_fonts(void)
 static void current_settings(ra_settings_t *s)
 {
     *s = s_cfg;
-    s->theme = ra_theme_get();
+    if (s->theme != RA_THEME_AUTO) s->theme = ra_theme_get();   /* Auto stays the setting */
+    s->accent = ra_theme_accent();
     s->figures_on = s_figures_on;
     s->speed = s_speed;
     s->sleep_min = s_sleep_min;
@@ -2367,7 +2384,8 @@ static void lib_set_chose(void *ctx, int what, int value)
     ra_settings_t s;
     current_settings(&s);
     switch (what) {
-    case RA_UI_SET_THEME: s.theme = value; ra_theme_set(value); break;
+    case RA_UI_SET_THEME: s.theme = value; ra_theme_set(ra_theme_resolve(value, clock_hour())); break;
+    case RA_UI_SET_ACCENT: s.accent = value; ra_theme_set_accent(value); break;
     case RA_UI_SET_SPEED:
         if (!accept_speed(value)) return;
         s.speed = value;
@@ -2389,7 +2407,7 @@ static void lib_set_chose(void *ctx, int what, int value)
     playback_checkpoint();
     int n = save_settings();
     playback_checkpoint();
-    if (what == RA_UI_SET_THEME) {
+    if (what == RA_UI_SET_THEME || what == RA_UI_SET_ACCENT) {
         lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(ra_theme()->paper), 0);
         ra_setpanel_apply_theme(s_lib_set);
         if (s_lib) ra_library_apply_theme(s_lib);
@@ -2402,7 +2420,7 @@ static void lib_set_chose(void *ctx, int what, int value)
     if (what == RA_UI_SET_SPEED) apply_speed();
     if (s_ui) {
         ra_ui_set_settings(s_ui, &s);
-        if (what == RA_UI_SET_THEME) ra_ui_apply_theme(s_ui);
+        if (what == RA_UI_SET_THEME || what == RA_UI_SET_ACCENT) ra_ui_apply_theme(s_ui);
     }
     hb_trace_log("RALIBSET", (uint32_t)what | ((uint32_t)value << 8), (uint32_t)n);
 }
@@ -2464,13 +2482,13 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
     playback_checkpoint();
     int n = save_settings();
     playback_checkpoint();
-    if (what == RA_UI_SET_THEME) {
+    if (what == RA_UI_SET_THEME || what == RA_UI_SET_ACCENT) {
         lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(ra_theme()->paper), 0);
     }
     if (what == RA_UI_SET_SPEED) apply_speed();
     /* The Library can be visible behind the reader's Settings panel. */
     if (s_lib_narrating && s_lib) {
-        if (what == RA_UI_SET_THEME) ra_library_apply_theme(s_lib);
+        if (what == RA_UI_SET_THEME || what == RA_UI_SET_ACCENT) ra_library_apply_theme(s_lib);
         if (what == RA_UI_SET_FONT) ra_library_apply_fonts(s_lib);
     }
     if (what == RA_UI_SET_FONT)
@@ -2544,6 +2562,7 @@ static ra_ui_callbacks_t make_reader_cbs(void)
     memset(&cbs, 0, sizeof cbs);
     if (s_pkg.vocalizer) cbs.speak = speech_start;
     cbs.seek = cb_seek;
+    cbs.clock_hour = cb_clock_hour;
     cbs.set_playing = cb_set_playing;
     cbs.save_position = cb_save_position;
     cbs.chapter_count = cb_chapter_count;
