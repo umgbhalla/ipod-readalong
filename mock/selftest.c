@@ -6580,6 +6580,9 @@ static void pr_contents(st_t *st, const app_opts_t *base)
     ptr_attach();
     ra_ui_t *ui = ui_of(app);
     const ra_chapter_t *ch = ch_of(app);
+    /* The book's .bm survives app_destroy (and "fresh"): start from none, as a
+     * hold on a bookmarked sentence now removes it. */
+    if(ui) ra_ui_set_bookmarks(ui, NULL, 0);
     for(int s = 0; ui && ch && s < ch->sentence_count && ra_ui_bookmark_count(ui) < 12; s++) ra_ui_on_hold_sentence(ui, s);
     advance_ms(st, app, 40);
     for(int pass = 0; ui != NULL && pass < 2; pass++) {
