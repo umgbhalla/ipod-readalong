@@ -28,7 +28,8 @@ class BudgetTests(unittest.TestCase):
                     ab.continuous_mixer(root / (name + ".csv.gz"))
         for name, frames in (("pinhome", 6978078), ("pinlocaldark", 6978474),
                              ("pinfore", 6978079), ("pinlocal", 6978475),
-                             ("crossdark", 6977460), ("crosslocal", 6977901)):
+                             ("crossdark", 6977460), ("crosslocal", 6977901),
+                             ("keeplog", 6977901)):
             with self.subTest(capture=name):
                 rows, header, skipped = ab.load_trace(root / (name + ".txt.gz"))
                 self.assertEqual((header["lost"], skipped), (0, 0))
@@ -43,6 +44,11 @@ class BudgetTests(unittest.TestCase):
                     # Complete PCM does not restore absent timing records.
                     self.assertEqual(tags["RALOST"], [(88, 0)])
                     self.assertIn("RALOST", ab.budget(rows)["errors"])
+                if name == "keeplog":
+                    self.assertFalse(tags["RALOST"])
+                    budget = ab.budget(rows)
+                    self.assertEqual(budget["errors"], [])
+                    self.assertEqual((budget["links"], budget["margin_us"]), (488, 132547))
 
     def test_home_uses_the_copied_map_after_app_unload(self):
         rows = fixture("g4/home")
