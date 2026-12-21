@@ -404,6 +404,10 @@ static void body_input_cb(lv_event_t *e)
     }
     else if(code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         int moved = f->drag_moved;
+        /* Held still RA_W_HOLD_MS (seen on a PRESSING read, or only now on
+         * the release read): a hold, never a tap, so a quick tap after it
+         * is no double tap (section 13). */
+        int held = f->sw_still || (f->sw_down && !f->sw_moved && lv_tick_elaps(f->sw_t0) >= RA_W_HOLD_MS);
         int back = body_edge_swipe(f, code, pt);
         ra_figure_drag(f, RA_FIG_DRAG_END, (int)pt.x, (int)pt.y);
         if(back) {
@@ -413,7 +417,8 @@ static void body_input_cb(lv_event_t *e)
             if(f->cbs.close) f->cbs.close(f->cbs.ctx);
             return;
         }
-        if(!moved && code == LV_EVENT_RELEASED) ra_figure_tap(f, (int)pt.x, (int)pt.y);
+        if(held) f->tap_armed = 0;
+        else if(!moved && code == LV_EVENT_RELEASED) ra_figure_tap(f, (int)pt.x, (int)pt.y);
     }
 }
 

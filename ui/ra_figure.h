@@ -37,6 +37,7 @@
 #define RA_FIGURE_H_INCLUDED
 
 #include "lvgl.h"
+#include "ra_widgets.h"
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -57,7 +58,7 @@ extern "C" {
 #define RA_FIG_PINCH_MS   66       /* apply pinch zoom at most ~15 Hz          */
 #define RA_FIG_DTAP_MS    300
 #define RA_FIG_DTAP_PX    24
-#define RA_FIG_DRAG_SLOP  6        /* px before a press becomes a pan         */
+#define RA_FIG_DRAG_SLOP  RA_W_TAP_SLOP  /* px before a press becomes a pan: the shared tap slop */
 #define RA_FIG_EDGE_PX    16       /* swipe right from x < 16 ...             */
 #define RA_FIG_EDGE_TRAVEL 60      /* ... travelling 60 px, at Fit: Back      */
 #define RA_FIG_SWIPE_MAX_MS 1000   /* a swipe ends within 1 s of the press    */

@@ -5563,6 +5563,36 @@ static void pr_auto_turn(st_t *st, const app_opts_t *base)
     app_destroy(app);
 }
 
+/* At Fit on the viewer body: a still hold then a quick tap is no double tap,
+ * and two taps that each wobble 8 px (inside the 10 px tap slop) are one. */
+static void pr_figure_taps(st_t *st, app_t *app, ra_figure_t *fig, const char *mode)
+{
+    int fit = ra_figure_fit_zoom(fig);
+    advance_ms(st, app, 400);
+    pr_hold(app, 120, 200, 700);
+    advance_ms(st, app, 60);
+    ptr_tap(app, 120, 200);
+    advance_ms(st, app, 40);
+    st_check(st, ra_figure_zoom(fig) == fit, "misfire: a 700 ms hold then a quick tap zooms nothing (%s, %d -> %d)", mode, fit,
+             ra_figure_zoom(fig));
+    ra_figure_fit(fig);
+    advance_ms(st, app, 400);
+    for(int k = 0; k < 2; k++) {
+        ptr_step(app, 120, 200, 1, 0);
+        ptr_step(app, 124, 204, 1, 16);
+        ptr_step(app, 128, 200, 1, 16);
+        ptr_step(app, 128, 200, 0, 16);
+        lv_timer_handler();
+        if(k == 0) advance_ms(st, app, 60);
+    }
+    advance_ms(st, app, 40);
+    st_check(st, ra_figure_zoom(fig) == 2 * fit, "a double tap with 8 px jitter zooms Fit to 2x (%s, got %d)", mode,
+             ra_figure_zoom(fig));
+    ptr_tap(app, 218, 22);
+    advance_ms(st, app, 40);
+    st_check(st, ra_figure_zoom(fig) == fit, "Fit after the jittery double tap (%s)", mode);
+}
+
 static void pr_figure(st_t *st, const app_opts_t *base)
 {
     if(st->o->figures_package_dir == NULL || access(st->o->figures_package_dir, F_OK) != 0) {
@@ -5618,6 +5648,7 @@ static void pr_figure(st_t *st, const app_opts_t *base)
     }
     if(fig != NULL && ra_figure_dsc(fig) != NULL) {
         int fit = ra_figure_fit_zoom(fig);
+        pr_figure_taps(st, app, fig, "paused");
         /* Zoom in: hold and drift do nothing; a tap zooms. */
         pr_hold(app, 182, 408, 700);
         advance_ms(st, app, 40);
@@ -5680,6 +5711,7 @@ static void pr_figure(st_t *st, const app_opts_t *base)
     advance_ms(st, app, 100);
     PR_OPEN("figure while playing");
     if(fig != NULL) {
+        pr_figure_taps(st, app, fig, "playing");
         SWIPE_FAST(app, 4, 200, 104, 200);
         advance_ms(st, app, 40);
         st_check(st, app_figure(app) == NULL && app_state(app)->playing,
@@ -5799,6 +5831,67 @@ static void pr_library(st_t *st, const app_opts_t *base)
     app_destroy(app);
 }
 
+/* Contents closes on a downward drag only when the list was at its top when
+ * the finger went down (section 13): a drag that scrolls the list back to
+ * the top never closes it on release. Real LVGL pointer reads. */
+static void pr_contents(st_t *st, const app_opts_t *base)
+{
+    char path[1400];
+    snprintf(path, sizeof(path), "%s/press-contents.state", st->sandbox);
+    remove(path);
+    app_opts_t ao = *base;
+    ao.state_path = path;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.headless = st->o->use_window ? 0 : 1;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "contents press app failed: %s", err)) return;
+    lv_timer_handler();
+    ptr_attach();
+    ra_ui_t *ui = ui_of(app);
+    const ra_chapter_t *ch = ch_of(app);
+    for(int s = 0; ui && ch && s < ch->sentence_count && ra_ui_bookmark_count(ui) < 12; s++) ra_ui_on_hold_sentence(ui, s);
+    advance_ms(st, app, 40);
+    for(int pass = 0; ui != NULL && pass < 2; pass++) {
+        const char *mode = pass ? "playing" : "paused";
+        if(pass == 1 && !app_state(app)->playing) ra_ui_on_play_pause(ui);
+        advance_ms(st, app, 100);
+        ra_ui_set_drawer_open(ui, 1);
+        advance_ms(st, app, 40);
+        lv_obj_t *row = ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE);
+        lv_obj_t *list = row ? lv_obj_get_parent(row) : NULL;
+        if(!st_check(st, list != NULL, "Contents list found (%s)", mode)) break;
+        lv_obj_update_layout(list);
+        st_check(st, lv_obj_get_scroll_bottom(list) > 60, "Contents list scrolls with %d bookmarks (%s, bottom %d)",
+                 ra_ui_bookmark_count(ui), mode, (int)lv_obj_get_scroll_bottom(list));
+        /* Fast and slow: a downward drag that scrolls the list to its top. */
+        for(int speed = 0; speed < 2; speed++) {
+            lv_obj_scroll_to_y(list, 60, LV_ANIM_OFF);
+            lv_obj_update_layout(list);
+            int y0 = (int)lv_obj_get_scroll_y(list);
+            if(speed == 0) SWIPE_FAST(app, 120, 180, 120, 300);
+            else ptr_swipe(app, 120, 180, 120, 300, 30, 8);
+            advance_ms(st, app, 40);
+            st_check(st, ra_ui_drawer_open(ui), "misfire: a %s downward drag that scrolls Contents %d -> %d px keeps it open (%s)",
+                     speed ? "slow" : "fast", y0, (int)lv_obj_get_scroll_y(list), mode);
+            if(!ra_ui_drawer_open(ui)) { ra_ui_set_drawer_open(ui, 1); advance_ms(st, app, 40); }
+        }
+        /* At the top when pressed: the same drag closes it. */
+        lv_obj_scroll_to_y(list, 0, LV_ANIM_OFF);
+        advance_ms(st, app, 40);
+        SWIPE_FAST(app, 120, 180, 120, 300);
+        advance_ms(st, app, 40);
+        st_check(st, !ra_ui_drawer_open(ui), "a downward swipe with Contents at its top closes it (%s)", mode);
+        if(pass == 1) st_check(st, app_state(app)->playing, "narration continues through the Contents swipes");
+        if(ra_ui_drawer_open(ui)) ra_ui_set_drawer_open(ui, 0);
+        advance_ms(st, app, 40);
+    }
+    ptr_detach();
+    app_destroy(app);
+}
+
 static void step_press_rules(st_t *st, const app_opts_t *base)
 {
     const char *id = "25";
@@ -5806,6 +5899,7 @@ static void step_press_rules(st_t *st, const app_opts_t *base)
     pr_auto_turn(st, base);
     pr_library(st, base);
     pr_figure(st, base);
+    pr_contents(st, base);
     st_step_end(st, id, fb, NULL, "seek: none");
 }
 

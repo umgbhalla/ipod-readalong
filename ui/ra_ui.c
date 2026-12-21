@@ -186,6 +186,7 @@ struct ra_ui {
         int32_t moved;
         uint32_t t0, t_up;
         int page0, serial0; /* the page under the finger when it went down */
+        int list_top0;      /* Contents list at its top when the finger went down */
     } sw;
     ra_ui_swipe_stats_t swipe_stats;
 
@@ -2639,23 +2640,29 @@ int ra_ui_swipe_classify(int x0, int y0, int dx, int dy)
     return RA_UI_SWIPE_NONE;
 }
 
-/* Contents closes with the reverse swipe: down (when the list is at its
- * top, so a downward drag that scrolls never closes it), or right from the
- * left edge. */
-static int contents_closes(const ra_ui_t *ui, int x0, int dx, int dy)
+/* Contents closes with the reverse swipe: down when the list was at its top
+ * as the finger went down (section 13: a downward drag that scrolls the
+ * list, even back to its top, never closes it; the scroll position at
+ * release cannot tell), or right from the left edge. */
+static int contents_closes(int list_top0, int x0, int dx, int dy)
 {
     int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
     if(ax < RA_UI_SWIPE_MIN_PX && ay < RA_UI_SWIPE_MIN_PX) return 0;
-    if(ay > ax) return dy > 0 && lv_obj_get_scroll_y(ui->chapter_list) <= 0;
+    if(ay > ax) return dy > 0 && list_top0;
     return dx > 0 && x0 < RA_UI_EDGE_PX && ax >= RA_UI_EDGE_TRAVEL;
 }
 
-int ra_ui_on_swipe(ra_ui_t *ui, int x0, int y0, int dx, int dy, int path)
+static int list_at_top(const ra_ui_t *ui)
+{
+    return lv_obj_get_scroll_y(ui->chapter_list) <= 0;
+}
+
+static int on_swipe(ra_ui_t *ui, int x0, int y0, int dx, int dy, int path, int list_top0)
 {
     if(ui == NULL || ui->settings_open || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN))
         return RA_UI_SWIPE_NONE;
     int act;
-    if(ui->drawer_open) act = contents_closes(ui, x0, dx, dy) ? RA_UI_SWIPE_CLOSE : RA_UI_SWIPE_NONE;
+    if(ui->drawer_open) act = contents_closes(list_top0, x0, dx, dy) ? RA_UI_SWIPE_CLOSE : RA_UI_SWIPE_NONE;
     else act = ra_ui_swipe_classify(x0, y0, dx, dy);
     if(act == RA_UI_SWIPE_NONE) {
         ui->swipe_stats.ignored++;
@@ -2688,6 +2695,14 @@ int ra_ui_on_swipe(ra_ui_t *ui, int x0, int y0, int dx, int dy, int path)
         default: break;
     }
     return act;
+}
+
+/* A swipe given whole (no press tracked): the list position now is the one
+ * at its start. */
+int ra_ui_on_swipe(ra_ui_t *ui, int x0, int y0, int dx, int dy, int path)
+{
+    if(ui == NULL) return RA_UI_SWIPE_NONE;
+    return on_swipe(ui, x0, y0, dx, dy, path, list_at_top(ui));
 }
 
 void ra_ui_swipe_stats(const ra_ui_t *ui, ra_ui_swipe_stats_t *out)
@@ -2763,6 +2778,7 @@ static void root_event_cb(lv_event_t *e)
             ui->sw.y0 = ui->sw.y = p.y;
             ui->sw.moved = 0;
             ui->sw.t0 = lv_tick_get();
+            ui->sw.list_top0 = list_at_top(ui);
             break;
         case LV_EVENT_PRESSING:
             if(ui->sw.down) {
@@ -2811,7 +2827,7 @@ static void root_event_cb(lv_event_t *e)
             ui->sw.done = 1;
             lv_indev_wait_release(indev);
             if(swipe_page_turned(ui, dx, dy)) break;
-            ra_ui_on_swipe(ui, ui->sw.x0, ui->sw.y0, dx, dy, RA_UI_SWIPE_PATH_GESTURE);
+            on_swipe(ui, ui->sw.x0, ui->sw.y0, dx, dy, RA_UI_SWIPE_PATH_GESTURE, ui->sw.list_top0);
             break;
         }
         case LV_EVENT_RELEASED: {
@@ -2843,7 +2859,7 @@ static void root_event_cb(lv_event_t *e)
             if(lv_tick_elaps(ui->sw.t0) > RA_UI_SWIPE_MAX_MS) break;
             if(ax < RA_UI_SWIPE_MIN_PX && ay < RA_UI_SWIPE_MIN_PX) break;   /* dead band */
             if(swipe_page_turned(ui, dx, dy)) break;
-            ra_ui_on_swipe(ui, ui->sw.x0, ui->sw.y0, dx, dy, RA_UI_SWIPE_PATH_DELTA);
+            on_swipe(ui, ui->sw.x0, ui->sw.y0, dx, dy, RA_UI_SWIPE_PATH_DELTA, ui->sw.list_top0);
             break;
         }
         default:
