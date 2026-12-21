@@ -69,6 +69,90 @@ class DuetTimingTests(unittest.TestCase):
         self.assertFalse(audit["recovered"])
         self.assertEqual(len(rows), 2)
 
+    def pinned(self, *, cue=1, start=3800, end=4900, sentences=3):
+        audit, _ = self.pack(sentences=sentences)
+        return dict(**audit["sources"], intervals=[
+            dict(tid=self.target, heard=self.mid, cue=cue, start_ms=start, end_ms=end)
+        ])
+
+    def test_pinned_sentence_across_two_aside_captions(self):
+        left, right = self.duet["cues"]
+        left.update(kind="aside", text=f"{self.first} Sail")
+        right.update(kind="aside", text=f"home. {self.last}")
+        before, original = self.pack()
+        self.assertEqual(before["recovered"], [])
+        result, after = self.pack(self.pinned(cue=0))
+        self.assertEqual(result["recovered"],
+                         [dict(tid=self.target, start_ms=3800, end_ms=4900, cue=0)])
+        self.assertEqual(after, [[original[0][0], "0", "3800", "text"],
+                                 [self.target, "3800", "4900", "text"],
+                                 [original[1][0], "4900", "8000", "text"]])
+        self.assertEqual(self.pack(), (before, original))
+        for start, end in ((3881, 4900), (3800, 4119), (4100, 4900)):
+            with self.subTest(start=start, end=end), self.assertRaises(SystemExit):
+                self.pack(self.pinned(cue=0, start=start, end=end))
+
+    def test_pinned_caption_cannot_consume_a_gap_or_unrelated_prefix(self):
+        left, right = self.duet["cues"]
+        left.update(text=self.first, end=3)
+        right.update(text=f"{self.mid} {self.last}")
+        _, rows = self.pack(self.pinned(start=4000))
+        self.assertEqual((rows[0][2], rows[1][1]), ("3000", "4000"))
+        with self.assertRaises(SystemExit):
+            self.pack(self.pinned())  # would fill a real gap
+        left.update(end=4, text="Early birds return through the")
+        right.update(text=f"valley. {self.mid} {self.last}")
+        _, rows = self.pack(self.pinned(start=4210))
+        self.assertEqual((rows[0][2], rows[1][1]), ("4210", "4210"))
+        right.update(text=f"ocean. {self.mid} {self.last}")
+        with self.assertRaises(SystemExit):
+            self.pack(self.pinned(start=4210))
+
+    def test_pinned_whole_audio_caption_preserves_following_narration(self):
+        self.duet["paragraphs"][0]["text"] = f"{self.first} {self.mid}"
+        left, right = self.duet["cues"]
+        left.update(text=self.first)
+        right.update(text=self.mid, kind="audio", p=None, word=None, end=6)
+        self.duet["cues"].append(dict(t=6, end=8, text="Publisher credits.", kind="audio"))
+        _, before = self.pack(sentences=2)
+        self.assertEqual(before[1], ["-", "4000", "8000", "unmatched"])
+        _, after = self.pack(self.pinned(sentences=2), sentences=2)
+        self.assertEqual(after, [[before[0][0], "0", "3800", "text"],
+                                 [self.target, "3800", "4900", "text"],
+                                 ["-", "4900", "8000", "unmatched"]])
+        for text in ("Other words.", "Sail home now.", "Sail home. Sail home."):
+            right.update(text=text)
+            with self.subTest(text=text), self.assertRaises(SystemExit):
+                self.pack(self.pinned(sentences=2), sentences=2)
+
+    def test_pinned_whole_audio_caption_can_stand_alone(self):
+        left, right = self.duet["cues"]
+        left.update(text="An unrelated aside.", kind="aside", end=3)
+        self.duet["cues"].insert(1, dict(t=3, end=4, kind="audio", text=self.mid))
+        _, before = self.pack()
+        _, after = self.pack(self.pinned(start=3000, end=4000))
+        self.assertEqual(after, [before[0], [self.target, "3000", "4000", "text"], before[2]])
+
+    def test_pinned_sentence_requires_full_unique_evidence_and_confirmed_neighbours(self):
+        left, right = self.duet["cues"]
+        left.update(text=self.first)
+        right.update(text=f"{self.mid} {self.last}")
+        review = self.pinned()
+        for change in (dict(cue=True), dict(cue=None), dict(cue=0), dict(cue=2), dict(cue=-1),
+                       dict(heard=None), dict(heard="Sail."), dict(caption="Sale home."),
+                       dict(start_ms=100), dict(start_ms=4100), dict(end_ms=3999), dict(end_ms=7900)):
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                self.pack(dict(review, intervals=[dict(review["intervals"][0], **change)]))
+        for ls, rs, kind in (("Wrong.", "Sail home. New text.", "match"),
+                             (self.first, "Sail home. Sail home. " + self.last, "match"),
+                             (self.first, self.mid + " " + self.last, "near"),
+                             (self.first, self.mid + " " + self.last, "audio"),
+                             (self.first, "Sale home. " + self.last, "match")):
+            left.update(text=ls)
+            right.update(text=rs, kind=kind)
+            with self.subTest(ls=ls, rs=rs, kind=kind), self.assertRaises(SystemExit):
+                self.pack(self.pinned())
+
     def test_boundary_only_moves_the_reviewed_edge(self):
         audit, before = self.pack()
         self.assertEqual(audit["boundaries"], [])

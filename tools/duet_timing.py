@@ -59,6 +59,7 @@ class Review:
     end: int
     heard: str | None
     caption: str | None = None
+    cue: int | None = None
 
 
 def _edits(rows, name, key, ids, numbers):
@@ -91,8 +92,8 @@ def read_review(path, hashes):
     fields = {"tid", "start_ms", "end_ms"}
     for row in data["intervals"]:
         if not isinstance(row, dict) or set(row) not in (
-                fields, fields | {"heard"}, fields | {"heard", "caption"}):
-            raise ValueError("expected tid, start_ms, end_ms and optional heard or heard + caption")
+                fields, fields | {"heard"}, fields | {"heard", "caption"}, fields | {"heard", "cue"}):
+            raise ValueError("expected tid, start_ms, end_ms and optional heard with caption or cue")
         tid, start, end = row["tid"], row["start_ms"], row["end_ms"]
         if not isinstance(tid, str) or not tid or tid in result:
             raise ValueError(f"missing or duplicate text ID {tid}")
@@ -104,7 +105,10 @@ def read_review(path, hashes):
         caption = row.get("caption")
         if "caption" in row and (not isinstance(caption, str) or not words(caption)):
             raise ValueError(f"empty or invalid caption for {tid}")
-        result[tid] = Review(start, end, heard, caption)
+        cue = row.get("cue")
+        if "cue" in row and (type(cue) is not int or cue < 0):
+            raise ValueError(f"invalid source cue for {tid}")
+        result[tid] = Review(start, end, heard, caption, cue)
     approved = _edits(data.get("continuations", []), "continuations", "cue",
                       ("from_tid", "tid"), ("cue", "start_ms", "end_ms"))
     boundaries = _edits(data.get("boundaries", []), "boundaries", "old_ms",
@@ -286,6 +290,85 @@ def _insert(rows, index, part, reviewed, recovered):
     rows[index:index] = additions
 
 
+def _pinned_caption(prev, s, nxt, review, text, captions, origins, cues):
+    """Locate a whole spoken line and four adjoining words of a printed neighbour."""
+    target = text.tokens[s.start:s.end]
+    if len(target) < 2 or words(review.heard) != target:
+        return None
+    for flank, before in ((prev, True), (nxt, False)):
+        if (not flank or flank.chapter != s.chapter or flank.end - flank.start < 4
+                or abs(flank.paragraph - s.paragraph) > 1):
+            continue
+        lo, hi = (s.start - 4, s.end) if before else (s.start, s.end + 4)
+        phrase = text.tokens[lo:hi]
+        pos = captions.unique(phrase)
+        if pos is None or text.unique(phrase) != lo:
+            continue
+        start = pos + s.start - lo
+        end = start + len(target)
+        first, last = origins[start], origins[end-1]
+        if first != review.cue or last > first + 1:
+            continue
+        local = [w for c in cues[first:last+1] for w in words(c["text"])]
+        if sum(local[j:j+len(target)] == target for j in range(len(local)-len(target)+1)) != 1:
+            continue
+        # A cut later than the raw caption start gives the prefix back
+        # to the preceding row. Require the printed final word there.
+        prefix = start > 0 and origins[start-1] == first
+        if (prefix != (review.start > round(1000 * cues[first]["t"])) or
+                (prefix and (not prev or not prev.end or
+                             captions.tokens[start-1] != text.tokens[prev.end-1]))):
+            continue
+        context = origins[pos:start] if before else origins[end:end+4]
+        if all(cues[k].get("p") == flank.paragraph and cues[k].get("kind") in ("match", "aside")
+               for k in context):
+            return first, last
+    return None
+
+
+def _pinned_cut(rows, prev, nxt, review, bounds, cues):
+    """Split the caption at a verified edge. Preserve unrelated audio and gaps."""
+    first, last = bounds
+    b = cues[last]
+    edge, stop = round(1000 * b["t"]), round(1000 * b["end"])
+    start, end = review.start, review.end
+    if end - edge < 120 or end > stop or (first != last and edge - start < 120):
+        return None
+    matches = [j for j, r in enumerate(rows) if r["start"] == edge and r["end"] >= stop]
+    if len(matches) != 1:
+        return None
+    j = matches[0]
+    right = rows[j]
+    kinds = ("match", "aside")
+    if right["kind"] == "unmatched":
+        # The entire source caption must read the target, even if the
+        # packer combined several audio-only captions into a single row.
+        if (first != last or b.get("kind") != "audio" or b.get("p") is not None
+                or words(b["text"]) != words(review.heard) or start > edge):
+            return None
+    elif (not nxt or right["text_id"] != nxt.tid or right["dkind"] not in kinds
+          or b.get("kind") not in kinds or b.get("p") != nxt.paragraph or stop - end < 120):
+        return None
+    if end != right["end"] and right["end"] - end < 120:
+        return None
+    if start != edge:
+        if not j or not prev:
+            return None
+        left = rows[j-1]
+        prior = cues[last-1] if last else None
+        if (not prior or left["end"] != edge or left["text_id"] != prev.tid
+                or left["dkind"] not in kinds or prior.get("kind") not in kinds
+                or prior.get("p") != prev.paragraph or round(1000 * prior["end"]) != edge
+                or start - max(left["start"], round(1000 * prior["t"])) < 120):
+            return None
+        left["end"] = start
+    if end == right["end"]:
+        del rows[j]
+    else:
+        right["start"] = end
+    return j
+
+
 def _windows(spans, reviewed):
     """Group consecutive reviews. Keep reporting individual unchecked candidates."""
     i = 1
@@ -342,6 +425,8 @@ def scan(paragraphs, para_info, cues, chapters, reviewed):
             if len(part) == 1 and b == a + 1:
                 single_joins[first.tid] = a, b
 
+    pinned = {tid: cut for tid, cut in reviewed.items() if cut.cue is not None}
+    reviewed = {tid: cut for tid, cut in reviewed.items() if cut.cue is None}
     candidates, recovered = [], []
     for prev, part, nxt in _windows(spans, reviewed):
         s, last = part[0], part[-1]
@@ -476,7 +561,21 @@ def scan(paragraphs, para_info, cues, chapters, reviewed):
         _insert(rows, j + 1, part, reviewed, recovered)
         if heard:
             recovered[-1]["corrected_caption" if review.caption else "uncaptioned"] = True
-    unused = set(reviewed) - {r["tid"] for r in recovered}
+    for i, s in enumerate(spans):
+        if s.tid not in pinned or s.tid not in missed or seen[s.tid] != 1:
+            continue
+        cut = pinned[s.tid]
+        prev = spans[i-1] if i else None
+        nxt = spans[i+1] if i+1 < len(spans) else None
+        bounds = _pinned_caption(prev, s, nxt, cut, text, captions, origins, cues)
+        if bounds is None:
+            continue
+        rows = chapters[s.chapter]["rows"]
+        j = _pinned_cut(rows, prev, nxt, cut, bounds, cues)
+        if j is not None:
+            _insert(rows, j, [s], pinned, recovered)
+            recovered[-1]["cue"] = cut.cue
+    unused = (set(reviewed) | set(pinned)) - {r["tid"] for r in recovered}
     if unused:
         raise ValueError(f"no unique joined match for {sorted(unused)}")
     return {"original_missing": len(missed), "caption_omissions": skipped,
