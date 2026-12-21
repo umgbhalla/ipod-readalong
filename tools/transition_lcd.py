@@ -77,7 +77,8 @@ def presented(folder, log, group):
     return result
 
 
-def audit(folder, groups):
+def screens(folder):
+    """Return the frames that reached both the LCD bridge and the console."""
     raw = (folder / "boot.err").read_text()
     bridge = {(int(n), int(te)) for n, te in PRESENT.findall(raw)}
     matched = {int(n) for n in re.findall(r"console (\d+) match\b", raw)}
@@ -86,7 +87,12 @@ def audit(folder, groups):
         if (int(n), int(te)) not in bridge or int(n) not in matched:
             raise ValueError(f"missing full bridge or console match for {n}")
         log.append((round(float(t) * 1_000_000), int(te), f"screen-{n}.ppm"))
-    print("LCD   Frames/App  FirstTE LastTE  Skipped  Longest60  Panel_fps")
+    return log
+
+
+def audit(folder, groups):
+    log = screens(folder)
+    print("LCD   Frames/App  FirstTE LastTE  Skipped  Longest60  Panel_fps Worst_ms")
     rates = []
     for j, g in enumerate(groups, 1):
         frames = presented(folder, log, g)
@@ -100,6 +106,7 @@ def audit(folder, groups):
         missed = end - start + 1 - len(frames)
         fps = 60 * (len(frames) - 1) / (end - start)
         rates.append(fps)
+        worst = max(b[0] - a[0] for a, b in zip(frames, frames[1:]))
         print(f"{j:3}   {len(frames):4}/{g['count']:<4} {start:7} {end:6} "
-              f"{missed:8} {longest:10} {fps:10.2f}")
+              f"{missed:8} {longest:10} {fps:10.2f} {worst * 1000 / 60:8.2f}")
     return rates
