@@ -1,5 +1,6 @@
 /* ra_transition.c — interactive edge-swipe transitions, see ra_transition.h. */
 #include "ra_transition.h"
+#include "ra_present.h"
 #include "lvgl_private.h"
 
 #define TR_STRIDE  (RA_TR_W * 2)
@@ -344,47 +345,25 @@ static int direct_ok(const lv_layer_t *layer)
     return layer->color_format == LV_COLOR_FORMAT_XRGB8888 || layer->color_format == LV_COLOR_FORMAT_ARGB8888;
 }
 
-/* The previous reader pixels already have the correct opaque color.
- * Move them before drawing the changing background. Both ranges are
- * in the same XRGB surface and can overlap by as little as one pixel.
- * The SDK's memmove loops one byte at a time. */
-#if defined(__GNUC__) && !defined(__clang__)
-__attribute__((optimize("O3")))
-#endif
-static void move_pixels(uint32_t *out, const uint32_t *in, int n)
+/* Translate only pixels visible at both offsets. On reversal the
+ * newly exposed reader strip still comes from the snapshot. */
+static int shift_reader(lv_draw_buf_t *buf, int prev)
 {
-    int backward = out > in;
-    while(n >= 8) {
-        uint32_t words[8];
-        int i = backward ? n - 8 : 0;
-        __builtin_memcpy(words, in + i, sizeof(words));
-        __builtin_memcpy(out + i, words, sizeof(words));
-        if(!backward) { in += 8; out += 8; }
-        n -= 8;
-    }
-    for(int j = 0; j < n; j++) {
-        int i = backward ? n - 1 - j : j;
-        out[i] = in[i];
-    }
-}
-
-/* Return the width/height we can reuse. Only a reversal uncovers new
- * reader pixels. A vertical move is one contiguous run of whole rows. */
-static int shift_reader(uint32_t *pixels, int prev)
-{
-    int d = s.offset, D = s.dist;
-    int common = D - (prev > d ? prev : d);
+    int d = s.offset;
+    int common = s.dist - (prev > d ? prev : d);
     if(common <= 0) return 0;
-    int from = s.sign > 0 ? prev : D - prev - common;
-    int to = s.sign > 0 ? d : D - d - common;
+    int first = prev < d ? prev : d;
+    lv_area_t visible = full;
     if(s.axis == 0) {
-        for(int y = 0; y < RA_TR_H; y++) {
-            uint32_t *row = pixels + y * RA_TR_W;
-            move_pixels(row + to, row + from, common);
-        }
+        if(s.sign > 0) visible.x1 += first;
+        else visible.x2 -= first;
     }
-    else move_pixels(pixels + to * RA_TR_W, pixels + from * RA_TR_W, common * RA_TR_W);
-    return common;
+    else {
+        if(s.sign > 0) visible.y1 += first;
+        else visible.y2 -= first;
+    }
+    int delta = (d - prev) * s.sign;
+    return ra_present_shift(buf, visible, s.axis ? 0 : delta, s.axis ? delta : 0) ? common : 0;
 }
 
 static void draw_direct(lv_layer_t *layer, lv_area_t base, int previous)
@@ -395,7 +374,7 @@ static void draw_direct(lv_layer_t *layer, lv_area_t base, int previous)
     int lag = (D - d) / RA_TR_PARALLAX_DIV;
     uint32_t kd = 256u - (uint32_t)(RA_TR_DIM_MAX_OPA * (D - d) / D) * 256u / 255u;   /* dimmed */
     int ax = s.axis == 0;
-    int reused = previous < 0 ? 0 : shift_reader((uint32_t *)layer->draw_buf->data, previous);
+    int reused = previous < 0 ? 0 : shift_reader(layer->draw_buf, previous);
     if(d > 0) {
         int a = s.sign > 0 ? 0 : D - d;                  /* destination span on screen */
         int org = s.sign > 0 ? -lag : lag;               /* buffer = screen - org */
@@ -622,13 +601,9 @@ static void ov_event_cb(lv_event_t *e)
  * Keep input, animation and audio running. Teardown restores the full screen. */
 static void take_surface(lv_display_t *disp)
 {
-    if(!s_env.surface || !lv_display_is_invalidation_enabled(disp) ||
-       lv_display_get_render_mode(disp) != LV_DISPLAY_RENDER_MODE_DIRECT ||
-       lv_display_is_double_buffered(disp) ||
-       lv_display_get_color_format(disp) != LV_COLOR_FORMAT_XRGB8888) return;
-    lv_draw_buf_t *buf = lv_display_get_buf_active(disp);
-    if(!buf || buf->data != s_env.surface || buf->header.w != RA_TR_W ||
-       buf->header.h != RA_TR_H || buf->header.stride != RA_TR_W * 4) return;
+    lv_draw_buf_t *buf = ra_present_buffer(disp, s_env.surface);
+    if(!buf || buf->header.w != RA_TR_W || buf->header.h != RA_TR_H ||
+       buf->header.stride != RA_TR_W * 4) return;
     if(lv_inv_area(disp, NULL) != LV_RESULT_OK) return;
     lv_display_enable_invalidation(disp, false);
     s.surface_display = disp;

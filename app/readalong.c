@@ -37,6 +37,7 @@
 #include "ra_figure.h"
 #include "ra_inline.h"
 #include "ra_transition.h"
+#include "ra_present.h"
 #include "hb_heap.h"
 
 #define PKG_ROOT       "/Data/ReadAlong"
@@ -1562,6 +1563,7 @@ static void measure_display(lv_event_t *e)
 
 static void after_frame(void)
 {
+    ra_present_finish();
     ra_trans_present();
     draw.last_us = hb_time_uptime_us() - draw.frame_start;
     if (!s_audio_active) {
@@ -1594,7 +1596,7 @@ static void on_frame(void)
     draw.frame_start = hb_time_uptime_us();
     /* The resident can deliver two callbacks close together after the
      * snapshots. Don't defer a fresh pointer sample for a whole refresh. */
-    if (ra_trans_dragging()) {
+    if (ra_trans_dragging() || ra_ui_scroll_dragging(s_ui)) {
         lv_indev_t *in = lv_indev_get_next(NULL);
         if (in && lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER) {
             lv_timer_t *read = lv_indev_get_read_timer(in);

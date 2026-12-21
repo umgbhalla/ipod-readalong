@@ -30,6 +30,7 @@
 #include "ra_setpanel.h"
 #include "ra_inline.h"
 #include "ra_transition.h"
+#include "ra_present.h"
 
 /* ---- Palette (current global theme, read at call time) ------------------- */
 #define PAL               (ra_theme())
@@ -1320,7 +1321,16 @@ static int scroll_set(ra_ui_t *ui, int32_t y)
 {
     if(ui->col == NULL || y == ui->scroll) return 0;
     ui->scroll = y;
-    lv_obj_set_y(ui->col, -y);
+    const ra_trans_env_t *env = ra_trans_env();
+    lv_area_t view;
+    lv_obj_get_coords(ui->text_area, &view);
+    if(ui->ep.on && !ui->drawer_open && !ui->settings_open && !lead_low() && env &&
+       ra_present_move(ui->col, view, 0, -y, env->surface)) {
+        /* The position bar is fixed above the moving text. */
+        view.x1 = RA_UI_SCROLLBAR_X;
+        lv_obj_invalidate_area(ui->text_area, &view);
+    }
+    else lv_obj_set_y(ui->col, -y);
     col_sync(ui);
     sbar_sync(ui);
     refresh_menu(ui);
