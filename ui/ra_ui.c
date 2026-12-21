@@ -228,6 +228,8 @@ struct ra_ui {
     lv_obj_t *a_btn, *a_icon;
     lv_obj_t *b_btn, *b_icon, *b_text, *b_text2, *b_time, *b_chev;
     int strip_state, strip_under, strip_follow, b_accent;
+    int follow_tap;             /* the strip tap that glided back, at follow_tap_t */
+    uint32_t follow_tap_t;
     int b_icon_id, a_icon_id;
     char strip_buf[96];
 
@@ -579,7 +581,7 @@ static int search_apply(ra_ui_t *ui);
 static void rail_refresh(ra_ui_t *ui);
 
 #define SLEEP_NOTICE "Sleep timer \xC2\xB7 Paused"
-#define HINT_TOAST   "Tap a sentence to listen from it"
+#define HINT_TOAST   "Tap a sentence to hear it"
 
 static void wire_button(ra_ui_t *ui, lv_obj_t *btn, int id)
 {
@@ -1382,6 +1384,10 @@ int ra_ui_last_sentence_on_page(const ra_chapter_t *ch, int page)
  * ride along for free. */
 
 #define VIEW_H RA_UI_TEXT_COL_H
+/* The pill's field in the view: text stops above it while a pill shows. The
+ * column ends with that much paper so its last sentence can sit above it. */
+#define PILL_FIELD RA_UI_PILL_FIELD
+#define COL_TAIL   RA_UI_COL_TAIL
 
 static int32_t row_top(const ra_ui_t *ui, int s) { return RA_UI_COL_PAD_V + ui->row_y[s]; }
 static int row_h(const ra_ui_t *ui, int s) { return ui->chapter->sentence_h[s]; }
@@ -1457,6 +1463,9 @@ static int word_screen_area(const ra_ui_t *ui, lv_area_t *out)
 static void word_invalidate(ra_ui_t *ui)
 {
     lv_area_t a;
+    /* A hidden reader (behind the Library) draws nothing: the direct
+     * display invalidation would skip LVGL's hidden check. */
+    if(lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) return;
     if(word_screen_area(ui, &a)) lv_inv_area(lv_obj_get_display(ui->root), &a);
 }
 
@@ -1500,7 +1509,7 @@ static void word_sync(ra_ui_t *ui)
     lv_obj_t *l = NULL;
     if(ui->set.words && ui->chapter && ui->texts && ui->st.audio_ok && s >= 0 && cue >= 0 &&
        cue < ui->chapter->cue_count && ui->chapter->cues[cue].sentence == s &&
-       !ui_panel(ui)) {
+       !ui_panel(ui) && !lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) {
         int li = label_index_of(ui, s);
         if(li >= 0 && !ui->page_labels[li].figure && !ui->page_labels[li].img) {
             l = ui->page_labels[li].obj;
@@ -1737,17 +1746,24 @@ static int item_pad_top(int para, int fig)
  * figure or image row (those are never cut into lines). A text row's lines
  * sit at its pad top every line height + RA_UI_TEXT_LINE_SPACE. One binary
  * search over the row tops: no layout. */
-static int line_box_at(const ra_ui_t *ui, int32_t y, int32_t *t, int32_t *b)
+/* The row whose top is the last at or above column y (-1 above the first). */
+static int row_index_at(const ra_ui_t *ui, int32_t y)
 {
     int n = row_count(ui);
-    if(n <= 0 || y < row_top(ui, 0)) return 0;
+    if(n <= 0 || y < row_top(ui, 0)) return -1;
     int lo = 0, hi = n - 1;
     while(lo < hi) {
         int mid = (lo + hi + 1) / 2;
         if(row_top(ui, mid) <= y) lo = mid;
         else hi = mid - 1;
     }
-    int s = lo;
+    return lo;
+}
+
+static int line_box_at(const ra_ui_t *ui, int32_t y, int32_t *t, int32_t *b)
+{
+    int s = row_index_at(ui, y);
+    if(s < 0) return 0;
     int32_t top = row_top(ui, s);
     int h = row_h(ui, s);
     if(y >= top + h) return 0;
@@ -1781,8 +1797,22 @@ static int32_t line_snap(const ra_ui_t *ui, int32_t y)
  * y lim: the top of the line that lim cuts, else lim itself. */
 static int32_t line_cut(const ra_ui_t *ui, int32_t lim)
 {
-    int32_t t, b, y = ui->scroll + lim - 1;     /* the last row left showing */
-    if(!line_box_at(ui, y, &t, &b) || b <= y + 1) return lim;
+    int32_t t = -1, b, y = ui->scroll + lim - 1;     /* the last row left showing */
+    if(line_box_at(ui, y, &t, &b) && b <= y + 1) return lim;
+    /* A text row's tint and 4 px bar start at its top, above its first
+     * line: a cut through the first line (or the padding above it) takes
+     * the whole row, so no sliver of tint or stub of bar shows above the
+     * veil. */
+    int s = row_index_at(ui, y);
+    if(s >= 0 && y < row_top(ui, s) + row_h(ui, s) &&
+       !(ui->figure_slot && ui->figure_slot[s]) && ra_inline_slot(ui->inline_map, s) < 0) {
+        int32_t top = row_top(ui, s);
+        int32_t first = top + item_pad_top(ui->para_start && ui->para_start[s], 0);
+        if((t >= 0 && t == first) || (t < 0 && y < first)) {
+            if(top - ui->scroll > 0) return top - ui->scroll;
+        }
+    }
+    if(t < 0) return lim;
     return t - ui->scroll > 0 ? t - ui->scroll : lim;
 }
 
@@ -1797,7 +1827,7 @@ static void veil_sync(ra_ui_t *ui)
     int32_t top = VIEW_H;
     if(row_count(ui) > 0 && !ui_panel(ui)) {
         int moving = ui->ep.on || ui->sw.scroll || ui->mo.mode != MO_NONE;
-        if(ra_ui_toast(ui)) top = line_cut(ui, RA_UI_TOAST_Y - RA_UI_TEXT_COL_Y - 6);
+        if(ra_ui_toast(ui)) top = line_cut(ui, PILL_FIELD);
         else if(!moving) top = line_cut(ui, VIEW_H);
     }
     if(top >= VIEW_H) {
@@ -2103,8 +2133,21 @@ static int follow_rejoin(ra_ui_t *ui)
 /* The finger is gone and nothing moves: close the episode. Scrolling that
  * leaves the spoken sentence in full view did not scroll away from it:
  * follow carries on. */
+static void glide_to(ra_ui_t *ui, int32_t y, uint32_t ms, int kind);
+
 static void settle(ra_ui_t *ui)
 {
+    /* Whole lines at rest (depth-system rule 7): a column that stops with
+     * its top line cut by the screen edge eases onto a whole line first
+     * (it settles again when that lands; a jump settles at once). */
+    if(row_count(ui) > 0 && ui->mo.mode == MO_NONE && !ui->sw.scroll) {
+        int32_t to = clamp_scroll(ui, line_snap(ui, ui->scroll));
+        if(to != ui->scroll && ui->scroll >= 0 && ui->scroll <= ui->scroll_max) {
+            ui->scroll_stats.snaps++;
+            glide_to(ui, to, RA_UI_SNAP_MS, RA_UI_SCROLL_FINGER);
+            return;
+        }
+    }
     int was_on = ui->ep.on;
     ep_end(ui);
     follow_rejoin(ui);
@@ -2128,6 +2171,9 @@ static void glide_to(ra_ui_t *ui, int32_t y, uint32_t ms, int kind)
         scroll_set(ui, y);
         ui->scroll_stats.jumps++;
         if(kind == RA_UI_SCROLL_FINGER) settle(ui);
+        /* A jump that replaces a running glide (a follow retarget while the
+         * lead is low) ends its episode too: none stays open at rest. */
+        else if(ui->ep.on && !ui->sw.scroll) ep_end(ui);
         return;
     }
     if(ui->mo.mode == MO_ANIM && ui->mo.an_to == y) return;   /* already on its way */
@@ -2358,7 +2404,7 @@ static void col_layout(ra_ui_t *ui)
         s = e;
     }
     ui->row_y[ch->sentence_count] = y;
-    ui->col_h = y - RA_UI_SENT_GAP + 2 * RA_UI_COL_PAD_V;
+    ui->col_h = y - RA_UI_SENT_GAP + 2 * RA_UI_COL_PAD_V + COL_TAIL;
     ui->scroll_max = ui->col_h > VIEW_H ? ui->col_h - VIEW_H : 0;
     ui->col_serial = ui->chapter_serial;
     /* The end of the chapter shows its top line whole too: an end that
@@ -5101,9 +5147,12 @@ static void drag_begin(ra_ui_t *ui, int32_t y)
 {
     ui->sw.scroll = 1;
     ui->sw.scroll0 = ui->scroll;
-    ui->sw.anchor_y = y;
-    ui->sw.vn = 0;
-    vel_push(ui, y);
+    /* Anchored where the finger went down, not where it crossed the slop:
+     * the text stays under the finger and the read that crossed it counts
+     * (its travel moves the column, and the press sample stays in the
+     * speed window, so a one-read flick still flies). */
+    ui->sw.anchor_y = ui->sw.y0;
+    if(ui->sw.vn == 0) vel_push(ui, ui->sw.y0);
     set_pressed_sentence(ui, -1);
     motion_stop(ui);
     ep_begin(ui, RA_UI_SCROLL_FINGER);
@@ -5113,6 +5162,7 @@ static void drag_begin(ra_ui_t *ui, int32_t y)
      * is no scrolling away, so follow carries on. */
     if(ui->scroll_max > 0) pause_follow(ui);
     refresh_strip(ui);
+    drag_move(ui, y);
 }
 
 /* The finger lifted off a drag: fling on, bounce back, or settle. */
@@ -5554,8 +5604,21 @@ static void ui_command(ra_ui_t *ui, int id)
         case RA_UI_BTN_FOLLOW:
             /* The state bar: glide back to the voice while browsing, else
              * the drawer (Rev 4: it never plays or pauses by itself). */
-            if(ui->strip_follow) ra_ui_follow(ui);
-            else sheet_play(ui, 1);
+            if(ui->strip_follow) {
+                ra_ui_follow(ui);
+                ui->follow_tap_t = lv_tick_get();
+                ui->follow_tap = 1;
+            }
+            /* One gesture, one action: a quick second tap on the bar that
+             * just glided back is part of that tap, not a drawer tap. */
+            else if(ui->follow_tap && lv_tick_elaps(ui->follow_tap_t) < RA_UI_STRIP_REPEAT_MS) {
+                ui->follow_tap = 0;
+                ui_status(ui, "strip tap dropped: the second tap of a follow");
+            }
+            else {
+                ui->follow_tap = 0;
+                sheet_play(ui, 1);
+            }
             break;
         case RA_UI_BTN_SETTINGS:
             if(!ui->settings_open) ui_play(ui, RA_TR_SETTINGS, RA_TR_PLAY_BACK, sw_settings, 1);

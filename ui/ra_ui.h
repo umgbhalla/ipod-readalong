@@ -114,6 +114,11 @@ extern "C" {
 #define RA_UI_BACK_TO_MS        5000
 #define RA_UI_RESUMED_MS        3000
 #define RA_UI_COL_PAD_V         2
+/* The pill's field in the column view (text stops above it while a pill
+ * shows) and the paper the column ends with, so its last sentence can sit
+ * above the pill (a resumed or followed end is never under it). */
+#define RA_UI_PILL_FIELD        (RA_UI_TOAST_Y - RA_UI_TEXT_COL_Y - 6)
+#define RA_UI_COL_TAIL          (RA_UI_TEXT_COL_H - RA_UI_PILL_FIELD)
 /* The core's page map groups whole items into chunks of this height (F12:
  * only follow bookkeeping and positions use pages; nothing is split). */
 #define RA_UI_PAGE_BUDGET       (RA_UI_TEXT_COL_H - 2 * RA_UI_COL_PAD_V)
@@ -146,6 +151,8 @@ extern "C" {
 #define RA_UI_FOLLOW_ZONE       (RA_UI_TEXT_COL_H / 3)
 #define RA_UI_GLIDE_MS          240
 #define RA_UI_BOUNCE_MS         260
+#define RA_UI_SNAP_MS           120   /* a rest that cut its top line eases onto it */
+#define RA_UI_STRIP_REPEAT_MS   500   /* a strip tap this soon after its follow tap is the same gesture */
 #define RA_UI_OVERSCROLL_MAX    64
 #define RA_UI_FLING_MIN_PX_S    150
 #define RA_UI_FLING_MAX_PX_S    6000
@@ -465,6 +472,7 @@ typedef struct {
     uint32_t total_frames, worst_ever_ms;
     int32_t min_lead_ever_ms;
     uint32_t drags, flings, bounces, glides, jumps, catches, follow_pauses;
+    uint32_t snaps;         /* rests eased onto a whole top line */
     int max_overscroll;     /* px past an end, ever */
     uint32_t binds;         /* rows bound to labels */
     uint32_t pool_full;     /* rows left unbound for want of a label (never) */

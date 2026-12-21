@@ -38,7 +38,7 @@ extern "C" {
 #endif
 
 #define RA_W_FONT_UI   (&ra_font_ui14)
-#define RA_W_FONT_ROW  (&ra_font_body16)
+#define RA_W_FONT_ROW  (ra_font_row())   /* Inter 16, never restyled by the Font setting */
 
 #define RA_W_BAR_H     44
 #define RA_W_BACK_W    80
