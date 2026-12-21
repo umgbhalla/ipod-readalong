@@ -13,6 +13,7 @@
 #include "ra_icons.h"
 #include "ra_widgets.h"
 #include "ra_transition.h"
+#include "ra_depth.h"
 
 #define PAL               (ra_theme())
 #define COL_PAPER         (PAL->paper)
@@ -115,6 +116,9 @@ typedef struct {
 
 struct ra_library {
     ra_library_cbs_t cbs;
+    lv_obj_t *count_label;      /* header: "2 books" */
+    lv_point_t pull0;           /* a pull down from the header */
+    uint32_t pull_t0;
     int tr_arg;                 /* F11b: the book a played open switches to */
     const ra_palette_t *pal;
     int fam;
@@ -605,12 +609,30 @@ static void gear_cb(lv_event_t *e)
 {
     ra_library_t *ui = lv_event_get_user_data(e);
     if(ui == NULL || ui->cbs.open_settings == NULL) return;
-    if(!ra_w_tap_ok(&ui->gear_tap)) {       /* held 600 ms or travelled 10 px: not a tap */
-        library_status(ui, "gear press ignored: a hold or a drift");
-        return;
-    }
     library_status(ui, "settings");
     /* F11b: the Library slides down over Settings (the reader's gear). */
+    ra_trans_play(RA_TR_SETTINGS, RA_TR_PLAY_BACK, lv_obj_get_screen(ui->root), lib_sw_settings, ui);
+}
+
+/* Rev 4: a pull down from the header (it has no targets) opens Settings,
+ * as the pull from the reader's top edge does: >= 40 px down, mostly
+ * vertical, within 1 s. */
+static void pull_cb(lv_event_t *e)
+{
+    ra_library_t *ui = lv_event_get_user_data(e);
+    lv_indev_t *indev = lv_indev_active();
+    if(ui == NULL || indev == NULL || ui->cbs.open_settings == NULL) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    if(lv_event_get_code(e) == LV_EVENT_PRESSED) {
+        ui->pull0 = p;
+        ui->pull_t0 = lv_tick_get();
+        return;
+    }
+    int dx = p.x - ui->pull0.x, dy = p.y - ui->pull0.y;
+    if(dx < 0) dx = -dx;
+    if(dy < 40 || dx >= dy || lv_tick_elaps(ui->pull_t0) > 1000) return;
+    library_status(ui, "pull down: settings");
     ra_trans_play(RA_TR_SETTINGS, RA_TR_PLAY_BACK, lv_obj_get_screen(ui->root), lib_sw_settings, ui);
 }
 
@@ -693,6 +715,8 @@ static void build_empty(ra_library_t *ui)
 /* One design for every row (the Now reading row is the same row, moved to
  * the top and marked): cover, title on up to two lines, author, meta line,
  * resume snippet when the book has one, progress line, chevron. */
+static void card_cb(lv_event_t *e);
+
 static void create_row(ra_library_t *ui, int i)
 {
     ra_library_row_t *r = &ui->rows[i];
@@ -707,11 +731,16 @@ static void create_row(ra_library_t *ui, int i)
     lv_obj_set_style_bg_color(row, COL_HEX(COL_MARK_TINT), 0);
     lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
     ra_w_pressable(row, COL_ACCENT_FILL);
+    lv_obj_add_event_cb(row, card_cb, LV_EVENT_DRAW_MAIN_BEGIN, r);
+    lv_obj_add_event_cb(row, card_cb, LV_EVENT_REFR_EXT_DRAW_SIZE, r);
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_CLICKED, r);
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_PRESSING, r);
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_PRESSED, r);
     r->row = row;
-    r->nbar = ra_w_box(row, 0, 0, 4, RA_LIB_ROW_H - 1, COL_MARK_BAR, LV_OPA_COVER);
+    /* The current card's ribbon: 3 px mark_bar, 5 px in from the card's
+     * left edge (x 8), 12 px from its top and bottom. */
+    r->nbar = ra_w_box(row, 13, 16, 3, RA_LIB_ROW_H - 33, COL_MARK_BAR, LV_OPA_COVER);
+    lv_obj_set_style_radius(r->nbar, 1, 0);
     lv_obj_add_flag(r->nbar, LV_OBJ_FLAG_HIDDEN);
 
     /* Cover 44 x 62 at (16, 12): generated art (palette fill, 3 px darker
@@ -758,6 +787,25 @@ static void create_row(ra_library_t *ui, int i)
     ra_w_icon_states(r->chev, COL_INK_SOFT, COL_ON_ACCENT);
     ra_w_rule(row, 16, RA_LIB_ROW_H - 1, RA_LIB_W - 16);
     r->lines = 0;
+}
+
+/* The Now reading row is an L2 card 8..232 x row+4..row+121 with its
+ * shadow; pressed, it sinks (the well of ra_w_pressable, no shadow). */
+static void card_cb(lv_event_t *e)
+{
+    ra_library_row_t *r = lv_event_get_user_data(e);
+    if(lv_event_get_code(e) == LV_EVENT_REFR_EXT_DRAW_SIZE) {
+        lv_event_set_ext_draw_size(e, ra_depth_shadow_ext(RA_DS_L2_R8));
+        return;
+    }
+    if(r == NULL || r->ui == NULL || r->ui->now_row != r->row) return;
+    if(lv_obj_has_state(r->row, LV_STATE_PRESSED) || lv_obj_has_state(r->row, RA_W_STATE_HELD)) return;
+    lv_area_t a;
+    lv_obj_get_coords(r->row, &a);
+    a.x1 += 8; a.x2 -= 8; a.y1 += 4; a.y2 -= 5;
+    lv_layer_t *layer = lv_event_get_layer(e);
+    ra_depth_shadow(layer, &a, RA_DS_L2_R8);
+    ra_depth_body(layer, &a, RA_DK_CARD);
 }
 
 static void ensure_rows(ra_library_t *ui, int n)
@@ -812,8 +860,8 @@ static void place_row(ra_library_t *ui, int i)
     int slot = is_now ? 0 : (now >= 0 && i < now) ? i + 1 : i;
     int y = ui->rows_y + slot * RA_LIB_ROW_H;
     if(lv_obj_get_y(r->row) != y) lv_obj_set_y(r->row, y);
-    lv_opa_t opa = is_now ? LV_OPA_COVER : LV_OPA_TRANSP;
-    if(lv_obj_get_style_bg_opa(r->row, LV_PART_MAIN) != opa) lv_obj_set_style_bg_opa(r->row, opa, 0);
+    /* Rev 2 depth: the current book is a raised card (card_cb), no tint. */
+    if(lv_obj_get_style_bg_opa(r->row, LV_PART_MAIN) != LV_OPA_TRANSP) lv_obj_set_style_bg_opa(r->row, LV_OPA_TRANSP, 0);
     if(is_now == lv_obj_has_flag(r->nbar, LV_OBJ_FLAG_HIDDEN)) {
         if(is_now) lv_obj_remove_flag(r->nbar, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(r->nbar, LV_OBJ_FLAG_HIDDEN);
@@ -943,11 +991,22 @@ static void build_chrome(ra_library_t *ui)
     /* The screen title sits where every screen puts it (centred 88..188,
      * Inter SemiBold 20); the left slot is empty (nothing to go back to). */
     ui->title_label = ra_w_panel_title(ui->bar, "Library");
+    /* Rev 3/4 compact header: the title at the left, the count at the
+     * right, no gear: Settings is a pull down from the top edge. */
+    lv_obj_set_x(ui->title_label, 16);
+    lv_obj_set_style_text_align(ui->title_label, LV_TEXT_ALIGN_LEFT, 0);
+    int lh = lv_font_get_line_height(FONT_UI);
+    ui->count_label = ra_w_label(ui->bar, 120, (RA_LIB_HEADER_H - lh) / 2, 104, lh, "", FONT_UI, COL_INK_SOFT,
+                                 LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_RIGHT);
     ui->gear_btn = NULL;
     if(ui->cbs.open_settings != NULL) {
+        /* Hidden: kept for hosts that click it; the pull is the gesture. */
         ui->gear_btn = ra_w_icon_button(ui->bar, 196, 0, 44, RA_LIB_HEADER_H, RA_ICON_SETTINGS, 20, COL_ACCENT, NULL);
-        ra_w_tap_track(ui->gear_btn, &ui->gear_tap);
         lv_obj_add_event_cb(ui->gear_btn, gear_cb, LV_EVENT_CLICKED, ui);
+        lv_obj_add_flag(ui->gear_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(ui->bar, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(ui->bar, pull_cb, LV_EVENT_PRESSED, ui);
+        lv_obj_add_event_cb(ui->bar, pull_cb, LV_EVENT_RELEASED, ui);
     }
 
     ui->list = ra_w_box(ui->root, 0, RA_LIB_LIST_Y, RA_LIB_W, RA_LIB_LIST_H, COL_PAPER, LV_OPA_COVER);
@@ -1094,6 +1153,12 @@ static int now_book(ra_library_t *ui, int n, int *chapter, int *playing)
 static void refresh_body(ra_library_t *ui, int same_catalog)
 {
     int n = read_count(ui);
+    if(ui->count_label) {
+        char c[24];
+        if(n > 0) lv_snprintf(c, sizeof(c), "%d book%s", n, n == 1 ? "" : "s");
+        else c[0] = 0;
+        if(lv_strcmp(lv_label_get_text(ui->count_label), c) != 0) lv_label_set_text(ui->count_label, c);
+    }
     if(n <= 0) {
         if(!ui->empty) {
             clear_body(ui);

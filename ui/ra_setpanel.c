@@ -156,7 +156,12 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
     p->back = ra_w_back_button(bar, "Back", NULL);
     bubble(p->back);
     lv_obj_add_event_cb(p->back, back_cb, LV_EVENT_CLICKED, p);
+    /* Rev 3/4: no back arrow (a swipe up or the left-edge swipe closes the
+     * panel); the hidden button keeps the host API. Title at the left. */
+    lv_obj_add_flag(p->back, LV_OBJ_FLAG_HIDDEN);
     p->title = ra_w_panel_title(bar, "Settings");
+    lv_obj_set_x(p->title, 16);
+    lv_obj_set_style_text_align(p->title, LV_TEXT_ALIGN_LEFT, 0);
 
     const lv_font_t *ui = RA_W_FONT_UI;
     int lh = lv_font_get_line_height(ui);

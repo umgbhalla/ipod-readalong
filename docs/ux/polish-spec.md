@@ -138,6 +138,16 @@ control borders 3:1 or more.** Every row of the table above is a selftest pair.
 
 ## 5. Icons (A8 images)
 
+**Rev 4 (F12, as built).** The reader has no top bar and no strip, so the
+icons moved: back 20 + `Library` and the gear 20 (ink_soft) sit in the
+drawer's top row; contents 16, bookmark 20 and play / pause / audio_off 20
+(accent) lead the drawer's three rows, chevron_right 16 ends Contents and
+Bookmarks; now_reading 16 marks the state bar's head while browsing (the
+spec's 8 px glyph has no artwork yet: the 16 px icon is drawn centred on
+the head, 412..428). The chevron_up / chevron_down browsing arrows and
+chevron_left are unused in portrait. Depth (L1..L4, wells) is not icon
+work: it comes from `ui/ra_depth_assets.c` (tools/make_depth_assets.py).
+
 Own artwork, 24-unit viewBox, 2012 nano style: solid filled transport glyphs,
 round-cap strokes for navigation (stroke 2.0 at 24, 1.75 at 20, 1.5 at 16, with
 hand-hinted `@16` overrides where the 1.5 stroke is soft). Pipeline:
@@ -363,6 +373,16 @@ animation) so the current row is visible.
 
 ## 9. Settings (full-screen panel, opaque; same panel from Reader and Library)
 
+**Rev 4 (F12, as built).** Opened by a pull down from the top 20 px of the
+reader, a pull down on the Library header, or the drawer's gear; closed by a
+swipe up or the left-edge swipe. The header keeps its 44 px row with the
+title at the left and no back arrow (the hidden Back button stays for hosts
+and tests; depth-system override 3). Segments are L2 raised 3-slices with
+their shadow; pressed they sink to a well, selected ones are sunk accent
+(pressed: sunk accent_down), all pre-rendered (`ra_w_depth_segment`). Rows
+keep the geometry below (header 44, not the 40 of Rev 3: deviation, the
+segments' grid did not move).
+
 Top bar as Contents with title "Settings" (80 px). One row design for every
 setting: the label (ui, ink_soft) at x 16 in `16..80` (up to two lines, max width
 64), vertically centred on its segments; the segments in one column `84..232`
@@ -516,6 +536,32 @@ open-panel cases above instead of returning early.
 ---
 
 ## 14. Pressed states (every target, both themes)
+
+**Rev 4 / depth rev 2 (F12, as built; replaces the table below where they
+differ).** A pressed control sinks: `ra_w_pressable` draws a well (L-1,
+r12 when the target is 64 px or less both ways, else r8) inset 4 px under
+its content, the content moves 1 px down, and the well holds 80 ms after a
+release (`RA_W_STATE_HELD`, one shared one-shot timer, dropped before any
+snapshot) so a fast tap is seen; a press that travels 10 px loses it at
+once. Colours stay (no accent flood, no on_accent): accent is for selection
+only. Segments sink to their pre-rendered well; the Library's current card
+loses its shadow and sinks. The state bar has no press look (the drawer's
+motion is the feedback). Not done: the 96% content scale (it needs a layer
+per press and resamples glyphs on the SW renderer; the 1 px drop is kept).
+
+Rev 4 deviations from docs/ux/depth-system.md, to confirm: (1) the page
+under a resting drawer is dimmed by one black scrim at opa 64 over
+0..240 x 0..124 (x0.749, the blit's LUT end value) instead of dim-tone
+palettes: one object, no restyle walk, and the reader's pixel shift is off
+while the drawer is open; (2) the const depth assets are 102,002 bytes, not
+the 61.7 KB estimate (both themes' bodies at full 44/60 px heights);
+(3) lines are not yet snapped to whole grid rows at rest, so a line can be
+cut at 412 or by the band; (4) the follow position does not yet keep the
+spoken line above the band; (5) the figure viewer still has its bars and
+zoom buttons (the L4 state pill is not built); (6) the browsing glyph is
+the 16 px now_reading icon; (7) the NanoEmu gate (depth-system 11.8: drawer
+and slides with shadows vs the pre-depth fps) has not run yet: the one
+QEMU slot was taken by another run, so the fps numbers are still owed.
 
 Applied with `LV_STATE_PRESSED` styles: one invalidation of the control on press and
 on release, no animation. Allowed while audio plays (user-initiated, bounded).

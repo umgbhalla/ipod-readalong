@@ -5906,10 +5906,14 @@ static void pr_library(st_t *st, const app_opts_t *base)
     pr_drift(app, 218, 22, -30, 0);
     advance_ms(st, app, 40);
     st_check(st, !ra_library_covered(lib), "misfire: a 30 px out-and-back drift on the Library gear opens nothing");
+    /* Rev 3/4: no gear; a pull down from the header opens Settings. */
     ptr_tap(app, 218, 22);
     advance_ms(st, app, 40);
+    st_check(st, !ra_library_covered(lib), "a tap where the gear was opens nothing");
+    SWIPE_FAST(app, 120, 6, 120, 140);
+    advance_ms(st, app, 260);
     ra_setpanel_t *sp = app_library_setpanel(app);
-    st_check(st, ra_library_covered(lib) && sp != NULL, "a tap on the Library gear opens Settings");
+    st_check(st, ra_library_covered(lib) && sp != NULL, "a pull down from the Library header opens Settings");
     if(sp != NULL && ra_library_covered(lib)) do_click(st, ra_setpanel_back(sp), "Settings Back");
     advance_ms(st, app, 40);
     /* Narration playing, then the Library: a fast fling past the end. */
@@ -6696,6 +6700,11 @@ static void sb_check_slide(st_t *st, const sb_shot_t *s, int ymax, const char *w
                 int src = kind == RA_TR_CONTENTS ? a + d : a - d;
                 if(kind == RA_TR_LIBRARY) sx = src; else sy = src;
                 if(sy >= ymax) continue;
+                /* The state bar's contact shadow (6 px above its ledge) is
+                 * an alpha edge: on dark paper the 16-bit snapshot's blend
+                 * floors it up to 18 per channel darker than the 32-bit
+                 * rest screen. The ledge itself is still compared. */
+                if(kind != RA_TR_LIBRARY && sy >= RA_UI_BAR_Y - 6 && sy < RA_UI_BAR_Y) continue;
                 want = ep_pixel(moving, sx, sy);
                 n_mov++;
             }

@@ -901,6 +901,8 @@ static void build_drawer(ra_ui_t *ui)
      * of the list closes Contents (the hidden button keeps the host API). */
     lv_obj_add_flag(ui->done_btn, LV_OBJ_FLAG_HIDDEN);
     ui->drawer_title = ra_w_panel_title(bar, "Contents");
+    lv_obj_set_x(ui->drawer_title, 16);
+    lv_obj_set_style_text_align(ui->drawer_title, LV_TEXT_ALIGN_LEFT, 0);
 
     ui->chapter_list = ra_w_box(ui->drawer, 0, LIST_Y, RA_UI_W, RA_UI_H - LIST_Y, COL_PAPER, LV_OPA_TRANSP);
     lv_obj_add_flag(ui->chapter_list, LV_OBJ_FLAG_SCROLLABLE);

@@ -12,13 +12,14 @@ cover), the title on up to two lines, the author, a meta line (`Ch 3 · 12:04 ·
 `New` or a check and `Finished`), the resume snippet on the last-read book as a
 further line, and a 2 px progress line. Tapping a book opens it where you left it.
 Each book keeps its own position. While a book narrates or is paused mid-book, its
-own row moves to the top, marked (tint, bar, `Ch 3 · Playing`), and returns to it
-without reloading (docs/ux/polish-spec.md section 10). The list starts 8 px under
-the top bar; a toast shortens the list instead of covering rows.
+own row moves to the top as a raised card (depth L2, with its ribbon and
+`Ch 3 · Playing`), and returns to it without reloading (docs/ux/polish-spec.md
+section 10). The list starts 8 px under the header; a toast shortens the list
+instead of covering rows.
 
 | Area | Shows |
 | --- | --- |
-| Top bar | `Library` centred (Inter SemiBold 20, like every screen title), the settings gear on the right (opens the same Settings panel as the reader, which hides the Library while open) |
+| Header | `Library` at the left and the book count (`2 books`) at the right; no gear: a pull down from the top edge opens the same Settings panel as the reader (Rev 4) |
 | Bottom | No footer: theme and figures live in Settings |
 
 The theme switches the whole app between light and dark at once: Library,
@@ -39,9 +40,12 @@ One screen, 240 × 432. From top to bottom:
 
 | Area | Shows |
 | --- | --- |
-| Top bar (44 px) | Back icon and `Library` on the left, a Contents icon and `Ch N · p/n` (chapter and page, in Inter; shorter forms when it cannot fit), the settings gear on the right; all icons are images (`ui/icons`), not font glyphs |
-| Text | The current page in Vibes Mono 14 by default, or Inter 16 when Settings → Font is Inter (the book font set, docs/fonts.md): curly quotes, dashes, ellipsis and the accents the packaged books use draw as themselves, never as boxes. The narrated sentence is highlighted with a solid marker. The narrated sentence has a tint and a 4 px bar on its left. The text is set in x 16..224 (208 px, 16 px side margins); there are no tap margins, and the sentences own the full 240 px width as tap targets. A tap picks the sentence under the finger or within 8 px of it, so a one-line sentence gets a 44 px band; a tap more than 8 px below the last sentence does nothing. Each page fills from the top bar to the strip: a sentence that does not fit continues on the next page at a line boundary (no preview lines, no "...") |
-| Status strip (48 px) | A (0..48): the play or pause icon (tap plays or pauses); audio_off, not clickable, in every audio error. B (56..240): the state, highest first, a target only while it is slate-filled and its tap navigates (browsing, "Back to where I was"); otherwise a status label: error (warning icon, two lines), notice (icon, one line, 2.5 s), `Now reading · p 3` while browsing (tap returns to the spoken sentence; a gap between cues keeps it), `Back to where I was` (5 s after a jump: a Contents chapter, a bookmark or a sentence tap that seeks), `Resumed · 12:04` (3 s), book end, or `Playing` / `Paused` with `0:32 left`. The strip text is reported as icon ids, not ▶ ❚❚ glyphs |
+| Top | Nothing: the reader is pure text (Rev 4, no top bar). A pull down from the top 20 px opens Settings |
+| Text | The current page in Vibes Mono 14 by default, or Inter 16 when Settings → Font is Inter (the book font set, docs/fonts.md): curly quotes, dashes, ellipsis and the accents the packaged books use draw as themselves, never as boxes. The narrated sentence is highlighted with a solid marker. The narrated sentence has a tint and a 4 px bar on its left. The text is set in x 20..220 in 12..412 (the tint spans 16..224, the bar 8..12); there are no tap margins, and the sentences own the full 240 px width as tap targets. A tap picks the sentence under the finger or within 8 px of it, so a one-line sentence gets a 44 px band; a tap more than 8 px below the last sentence does nothing. Each page fills from the top bar to the strip: a sentence that does not fit continues on the next page at a line boundary (no preview lines, no "...") |
+| State bar (8 px, 424..432; touch 412..432) | Only state, never buttons: a 2 px chapter progress line with the play-state dot as its head (accent playing, ink_soft paused, warn after an audio error). After browsing away the head shows the accent now-reading glyph. A tap opens the drawer, or glides back to the voice while it shows the glyph; a drag up from the bottom edge opens the drawer under the finger |
+| Drawer (Rev 4, the only control surface) | Rises from the bottom over the dimmed page (0..240 x 110..432): `‹ Library`, the gear, `Chapter N of M` and the chapter title (two lines, then "…"), a progress line with `41% of book` and the time left, then the rows Contents, Bookmarks (with their count) and Play/Pause (with `0:32 left`; `No sound` when nothing can play). It closes by a drag down on it, a tap on the dimmed page, or 6 s without a touch. Narration keeps playing and following under it |
+| Band and pill | An audio error shows once as a band over the last text rows (warning, `Audio doesn't match` / `Text only, no sound`) for 4 s, a tap or the next scroll; then the state bar's dot turns warn. Notices (`Bookmark added`, `Not narrated`, sleep timer), `Back to where I was` (5 s after a jump; tap to go back), `Resumed · 12:04` (3 s) and `The end` show as a pill at 380..412 |
+| First launch | Three hint cards over the dimmed page name the three edges (pull down: Settings; from the left: Library; pull up or tap the bar: the drawer). Any touch dismisses them and still acts; the first tap that hits no sentence shows a one-time hint pill. Seen hints are saved as `hints=N` in settings.cfg |
 
 Every tappable control is at least 44 × 44 px with at least 8 px to its neighbour. There is no page bar and no page-turn tap zone: pages turn only with a horizontal swipe in the page. Contents and Settings open as full-screen panels with no sliding animation. A swipe right that starts within 16 px of the left edge and travels 60 px or more goes to the Library (40..59 px turns back a page); any other horizontal swipe turns the page, along the dominant axis. Swipes are recognised from LVGL gestures and, as a fallback, from the press/release movement (≥ 40 px within 1 s), so slow swipes count too. A press that travels under 10 px is a tap (or a hold at 600 ms); 10..39 px does nothing, so a drift never seeks or turns. A hold has one meaning: a drag after it is not a swipe, and a button held 600 ms does not act as a tap. A hold on a sentence adds a bookmark (on one that has a bookmark it says `Already bookmarked`; with 16 it says `Bookmarks full`); bookmarks are saved per book and come back when the book reopens. Removing one is done from Contents, which asks first.
 
@@ -68,18 +72,18 @@ the page of the spoken part.
 
 | Input | Action |
 | --- | --- |
-| Physical Play/Pause (primary), or the status strip while following | Play or pause |
+| Physical Play/Pause (primary), or Play/Pause in the drawer | Play or pause |
 | Tap a sentence | Seek to its narration and follow it. Unnarrated sentence: shows `Not narrated` |
 | Swipe left / right in the page | Next / previous page (the only way to turn a page). Audio keeps playing, follow turns off |
-| The status strip while browsing (`Now reading · p N`) | Return to the narrated page |
-| `Ch N · p/n` | Contents. Pick a chapter to jump there, a figure to open it, or a bookmark |
-| `‹ Library`, or swipe right from the left edge | Save and go back to the Library. Narration keeps playing; the Library shows a "Now reading" row that returns to the book |
-| Swipe up from the bottom edge | Contents, full screen (Book ▸ Chapter ▸ page) |
-| Swipe down from the top edge, or tap the gear | Open Settings. Choose Light or Dark, Mono (Vibes Mono) or Sans (Inter) book text, speed 0.5x, 1x or 2x, sleep timer off, 15, 30 or 60 minutes, and figures on or off. Choices persist in `settings.cfg`. |
+| The state bar while it shows the now-reading glyph | Glide back to the spoken sentence |
+| Tap the state bar, or drag up from the bottom edge | The drawer (chapter, progress, Contents, Bookmarks, Play/Pause, Library, gear) |
+| Contents (drawer) | Contents, full screen, no back arrow (a left-edge swipe or a pull down at the list top closes it). Pick a chapter to jump there, a figure to open it, or a bookmark; the drawer's Bookmarks row opens it at Bookmarks |
+| Swipe right from the left edge, or `‹ Library` in the drawer | Save and go back to the Library. Narration keeps playing; the Library shows a "Now reading" card that returns to the book |
+| Pull down from the top edge (reader or Library), or the drawer's gear | Open Settings (full screen, no back arrow: a swipe up or the left edge closes it). Choose Light or Dark, Mono (Vibes Mono) or Sans (Inter) book text, speed 0.5x, 1x or 2x, sleep timer off, 15, 30 or 60 minutes, and figures on or off. Choices persist in `settings.cfg`. |
 | Tap a `Figure N` row in the text, or a figure in Contents → Figures | Open the figure viewer. Audio keeps playing; Back returns to where it was opened |
 
-The sleep timer counts uninterrupted playback. When it pauses, the strip
-shows the play icon with `Paused · Sleep timer` for two seconds. Tap the strip to resume.
+The sleep timer counts uninterrupted playback. When it pauses, the pill
+shows `Sleep timer · Paused`; Play in the drawer (or the key) resumes.
 The settings file stores non-default choices such as `font=inter`,
 `speed=0.5` or `speed=2`, `sleep=15`, `sleep=30` or `sleep=60`,
 and `figures=off`. Older `motion=` and `key_y_*=` lines are ignored and dropped on the next save.
