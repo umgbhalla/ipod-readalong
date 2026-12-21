@@ -1892,6 +1892,72 @@ static void key_frame(void)
     key_seek();
 }
 
+#ifdef RA_TR_PROFILE
+/* tools/fps_lab.sh: one record set per burst of drawn frames, closed after
+ * 100 ms without a draw. Profile builds only: no cost in a release build.
+ * cpu covers the whole callback pair (input, timers, LVGL refresh, present).
+ * draw is each LVGL refresh that flushed, flush only the flush callback. */
+static struct {
+    uint32_t first, last, frames, calls, cpu_sum, cpu_max, draw_sum, draw_max, flush_sum, flush_max;
+    uint32_t idle_calls, idle_cpu, cb_draw, cb_flush, flush_t0;
+    int32_t lead;
+    int cb_drew;
+} lab;
+
+static void lab_event(lv_event_code_t code)
+{
+    uint32_t now = hb_time_uptime_us();
+    if (code == LV_EVENT_FLUSH_START) lab.flush_t0 = now;
+    else if (code == LV_EVENT_FLUSH_FINISH) lab.cb_flush += now - lab.flush_t0;
+    else if (code == LV_EVENT_REFR_READY && draw.flushed) {
+        lab.cb_draw += now - draw.refresh_start;
+        lab.cb_drew = 1;
+    }
+}
+
+static void lab_close(void)
+{
+    if (lab.frames >= 2) {
+        hb_trace_log("RALABT", lab.first, lab.last);
+        hb_trace_log("RALABN", (lab.frames & 0xffffu) | (lab.calls << 16),
+                     lab.lead < 0 ? 0xffffffffu : (uint32_t)lab.lead);
+        hb_trace_log("RALABC", lab.cpu_sum, lab.cpu_max);
+        hb_trace_log("RALABD", lab.draw_sum / lab.frames, lab.draw_max);
+        hb_trace_log("RALABF", lab.flush_sum / lab.frames, lab.flush_max);
+    }
+    lab.frames = lab.calls = lab.cpu_sum = lab.cpu_max = lab.draw_sum = lab.draw_max = 0;
+    lab.flush_sum = lab.flush_max = lab.idle_calls = lab.idle_cpu = 0;
+}
+
+static void lab_frame(void)
+{
+    uint32_t end = hb_time_uptime_us(), cpu = end - draw.frame_start;
+    uint32_t dr = lab.cb_draw, fl = lab.cb_flush;
+    int drew = lab.cb_drew;
+    lab.cb_drew = 0;
+    lab.cb_draw = lab.cb_flush = 0;
+    if (lab.frames && end - lab.last > 100000u) lab_close();
+    if (!drew) {
+        /* Charged to the burst only when another drawn frame follows. */
+        if (lab.frames) { lab.idle_calls++; lab.idle_cpu += cpu; }
+        return;
+    }
+    if (!lab.frames) { lab.first = draw.frame_start; lab.lead = -1; }
+    lab.calls += lab.idle_calls + 1;
+    lab.cpu_sum += lab.idle_cpu + cpu;
+    lab.idle_calls = lab.idle_cpu = 0;
+    lab.last = end;
+    lab.frames++;
+    if (cpu > lab.cpu_max) lab.cpu_max = cpu;
+    lab.draw_sum += dr;
+    if (dr > lab.draw_max) lab.draw_max = dr;
+    lab.flush_sum += fl;
+    if (fl > lab.flush_max) lab.flush_max = fl;
+    int32_t l = tr_lead_ms();
+    if (l >= 0 && (lab.lead < 0 || l < lab.lead)) lab.lead = l;
+}
+#endif
+
 /* LVGL can run a refresh without drawing a pixel. Measure only refreshes
  * that flushed an area, including layout and the surface flush itself.
  * These counters do not measure panel scanout or the stock compositor. */
@@ -1924,6 +1990,9 @@ static void measure_display(lv_event_t *e)
             if (cost > draw.max_part) draw.max_part = cost;
         }
     }
+#ifdef RA_TR_PROFILE
+    lab_event(code);
+#endif
 }
 
 static void after_frame(void)
@@ -1935,6 +2004,9 @@ static void after_frame(void)
         s_rot_draw = 0;
         hb_trace_log("RAROTD", (uint32_t)s_layout, draw.last_us);
     }
+#ifdef RA_TR_PROFILE
+    lab_frame();
+#endif
     if (!s_audio_active) {
         draw.frames = 0;
         return;
