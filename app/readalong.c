@@ -2019,6 +2019,7 @@ static void lib_set_chose(void *ctx, int what, int value)
     case RA_UI_SET_FIGURES: s.figures_on = value ? 1 : 0; break;
     case RA_UI_SET_FONT: s.font = value; ra_font_family_set(value); break;
     case RA_UI_SET_TRANS: s.transitions = value; ra_trans_set_enabled(value == RA_TRANS_SLIDE); break;
+    case RA_UI_SET_WORDS: s.words = value ? 1 : 0; break;
     default: return;
     }
     s_cfg = s;

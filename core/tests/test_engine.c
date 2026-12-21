@@ -1754,6 +1754,75 @@ typedef struct {
     void (*fn)(void);
 } test_case_t;
 
+static void test_words(void)
+{
+    static const char *lines[] = {
+        "The Lantern Keeper   stood  still.",
+        "  A   SECOND   line  ",
+        "Punctuation, kept! \xc3\x9c" "n\xc3\xaf" "code stays.",
+        "Fourth sentence.",
+        "Fifth sentence.",
+        "Sixth sentence.",
+        "Seventh sentence.",
+        "Eighth sentence, never narrated."
+    };
+    static ra_chapter_t ch;
+    uint32_t s = 0, e = 0;
+
+    /* Words: runs of non-ASCII-whitespace bytes. */
+    CHECK(ra_word_count(lines[0]) == 5);
+    CHECK(ra_word_count(lines[1]) == 3);
+    CHECK(ra_word_count("") == 0);
+    CHECK(ra_word_count(NULL) == 0);
+    CHECK(ra_word_span(lines[0], 3, &s, &e) == 1 && s == 21 && e == 26);
+    CHECK(ra_word_span(lines[1], 0, &s, &e) == 1 && s == 2 && e == 3);
+    CHECK(ra_word_span(lines[0], 5, &s, &e) == 0);
+
+    /* No package words: the cue is shared by length. The(4) Lantern(8)
+     * Keeper(7) stood(6) still.(10) = 35 over cue 1 (2000..5000). */
+    memcpy(&ch, &g_fix, sizeof ch);
+    CHECK(ra_word_start_ms(&ch, 1, lines[0], 0) == 2000);
+    CHECK(ra_word_start_ms(&ch, 1, lines[0], 1) == 2000 + 4 * 3000 / 35);
+    CHECK(ra_word_start_ms(&ch, 1, lines[0], 4) == 2000 + 25 * 3000 / 35);
+    CHECK(ra_word_start_ms(&ch, 1, lines[0], 5) == -1);
+    CHECK(ra_word_at(&ch, 1, lines[0], 2000) == 0);
+    CHECK(ra_word_at(&ch, 1, lines[0], 2342) == 1);
+    CHECK(ra_word_at(&ch, 1, lines[0], 2341) == 0);
+    CHECK(ra_word_at(&ch, 1, lines[0], 4999) == 4);
+    CHECK(ra_word_at(&ch, 1, lines[0], 5000) == -1);
+    CHECK(ra_word_at(&ch, 1, lines[0], 1999) == -1);
+    CHECK(ra_word_at(&ch, 0, lines[0], 1500) == -1);    /* gap cue */
+    CHECK(ra_word_at(&ch, 3, lines[0], 9500) == -1);    /* unmatched */
+    /* UTF-8: a lead byte counts as one letter, punctuation adds a pause. */
+    CHECK(ra_word_at(&ch, 4, lines[2], 11000) == 0);
+    CHECK(ra_word_at(&ch, 4, lines[2], 15999) == 3);
+
+    /* Package words: 0,200,400,800,1000 ms after the cue start. */
+    CHECK(ra_chapter_add_words(&ch, (const char *const *)lines, 2000u, "000a0a140a") == 1);
+    CHECK(ch.word_used == 5 && ch.cue_word[1] == 1);
+    CHECK(ra_word_start_ms(&ch, 1, lines[0], 3) == 2800);
+    CHECK(ra_word_at(&ch, 1, lines[0], 2199) == 0);
+    CHECK(ra_word_at(&ch, 1, lines[0], 2200) == 1);
+    CHECK(ra_word_at(&ch, 1, lines[0], 2799) == 2);
+    CHECK(ra_word_at(&ch, 1, lines[0], 2800) == 3);
+    CHECK(ra_word_at(&ch, 1, lines[0], 4999) == 4);
+    /* A late first word: word 0 until it starts (never -1 inside the cue). */
+    CHECK(ra_chapter_add_words(&ch, (const char *const *)lines, 5000u, "1E0505") == 2);
+    CHECK(ra_word_at(&ch, 2, lines[1], 5100) == 0);
+    CHECK(ra_word_at(&ch, 2, lines[1], 5700) == 1);
+    /* Rejections leave the table as it was. */
+    CHECK(ra_chapter_add_words(&ch, (const char *const *)lines, 2000u, "000a0a140a") == RA_ERR_DUPLICATE);
+    CHECK(ra_chapter_add_words(&ch, (const char *const *)lines, 2001u, "00") == RA_ERR_UNKNOWN_ID);
+    CHECK(ra_chapter_add_words(&ch, (const char *const *)lines, 1000u, "00") == RA_ERR_UNKNOWN_ID);
+    CHECK(ra_chapter_add_words(&ch, (const char *const *)lines, 11000u, "0000") == RA_ERR_ARG);
+    CHECK(ra_chapter_add_words(&ch, (const char *const *)lines, 11000u, "00zz0000") == RA_ERR_ARG);
+    CHECK(ra_chapter_add_words(&ch, (const char *const *)lines, 11000u, "00ffffff") == RA_ERR_RANGE);
+    CHECK(ch.word_used == 8 && ch.cue_word[4] == 0);
+    CHECK(ra_word_at(&ch, 4, lines[2], 11000) == 0);    /* still shared by length */
+    /* A fresh chapter carries no words. */
+    CHECK(g_fix.word_used == 0 && g_fix.cue_word[1] == 0);
+}
+
 int main(void)
 {
     static const test_case_t tests[] = {
@@ -1773,7 +1842,8 @@ int main(void)
         {"position_and_active_text", test_position_and_active_text},
         {"idempotent_feed", test_idempotent_feed},
         {"state_clear", test_state_clear},
-        {"repeated_cues", test_repeated_cues}
+        {"repeated_cues", test_repeated_cues},
+        {"words", test_words}
     };
     size_t i;
 

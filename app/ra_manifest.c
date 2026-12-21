@@ -334,7 +334,7 @@ static int parse_chapter(jcur_t *c)
         return 0;
     }
     chapter_meta_t m = {
-        .id = "", .title = "", .text = "", .cues = "", .audio_id = "", .figs = ""
+        .id = "", .title = "", .text = "", .cues = "", .audio_id = "", .figs = "", .words = ""
     };
     if (!j_take(c, '{')) return 0;
     if (j_take(c, '}')) return 0;
@@ -347,6 +347,7 @@ static int parse_chapter(jcur_t *c)
         else if (!strcmp(key, "text")) { if (!chapter_field(c, &m.text, RA_CHAPTER_PATH_CAP)) return 0; }
         else if (!strcmp(key, "cues")) { if (!chapter_field(c, &m.cues, RA_CHAPTER_PATH_CAP)) return 0; }
         else if (!strcmp(key, "figures")) { if (!chapter_field(c, &m.figs, RA_CHAPTER_PATH_CAP)) return 0; }
+        else if (!strcmp(key, "words")) { if (!chapter_field(c, &m.words, RA_CHAPTER_PATH_CAP)) return 0; }
         else if (!strcmp(key, "audio_id")) { if (!chapter_field(c, &m.audio_id, RA_AUDIO_ID_CAP)) return 0; }
         else if (!strcmp(key, "start_ms")) { if (!j_int(c, &v) || v < 0) return 0; m.start_ms = (uint32_t)v; }
         else if (!strcmp(key, "end_ms")) { if (!j_int(c, &v) || v < 0) return 0; m.end_ms = (uint32_t)v; }

@@ -28,6 +28,7 @@
 #include "ra_inline.h"
 #include "ra_transition.h"
 #include "ra_search.h"
+#include "src/misc/lv_text_private.h"   /* lv_text_encoded_get_char_id (word underline) */
 
 #include <math.h>
 
@@ -3753,7 +3754,7 @@ static void step_contents_figures(st_t *st, const app_opts_t *base)
                 const char *t = th_button_text(ra_setpanel_segment(ra_ui_settings_panel(ui), k));
                 if(strcmp(t, "Animated") == 0 || strcmp(t, "Still") == 0) echo_rows++;
             }
-            st_check(st, echo_rows == 0 && cf_label_prefix(ra_ui_root(ui), "Play key") == NULL && RA_SETPANEL_SEGS == 15,
+            st_check(st, echo_rows == 0 && cf_label_prefix(ra_ui_root(ui), "Play key") == NULL && RA_SETPANEL_SEGS == 17,
                      "Settings has no key-press-at-screen-edge row (%d segments, %d echo)", RA_SETPANEL_SEGS, echo_rows);
             ra_ui_set_settings_open(ui, 0);
             advance_ms(st, app, 40);
@@ -7851,6 +7852,344 @@ static void step_search(st_t *st, const app_opts_t *base)
     st_step_end(st, id, fb, NULL, "search: keys, debounce, index hits, rows, jump, glide, keyboard hide, edge close, free on close; notes + export");
 }
 
+/* ========================================================================
+ * Step 30: the word underline. The spoken word of the highlighted sentence
+ * is underlined from the audio clock: from the package's word times when
+ * chapters/chNN.words has the cue, else the cue shared by word length. A
+ * word change moves one 2 px bar (two small strips redrawn), an idle reader
+ * redraws nothing, Settings' new row scrolls into view under a real finger
+ * and turns it off. Goldens light + dark.
+ * ======================================================================== */
+
+static struct { int on, areas, tall, outside; lv_area_t box; } s_wd;
+
+static void wd_invalidate_cb(lv_event_t *e)
+{
+    if(!s_wd.on) return;
+    const lv_area_t *a = lv_event_get_param(e);
+    if(a == NULL || (a->x1 == 0 && a->x2 == 0 && a->y1 == 0)) return;
+    if(a->y2 < RA_UI_TEXT_COL_Y || a->y1 >= RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H) return;   /* chrome */
+    s_wd.areas++;
+    if(lv_area_get_height(a) > RA_UI_WORD_BAR_H) s_wd.tall++;
+    if(a->x1 < s_wd.box.x1 || a->x2 > s_wd.box.x2 || a->y1 < s_wd.box.y1 || a->y2 > s_wd.box.y2) s_wd.outside++;
+}
+
+/* The bar sits under word w of the label: from its first letter, the word's
+ * width, just under the baseline of that letter's line. */
+static int wd_bar_matches(ra_ui_t *ui, lv_obj_t *label, const char *txt, int w, char *why, size_t cap)
+{
+    uint32_t b0 = 0, b1 = 0;
+    if(!ra_word_span(txt, w, &b0, &b1)) { snprintf(why, cap, "no word %d", w); return 0; }
+    while(b1 > b0 + 1 && strchr("\"'()].,;:!?", txt[b1 - 1])) b1--;   /* the letters only */
+    lv_obj_update_layout(lv_screen_active());
+    lv_area_t la, ba;
+    lv_obj_get_content_coords(label, &la);
+    if(!ra_ui_word_area(ui, &ba)) { snprintf(why, cap, "no underline"); return 0; }
+    lv_point_t p;
+    lv_label_get_letter_pos(label, lv_text_encoded_get_char_id(txt, b0), &p);
+    const lv_font_t *f = lv_obj_get_style_text_font(label, LV_PART_MAIN);
+    int line_top = la.y1 + p.y, base = line_top + lv_font_get_line_height(f) - f->base_line;
+    snprintf(why, cap, "bar x %d..%d y %d..%d, word %d '%.*s' at x %d, baseline %d", (int)ba.x1, (int)ba.x2, (int)ba.y1,
+             (int)ba.y2, w, (int)(b1 - b0), txt + b0, (int)(la.x1 + p.x), base);
+    return ba.x1 == la.x1 + p.x && lv_area_get_width(&ba) >= 2 && ba.x2 <= la.x2 &&
+           ba.y1 >= base && ba.y1 <= base + 3 && lv_area_get_height(&ba) == RA_UI_WORD_BAR_H;
+}
+
+static void step_words(st_t *st, const app_opts_t *base)
+{
+    const char *id = "30";
+    int fb = st_step_begin(st, id, "word underline: spoken word from package word times or by length, real taps, change-driven (two strips, idle nothing), Settings row scrolls in and turns it off, cost < 1 ms, goldens light + dark");
+
+    /* 1. settings.cfg: words=off only for the non-default choice. */
+    {
+        ra_settings_t s;
+        char buf[192];
+        ra_settings_parse("words=off\n", 10, &s);
+        st_check(st, s.words == 0, "words=off parses");
+        ra_settings_write(&s, buf, (int)sizeof(buf));
+        st_check(st, strstr(buf, "words=off\n") != NULL, "words=off is written back (%s)", buf);
+        ra_settings_defaults(&s);
+        ra_settings_write(&s, buf, (int)sizeof(buf));
+        st_check(st, s.words == 1 && strstr(buf, "words=") == NULL, "the default (on) writes no words line");
+    }
+
+    /* 2. Stage the fixture with word times for chapter 1's first cue: every
+     *    word 300 ms after the one before (20 words, cue 0..6888). */
+    char root[1400], books[1500], pkg[1600], tmp[1700], cmd[3400], cfgdir[1500];
+    snprintf(root, sizeof(root), "%s/words", st->sandbox);
+    snprintf(books, sizeof(books), "%s/books", root);
+    snprintf(pkg, sizeof(pkg), "%s/the-lantern-keeper", books);
+    snprintf(cfgdir, sizeof(cfgdir), "%s/state", root);
+    st_rm_rf_sandbox(root);
+    mkdir(root, 0755);
+    mkdir(books, 0755);
+    mkdir(cfgdir, 0755);
+    snprintf(cmd, sizeof(cmd), "cp -R '%s' '%s'", st->o->package_dir, pkg);
+    int staged = system(cmd) == 0;
+    if(staged) {
+        snprintf(tmp, sizeof(tmp), "%s/chapters/ch01.words", pkg);
+        FILE *wf = fopen(tmp, "wb");
+        staged = wf != NULL;
+        if(wf) {
+            fputs("# word times, 20 ms units\n0\t00", wf);
+            for(int k = 1; k < 20; k++) fputs("0f", wf);
+            fputs("\n7488\tzz\n", wf);   /* a bad row: skipped, the cue falls back */
+            fclose(wf);
+        }
+        snprintf(tmp, sizeof(tmp), "%s/manifest.json", pkg);
+        staged = staged && st_replace_in_file(tmp, "\"cues\": \"chapters/ch01.cues\"",
+                                              "\"words\": \"chapters/ch01.words\", \"cues\": \"chapters/ch01.cues\"") == 0;
+    }
+    st_check(st, staged, "could not stage the word-times package under %s", root);
+
+    ra_theme_set(RA_THEME_LIGHT);
+    app_opts_t ao = *base;
+    ao.package_dir = NULL;
+    ao.library_dir = books;
+    ao.state_dir = cfgdir;
+    ao.state_path = NULL;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.headless = st->o->use_window ? 0 : 1;
+    ao.theme = APP_THEME_FILE;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "word underline app failed: %s", err)) {
+        st_step_end(st, id, fb, NULL, "no app");
+        return;
+    }
+    lv_timer_handler();
+    ptr_attach();
+    sw_open_book(st, app);
+    advance_ms(st, app, 300);
+    const ra_trans_env_t env0 = *ra_trans_env();
+    ra_trans_env_t envr = env0;
+    envr.now_us = tr_real_us;           /* the underline's own cost on the host clock */
+    ra_trans_set_env(&envr);
+    lv_display_add_event_cb(lv_display_get_default(), wd_invalidate_cb, LV_EVENT_INVALIDATE_AREA, NULL);
+    ra_ui_t *ui = ui_of(app);
+    const ra_chapter_t *ch = ch_of(app);
+    mock_backend_t *mb = app_backend(app);
+    if(!st_check(st, ui && ch && ch->cue_count > 2, "word underline reader open")) goto done;
+    st_check(st, ch->cue_word[0] == 1 && ch->word_used == 20 && ch->cue_word[1] == 0,
+             "the package's word times load for cue 0 only (cue_word %u, %u words; the bad row is skipped)",
+             (unsigned)ch->cue_word[0], (unsigned)ch->word_used);
+
+    /* 3. Play from 0: the bar walks the words of sentence 0 with the clock,
+     *    word k from k * 300 ms (package times), one move per word. */
+    {
+        lv_obj_t *l0 = ra_ui_sentence_widget(ui, 0);
+        const char *t0 = l0 ? lv_label_get_text(l0) : "";
+        mock_backend_reanchor(mb, 0);
+        mock_backend_set_playing(mb, 1);
+        advance_ms(st, app, 120);
+        ra_ui_word_stats_t w0, w1;
+        ra_ui_word_stats(ui, &w0);
+        int bad = 0, seen = 0, mism = 0, first = ra_ui_word_index(ui), last = first;
+        char why[256] = "";
+        for(int t = 0; t < 6000; t += 100) {
+            advance_ms(st, app, 100);
+            int32_t ms = mock_backend_position(mb);
+            int w = ra_ui_word_index(ui);
+            int want = ra_word_at(ch, 0, t0, ui ? ra_ui_state(ui)->media_ms : ms);
+            if(w != want) bad++;
+            if(w != last && w >= 0) {
+                seen++;
+                if(!wd_bar_matches(ui, l0, t0, w, why, sizeof(why))) mism++;
+                if(seen == 4) st_out(st, "    word %d: %s", w, why);
+            }
+            if(w < last) bad++;
+            last = w;
+        }
+        ra_ui_word_stats(ui, &w1);
+        st_check(st, bad == 0, "the underlined word is ra_word_at of the clock and never goes back (%d misses)", bad);
+        st_check(st, first == 0 && seen == 19 && last == 19,
+                 "package times: the bar walked from word %d through %d changes to word %d (want 0, 19, 19)", first, seen, last);
+        st_check(st, mism == 0, "the bar sits under its word's letters, just below the baseline (%d off; %s)", mism, why);
+        st_check(st, w1.moves - w0.moves == (uint32_t)seen, "one bar move per word change (%u moves, %d changes, %u polls)",
+                 (unsigned)(w1.moves - w0.moves), seen, (unsigned)(w1.polls - w0.polls));
+        st_shot(st, app, "70_words_light");
+        lv_area_t la;
+        if(st->o->evidence_dir && ra_ui_word_area(ui, &la)) {
+            char bmp[1500];
+            snprintf(bmp, sizeof(bmp), "%s/70_words_light.bmp", st->o->evidence_dir);
+            uint32_t px = ep_pixel(bmp, (la.x1 + la.x2) / 2, la.y2), above = ep_pixel(bmp, (la.x1 + la.x2) / 2, la.y1 - 1);
+            st_check(st, ep_near(px, ra_theme()->mark_bar, 6) && !ep_near(above, ra_theme()->mark_bar, 6),
+                     "light golden: a 2 px mark_bar strip under the word (%06x, above it %06x)", (unsigned)px, (unsigned)above);
+        }
+    }
+
+    /* 4. Sentence 1 has no package times: its cue is shared by word length,
+     *    the bar still walks, and longer words hold it longer. */
+    {
+        int cue1 = 1;
+        lv_obj_t *l1 = ra_ui_sentence_widget(ui, ch->cues[cue1].sentence);
+        const char *t1 = l1 ? lv_label_get_text(l1) : "";
+        mock_backend_reanchor(mb, (int32_t)ch->cues[cue1].start_ms);
+        advance_ms(st, app, 120);
+        int seen = 0, last = -1, bad = 0, mism = 0;
+        char why[256] = "";
+        int n = ra_word_count(t1);
+        while(mock_backend_position(mb) < (int32_t)ch->cues[cue1].end_ms - 120) {
+            advance_ms(st, app, 50);
+            int w = ra_ui_word_index(ui);
+            if(w != ra_word_at(ch, cue1, t1, ra_ui_state(ui)->media_ms)) bad++;
+            if(w != last && w >= 0) {
+                seen++;
+                if(!wd_bar_matches(ui, l1, t1, w, why, sizeof(why))) mism++;
+            }
+            last = w;
+        }
+        st_check(st, bad == 0 && seen >= n - 1 && last == n - 1 && mism == 0,
+                 "by length: %d of %d words underlined in order (misses %d, misplaced %d; %s)", seen, n, bad, mism, why);
+    }
+
+    /* 5. Change-driven: one word change invalidates only the two underline
+     *    strips; a paused reader mid-word invalidates nothing for 1 s. */
+    {
+        lv_obj_t *l0 = ra_ui_sentence_widget(ui, 0);
+        const char *t0 = l0 ? lv_label_get_text(l0) : "";
+        mock_backend_reanchor(mb, 5 * 300 - 150);
+        advance_ms(st, app, 120);
+        ui_settle(st, app);
+        mock_backend_reanchor(mb, 5 * 300 - 150);
+        advance_ms(st, app, 100);
+        lv_refr_now(NULL);
+        lv_area_t a0, a1;
+        ra_ui_word_area(ui, &a0);
+        int w_before = ra_ui_word_index(ui);
+        memset(&s_wd, 0, sizeof(s_wd));
+        /* The next word's strip: from its letter pos, on its line. */
+        uint32_t b0 = 0, b1 = 0;
+        ra_word_span(t0, 5, &b0, &b1);
+        s_wd.box = a0;
+        s_wd.box.x1 = RA_UI_TEXT_COL_X;
+        s_wd.box.x2 = RA_UI_TEXT_COL_X + RA_UI_TEXT_COL_W - 1;
+        s_wd.box.y1 -= lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE + 2;
+        s_wd.box.y2 += lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE + 2;
+        s_wd.on = 1;
+        uint64_t r0 = mono_us();
+        advance_ms(st, app, 200);
+        s_wd.on = 0;
+        lv_refr_now(NULL);
+        uint64_t r1 = mono_us();
+        ra_ui_word_area(ui, &a1);
+        int w_after = ra_ui_word_index(ui);
+        st_check(st, w_before == 4 && w_after == 5 && s_wd.areas >= 1 && s_wd.areas <= 4 && s_wd.tall == 0 && s_wd.outside == 0,
+                 "a word change (%d -> %d) invalidates only the two underline strips: %d areas, %d taller than %d px, %d outside",
+                 w_before, w_after, s_wd.areas, s_wd.tall, RA_UI_WORD_BAR_H, s_wd.outside);
+        st_out(st, "    word change frame: %.2f ms host (advance + redraw)", (double)(r1 - r0) / 1000.0);
+        mock_backend_set_playing(mb, 0);
+        advance_ms(st, app, 150);
+        lv_refr_now(NULL);
+        ra_ui_word_stats_t i0, i1;
+        ra_ui_word_stats(ui, &i0);
+        memset(&s_wd, 0, sizeof(s_wd));
+        s_wd.box = (lv_area_t){ 0, 0, RA_UI_W - 1, RA_UI_H - 1 };
+        s_wd.on = 1;
+        advance_ms(st, app, 1000);
+        s_wd.on = 0;
+        ra_ui_word_stats(ui, &i1);
+        st_check(st, s_wd.areas == 0 && i1.moves == i0.moves && ra_ui_word_index(ui) == 5,
+                 "paused mid-sentence: the underline stays on word %d, 0 areas and 0 moves over 1 s (%d areas, %u polls)",
+                 ra_ui_word_index(ui), s_wd.areas, (unsigned)(i1.polls - i0.polls));
+        ra_ui_word_stats_t ws;
+        ra_ui_word_stats(ui, &ws);
+        st_out(st, "    underline cost: worst %u us, mean %u us over %u moves, %u clock reads", (unsigned)ws.us_max,
+               (unsigned)(ws.us_total / (ws.moves ? ws.moves : 1)), (unsigned)ws.moves, (unsigned)ws.polls);
+        st_check(st, ws.moves > 0 && ws.us_max < 1000, "a word change costs < 1 ms: worst %u us, mean %u us over %u moves",
+                 (unsigned)ws.us_max, (unsigned)(ws.us_total / (ws.moves ? ws.moves : 1)), (unsigned)ws.moves);
+    }
+
+    /* 6. Dark golden, then Settings with a real finger: the new row is below
+     *    the fold, a drag up on the rows scrolls it in, a tap on Off turns the
+     *    underline off (persisted), Back closes. */
+    {
+        ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
+        advance_ms(st, app, 60);
+        lv_area_t ba;
+        int shown = ra_ui_word_area(ui, &ba);
+        st_shot(st, app, "71_words_dark");
+        if(st->o->evidence_dir) {
+            char bmp[1500];
+            snprintf(bmp, sizeof(bmp), "%s/71_words_dark.bmp", st->o->evidence_dir);
+            uint32_t px = shown ? ep_pixel(bmp, (ba.x1 + ba.x2) / 2, ba.y1) : 0;
+            st_check(st, shown && ep_near(px, ra_theme()->mark_bar, 6),
+                     "dark golden: the underline pixels are dark mark_bar (%06x, want %06x)", (unsigned)px,
+                     (unsigned)ra_theme()->mark_bar);
+        }
+        ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_LIGHT);
+        advance_ms(st, app, 60);
+
+        SWIPE_FAST(app, 130, 4, 130, 140);
+        advance_ms(st, app, 260);
+        ra_setpanel_t *sp = ra_ui_settings_panel(ui);
+        lv_obj_t *off = ra_ui_button(ui, RA_UI_BTN_SET_WORDS_OFF), *on = ra_ui_button(ui, RA_UI_BTN_SET_WORDS_ON);
+        st_check(st, ra_ui_settings_open(ui) && sp && off && on, "a real swipe down opens Settings");
+        if(!sp || !off || !on) goto done;
+        lv_obj_update_layout(lv_screen_active());
+        lv_area_t oa;
+        lv_obj_get_coords(off, &oa);
+        st_check(st, lv_obj_has_state(on, LV_STATE_CHECKED) && !lv_obj_has_state(off, LV_STATE_CHECKED),
+                 "Word underline: On is the selected segment");
+        st_check(st, oa.y2 >= RA_UI_H && ra_setpanel_scroll_max(sp) > 0 && ra_setpanel_scroll_y(sp) == 0,
+                 "the row starts below the fold (y %d, scroll max %d)", (int)oa.y1, (int)ra_setpanel_scroll_max(sp));
+        /* Drag up on the rows (slow, past the slop): they follow the finger. */
+        ptr_drag_hold(app, 200, 330, 200, 230, 20, 16, 0);
+        advance_ms(st, app, 40);
+        lv_obj_update_layout(lv_screen_active());
+        lv_obj_get_coords(off, &oa);
+        st_check(st, ra_ui_settings_open(ui) && ra_setpanel_scroll_y(sp) == ra_setpanel_scroll_max(sp) &&
+                     oa.y2 < RA_UI_H && oa.y1 >= RA_UI_HEADER_H,
+                 "a drag up on the rows scrolls the row into view and keeps the panel open (scroll %d, Off y %d..%d)",
+                 (int)ra_setpanel_scroll_y(sp), (int)oa.y1, (int)oa.y2);
+        lv_obj_t *back = ra_setpanel_back(sp);
+        lv_area_t bka;
+        lv_obj_get_coords(back, &bka);
+        st_check(st, bka.y1 == 0, "the top bar stays put while the rows scroll");
+        st_shot(st, app, "72_words_settings");
+        ptr_tap(app, (oa.x1 + oa.x2) / 2, (oa.y1 + oa.y2) / 2);
+        advance_ms(st, app, 60);
+        st_check(st, ra_ui_settings(ui)->words == 0 && lv_obj_has_state(off, LV_STATE_CHECKED),
+                 "a real tap on Off turns the underline off");
+        char cfg[1700], buf[512];
+        snprintf(cfg, sizeof(cfg), "%s", app_settings_path(app) ? app_settings_path(app) : "");
+        FILE *cf = cfg[0] ? fopen(cfg, "rb") : NULL;
+        size_t nn = cf ? fread(buf, 1, sizeof(buf) - 1, cf) : 0;
+        if(cf) fclose(cf);
+        buf[nn] = 0;
+        st_check(st, strstr(buf, "words=off") != NULL, "words=off persisted in %s (%s)", cfg, buf);
+        /* A swipe up from the rows now at their end closes the panel. */
+        SWIPE_FAST(app, 130, 300, 130, 150);
+        advance_ms(st, app, 260);
+        st_check(st, !ra_ui_settings_open(ui), "a swipe up with the rows at their end closes Settings");
+        if(ra_ui_settings_open(ui)) ra_ui_set_settings_open(ui, 0);
+        advance_ms(st, app, 60);
+        mock_backend_reanchor(mb, 0);
+        mock_backend_set_playing(mb, 1);
+        ra_ui_word_stats_t o0, o1;
+        ra_ui_word_stats(ui, &o0);
+        advance_ms(st, app, 2000);
+        ra_ui_word_stats(ui, &o1);
+        lv_area_t na;
+        st_check(st, !ra_ui_word_area(ui, &na) && ra_ui_word_index(ui) == -1 && o1.moves == o0.moves &&
+                     ra_ui_highlighted_sentence(ui) >= 0,
+                 "off: no underline and no moves while the sentence highlight carries on");
+        ra_ui_choose_setting(ui, RA_UI_SET_WORDS, 1);
+        advance_ms(st, app, 150);
+        st_check(st, ra_ui_word_area(ui, &na) && ra_ui_word_index(ui) >= 0, "on again: the underline returns at once");
+        mock_backend_set_playing(mb, 0);
+    }
+
+done:
+    lv_display_remove_event_cb_with_user_data(lv_display_get_default(), wd_invalidate_cb, NULL);
+    ra_trans_set_env(&env0);
+    ra_theme_set(RA_THEME_LIGHT);
+    if(app) app_destroy(app);
+    st_step_end(st, id, fb, NULL, "word underline: package times + by length, two strips per change, idle nothing, Settings row scrolls, off persisted");
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -7907,6 +8246,13 @@ int selftest_run(const selftest_opts_t *opts)
         if(strcmp(only, "slides") == 0) step_slides_everywhere(&st, &base);
         else step_search(&st, &base);
         st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps)", st.failures ? "FAIL" : "PASS", st.checks, st.failures, st.steps);
+        return st.failures ? 1 : 0;
+    }
+    /* RA_SELFTEST_ONLY=words runs just the word underline step (iteration). */
+    if(only != NULL && strcmp(only, "words") == 0) {
+        step_words(&st, &base);
+        st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps, only %s)", st.failures ? "FAIL" : "PASS", st.checks,
+               st.failures, st.steps, only);
         return st.failures ? 1 : 0;
     }
 
@@ -7998,6 +8344,8 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* ---------------- Phase T: search, bookmark notes, export ---------------- */
     step_search(&st, &base);
+    /* ---------------- Phase T: word underline ---------------- */
+    step_words(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);

@@ -3931,6 +3931,7 @@ def validate_package(pkg_dir: str) -> dict:
     total_sentences = total_narrated = total_cues = total_unmatched = total_gaps = 0
     total_figures = 0
     total_inline = 0
+    total_word_cues = 0
     for k, ch in enumerate(chapters):
         cctx = "manifest.json: chapters[%d]" % k
         if not isinstance(ch, dict):
@@ -4104,6 +4105,8 @@ def validate_package(pkg_dir: str) -> dict:
         total_figures += n_figs
         n_inl = _validate_chapter_inline(pkg_dir, ch, cctx, cid, sent_lines, seen_text_ids)
         total_inline += n_inl
+        total_word_cues += _validate_chapter_words(pkg_dir, ch, cctx, cid, sent_lines,
+                                                   [(t, s, e) for t, s, e, k in rows if k == "text"])
         # 'sentences' counts every text line, figure marker lines included.
         if sentences_decl != len(sent_ids):
             raise PackError("%s: manifest 'sentences' is %d but text file has %d sentences" % (cctx, sentences_decl, len(sent_ids)))
@@ -4186,6 +4189,7 @@ def validate_package(pkg_dir: str) -> dict:
         "narratable_sentences": total_sentences - total_figures - total_inline,
         "narrated_sentences": total_narrated,
         "cue_rows": total_cues,
+        "word_cues": total_word_cues,
         "text_cues": total_narrated,
         "unmatched_cues": total_unmatched,
         "gap_cues": total_gaps,
@@ -4217,6 +4221,353 @@ def validate_reader_package(pkg_dir: str) -> dict:
             if os.path.getsize(os.path.join(pkg_dir, ch[key])) >= capacity:
                 raise PackError(f"{cid}: {key} must be smaller than {capacity} bytes")
     return summary
+
+
+
+# ---------------------------------------------------------------------------
+# Word timings (chapters/chNN.words, docs/package-format.md)
+# ---------------------------------------------------------------------------
+
+WORD_UNIT_MS = 20
+WORDS_MAX_BYTES = 36863           # the device reads a chapter file into 36864 bytes, NUL included
+WORD_MIN_MATCH = 0.5              # share of a sentence's words the transcript must confirm
+_WORD_SPLIT_RE = re.compile(r"[ \t\n\r\f\v]+")
+
+
+def sentence_words(line: str) -> list:
+    """Words of a chapter line exactly as the device splits them: maximal runs of
+    bytes that are not ASCII whitespace (core/readalong.c ra_word_span)."""
+    return [w for w in _WORD_SPLIT_RE.split(line) if w]
+
+
+def _word_weight(word: str) -> int:
+    """Spoken length of a word for the by-length share (ra_word_weight): its letters
+    (ASCII alphanumerics and one per non-ASCII character) + 1, plus a pause after
+    , ; : (2) and . ! ? (4), closing quotes and brackets ignored."""
+    wt = 1 + sum(1 for ch in word if ch.isascii() and ch.isalnum() or not ch.isascii())
+    core = word
+    while core and (core[-1] in "\"')]" or not core[-1].isascii()):
+        core = core[:-1]
+    if core:
+        if core[-1] in ",;:":
+            wt += 2
+        elif core[-1] in ".!?":
+            wt += 4
+    return wt
+
+
+def load_timed_words(path: str) -> list:
+    """Timed transcript words [(text, start_ms, end_ms)] sorted by start, from any
+    transcript readalong_pack reads plus whisper.cpp word-level JSON
+    ({"transcription": [{"text", "offsets": {"from", "to"}}]}, -ml 1), whose
+    zero-length tokens the strict loader rejects."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    words = []
+    data = None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("transcription"), list):
+        # whisper.cpp -ml 1: one token per item; a token that does not start
+        # with a space continues the word before it ("Don" "ella", "1993" ",").
+        for it in data["transcription"]:
+            if not isinstance(it, dict):
+                continue
+            off = it.get("offsets") or {}
+            raw = str(it.get("text", ""))
+            text = raw.strip()
+            if not text or (text.startswith("[") and text.endswith("]")):
+                continue
+            try:
+                a, b = int(off["from"]), int(off["to"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            b = max(a, b)
+            if words and not raw[:1].isspace():
+                t0, s0, e0 = words[-1]
+                words[-1] = (t0 + text, s0, max(e0, b))
+                continue
+            parts = text.split()
+            for k, p in enumerate(parts):
+                s = a + (b - a) * k // len(parts)
+                e = a + (b - a) * (k + 1) // len(parts)
+                words.append((p, s, e))
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise PackError("transcript %s is not valid UTF-8: %s" % (path, exc))
+        fmt = _detect_transcript_format(path, text)
+        if fmt == "srt":
+            entries, loose = parse_srt(text)
+        else:
+            d = json.loads(text)
+            if fmt == "whisper":
+                entries, loose = parse_whisper_json(d)
+            elif fmt == "storyteller":
+                entries, loose = parse_storyteller_json(d)
+            else:
+                entries, loose = [], parse_words_json(d)
+        found = list(loose or [])
+        for entry in entries:
+            found.extend(entry.words or [])
+        words = [(w.text.strip(), int(w.start_ms), int(w.end_ms)) for w in found]
+    words = [w for w in words if w[0]]
+    words.sort(key=lambda w: (w[1], w[2]))
+    return words
+
+
+def _share(t0: int, t1: int, weights: list) -> list:
+    """Starts of len(weights) words spread over [t0, t1) by weight."""
+    total = sum(weights) or 1
+    out, acc = [], 0
+    for w in weights:
+        out.append(t0 + (t1 - t0) * acc // total)
+        acc += w
+    return out
+
+
+def cue_word_starts(line: str, start_ms: int, end_ms: int, timed: list, starts_index: list = None):
+    """Word starts (media ms) of one text cue from transcript words, or None when
+    the transcript does not confirm enough of the sentence (the device then
+    shares the cue by word length). Matched words take their transcript start;
+    the words between two matches share that span by length."""
+    import bisect
+    import difflib
+    words = sentence_words(line)
+    n = len(words)
+    if n == 0 or end_ms - start_ms < WORD_UNIT_MS:
+        return None
+    keys = starts_index if starts_index is not None else [w[1] for w in timed]
+    lo = bisect.bisect_left(keys, start_ms - 1500)
+    hi = bisect.bisect_right(keys, end_ms + 500)
+    window = timed[lo:hi]
+    if not window:
+        return None
+    book = ["".join(norm_words(w)) for w in words]
+    heard = ["".join(norm_words(w[0])) for w in window]
+    sm = difflib.SequenceMatcher(a=book, b=heard, autojunk=False)
+    anchor = {}
+    for blk in sm.get_matching_blocks():
+        for k in range(blk.size):
+            i, j = blk.a + k, blk.b + k
+            if book[i]:
+                anchor[i] = window[j][1]
+    content = sum(1 for b in book if b)
+    if not anchor or len(anchor) < WORD_MIN_MATCH * max(1, content):
+        return None
+    last_ok = end_ms - WORD_UNIT_MS
+    # Keep anchors inside the cue and in order (a late repeat can match early).
+    clean, prev = {}, start_ms
+    for i in sorted(anchor):
+        t = min(max(anchor[i], start_ms), last_ok)
+        if t >= prev:
+            clean[i] = t
+            prev = t
+    if not clean:
+        return None
+    weights = [_word_weight(w) for w in words]
+    starts = [None] * n
+    idx = sorted(clean)
+    for i in idx:
+        starts[i] = clean[i]
+    # Before the first anchor: from the cue start.
+    first = idx[0]
+    if first > 0:
+        starts[:first] = _share(start_ms, clean[first], weights[:first])
+    # Between anchors: the span shared by the words from the left anchor.
+    for a, b in zip(idx, idx[1:]):
+        if b - a > 1:
+            sub = _share(clean[a], clean[b], weights[a:b])
+            starts[a + 1:b] = sub[1:]
+    # After the last anchor: up to the cue end.
+    last = idx[-1]
+    if last < n - 1:
+        sub = _share(clean[last], end_ms, weights[last:])
+        starts[last + 1:] = sub[1:]
+    out, prev = [], start_ms
+    for t in starts:
+        t = min(max(int(t), prev), last_ok)
+        out.append(t)
+        prev = t
+    # Recognizers often stamp a few words with one time (the first words after
+    # a pause): spread such a run by length up to the next distinct start.
+    k = 0
+    while k < n:
+        j = k
+        while j + 1 < n and out[j + 1] - out[k] < 2 * WORD_UNIT_MS:
+            j += 1
+        if j > k:
+            nxt = out[j + 1] if j + 1 < n else end_ms
+            out[k:j + 1] = _share(out[k], nxt, weights[k:j + 1])
+        k = j + 1
+    return out
+
+
+def format_words_row(start_ms: int, end_ms: int, starts: list) -> str:
+    """'start_ms<TAB>hex': per word its start after the previous one (the cue start
+    for the first) in WORD_UNIT_MS units, two hex digits, saturating at ff. The
+    stored starts never drift: each delta is taken from the stored sum."""
+    acc = start_ms
+    out = []
+    for t in starts:
+        d = int(round((t - acc) / WORD_UNIT_MS))
+        d = max(0, min(255, d))
+        if acc + d * WORD_UNIT_MS >= end_ms:
+            d = max(0, (end_ms - 1 - acc) // WORD_UNIT_MS)
+        acc += d * WORD_UNIT_MS
+        out.append("%02x" % d)
+    return "%d\t%s" % (start_ms, "".join(out))
+
+
+def parse_words_hex(hexs: str) -> list:
+    if len(hexs) % 2 or not re.fullmatch(r"[0-9a-fA-F]*", hexs):
+        raise ValueError("bad hex")
+    return [int(hexs[k:k + 2], 16) for k in range(0, len(hexs), 2)]
+
+
+def _read_chapter_lines(pkg_dir: str, ch: dict) -> dict:
+    with open(os.path.join(pkg_dir, ch["text"]), "r", encoding="utf-8") as f:
+        lines = [ln.strip(" \t\r") for ln in f.read().split("\n")]
+    return {make_text_id(ch["id"], ln): ln for ln in lines if ln}
+
+
+def _read_text_cues(pkg_dir: str, ch: dict) -> list:
+    rows = []
+    with open(os.path.join(pkg_dir, ch["cues"]), "r", encoding="utf-8") as f:
+        for ln in f.read().split("\n"):
+            if not ln.strip() or ln.startswith("#"):
+                continue
+            c = ln.rstrip("\r").split("\t")
+            if len(c) == 4 and c[3] == "text":
+                rows.append((c[0], int(c[1]), int(c[2])))
+    return rows
+
+
+def words_path_for(text_rel: str) -> str:
+    base = text_rel[:-4] if text_rel.endswith(".txt") else text_rel
+    return base + ".words"
+
+
+def build_package_words(pkg_dir: str, transcript: str, write: bool = True) -> dict:
+    """Write chapters/chNN.words from a transcript's word times for every text cue
+    the transcript confirms, and the manifest keys; chapters with none lose
+    theirs. Returns a report."""
+    mpath = os.path.join(pkg_dir, "manifest.json")
+    manifest = _read_json(mpath, "manifest.json")
+    timed = load_timed_words(transcript)
+    keys = [w[1] for w in timed]
+    report = dict(transcript=os.path.basename(transcript), transcript_words=len(timed),
+                  text_cues=0, timed_cues=0, dropped_for_size=0, timed_words=0, chapters=[])
+    for ch in manifest.get("chapters", []):
+        lines = _read_chapter_lines(pkg_dir, ch)
+        rows, nwords = [], 0
+        cues = _read_text_cues(pkg_dir, ch)
+        for tid, s, e in cues:
+            line = lines.get(tid)
+            if line is None:
+                continue
+            starts = cue_word_starts(line, s, e, timed, keys)
+            if starts is None:
+                continue
+            rows.append(format_words_row(s, e, starts))
+            nwords += len(starts)
+        size, kept = 0, []
+        for r in rows:
+            if size + len(r) + 1 > WORDS_MAX_BYTES:
+                break
+            kept.append(r)
+            size += len(r) + 1
+        dropped = len(rows) - len(kept)
+        rel = words_path_for(ch["text"])
+        if write:
+            p = os.path.join(pkg_dir, rel)
+            if kept:
+                _write_text(p, "".join(r + "\n" for r in kept))
+                ch["words"] = rel
+                ch["word_cues"] = len(kept)
+            else:
+                if os.path.exists(p):
+                    os.remove(p)
+                ch.pop("words", None)
+                ch.pop("word_cues", None)
+        report["text_cues"] += len(cues)
+        report["timed_cues"] += len(kept)
+        report["dropped_for_size"] += dropped
+        report["timed_words"] += nwords
+        report["chapters"].append(dict(id=ch["id"], text_cues=len(cues), timed_cues=len(kept), bytes=size,
+                                       dropped_for_size=dropped))
+    if write:
+        if report["timed_cues"]:
+            manifest.setdefault("book", {})["words"] = dict(unit_ms=WORD_UNIT_MS, source=report["transcript"],
+                                                           timed_cues=report["timed_cues"])
+        else:
+            manifest.get("book", {}).pop("words", None)
+        _write_json(mpath, manifest)
+    return report
+
+
+def _validate_chapter_words(pkg_dir: str, ch: dict, cctx: str, cid: str, sent_lines: dict,
+                            text_cues: list) -> int:
+    """chapters/chNN.words: rows key text cues by start, one hex byte per word."""
+    rel = ch.get("words")
+    count = ch.get("word_cues")
+    if rel is None:
+        if count is not None:
+            raise PackError("%s: word_cues without words" % cctx)
+        return 0
+    check_safe_rel_path(rel, "%s.words" % cctx)
+    path = os.path.join(pkg_dir, rel)
+    if not os.path.isfile(path):
+        raise PackError("%s: words file %s is missing" % (cctx, rel))
+    if os.path.getsize(path) > WORDS_MAX_BYTES:
+        raise PackError("%s: words file %s is over %d bytes (the device cannot read it)"
+                        % (cctx, rel, WORDS_MAX_BYTES))
+    by_start = {s: (tid, e) for tid, s, e in text_cues}
+    seen, rows = set(), 0
+    with open(path, "r", encoding="ascii") as f:
+        for no, ln in enumerate(f.read().split("\n"), 1):
+            if not ln or ln.startswith("#"):
+                continue
+            wctx = "%s:%d" % (rel, no)
+            c = ln.split("\t")
+            if len(c) != 2 or not c[0].isdigit():
+                raise PackError("%s: expected start_ms<TAB>hex" % wctx)
+            s = int(c[0])
+            if s not in by_start:
+                raise PackError("%s: no text cue starts at %d" % (wctx, s))
+            if s in seen:
+                raise PackError("%s: cue %d listed twice" % (wctx, s))
+            seen.add(s)
+            tid, e = by_start[s]
+            try:
+                d = parse_words_hex(c[1])
+            except ValueError:
+                raise PackError("%s: bad hex" % wctx)
+            n = len(sentence_words(sent_lines[tid]))
+            if len(d) != n:
+                raise PackError("%s: %d word times for %d words of %s" % (wctx, len(d), n, tid))
+            if s + sum(d) * WORD_UNIT_MS >= e:
+                raise PackError("%s: a word starts at or after the cue end %d" % (wctx, e))
+            rows += 1
+    if count is not None and count != rows:
+        raise PackError("%s: word_cues %s but %s has %d rows" % (cctx, count, rel, rows))
+    return rows
+
+
+def cmd_words(args) -> int:
+    report = build_package_words(args.dir, args.transcript, write=not args.dry_run)
+    if args.report:
+        _write_json(args.report, report)
+    share = report["timed_cues"] * 100.0 / max(1, report["text_cues"])
+    print("words: %d of %d text cues timed from %s (%.1f%%), %d words, %d dropped for size%s"
+          % (report["timed_cues"], report["text_cues"], report["transcript"], share, report["timed_words"],
+             report["dropped_for_size"], " (dry run)" if args.dry_run else ""))
+    if not args.dry_run:
+        validate_package(args.dir)
+    return 0
 
 
 def cmd_validate(args) -> int:
@@ -4387,6 +4738,12 @@ def build_parser() -> argparse.ArgumentParser:
     ix = sub.add_parser("index", help="(re)build search.idx for an existing package and record it in the manifest")
     ix.add_argument("dir", help="package directory")
     ix.set_defaults(func=cmd_index)
+    w = sub.add_parser("words", help="time the words inside each sentence from a transcript's word times")
+    w.add_argument("dir", help="package directory (rewritten in place: chapters/chNN.words + manifest keys)")
+    w.add_argument("--transcript", required=True, help="transcript with word times (whisper.cpp JSON, words JSON, storyteller)")
+    w.add_argument("--report", default=None, help="write a JSON report here")
+    w.add_argument("--dry-run", action="store_true", help="report only, write nothing")
+    w.set_defaults(func=cmd_words)
 
     i = sub.add_parser("inspect", help="human summary of a package")
     i.add_argument("dir", help="package directory")

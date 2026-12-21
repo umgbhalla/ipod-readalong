@@ -30,6 +30,7 @@
 #include "ra_fonts.h"
 #include "src/misc/lv_text_private.h"   /* same line breaks as lv_text_get_size */
 #include "src/misc/lv_area_private.h"   /* lv_area_intersect (F11b zoom rect) */
+#include "src/core/lv_refr_private.h"   /* lv_inv_area: the word underline's strips */
 #include "ra_icons.h"
 #include "ra_widgets.h"
 #include "ra_setpanel.h"
@@ -124,6 +125,13 @@ struct ra_ui {
     lv_obj_t *col;              /* F12: the chapter column, moved by the scroll */
     lv_obj_t *sbar;             /* F12: thin scroll position bar */
     lv_obj_t *mark_bar;         /* 4 px current-sentence bar 20..24 */
+    struct {
+        int s, w;               /* sentence and word underlined, -1 none */
+        lv_obj_t *label;        /* the row label that draws it */
+        lv_area_t rel;          /* the underline in that label's content box */
+        int layout;             /* layout_serial it was placed for */
+        uint32_t moves, us_max, us_total, polls;
+    } word;
     lv_obj_t *bm_mark[BM_MARKS];
     int marks_page, marks_serial;
     int pressed_sentence;       /* tinted under the finger, -1 none */
@@ -434,7 +442,7 @@ static lv_obj_t *find_button(ra_ui_t *ui, int id)
         int slot = RA_UI_BTN_CHAPTER_BASE + (id - RA_UI_BTN_CHAPTER_BASE) % CHAPTER_ROWS;
         return ui->btn_ctx[slot].id == id ? ui->buttons[slot] : NULL;
     }
-    if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_TRANS_INSTANT)
+    if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_WORDS_OFF)
         return ra_setpanel_segment(ui->setp, id - RA_UI_BTN_SET_LIGHT);
     if(id == RA_UI_BTN_SETTINGS_DONE) return ra_setpanel_back(ui->setp);
     return ui->buttons[id];
@@ -855,6 +863,7 @@ static void build_reader(ra_ui_t *ui)
      * margins of the column, never targets themselves. */
     ui->mark_bar = ra_w_box(ui->col, RA_UI_MARK_BAR_X, 0, RA_UI_MARK_BAR_W, 20, COL_MARK_BAR, LV_OPA_COVER);
     lv_obj_add_flag(ui->mark_bar, LV_OBJ_FLAG_HIDDEN);
+    ui->word.s = ui->word.w = -1;
     for(int i = 0; i < BM_MARKS; i++) {
         ui->bm_mark[i] = ra_w_icon(ui->col, BM_MARK_X, 0, RA_ICON_BOOKMARK, 16, COL_ACCENT);
         lv_obj_add_flag(ui->bm_mark[i], LV_OBJ_FLAG_HIDDEN);
@@ -1233,6 +1242,119 @@ static int label_index_of(const ra_ui_t *ui, int sentence)
     return -1;
 }
 
+/* The underline on screen: its label's content box + the stored offsets
+ * (the label carries it when the column moves), clipped to the viewport.
+ * 0 when nothing is underlined. */
+static int word_screen_area(const ra_ui_t *ui, lv_area_t *out)
+{
+    if(ui->word.s < 0 || ui->word.label == NULL) return 0;
+    lv_area_t c, v;
+    lv_obj_get_content_coords(ui->word.label, &c);
+    *out = ui->word.rel;
+    lv_area_move(out, c.x1, c.y1);
+    lv_obj_get_coords(ui->text_area, &v);
+    return lv_area_intersect(out, out, &v);
+}
+
+/* Redraw only the underline strip (a direct display invalidation: no
+ * object moves, no style writes, no parent walk). */
+static void word_invalidate(ra_ui_t *ui)
+{
+    lv_area_t a;
+    if(word_screen_area(ui, &a)) lv_inv_area(lv_obj_get_display(ui->root), &a);
+}
+
+static void word_hide(ra_ui_t *ui)
+{
+    word_invalidate(ui);
+    ui->word.s = ui->word.w = -1;
+    ui->word.label = NULL;
+}
+
+/* A row label draws the underline after its text when it is the label of
+ * the underlined sentence (pooled labels change sentence: user data). */
+static void word_draw_cb(lv_event_t *e)
+{
+    ra_ui_t *ui = lv_event_get_user_data(e);
+    lv_obj_t *l = lv_event_get_current_target(e);
+    if(ui == NULL || l != ui->word.label || ui->word.s < 0 ||
+       (int)(intptr_t)lv_obj_get_user_data(l) != ui->word.s) return;
+    lv_area_t a, c;
+    lv_obj_get_content_coords(l, &c);
+    a = ui->word.rel;
+    lv_area_move(&a, c.x1, c.y1);
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_color = HEX(COL_MARK_BAR);
+    d.bg_opa = LV_OPA_COVER;
+    lv_draw_rect(lv_event_get_layer(e), &d, &a);
+}
+
+/* Word underline: the word of the spoken sentence at the last authoritative
+ * clock (ra_word_at: the package's word times, else the cue shared by word
+ * length). Change-driven: every poll reads the clock (arithmetic on the
+ * sentence's bytes, no LVGL call); only a new word, sentence or layout
+ * measures the word and invalidates the old and the new 2 px strips, which
+ * the row label draws (word_draw_cb). Off in Settings, in panels, for a row
+ * out of view. */
+static void word_sync(ra_ui_t *ui)
+{
+    ui->word.polls++;
+    int s = ui->highlighted, cue = ui->st.active_cue, w = -1;
+    lv_obj_t *l = NULL;
+    if(ui->set.words && ui->chapter && ui->texts && ui->st.audio_ok && s >= 0 && cue >= 0 &&
+       cue < ui->chapter->cue_count && ui->chapter->cues[cue].sentence == s &&
+       !ui_panel(ui)) {
+        int li = label_index_of(ui, s);
+        if(li >= 0 && !ui->page_labels[li].figure && !ui->page_labels[li].img) {
+            l = ui->page_labels[li].obj;
+            w = ra_word_at(ui->chapter, cue, ui->texts[s], ui->st.media_ms);
+        }
+    }
+    if(w < 0 || l == NULL) {
+        if(ui->word.s >= 0) word_hide(ui);
+        return;
+    }
+    if(w == ui->word.w && s == ui->word.s && l == ui->word.label && ui->layout_serial == ui->word.layout) return;
+    const ra_trans_env_t *env = ra_trans_env();
+    uint32_t t0 = (env && env->now_us) ? env->now_us() : 0;
+    const char *txt = ui->texts[s];
+    uint32_t b0 = 0, b1 = 0;
+    if(!ra_word_span(txt, w, &b0, &b1)) { word_hide(ui); return; }
+    /* Underline the letters: leave out opening and closing ASCII punctuation
+     * ("(Dana)," underlines Dana), unless that is all the word has. */
+    {
+        uint32_t a = b0, z = b1;
+        while(a < z && lv_strchr("\"'([", txt[a])) a++;
+        while(z > a && lv_strchr("\"'()].,;:!?", txt[z - 1])) z--;
+        if(z > a) { b0 = a; b1 = z; }
+    }
+    const lv_font_t *f = ra_font_body;
+    lv_point_t p;
+    lv_label_get_letter_pos(l, lv_text_encoded_get_char_id(txt, b0), &p);
+    int32_t cw = RA_UI_TEXT_COL_W - 2 * RA_UI_SENT_PAD_H;
+    lv_text_attributes_t at;
+    lv_text_attributes_init(&at);
+    int32_t ww = lv_text_get_width(txt + b0, b1 - b0, f, &at);
+    if(p.x + ww > cw) ww = cw - p.x;           /* a word wider than the line */
+    if(ww < 1) ww = 1;
+    /* Just under the baseline: descenders cross it, like a pen underline. */
+    int32_t uy = lv_font_get_line_height(f) - f->base_line + RA_UI_WORD_BAR_GAP;
+    word_invalidate(ui);                       /* the old strip */
+    ui->word.s = s;
+    ui->word.w = w;
+    ui->word.label = l;
+    ui->word.rel = (lv_area_t){ p.x, p.y + uy, p.x + ww - 1, p.y + uy + RA_UI_WORD_BAR_H - 1 };
+    ui->word.layout = ui->layout_serial;
+    word_invalidate(ui);                       /* the new strip */
+    ui->word.moves++;
+    if(env && env->now_us) {
+        uint32_t us = env->now_us() - t0;
+        ui->word.us_total += us;
+        if(us > ui->word.us_max) ui->word.us_max = us;
+    }
+}
+
 /* Current sentence: mark_tint behind the whole sentence box, mark_ink text
  * and the 4 px mark_bar at 12..16 over the same y range. Square corners, no
  * padding change: it never reflows. The sentence under a finger gets the
@@ -1269,6 +1391,7 @@ static void apply_highlight(ra_ui_t *ui)
               ra_inline_slot(ui->inline_map, hi) < 0;
     if(bar) ui_set_rect(ui, ui->mark_bar, RA_UI_MARK_BAR_X, row_top(ui, hi), RA_UI_MARK_BAR_W, row_h(ui, hi));
     ui_set_hidden(ui, ui->mark_bar, !bar || ui_panel(ui));
+    word_sync(ui);
 }
 
 static lv_obj_t *mk_sentence_label(ra_ui_t *ui)
@@ -1293,6 +1416,7 @@ static lv_obj_t *mk_sentence_label(ra_ui_t *ui)
     lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
     /* Synthetic CLICKED on a label (hosts, tests) taps that sentence. */
     lv_obj_add_event_cb(l, sentence_event_cb, LV_EVENT_CLICKED, ui);
+    lv_obj_add_event_cb(l, word_draw_cb, LV_EVENT_DRAW_MAIN_END, ui);   /* the word underline */
     return l;
 }
 
@@ -3771,6 +3895,11 @@ void ra_ui_choose_setting(ra_ui_t *ui, int what, int value)
             if(s->figures_on == value) return;
             s->figures_on = value;
             break;
+        case RA_UI_SET_WORDS:
+            value = value ? 1 : 0;
+            if(s->words == value) return;
+            s->words = value;
+            break;
         case RA_UI_SET_TRANS:
             value = value == RA_TRANS_INSTANT ? RA_TRANS_INSTANT : RA_TRANS_SLIDE;
             if(s->transitions == value) return;
@@ -4560,7 +4689,7 @@ static void btn_event_cb(lv_event_t *e)
             ra_ui_open_search(ui);
             break;
         default:
-            if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_TRANS_INSTANT) {
+            if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_WORDS_OFF) {
                 int what, value;
                 ra_setpanel_segment_choice(id - RA_UI_BTN_SET_LIGHT, &what, &value);
                 ra_ui_choose_setting(ui, what, value);
@@ -4829,6 +4958,22 @@ int ra_ui_row_objects(const ra_ui_t *ui) { return ui ? ui->label_capacity : 0; }
 int ra_ui_first_visible(const ra_ui_t *ui) { return ui && row_count(ui) > 0 ? ui->first_row : -1; }
 lv_obj_t *ra_ui_scrollbar(const ra_ui_t *ui) { return ui ? ui->sbar : NULL; }
 lv_obj_t *ra_ui_mark_bar(const ra_ui_t *ui) { return ui ? ui->mark_bar : NULL; }
+int ra_ui_word_area(const ra_ui_t *ui, lv_area_t *out)
+{
+    if(ui == NULL || out == NULL) return 0;
+    return word_screen_area(ui, out);
+}
+int ra_ui_word_index(const ra_ui_t *ui) { return ui ? ui->word.w : -1; }
+void ra_ui_word_stats(const ra_ui_t *ui, ra_ui_word_stats_t *out)
+{
+    if(out == NULL) return;
+    lv_memzero(out, sizeof(*out));
+    if(ui == NULL) return;
+    out->moves = ui->word.moves;
+    out->us_max = ui->word.us_max;
+    out->us_total = ui->word.us_total;
+    out->polls = ui->word.polls;
+}
 
 int32_t ra_ui_row_top(const ra_ui_t *ui, int sentence)
 {

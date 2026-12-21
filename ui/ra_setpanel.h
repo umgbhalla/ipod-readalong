@@ -12,8 +12,13 @@
  *   Sleep      Off 84..154 | 15 min 162..232                  y 268..312
  *   timer      30 min 84..154 | 60 min 162..232               y 320..364
  *   Transitions  Slide 84..154 | Instant 162..232             y 374..418
+ *   Word underline  On 84..154 | Off 162..232                 y 428..472
  *
- * Rows are 10 px apart, segments 8 px apart; 418..432 is panel paper.
+ * Rows are 10 px apart, segments 8 px apart, 14 px of paper under the last.
+ * The rows overflow the panel, so they scroll under the fixed top bar
+ * (landscape-spec 7.2): a vertical drag that goes down on the rows moves
+ * them with the finger (no momentum, no elastic); a swipe up that finds
+ * them already at the end closes the panel as before.
  * The selected segment is LV_STATE_CHECKED (accent_fill, on_accent); a sync
  * writes only the segments whose selection changed. Closing: Back, a swipe
  * up, or a right swipe from the left edge (x < 16, >= 60 px).
@@ -30,7 +35,7 @@
 extern "C" {
 #endif
 
-#define RA_SETPANEL_SEGS 15   /* RA_UI_BTN_SET_LIGHT .. RA_UI_BTN_SET_TRANS_INSTANT */
+#define RA_SETPANEL_SEGS 17   /* RA_UI_BTN_SET_LIGHT .. RA_UI_BTN_SET_WORDS_OFF */
 #define RA_SETPANEL_ROW0_Y 52
 #define RA_SETPANEL_SEG_X  84
 #define RA_SETPANEL_SEG_FONT_VIBES 11
@@ -63,6 +68,10 @@ lv_obj_t *ra_setpanel_back(const ra_setpanel_t *p);
 lv_obj_t *ra_setpanel_segment(const ra_setpanel_t *p, int k);
 /* The (what, value) a segment chooses. */
 void ra_setpanel_segment_choice(int k, int *what, int *value);
+/* Rows scroll (px from the top, 0..scroll_max). */
+void ra_setpanel_scroll_to(ra_setpanel_t *p, int32_t y);
+int32_t ra_setpanel_scroll_y(const ra_setpanel_t *p);
+int32_t ra_setpanel_scroll_max(const ra_setpanel_t *p);
 /* Pure swipe test: 1 when a move from (x0, y0) by (dx, dy) closes the panel. */
 int ra_setpanel_closes(int x0, int y0, int dx, int dy);
 

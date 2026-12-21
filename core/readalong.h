@@ -29,6 +29,10 @@ extern "C" {
 #define RA_TITLE_CAP            96
 #define RA_AUTHOR_CAP           96
 #define RA_BOOK_ID_CAP          64
+/* Word timings (package `.words`, docs/package-format.md): at most this many
+ * timed words per chapter; cues past it share their time by word length. */
+#define RA_MAX_WORDS        12288
+#define RA_WORD_UNIT_MS        20
 
 typedef enum {
     RA_CUE_TEXT = 1,        /* mapped to one chapter sentence */
@@ -70,6 +74,14 @@ typedef struct {
      * with the page map; 0 until a layout ran. */
     uint32_t sentence_h[RA_MAX_SENTENCES];
     ra_cue_t cues[RA_MAX_CUES];
+    /* Word timings (optional): cue_word[c] is 1 + the index in word_dt of
+     * text cue c's first word, 0 when the package gave none for that cue (the
+     * reader then shares the cue over its words by length, ra_word_at).
+     * word_dt[k] is word k's start after the previous word's start (after
+     * the cue start for a cue's first word) in RA_WORD_UNIT_MS units. */
+    uint16_t cue_word[RA_MAX_CUES];
+    uint16_t word_used;
+    uint8_t word_dt[RA_MAX_WORDS];
 } ra_chapter_t;
 
 /* Scratch for a page map in progress. The published chapter stays
@@ -191,6 +203,39 @@ int ra_chapter_page_at(const ra_chapter_t *ch, int sentence, int32_t media_ms);
 /* Clamp a saved media position into the chapter range. Values before start
  * resume at start; values at/after end resume at end (end of chapter). */
 int32_t ra_chapter_resume_ms(const ra_chapter_t *ch, int32_t saved_ms);
+
+/* ---- Words inside a sentence ------------------------------------------- */
+
+/* A word is a maximal run of bytes that are not ASCII whitespace (the same
+ * rule on the Mac and the device). Count of words in text (0 for NULL). */
+int ra_word_count(const char *text);
+
+/* Byte range [*start, *end) of word k of text. Returns 1, or 0 when text has
+ * no word k. */
+int ra_word_span(const char *text, int k, uint32_t *start, uint32_t *end);
+
+/* Attach one `.words` row: the text cue that starts at start_ms gets the
+ * word starts in hex (two lowercase or uppercase hex digits per word of its
+ * sentence, see docs/package-format.md). lines[s] is sentence s's text.
+ * Returns the cue index, or a negative error: RA_ERR_UNKNOWN_ID (no text cue
+ * starts there), RA_ERR_ARG (bad hex or a word count that differs from the
+ * sentence), RA_ERR_RANGE (a word starts at or after the cue end),
+ * RA_ERR_FULL (RA_MAX_WORDS reached), RA_ERR_DUPLICATE (the cue has words). */
+int ra_chapter_add_words(ra_chapter_t *ch, const char *const *lines,
+                         uint32_t start_ms, const char *hex);
+
+/* The word of text cue `cue` spoken at media_ms, text being the cue's
+ * sentence: an index into ra_word_span, or -1 (not a text cue, no words,
+ * media_ms outside the cue). With package timings, the last word whose start
+ * is at or before media_ms (word 0 until the first starts). Without, the cue
+ * is shared over the words by length: letters + 1 per word, plus a pause
+ * after , ; : (2) and . ! ? (4). Pure arithmetic on at most the sentence's
+ * bytes: no allocation, no state. */
+int ra_word_at(const ra_chapter_t *ch, int cue, const char *text, int32_t media_ms);
+
+/* Start of word k of text cue `cue` in media ms (as ra_word_at reads it),
+ * or -1. For tests and tools. */
+int32_t ra_word_start_ms(const ra_chapter_t *ch, int cue, const char *text, int k);
 
 /* ---- Session state ------------------------------------------------------ */
 

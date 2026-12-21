@@ -552,6 +552,11 @@ int ra_manifest_load(const char *package_dir, ra_manifest_t *out,
             jfree(root); return -1;
         }
         (void)jint(cj, "figure_count", &figc);
+        const char *words = NULL;
+        if(jstr(cj, "words", &words) == 0 && !safe_rel_path(words)) {
+            set_err(err, err_cap, "manifest.json: chapters[%d] has an unsafe words path", i);
+            jfree(root); return -1;
+        }
 
         const ra_audio_meta_t *am = ra_manifest_audio(out, audio_id);
         if(am == NULL) {
@@ -584,6 +589,7 @@ int ra_manifest_load(const char *package_dir, ra_manifest_t *out,
         c->narrated_sentences = (int)narr;
         if(figs != NULL) copy_cap(c->figures, sizeof(c->figures), figs);
         c->figure_count = (int)figc;
+        if(words != NULL) copy_cap(c->words, sizeof(c->words), words);
     }
     jfree(root);
 
@@ -739,6 +745,47 @@ static void load_inline(const char *package_dir, const ra_chapter_meta_t *meta, 
     fclose(f);
     buf[n] = '\0';
     ra_inline_map_parse(&out->inl, buf);
+}
+
+/* Word timings: chapters/chNN.words, "start_ms<TAB>hex" per timed text cue
+ * (docs/package-format.md). Optional like on the device: a missing file, or
+ * one the device could not read (36 KiB and over), leaves every cue shared by
+ * word length; a row that does not fit its cue is skipped. */
+#define RA_PKG_WORDS_MAX 36864
+static void load_words(const char *package_dir, const ra_chapter_meta_t *meta, ra_loaded_chapter_t *out)
+{
+    if(meta->words[0] == '\0') return;
+    char path[RA_PKG_PATH_CAP + 512];
+    snprintf(path, sizeof(path), "%s/%s", package_dir, meta->words);
+    FILE *f = fopen(path, "rb");
+    if(f == NULL) {
+        fprintf(stderr, "warning: %s: cannot open words file %s\n", meta->id, path);
+        return;
+    }
+    static char buf[RA_PKG_WORDS_MAX];
+    size_t n = fread(buf, 1, sizeof(buf), f);
+    fclose(f);
+    if(n >= sizeof(buf)) {
+        fprintf(stderr, "warning: %s: words file %s is over %d bytes; the device skips it\n",
+                meta->id, path, RA_PKG_WORDS_MAX - 1);
+        return;
+    }
+    buf[n] = '\0';
+    for(char *p = buf; *p;) {
+        char *line = p, *e = p;
+        while(*e && *e != '\n') e++;
+        p = *e ? e + 1 : e;
+        *e = '\0';
+        if(e > line && e[-1] == '\r') e[-1] = '\0';
+        if(*line == '\0' || *line == '#') continue;
+        char *tab = strchr(line, '\t');
+        uint32_t at = 0;
+        if(tab != NULL) *tab = '\0';
+        if(tab != NULL && parse_u32(line, &at) == 0 &&
+           ra_chapter_add_words(&out->ch, (const char *const *)out->texts, at, tab + 1) >= 0)
+            out->word_rows++;
+        else out->word_rows_bad++;
+    }
 }
 
 int ra_chapter_load(const char *package_dir, const ra_chapter_meta_t *meta,
@@ -920,6 +967,7 @@ int ra_chapter_load_ex(const char *package_dir, const ra_chapter_meta_t *meta,
         fprintf(stderr, "warning: %s declares narrated_sentences=%d but cue table narrates %d\n",
                 meta->id, meta->narrated_sentences, narrated);
     }
+    load_words(package_dir, meta, out);
     return 0;
 }
 

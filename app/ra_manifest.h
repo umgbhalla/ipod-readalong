@@ -25,9 +25,9 @@ typedef struct {
     chapter_meta_t chapters[RA_MAX_CHAPTERS];
     int chapter_count;
     int too_many_chapters;
-    /* Allow all six fields in all chapters at their original limits. */
+    /* Allow all seven fields in all chapters at their original limits. */
     char strings[RA_MAX_CHAPTERS * (RA_CHAPTER_ID_CAP + RA_TITLE_CAP +
-                                    RA_AUDIO_ID_CAP + 3 * RA_CHAPTER_PATH_CAP)];
+                                    RA_AUDIO_ID_CAP + 4 * RA_CHAPTER_PATH_CAP)];
     int cover_present;
     char cover_hero[64];
     char cover_thumb[64];

@@ -582,6 +582,215 @@ int32_t ra_chapter_resume_ms(const ra_chapter_t *ch, int32_t saved_ms)
     return (int32_t)s;
 }
 
+/* ---- Words inside a sentence --------------------------------------------- */
+
+int ra_word_count(const char *text)
+{
+    int n = 0;
+    int in = 0;
+    if (text == NULL) {
+        return 0;
+    }
+    for (; *text; text++) {
+        int sp = ra_is_ascii_space((unsigned char)*text);
+        if (!sp && !in) {
+            n++;
+        }
+        in = !sp;
+    }
+    return n;
+}
+
+int ra_word_span(const char *text, int k, uint32_t *start, uint32_t *end)
+{
+    uint32_t i = 0;
+    int n = -1;
+    int in = 0;
+    if (text == NULL || k < 0) {
+        return 0;
+    }
+    for (; text[i]; i++) {
+        int sp = ra_is_ascii_space((unsigned char)text[i]);
+        if (!sp && !in && ++n == k) {
+            uint32_t j = i;
+            while (text[j] && !ra_is_ascii_space((unsigned char)text[j])) {
+                j++;
+            }
+            if (start) *start = i;
+            if (end) *end = j;
+            return 1;
+        }
+        in = !sp;
+    }
+    return 0;
+}
+
+static int ra_hex_val(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+int ra_chapter_add_words(ra_chapter_t *ch, const char *const *lines,
+                         uint32_t start_ms, const char *hex)
+{
+    int cue;
+    int n;
+    int k;
+    size_t len;
+    uint32_t t;
+    const ra_cue_t *c;
+
+    if (ch == NULL || lines == NULL || hex == NULL) {
+        return RA_ERR_ARG;
+    }
+    cue = ra_cue_at(ch, (int32_t)start_ms);
+    if (cue < 0 || ch->cues[cue].start_ms != start_ms || ch->cues[cue].kind != RA_CUE_TEXT ||
+        ch->cues[cue].sentence < 0 || ch->cues[cue].sentence >= ch->sentence_count) {
+        return RA_ERR_UNKNOWN_ID;
+    }
+    c = &ch->cues[cue];
+    if (ch->cue_word[cue] != 0) {
+        return RA_ERR_DUPLICATE;
+    }
+    n = ra_word_count(lines[c->sentence]);
+    len = strlen(hex);
+    if (n <= 0 || len != (size_t)n * 2u) {
+        return RA_ERR_ARG;
+    }
+    if ((int)ch->word_used + n > RA_MAX_WORDS) {
+        return RA_ERR_FULL;
+    }
+    t = c->start_ms;
+    for (k = 0; k < n; k++) {
+        int hi = ra_hex_val(hex[2 * k]);
+        int lo = ra_hex_val(hex[2 * k + 1]);
+        if (hi < 0 || lo < 0) {
+            return RA_ERR_ARG;
+        }
+        t += (uint32_t)(hi * 16 + lo) * RA_WORD_UNIT_MS;
+        if (t >= c->end_ms) {
+            return RA_ERR_RANGE;
+        }
+    }
+    for (k = 0; k < n; k++) {
+        ch->word_dt[ch->word_used + k] =
+            (uint8_t)(ra_hex_val(hex[2 * k]) * 16 + ra_hex_val(hex[2 * k + 1]));
+    }
+    ch->cue_word[cue] = (uint16_t)(ch->word_used + 1);
+    ch->word_used = (uint16_t)(ch->word_used + n);
+    return cue;
+}
+
+/* Spoken length of one word for the shared fallback: its letters (UTF-8
+ * lead bytes and ASCII alphanumerics) + 1, and a pause after punctuation. */
+static uint32_t ra_word_weight(const char *w, uint32_t len)
+{
+    uint32_t i;
+    uint32_t wt = 1;
+    uint32_t e = len;
+    for (i = 0; i < len; i++) {
+        unsigned char b = (unsigned char)w[i];
+        if ((b >= '0' && b <= '9') || ((b | 0x20) >= 'a' && (b | 0x20) <= 'z') || b >= 0xc0) {
+            wt++;
+        }
+    }
+    /* Closing quotes and brackets do not hide the pause. */
+    while (e > 0 && (w[e - 1] == '"' || w[e - 1] == '\'' || w[e - 1] == ')' || w[e - 1] == ']' ||
+                     (unsigned char)w[e - 1] >= 0x80)) {
+        e--;
+    }
+    if (e > 0) {
+        char p = w[e - 1];
+        if (p == ',' || p == ';' || p == ':') wt += 2;
+        else if (p == '.' || p == '!' || p == '?') wt += 4;
+    }
+    return wt;
+}
+
+/* One pass over cue `cue`'s words. want >= 0: returns word want's start
+ * (media ms), or -1. want < 0: returns the index of the last word that
+ * starts at or before t (0 before the first start), or -1. At most two
+ * passes over the sentence's bytes, no allocation. */
+static int32_t ra_word_walk(const ra_chapter_t *ch, int cue, const char *text, int want, int32_t t)
+{
+    const ra_cue_t *c;
+    int n;
+    int k;
+    int best = 0;
+    if (ch == NULL || text == NULL || cue < 0 || cue >= ch->cue_count) {
+        return -1;
+    }
+    c = &ch->cues[cue];
+    if (c->kind != RA_CUE_TEXT) {
+        return -1;
+    }
+    n = ra_word_count(text);
+    if (n <= 0 || want >= n) {
+        return -1;
+    }
+    if (ch->cue_word[cue] != 0) {
+        uint32_t s = c->start_ms;
+        const uint8_t *dt = &ch->word_dt[ch->cue_word[cue] - 1];
+        for (k = 0; k < n; k++) {
+            s += (uint32_t)dt[k] * RA_WORD_UNIT_MS;
+            if (k == want) return (int32_t)s;
+            if (want < 0) {
+                if (k > 0 && (int64_t)s > (int64_t)t) break;
+                best = k;
+            }
+        }
+        return want < 0 ? best : -1;
+    }
+    {
+        uint64_t total = 0;
+        uint64_t acc = 0;
+        uint32_t dur = c->end_ms - c->start_ms;
+        const char *p = text;
+        uint32_t s0, e0;
+        for (k = 0; k < n; k++) {
+            ra_word_span(p, 0, &s0, &e0);
+            total += ra_word_weight(p + s0, e0 - s0);
+            p += e0;
+        }
+        p = text;
+        for (k = 0; k < n; k++) {
+            int64_t s = (int64_t)c->start_ms + (int64_t)(acc * dur / total);
+            if (k == want) return (int32_t)s;
+            if (want < 0) {
+                if (k > 0 && s > (int64_t)t) break;
+                best = k;
+            }
+            ra_word_span(p, 0, &s0, &e0);
+            acc += ra_word_weight(p + s0, e0 - s0);
+            p += e0;
+        }
+        return want < 0 ? best : -1;
+    }
+}
+
+int ra_word_at(const ra_chapter_t *ch, int cue, const char *text, int32_t media_ms)
+{
+    if (ch == NULL || cue < 0 || cue >= ch->cue_count) {
+        return -1;
+    }
+    if ((int64_t)media_ms < (int64_t)ch->cues[cue].start_ms ||
+        (int64_t)media_ms >= (int64_t)ch->cues[cue].end_ms) {
+        return -1;
+    }
+    return (int)ra_word_walk(ch, cue, text, -1, media_ms);
+}
+
+int32_t ra_word_start_ms(const ra_chapter_t *ch, int cue, const char *text, int k)
+{
+    if (k < 0) {
+        return -1;
+    }
+    return ra_word_walk(ch, cue, text, k, 0);
+}
+
 /* ---- Session state ------------------------------------------------------- */
 
 void ra_state_init(ra_state_t *st)

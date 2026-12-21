@@ -47,6 +47,7 @@ typedef struct {
     int narrated_sentences;       /* declared count, -1 if absent */
     char figures[RA_PKG_PATH_CAP];/* F2: chapters/chNN.figs, "" when none */
     int figure_count;
+    char words[RA_PKG_PATH_CAP];  /* word timings: chapters/chNN.words, "" when none */
 } ra_chapter_meta_t;
 
 typedef struct {
@@ -95,6 +96,7 @@ typedef struct {
     int fig_dropped;              /* markers left out because figures are off */
     /* Inline images: chapters/chNN.imgs next to the text ("[Image K]" lines). */
     ra_inline_map_t inl;
+    int word_rows, word_rows_bad;  /* .words rows attached / skipped */
 } ra_loaded_chapter_t;
 
 /* F2: one figure of the book (Contents Figures section): its chapter, the N

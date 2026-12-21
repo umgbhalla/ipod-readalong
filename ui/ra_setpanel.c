@@ -2,6 +2,8 @@
 #include "ra_setpanel.h"
 #include "ra_ui.h"
 #include "ra_widgets.h"
+#include "ra_transition.h"
+#include "ra_present.h"
 
 #define HEX(c) lv_color_hex(c)
 
@@ -14,6 +16,11 @@ struct ra_setpanel {
     lv_obj_t *speed_label;
     int pause_hint;
     lv_obj_t *seg[RA_SETPANEL_SEGS];
+    /* landscape-spec 7.2: the rows scroll under the fixed bar, by the finger
+     * only (no momentum, no elastic). body is the clip, content moves. */
+    lv_obj_t *body, *content;
+    int32_t scroll, scroll_max, scroll0;
+    int scrolling;
     int open;
     int sw_down, sw_done;
     int sw_moved;           /* the finger got RA_UI_TAP_SLOP or more from the press */
@@ -40,6 +47,7 @@ static const struct { int what, value; } k_choice[RA_SETPANEL_SEGS] = {
     { RA_UI_SET_FIGURES, 1 }, { RA_UI_SET_FIGURES, 0 },
     { RA_UI_SET_FONT, RA_FONT_VIBES }, { RA_UI_SET_FONT, RA_FONT_INTER },
     { RA_UI_SET_TRANS, RA_TRANS_SLIDE }, { RA_UI_SET_TRANS, RA_TRANS_INSTANT },
+    { RA_UI_SET_WORDS, 1 }, { RA_UI_SET_WORDS, 0 },
 };
 
 void ra_setpanel_segment_choice(int k, int *what, int *value)
@@ -77,6 +85,26 @@ int ra_setpanel_closes(int x0, int y0, int dx, int dy)
     return dx > 0 && x0 < RA_UI_EDGE_PX && ax >= RA_UI_EDGE_TRAVEL;  /* right from the edge */
 }
 
+void ra_setpanel_scroll_to(ra_setpanel_t *p, int32_t y)
+{
+    if(p == NULL || p->content == NULL) return;
+    if(y < 0) y = 0;
+    if(y > p->scroll_max) y = p->scroll_max;
+    if(y == p->scroll) return;
+    p->scroll = y;
+    /* A finger move: copy the rows in the surface when the voice has lead
+     * (F12, ra_present), else one LVGL move of the content. */
+    const ra_trans_env_t *env = ra_trans_env();
+    int32_t lead = (env && env->lead_ms) ? env->lead_ms() : -1;
+    lv_area_t view;
+    lv_obj_get_coords(p->body, &view);
+    if(!(env && (lead < 0 || lead >= RA_TR_MIN_LEAD_MS) && ra_present_move(p->content, view, 0, -y, env->surface)))
+        lv_obj_set_y(p->content, -y);
+}
+
+int32_t ra_setpanel_scroll_y(const ra_setpanel_t *p) { return p ? p->scroll : 0; }
+int32_t ra_setpanel_scroll_max(const ra_setpanel_t *p) { return p ? p->scroll_max : 0; }
+
 /* Press/release delta on the panel (its controls bubble here). A press that
  * travelled RA_UI_TAP_SLOP or more at any point is never a tap, even when
  * it comes back before the release. */
@@ -96,6 +124,8 @@ static void root_cb(lv_event_t *e)
         p->still = 0;
         p->sw0 = pt;
         p->sw_t0 = lv_tick_get();
+        p->scrolling = 0;
+        p->scroll0 = p->scroll;
     }
     else if(code == LV_EVENT_PRESSING && p->sw_down) {
         int ax = (int)(pt.x - p->sw0.x), ay = (int)(pt.y - p->sw0.y);
@@ -104,6 +134,13 @@ static void root_cb(lv_event_t *e)
         if(ax >= RA_UI_TAP_SLOP || ay >= RA_UI_TAP_SLOP) p->sw_moved = 1;
         /* Section 13: a drag that follows a hold is not a swipe. */
         if(!p->sw_moved && lv_tick_elaps(p->sw_t0) >= RA_UI_LONG_PRESS_MS) p->still = 1;
+        /* A vertical drag that went down on the rows scrolls them, when
+         * they overflow; a drag on the bar never scrolls. */
+        if(!p->still && p->scroll_max > 0 && p->sw0.y >= RA_W_BAR_H &&
+           (p->scrolling || (ay >= RA_UI_TAP_SLOP && ay > ax))) {
+            p->scrolling = 1;
+            ra_setpanel_scroll_to(p, p->scroll0 - (int32_t)(pt.y - p->sw0.y));
+        }
     }
     else if(code == LV_EVENT_RELEASED && p->sw_down) {
         p->sw_down = 0;
@@ -119,6 +156,9 @@ static void root_cb(lv_event_t *e)
         lv_indev_reset(indev, NULL);           /* no tap at the end of a drag */
         if(p->still) return;                   /* a hold, then a drag: no swipe */
         if(lv_tick_elaps(p->sw_t0) > RA_UI_SWIPE_MAX_MS) return;
+        /* A scroll that moved the rows is only a scroll. One that found
+         * them already at that end closes like before (swipe up). */
+        if(p->scrolling && p->scroll != p->scroll0) return;
         if(ra_setpanel_closes((int)p->sw0.x, (int)p->sw0.y, dx, dy) && p->cbs.close)
             p->cbs.close(p->cbs.ctx);
     }
@@ -162,6 +202,13 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
     p->title = ra_w_panel_title(bar, "Settings");
     lv_obj_set_x(p->title, 16);
     lv_obj_set_style_text_align(p->title, LV_TEXT_ALIGN_LEFT, 0);
+    /* Rows live in content (y relative to the bar's bottom) inside the body
+     * clip under the bar. The bar is drawn last so it stays on top. */
+    p->body = ra_w_box(p->root, 0, RA_W_BAR_H, 240, 432 - RA_W_BAR_H, c->paper, LV_OPA_TRANSP);
+    bubble(p->body);
+    p->content = ra_w_box(p->body, 0, 0, 240, 432 - RA_W_BAR_H, c->paper, LV_OPA_TRANSP);
+    bubble(p->content);
+    lv_obj_move_to_index(bar, -1);
 
     const lv_font_t *ui = RA_W_FONT_UI;
     int lh = lv_font_get_line_height(ui);
@@ -177,18 +224,22 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
         { "Figures",            RA_SETPANEL_ROW0_Y + 162, 9, 2, 70 },
         { "Sleep\ntimer",       RA_SETPANEL_ROW0_Y + 216, 5, 4, 70 },
         { "Transitions",        RA_SETPANEL_ROW0_Y + 322, 13, 2, 70 },
+        { "Word\nunderline",    RA_SETPANEL_ROW0_Y + 376, 15, 2, 70 },
     };
     static const char *const names[RA_SETPANEL_SEGS] = {
         "Light", "Dark", "0.5\xC3\x97", "1\xC3\x97", "2\xC3\x97", "Off", "15 min", "30 min", "60 min",
-        "On", "Off", "Mono", "Sans", "Slide", "Instant",
+        "On", "Off", "Mono", "Sans", "Slide", "Instant", "On", "Off",
     };
+    const int top = RA_W_BAR_H;   /* row y in panel coordinates -> content */
+    int bottom = 0;
     for(unsigned r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
         int per = rows[r].n == 4 ? 2 : rows[r].n;            /* segments per line */
         int lines = (rows[r].n + per - 1) / per;
         int block = lines * 44 + (lines - 1) * 8;
         int ll = 1;
         for(const char *s = rows[r].label; *s; s++) ll += *s == '\n';
-        lv_obj_t *label = ra_w_label(p->root, 16, rows[r].y + (block - ll * lh) / 2,
+        if(rows[r].y + block > bottom) bottom = rows[r].y + block;
+        lv_obj_t *label = ra_w_label(p->content, 16, rows[r].y - top + (block - ll * lh) / 2,
                                      RA_SETPANEL_SEG_X - 16 - 4, ll * lh, rows[r].label, ui,
                                      c->ink_soft, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
         if(k_choice[rows[r].first].what == RA_UI_SET_SPEED) p->speed_label = label;
@@ -198,14 +249,19 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
         for(int i = 0; i < rows[r].n; i++) {
             int k = rows[r].first + i;
             int x = RA_SETPANEL_SEG_X + (i % per) * (rows[r].w + 8);
-            int y = rows[r].y + (i / per) * 52;
+            int y = rows[r].y - top + (i / per) * 52;
             const lv_font_t *f = ui;
             if(k == RA_SETPANEL_SEG_FONT_VIBES) f = &ra_font_vibes14;   /* a sample of each face */
-            p->seg[k] = ra_w_segment(p->root, x, y, rows[r].w, names[k], f, -1, NULL, NULL);
+            p->seg[k] = ra_w_segment(p->content, x, y, rows[r].w, names[k], f, -1, NULL, NULL);
             bubble(p->seg[k]);
             lv_obj_add_event_cb(p->seg[k], seg_cb, LV_EVENT_CLICKED, p);
         }
     }
+    /* Same 14 px of paper under the last row as before it scrolled. */
+    int content_h = bottom + 14 - top;
+    if(content_h < 432 - top) content_h = 432 - top;
+    lv_obj_set_height(p->content, content_h);
+    p->scroll_max = content_h - (432 - top);
     lv_obj_add_flag(p->root, LV_OBJ_FLAG_HIDDEN);
     return p;
 }
@@ -222,7 +278,7 @@ void ra_setpanel_pause_hint(ra_setpanel_t *p, int show)
     if(!p || !p->speed_label || p->pause_hint == !!show || (show && !p->open)) return;
     p->pause_hint = !!show;
     int h = lv_font_get_line_height(RA_W_FONT_UI) * (show ? 2 : 1);
-    lv_obj_set_y(p->speed_label, RA_SETPANEL_ROW0_Y + 108 + (44 - h) / 2);
+    lv_obj_set_y(p->speed_label, RA_SETPANEL_ROW0_Y + 108 - RA_W_BAR_H + (44 - h) / 2);
     lv_obj_set_height(p->speed_label, h);
     lv_label_set_text_static(p->speed_label, show ? "Pause\nfirst" : "Speed");
 }
@@ -235,6 +291,7 @@ void ra_setpanel_show(ra_setpanel_t *p, int open)
     if(p->open == open) return;
     p->open = open;
     if(open) {
+        ra_setpanel_scroll_to(p, 0);   /* opens at its top */
         lv_obj_remove_flag(p->root, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_to_index(p->root, -1);
     }
@@ -262,6 +319,7 @@ int ra_setpanel_sync(ra_setpanel_t *p, const ra_settings_t *s)
             case RA_UI_SET_FIGURES: on = (s->figures_on != 0) == (v != 0); break;
             case RA_UI_SET_FONT:    on = (s->font == RA_FONT_INTER) == (v == RA_FONT_INTER); break;
             case RA_UI_SET_TRANS:   on = (s->transitions == RA_TRANS_INSTANT) == (v == RA_TRANS_INSTANT); break;
+            case RA_UI_SET_WORDS:   on = (s->words != 0) == (v != 0); break;
             default: break;
         }
         w += ra_w_set_checked(p->seg[k], on);

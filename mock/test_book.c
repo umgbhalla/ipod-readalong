@@ -279,6 +279,9 @@ int main(int argc, char **argv)
     uint64_t frames = 0, sample = 0;
     unsigned ticks = 0, slow = 0, polls = 0, turns = 0, overflow = 0;
     int preparing = 0, worst = 0, last_page = -1, markers = primary.fig_count;
+    /* Word timings the device loader attached (chapters/chNN.words) and the
+     * underline's moves while the book plays (Settings default: on). */
+    unsigned timed_words = primary.chapter.word_used;
     uint32_t last_poll = 0, last_tick = 0;
     uint64_t max_host_us = 0;
     puts("played_ms,position_ms,max_drift_ms,largest_free,chapter,underruns,starves,segments,"
@@ -312,6 +315,7 @@ int main(int argc, char **argv)
             current = next;
             show_chapter(ui, views[current % 2], st.pos_ms);
             markers += views[current % 2]->fig_count;
+            timed_words += views[current % 2]->chapter.word_used;
             last_page = -1;
         }
         if (current + 1 < book.chapter_count && preparing == current &&
@@ -370,10 +374,14 @@ int main(int argc, char **argv)
     REQUIRE(!ra_out_voices_busy());
     hb_os_free(views[1]);
     REQUIRE(hb_os_heap_largest() == sizeof arena);
+    ra_ui_word_stats_t ws;
+    ra_ui_word_stats(ui, &ws);
     ra_ui_destroy(ui);
     lv_display_delete(display);
     lv_deinit();
-    fprintf(stderr, "PASS ticks=%u slow=%u frames=%llu markers=%d turns=%u overflow=%u restored=%u\n",
-            ticks, slow, (unsigned long long)frames, markers, turns, overflow, hb_os_heap_largest());
+    fprintf(stderr, "PASS ticks=%u slow=%u frames=%llu markers=%d turns=%u overflow=%u restored=%u "
+            "timed_words=%u word_moves=%u\n",
+            ticks, slow, (unsigned long long)frames, markers, turns, overflow, hb_os_heap_largest(),
+            timed_words, (unsigned)ws.moves);
     return 0;
 }

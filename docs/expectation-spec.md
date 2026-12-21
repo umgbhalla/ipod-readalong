@@ -146,8 +146,14 @@ two cues; tapping it seeks to the first.
 | The Art of Doing Science and Engineering | 4,485 / 5,217 | 4,548 / 5,217 |
 
 [G6](research/G6.md) records the listening evidence. Keep silent passages
-readable without a timed highlight. Use sentence highlighting. The word
-timestamps are too inconsistent for a moving word highlight.
+readable without a timed highlight. The sentence highlight stays the
+reading aid. Inside it a thin underline (mark_bar, 2 px under the
+baseline) marks the spoken word. Where the transcript confirms a sentence,
+its word times come from the package (`chapters/chNN.words`,
+[package format](package-format.md)); elsewhere the cue is shared over the
+words by length. The underline moves only when the word changes, redraws
+only the old and the new word's strip, and never moves while paused.
+Settings has `Word underline` On / Off (the rows scroll to show it).
 
 ## Verification status
 

@@ -64,6 +64,8 @@ extern "C" {
 #define RA_UI_TARGET_GAP        8
 #define RA_UI_MARK_BAR_X        8     /* 4 px current-sentence bar 8..12 */
 #define RA_UI_MARK_BAR_W        4
+#define RA_UI_WORD_BAR_H        2   /* spoken-word underline thickness */
+#define RA_UI_WORD_BAR_GAP      1   /* its top below the baseline */
 /* Strip errors (7.5 state 1): line 1 says what is wrong, line 2 what still
  * works. Each fits B's 144 px. */
 #define RA_UI_ERR_WRONG_AUDIO   "Audio doesn't match"
@@ -262,6 +264,7 @@ typedef struct ra_ui_figure_info {
 #define RA_UI_SET_FONT    6   /* F8: Vibes Mono / Inter */
 #define RA_UI_SET_TRANS   7   /* F11: RA_TRANS_SLIDE / RA_TRANS_INSTANT */
 #define RA_UI_SET_HINTS   8   /* Rev 4: a first-launch hint was seen (s->hints) */
+#define RA_UI_SET_WORDS   9   /* word underline in the spoken sentence: 1 on / 0 off */
 
 typedef enum {
     RA_UI_BTN_DRAWER_TOGGLE = 0,
@@ -289,6 +292,8 @@ typedef enum {
     RA_UI_BTN_SET_FONT_INTER,   /* F8: Inter */
     RA_UI_BTN_SET_TRANS_SLIDE,  /* F11: interactive slide (default) */
     RA_UI_BTN_SET_TRANS_INSTANT,/* F11: instant switch */
+    RA_UI_BTN_SET_WORDS_ON,     /* word underline on (default) */
+    RA_UI_BTN_SET_WORDS_OFF,
     RA_UI_BTN_STRIP_A,          /* the drawer's Play/Pause row, = RA_UI_BTN_PLAY_PAUSE */
     RA_UI_BTN_BOOKMARK_LIST,    /* the drawer's Bookmarks row (Contents at Bookmarks) */
     RA_UI_BTN_SEARCH,           /* the drawer's Search row: the Search panel */
@@ -390,6 +395,19 @@ int ra_ui_live_rows_max(const ra_ui_t *ui);      /* most ever bound at once */
 int ra_ui_row_objects(const ra_ui_t *ui);        /* row labels created (pool) */
 lv_obj_t *ra_ui_scrollbar(const ra_ui_t *ui);
 lv_obj_t *ra_ui_mark_bar(const ra_ui_t *ui);
+/* Word underline (Settings: Word underline): a 2 px mark_bar strip under
+ * the spoken word of the highlighted sentence, drawn by that row's label and
+ * redrawn only when the word changes. ra_ui_word_area: its screen area
+ * (clipped to the text viewport), 0 when nothing is underlined.
+ * ra_ui_word_index: the word (ra_word_span index), -1 when hidden.
+ * moves = placements, us_* their cost (host clock, ra_trans_env now_us),
+ * polls = clock reads. */
+int ra_ui_word_area(const ra_ui_t *ui, lv_area_t *out);
+int ra_ui_word_index(const ra_ui_t *ui);
+typedef struct {
+    uint32_t moves, us_max, us_total, polls;
+} ra_ui_word_stats_t;
+void ra_ui_word_stats(const ra_ui_t *ui, ra_ui_word_stats_t *out);
 typedef struct {
     uint32_t episodes;      /* scroll episodes ended (RASCROLL traces) */
     int kind;               /* last episode: RA_UI_SCROLL_* */

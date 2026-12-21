@@ -301,6 +301,62 @@ together. The reader keeps the index in RAM only while Search is open
 draw the result rows. `validate` rejects an index whose bytes, words or
 lines do not match the package.
 
+## Word timings (optional, `chapters/chXX.words`)
+
+Additive to v1 like figures: `version` stays 1, a reader that ignores the
+keys still highlights whole sentences, and a package without the file is
+valid. The reader underlines the spoken word inside the highlighted sentence
+(Settings: Word underline, on by default; `words=off` in `settings.cfg`).
+
+**Words.** A word is a maximal run of bytes that are not ASCII whitespace
+(space, TAB, LF, CR, VT, FF) in the chapter line, counted from 0. The Mac
+and the device split the same way (`host/readalong_pack.py sentence_words`,
+`core/readalong.c ra_word_span`); punctuation stays part of its word.
+
+**Rows.** UTF-8 (in practice ASCII), LF, no header, `#` starts a comment.
+One row per timed `text` cue, keyed by the cue's `start_ms` (cues never
+overlap, so a start names one cue; a sentence read twice can have a row for
+each reading):
+
+```
+start_ms<TAB>hex
+```
+
+`hex` holds two hex digits per word of the cue's sentence, in order: word
+`k` starts `d[k] * 20` ms after word `k-1` (word 0: after the cue start).
+Deltas saturate at `ff` (5.1 s). Every word must start before the cue's
+`end_ms`. Example: `205000<TAB>1e04070c` - four words at 205.60, 205.68,
+205.82 and 206.06 s.
+
+**Cues without a row** (and every cue of a package without the file) share
+the cue over its words by length: each word weighs its letters (ASCII
+alphanumerics, one per non-ASCII character) + 1, plus 2 after `, ; :` and 4
+after `. ! ?` (closing quotes and brackets ignored), and starts at the cue
+start plus its share of the words before it (`ra_word_at`).
+
+**Size.** The device reads the file whole into its 36 KiB chapter scratch,
+so the file is at most 36863 bytes and a chapter carries at most 12288 timed
+words (`RA_MAX_WORDS`); the packer stops adding rows at the size limit, and
+rows past the word limit fall back to the length share. A row whose hex does
+not fit its sentence is skipped by the device (the validator rejects it).
+
+**Manifest additions:**
+
+```json
+"chapters": [ { ..., "words": "chapters/ch01.words", "word_cues": 212 } ],
+"book": { ..., "words": { "unit_ms": 20, "source": "whisper.json", "timed_cues": 3096 } }
+```
+
+**Making it.** `readalong_pack.py words <package> --transcript <file>`
+reads word times from any transcript `align` accepts or from whisper.cpp
+word-level JSON (`-ml 1`; tokens without a leading space continue the word
+before them), matches each text cue's words to the transcript words around
+the cue (normalized tokens, longest matching blocks), keeps the matches as
+anchors, shares the spans between anchors by word length, spreads runs of
+words stamped with one time, and writes a row only when the transcript
+confirms at least half of the sentence's words. It rewrites the package in
+place and validates it; `--dry-run` reports only.
+
 ## Validation
 
 `readalong_pack.py validate <package>` must reject, with non-zero exit and a
@@ -324,5 +380,10 @@ clear message:
   240 × 352 or a detail copy larger than 480 × 704 / 256 KiB; more than 64
   figures in a chapter; `book.figures.count` that differs from the chapters'
   total, or chapter figures without a `book.figures` block
+* word timings: `word_cues` without `words`; a missing or unsafe `.words`
+  file or one over 36863 bytes; a row that is not `start_ms<TAB>hex`, names
+  no text cue start, repeats a cue, has bad hex, a word count other than the
+  sentence's, or a word starting at or after the cue end; `word_cues` that
+  differs from the row count
 
 `validate` exits 0 and prints a one-line summary for a valid package.

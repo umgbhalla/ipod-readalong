@@ -210,7 +210,31 @@ int chapter_step(chapter_load_t *job, chapter_read_fn read, chapter_pages_fn pag
     case CH_FINISH:
         if (ra_chapter_finish(ch) < 0) break;
         if (!job->figures_on) v->fig_count = 0;
-        start_pages(job);
+        job->phase = CH_WORDS;
+        return 0;
+    case CH_WORDS:
+        /* Optional word timings: a missing, unreadable or too large file
+         * means every cue shares its time over its words by length. */
+        if (m->words && m->words[0] && read(m->words, job->cues, sizeof job->cues) > 0) {
+            job->cursor = job->cues;
+            job->phase = CH_WORD_ROWS;
+        }
+        else start_pages(job);
+        return 0;
+    case CH_WORD_ROWS:
+        /* "start_ms<TAB>hex", one row per timed text cue. A row that does
+         * not fit its cue is skipped: that cue falls back, the rest keep
+         * their timings. */
+        for (int n = 0; n < 24 && *job->cursor; ++n) {
+            char *line = next_line(&job->cursor);
+            if (!*line || *line == '#') continue;
+            char *tab = strchr(line, '\t');
+            uint32_t at = 0;
+            if (!tab) continue;
+            *tab = 0;
+            if (parse_u32(line, &at)) ra_chapter_add_words(ch, (const char *const *)v->lines, at, tab + 1);
+        }
+        if (!*job->cursor) start_pages(job);
         return 0;
     case CH_PAGES: {
         int more = pages(ch, v->lines, v->para, &job->pagination);
