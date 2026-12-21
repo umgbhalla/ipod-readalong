@@ -109,6 +109,18 @@ bool ra_present_shift(lv_draw_buf_t *b, lv_area_t a, int32_t dx, int32_t dy)
     return true;
 }
 
+ra_panel_map_t ra_present_panel(lv_display_t *d, void *surface)
+{
+    lv_draw_buf_t *buf = ra_present_buffer(d, surface);
+    if(!buf || !rotated(d) || surface == buf->data || (uintptr_t)surface % 4)
+        return (ra_panel_map_t){0};
+    uint32_t *p = surface;
+    int32_t stride = buf->header.h;
+    if(lv_display_get_rotation(d) == LV_DISPLAY_ROTATION_90)
+        return (ra_panel_map_t){p + (buf->header.w - 1) * stride, -stride, 1};
+    return (ra_panel_map_t){p + stride - 1, stride, -1};
+}
+
 /* When the owner identifies the physical framebuffer too, translate its
  * existing rows in panel order. Only newly drawn pixels need a transpose.
  * A port that supplied the logical surface alone uses its normal flush. */

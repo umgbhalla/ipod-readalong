@@ -893,7 +893,7 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
     a->speed = s->speed;
     a->sleep_min = s->sleep_min;
     if(a->backend) mock_backend_set_speed(a->backend, ra_speed_permille(a->speed));
-    if((what == RA_UI_SET_THEME || what == RA_UI_SET_ACCENT) && a->lib) ra_library_apply_theme(a->lib);
+    if((what == RA_UI_SET_THEME || what == RA_UI_SET_ACCENT) && a->lib_narrating && a->lib) ra_library_apply_theme(a->lib);
     if(what == RA_UI_SET_FONT && a->lib_narrating) ra_library_apply_fonts(a->lib);
     if(what == RA_UI_SET_ORIENT) mock_orient_setting(a, s->orientation);
     int ok = mock_save_settings(a);

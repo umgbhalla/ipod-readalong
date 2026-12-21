@@ -11011,6 +11011,43 @@ static void sp_check(st_t *st, const sp_run_t *r)
     st_out(st, "    %s: %d frames, %d different", r->tag, r->frames, r->bad);
 }
 
+static void sp_tap(st_t *st, app_t *app, sp_run_t *r, lv_obj_t *obj)
+{
+    lv_area_t a;
+    lv_obj_update_layout(obj);
+    lv_obj_get_coords(obj, &a);
+    int x = (a.x1 + a.x2) / 2, y = (a.y1 + a.y2) / 2;
+    sp_drag(st, app, r, x, y, x, y, 3, 16, 0, 160);
+}
+
+static void sp_segments(st_t *st, app_t *app, ra_setpanel_t *panel, int theme)
+{
+    sp_run_t r = { .tag = "palette_taps" };
+    ra_setpanel_scroll_to(panel, 0);
+    sp_wait(st, app, &r, 32);
+    app_set_clock_hour(app, 12);
+    for(int accent = 0; accent < RA_ACCENT_COUNT; accent++) {
+        sp_tap(st, app, &r, ra_setpanel_segment(panel, RA_SETPANEL_SEG_ACCENT0 + accent));
+        st_check(st, ra_theme_accent() == accent, "Settings tap selected accent %d", accent);
+        sp_tap(st, app, &r, ra_setpanel_segment(panel, 0));
+        st_check(st, ra_theme_get() == RA_THEME_LIGHT, "Settings tap selected Light");
+        sp_tap(st, app, &r, ra_setpanel_segment(panel, 1));
+        st_check(st, ra_theme_get() == RA_THEME_DARK, "Settings tap selected Dark");
+        sp_tap(st, app, &r, ra_setpanel_segment(panel, RA_SETPANEL_SEG_AUTO));
+        st_check(st, ra_theme_get() == RA_THEME_LIGHT, "Settings tap selected Auto by day");
+        app_set_clock_hour(app, 22);
+        sp_wait(st, app, &r, 64);
+        st_check(st, ra_theme_get() == RA_THEME_DARK, "Auto crossed night in the live panel");
+        app_set_clock_hour(app, 12);
+        sp_wait(st, app, &r, 64);
+    }
+    app_choose_setting(app, RA_UI_SET_THEME, theme);
+    app_choose_setting(app, RA_UI_SET_ACCENT, RA_ACCENT_BLUE);
+    app_set_clock_hour(app, -1);
+    sp_wait(st, app, &r, 48);
+    sp_check(st, &r);
+}
+
 /* Switch every accent and resolve both sides of Auto in the same live
  * trees. A fresh snapshot is rendered into different memory every tick. */
 static void sp_palette(st_t *st, app_t *app, const char *tag, int restore)
@@ -11048,6 +11085,7 @@ static void sp_play(st_t *st, app_t *app, const char *name)
     ra_ui_follow(ui);
     sp_wait(st, app, &r, 400);
     ra_ui_word_stats_t w0, w1;
+    ra_present_stats_t before_drag = *ra_present_stats();
     ra_ui_word_stats(ui, &w0);
     int x = app_layout(app) == RA_LAYOUT_LANDSCAPE ? 210 : 120;
     int y = app_layout(app) == RA_LAYOUT_LANDSCAPE ? 145 : 250;
@@ -11071,12 +11109,15 @@ static void sp_play(st_t *st, app_t *app, const char *name)
     ptr_step(app, x, y, 0, 8);
     sp_frame(st, app, &r);
     ra_ui_word_stats(ui, &w1);
+    st_check(st, ra_present_stats()->moves > before_drag.moves && ra_present_stats()->refused == before_drag.refused,
+             "%s: no playing drag fell back to a full repaint", name);
     st_check(st, changes && !followed && w1.moves > w0.moves, "%s: %d word updates while dragging, %d follow ticks",
              name, changes, followed);
     sp_wait(st, app, &r, 800);
     ra_ui_follow(ui);
     ra_ui_scroll_stats_t a, b;
     ra_ui_scroll_stats(ui, &a);
+    ra_present_stats_t before_follow = *ra_present_stats();
     const ra_chapter_t *ch = ch_of(app);
     int end = (int)ch->end_ms;
     for(int t = 0; t < 40000 && app_state(app)->media_ms < end - 500; t += 16) {
@@ -11085,6 +11126,8 @@ static void sp_play(st_t *st, app_t *app, const char *name)
         if(b.glides > a.glides && !ra_ui_scroll_moving(ui)) break;
     }
     ra_ui_scroll_stats(ui, &b);
+    st_check(st, ra_present_stats()->moves > before_follow.moves && ra_present_stats()->refused == before_follow.refused,
+             "%s: no automatic glide fell back to a full repaint", name);
     st_check(st, b.glides > a.glides && r.hi > r.lo, "%s: auto-follow played a complete glide", name);
     if(mock_backend_playing(app_backend(app))) ra_ui_on_play_pause(ui);
     sp_wait(st, app, &r, 320);
@@ -11096,12 +11139,33 @@ static void sp_play(st_t *st, app_t *app, const char *name)
 static void sp_returns(st_t *st, app_t *app, const char *tag)
 {
     sp_run_t r = { .tag = tag };
+    int original = ra_theme_get();
+    /* The hidden Library still has the previous palette when the swipe
+     * starts. Exercise both a cancelled and committed destination. */
+    app_choose_setting(app, RA_UI_SET_THEME, original == RA_THEME_DARK ? RA_THEME_LIGHT : RA_THEME_DARK);
+    app_choose_setting(app, RA_UI_SET_ACCENT, RA_ACCENT_COUNT - 1);
+    sp_wait(st, app, &r, 64);
     sp_drag(st, app, &r, 2, 198, 43, 198, 35, 8, 100, 400);
     st_check(st, !app_library_in_library(app), "%s: short swipe sprang back", tag);
     sp_drag(st, app, &r, 2, 218, 228, 218, 36, 8, 0, 640);
     if(!st_check(st, app_library_in_library(app), "%s: edge swipe returned to Library", tag)) return;
     st_check(st, app_open_library_book(app, 0) == 0, "%s: reopened", tag);
     sp_wait(st, app, &r, 440);
+    ra_ui_t *ui = app_ui_mut(app);
+    if(!ui) return;
+    if(!mock_backend_playing(app_backend(app))) ra_ui_on_play_pause(ui);
+    sp_wait(st, app, &r, 320);
+    sp_drag(st, app, &r, 2, 200, 225, 200, 30, 8, 0, 640);
+    if(!st_check(st, app_library_in_library(app) && mock_backend_playing(app_backend(app)),
+                 "%s: narration survived the edge swipe", tag)) return;
+    app_choose_setting(app, RA_UI_SET_THEME, original);
+    app_choose_setting(app, RA_UI_SET_ACCENT, RA_ACCENT_BLUE);
+    sp_wait(st, app, &r, 80);
+    if(!st_check(st, app_open_library_book(app, 0) == 0 && app_ui_mut(app) == ui,
+                 "%s: reopened the live reader", tag)) return;
+    sp_wait(st, app, &r, 240);
+    ra_ui_on_play_pause(ui);
+    sp_wait(st, app, &r, 80);
     st_check(st, app_show_library(app) == 0 && app_library_in_library(app), "%s: close returned to Library", tag);
     sp_wait(st, app, &r, 440);
     if(st_check(st, app_home_loaded(app), "%s: Home snapshot loaded", tag)) {
@@ -11171,17 +11235,10 @@ static void step_scroll_px(st_t *st, const app_opts_t *base)
             sp_screen(st, app, "library", tn, 120, la.y1 + 40, la.y2 - 30, sp_pos_list, list);
             lv_obj_scroll_to_y(list, 0, LV_ANIM_OFF);
             advance_ms(st, app, 100);
-            lv_obj_t *r0 = app_library_row(app, 0);
-            lv_area_t ra;
-            lv_obj_get_coords(r0, &ra);
-            st_out(st, "    library row 0 at %d,%d..%d,%d, list %d..%d", (int)ra.x1, (int)ra.y1, (int)ra.x2, (int)ra.y2, (int)la.y1, (int)la.y2);
-            cf_tap_obj(app, r0, -1);
-            advance_ms(st, app, 800);
-            if(app_ui_mut(app) == NULL) {
-                st_out(st, "    the row tap after the Library scroll opened nothing: opening book 0 directly");
-                app_open_library_book(app, 0);
-                advance_ms(st, app, 800);
-            }
+            sp_run_t open = { .tag = "row_after_scroll" };
+            sp_tap(st, app, &open, app_library_row(app, 0));
+            sp_wait(st, app, &open, 640);
+            sp_check(st, &open);
         }
         ra_ui_t *ui = app_ui_mut(app);
         if(!st_check(st, ui != NULL, "%s: the book opened", tn)) { ptr_detach(); app_destroy(app); continue; }
@@ -11196,6 +11253,7 @@ static void step_scroll_px(st_t *st, const app_opts_t *base)
         advance_ms(st, app, 600);
         if(st_check(st, ra_ui_settings_open(ui), "%s: Settings open", tn)) {
             sp_palette(st, app, "settings palette", theme);
+            sp_segments(st, app, ra_ui_settings_panel(ui), theme);
             sp_screen(st, app, "settings", tn, 200, 90, 400, sp_pos_settings, ra_ui_settings_panel(ui));
             sb_tap(app, ra_setpanel_back(ra_ui_settings_panel(ui)));
             advance_ms(st, app, 600);

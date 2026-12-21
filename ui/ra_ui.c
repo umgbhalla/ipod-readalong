@@ -2921,7 +2921,11 @@ static void settle_rest(ra_ui_t *ui)
  * lead, a hidden reader or the Instant setting jump instead. */
 static void glide_to(ra_ui_t *ui, int32_t y, uint32_t ms, int kind)
 {
-    int hidden = ui_panel(ui) || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN);
+    /* During a slide the displayed layers are immutable snapshots.
+     * Advance the hidden model once. No animation may compete for that
+     * surface while the gesture owns it. */
+    int hidden = ui_panel(ui) || ui->sheet_open || ui->hints || ra_trans_active() ||
+                 lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN);
     if(y == ui->scroll) {
         if(ui->mo.mode == MO_ANIM) motion_stop(ui);
         return;

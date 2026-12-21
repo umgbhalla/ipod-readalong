@@ -5,7 +5,9 @@
 
 #include "lvgl.h"
 
-#define RA_SCROLL_TICK_MS 8
+/* RC6 can issue a second callback immediately after a slow draw. Leave
+ * room for jitter at 60 Hz without advancing the same pulse twice. */
+#define RA_SCROLL_TICK_MS 12
 #define RA_SCROLL_SAMPLES 8
 
 typedef struct {

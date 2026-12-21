@@ -1084,7 +1084,8 @@ int ra_comp_edges_strips(lv_obj_t *o, lv_area_t *top, lv_area_t *bottom)
  * strip drawn on the real display can mark that strip valid again. */
 static struct {
     edges_t *owner;
-    uint32_t *pixels;
+    uint32_t *pixels, *ink;
+    int pitch;
     uint32_t generation, paper;
     uint8_t *surface;
     lv_area_t area[2];
@@ -1100,12 +1101,17 @@ static bool edge_rows(edges_t *g, lv_draw_buf_t *buf, lv_area_t strips[2])
     if(w <= 0 || h <= 0 || strips[0].x1 < 0 || strips[0].x2 >= buf->header.w ||
        strips[0].y1 < 0 || strips[1].y2 >= buf->header.h || strips[0].y2 >= strips[1].y1) return false;
     uint32_t gen;
-    uint32_t *raw = ra_trans_scratch((uint32_t)w * h * sizeof(*raw), &gen);
+    /* One uint16 count and at most w offsets per row, word aligned.
+     * Raw pixels + offsets fit a single slide even at 408 x 80. */
+    int pitch = (w + 2) / 2;
+    uint32_t *raw = ra_trans_scratch((uint32_t)(w + pitch) * h * sizeof(*raw), &gen);
     if(!raw || (uintptr_t)raw % 4) return false;
     if(saved.owner != g || saved.generation != gen || saved.surface != buf->data || saved.paper != PAL->paper ||
        !lv_area_is_equal(&strips[0], &saved.area[0]) || !lv_area_is_equal(&strips[1], &saved.area[1])) {
         saved.owner = g;
         saved.pixels = raw;
+        saved.ink = raw + w * h;
+        saved.pitch = pitch;
         saved.generation = gen;
         saved.surface = buf->data;
         saved.paper = PAL->paper;
@@ -1119,6 +1125,27 @@ static bool edge_rows(edges_t *g, lv_draw_buf_t *buf, lv_area_t strips[2])
 static uint32_t *raw_strip(int top)
 {
     return saved.pixels + (top ? 0 : lv_area_get_size(&saved.area[0]));
+}
+
+/* An edge row is mostly paper. Retain the x offsets of the ink so each
+ * frame shades only those pixels. UINT16_MAX requests a scan of the next
+ * raw row after LVGL changes any of its glyphs, or a row enters the fade. */
+static uint32_t *ink_strip(int top)
+{
+    return saved.ink + (top ? 0 : lv_area_get_height(&saved.area[0]) * saved.pitch);
+}
+
+static void shift_ink(int top, int h, int dy)
+{
+    uint32_t *p = ink_strip(top);
+    int retained = h - LV_ABS(dy), pitch = saved.pitch;
+    if(retained > 0) {
+        int from = dy < 0 ? -dy : 0;
+        ra_present_copy(p + (from + dy) * pitch, p + from * pitch, retained * pitch);
+    }
+    int first = dy < 0 ? LV_MAX(0, retained) : 0;
+    int end = dy < 0 ? h : LV_MIN(h, dy);
+    for(int y = first; y < end; y++) ((uint16_t *)(p + y * pitch))[0] = UINT16_MAX;
 }
 
 static void edges_delete_cb(lv_event_t *e)
@@ -1146,7 +1173,7 @@ static void flush_layer(lv_layer_t *l)
 #if defined(__GNUC__) && !defined(__clang__)
 __attribute__((optimize("O3")))
 #endif
-static void fade_rows(lv_draw_buf_t *b, int x0, int y0, const lv_area_t *a, lv_area_t c, int top, uint32_t *raw)
+static void fade_rows(lv_draw_buf_t *b, int x0, int y0, const lv_area_t *a, lv_area_t c, int top, uint32_t *raw, ra_panel_map_t panel, uint32_t *ink)
 {
     int n = lv_area_get_height(a);
     const ra_depth_prof_t *f = fade_ramp(n);
@@ -1163,17 +1190,30 @@ static void fade_rows(lv_draw_buf_t *b, int x0, int y0, const lv_area_t *a, lv_a
             uint32_t *dst = raw + (y - a->y1) * lv_area_get_width(a) + c.x1 - a->x1;
             ra_present_copy(dst, p, w);
         }
-        if(o <= LV_OPA_MIN) continue;
-        if(o >= LV_OPA_MAX) {
-            for(int x = 0; x < w; x++) p[x] = 0xff000000u | paper;
-            continue;
-        }
+        /* A moved paper pixel is already paper on both surfaces. Only
+         * publish pixels whose ink weight depends on their new row. */
+        if(o <= LV_OPA_MIN) o = 0;
+        if(o >= LV_OPA_MAX) o = 256;
+        uint32_t *rot = panel.base ? panel.base + y * panel.dy + c.x1 * panel.dx : NULL;
         uint32_t inv = 256 - o, sr = (paper & rb) * o, sg = (paper & green) * o;
-        for(int x = 0; x < w; x++) {
+        int count = w;
+        uint16_t *offsets = NULL;
+        if(ink) {
+            offsets = (uint16_t *)(ink + (y - a->y1) * saved.pitch);
+            count = offsets[0];
+            if(count == UINT16_MAX) {
+                count = 0;
+                for(int x = 0; x < w; x++)
+                    if((p[x] & 0xffffffu) != paper) offsets[++count] = (uint16_t)x;
+                offsets[0] = (uint16_t)count;
+            }
+        }
+        for(int j = 0; j < count; j++) {
+            int x = offsets ? offsets[j + 1] : j;
             uint32_t v = p[x];
-            if((v & 0xffffffu) == paper) continue;
             p[x] = 0xff000000u | (((sr + (v & rb) * inv) >> 8) & rb) |
                    (((sg + (v & green) * inv) >> 8) & green);
+            if(rot) rot[x * panel.dx] = p[x];
         }
     }
 }
@@ -1192,9 +1232,12 @@ static int fade_direct(edges_t *g, lv_layer_t *l, const lv_area_t *a, int top)
     if(lv_display_get_render_mode(d) == LV_DISPLAY_RENDER_MODE_DIRECT && b == lv_display_get_buf_active(d) &&
        edge_rows(g, b, strips)) {
         raw = raw_strip(top);
+        uint32_t *ink = ink_strip(top);
+        for(int y = c.y1; y <= c.y2; y++)
+            ((uint16_t *)(ink + (y - a->y1) * saved.pitch))[0] = UINT16_MAX;
         if(lv_area_is_equal(a, &c)) saved.valid |= top ? 1 : 2;
     }
-    fade_rows(b, l->buf_area.x1, l->buf_area.y1, a, c, top, raw);
+    fade_rows(b, l->buf_area.x1, l->buf_area.y1, a, c, top, raw, (ra_panel_map_t){0}, NULL);
     return 1;
 }
 
@@ -1228,14 +1271,25 @@ bool ra_comp_scroll(lv_obj_t *edges, lv_obj_t *obj, lv_area_t view, int32_t dy, 
     bool ok = list ? ra_present_scrolled_area(obj, dy, surface, &view) :
                      ra_present_move(obj, view, lv_obj_get_x(obj), lv_obj_get_y(obj) + dy, surface);
     if(cached) {
+        ra_panel_map_t panel = ra_present_panel(d, surface);
         for(int i = 0; i < 2; i++) {
             lv_area_t a = strips[i];
             if(a.y2 < a.y1) continue;
-            fade_rows(buf, 0, 0, &a, a, i == 0, raw_strip(i == 0));
-            /* The rotated panel shifted its already shaded pixels.
-             * Republish the gradient and any rows that just left it. */
-            if(ok && dy > 0 && i == 0) a.y2 = LV_MIN(view.y2, a.y2 + dy);
-            if(ok && dy < 0 && i == 1) a.y1 = LV_MAX(view.y1, a.y1 + dy);
+            if(ok) shift_ink(i == 0, lv_area_get_height(&a), dy);
+            fade_rows(buf, 0, 0, &a, a, i == 0, raw_strip(i == 0), panel, ink_strip(i == 0));
+            if(!panel.base) ra_present_publish(d, &a);
+            /* The rotated surface shifted shaded rows. Publish unshaded
+             * pixels where those rows crossed into the clear middle. */
+            if(!ok) continue;
+            if(dy > 0 && i == 0) {
+                a.y1 = a.y2 + 1;
+                a.y2 = LV_MIN(view.y2, a.y2 + dy);
+            }
+            else if(dy < 0 && i == 1) {
+                a.y2 = a.y1 - 1;
+                a.y1 = LV_MAX(view.y1, a.y1 + dy);
+            }
+            else continue;
             ra_present_publish(d, &a);
         }
     }

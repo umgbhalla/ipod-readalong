@@ -22,6 +22,11 @@ bool ra_present_shift(lv_draw_buf_t *buf, lv_area_t viewport, int32_t dx, int32_
  * synchronous rotation callback. In portrait the surface is already live. */
 void ra_present_publish(lv_display_t *display, const lv_area_t *area);
 
+/* Write a sparse overlay to a rotated physical panel at logical (x,y):
+ * base[x * dx + y * dy]. A NULL base keeps the normal publish path. */
+typedef struct { uint32_t *base; int32_t dx, dy; } ra_panel_map_t;
+ra_panel_map_t ra_present_panel(lv_display_t *d, void *surface);
+
 /* Move a top-left aligned, opaque or solid-backed LVGL column or panel.
  * Call only while idle or with at least 400 ms of queued playback.
  * Mark any overlapping stationary decorations with ra_present_fixed.

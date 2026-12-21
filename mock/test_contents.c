@@ -711,6 +711,42 @@ static void check_library_playback(lv_display_t *display)
     puts("Library playback passed chapter, pause, progress, idle invalidations and EOF");
 }
 
+/* A short chapter can fit the old touch rectangle yet run under the
+ * status pill. Its last line must still scroll entirely into view. */
+static void check_readable_end(void)
+{
+    char labels[20][24];
+    const char *text[20];
+    uint8_t para[20];
+    int checked = 0;
+    for(int n = 8; n <= 20; n++) {
+        ra_ui_callbacks_t callbacks = { .seek = seek };
+        ra_ui_open_opts_t opts = { .book_title = "Book", .chapter_id = "ch1", .audio_id = "main" };
+        assert(!ra_chapter_init(&chapter, "ch1", "Title", "main", n * 1000, 0, n * 1000));
+        for(int i = 0; i < n; i++) {
+            snprintf(labels[i], sizeof(labels[i]), "Whole line %d.", i);
+            text[i] = labels[i];
+            para[i] = 1;
+            assert(ra_chapter_add_sentence(&chapter, text[i]) == i);
+            assert(ra_chapter_add_cue(&chapter, chapter.text_id[i], 1000*i, 1000*(i+1), RA_CUE_TEXT) == i);
+        }
+        assert(!ra_chapter_finish(&chapter));
+        ra_ui_t *ui = ra_ui_create(lv_screen_active(), &callbacks);
+        assert(ui);
+        ra_ui_open_chapter(ui, &chapter, text, para, &opts);
+        int bottom = ra_ui_row_top(ui, n - 1) + ra_ui_row_height(ui, n - 1);
+        if(bottom > RA_UI_PILL_FIELD && bottom < RA_UI_TEXT_COL_H) {
+            assert(ra_ui_scroll_max(ui) > 0);
+            ra_ui_scroll_to(ui, ra_ui_scroll_max(ui));
+            assert(ra_ui_row_in_view(ui, n - 1));
+            assert(bottom - ra_ui_scroll_y(ui) <= RA_UI_PILL_FIELD);
+            checked++;
+        }
+        ra_ui_destroy(ui);
+    }
+    assert(checked > 0);
+}
+
 static void check_motion(void)
 {
     ra_scroll_t s;
@@ -782,6 +818,7 @@ int main(void)
     check_book(128);
     check_book(2);
     check_rows();
+    check_readable_end();
     check_library_playback(display);
     check_library_settings();
     check_line_count(RA_FONT_VIBES);
