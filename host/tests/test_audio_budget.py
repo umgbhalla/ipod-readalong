@@ -1,4 +1,5 @@
 """Check the real fixed-clock run, then corrupt one signal at a time."""
+import gzip
 from pathlib import Path
 import sys
 import tempfile
@@ -17,6 +18,27 @@ def fixture(stem):
 
 
 class BudgetTests(unittest.TestCase):
+    def test_long_heap_can_pass_during_audio_gaps(self):
+        root = ROOT / "evidence/emulator/audio/g7"
+        with gzip.open(root / "before.txt.gz", "rt") as f:
+            rows, header, skipped = ab.trace_check.parse_text(f.read())
+        self.assertEqual((len(rows), header["lost"], skipped), (30297, 0, 0))
+        result = ab.heap(rows)
+        self.assertEqual(result["errors"], [])
+        self.assertEqual((result["reports"], result["sampled_ms"]), (243, 7307206))
+        errors = ab.soak(rows, root / "before.csv.gz")["errors"]
+        self.assertIn("unexpected mixer empty at line 30526, frame 215377344", errors)
+        self.assertIn("need one uninterrupted playback session", errors)
+
+    def test_release_power_after_ring_wrap(self):
+        rows = fixture("g8/release")
+        for captured in (rows, rows[-256:]):
+            report = ab.power(captured)
+            self.assertEqual(report["errors"], [])
+            self.assertEqual(report["last"], dict(mv=4189, level=15, charger=4))
+            self.assertEqual((report["worker_busy_ms"], report["passes"]), (2939, 2240))
+            self.assertEqual(report["worker_occupancy_pct"], 2.923)
+
     def test_mixer_requires_every_block_and_a_valid_tail(self):
         path = ROOT / "evidence/emulator/audio/g7/pilot.csv"
         self.assertEqual(ab.continuous_mixer(path),

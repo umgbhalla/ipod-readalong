@@ -326,7 +326,7 @@ def main():
             result = soak(entries, args.soak_events)
         else:
             result = heap(entries) if args.heap else budget(entries, args.steady_only)
-    except (OSError, ValueError, TypeError, KeyError, csv.Error, trace_check.TraceError) as exc:
+    except (OSError, EOFError, ValueError, TypeError, KeyError, csv.Error, trace_check.TraceError) as exc:
         parser.error(str(exc))
     if skipped or (header and header.get("lost")):
         result["errors"].append("unreadable or lost trace rows")
