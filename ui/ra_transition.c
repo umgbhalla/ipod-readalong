@@ -338,14 +338,28 @@ static void blit_rect(lv_layer_t *layer, const lv_area_t *clip, const lv_area_t 
     else for(int y = 0; y < h; y++) blit_line(dst + y * stride, src + y * RA_TR_W, w);
 }
 
-static int direct_ok(const lv_layer_t *layer)
+static int tasks_pending(const lv_layer_t *layer)
+{
+    for(const lv_draw_task_t *t = layer->draw_task_head; t; t = t->next)
+        if(t->state != LV_DRAW_TASK_STATE_FINISHED) return 1;
+    return 0;
+}
+
+static int direct_ok(lv_layer_t *layer)
 {
     if(layer->draw_buf == NULL) return 0;
+    if(layer->color_format != LV_COLOR_FORMAT_XRGB8888 && layer->color_format != LV_COLOR_FORMAT_ARGB8888) return 0;
     /* Tasks still to run would land on top of a direct write: only when
-     * everything before the overlay is already in the buffer. */
-    for(const lv_draw_task_t *t = layer->draw_task_head; t; t = t->next)
-        if(t->state != LV_DRAW_TASK_STATE_FINISHED) return 0;
-    return layer->color_format == LV_COLOR_FORMAT_XRGB8888 || layer->color_format == LV_COLOR_FORMAT_ARGB8888;
+     * everything before the overlay is already in the buffer. A task
+     * queued from LV_EVENT_DRAW_TASK_ADDED (the Classic skin's gloss strip)
+     * is not dispatched when it is created, and the single SW unit runs
+     * one task per dispatch, so one can still be waiting here. Run what is
+     * runnable now (synchronous with LV_OS_NONE); anything blocked, such
+     * as a child layer, keeps the LVGL path. The bound is the queue length. */
+    lv_display_t *disp = lv_refr_get_disp_refreshing();
+    for(int guard = 0; guard < 256 && tasks_pending(layer); guard++)
+        if(disp == NULL || !lv_draw_dispatch_layer(disp, layer)) break;
+    return !tasks_pending(layer);
 }
 
 /* Translate only pixels visible at both offsets. On reversal the

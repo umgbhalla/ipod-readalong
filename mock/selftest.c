@@ -3042,7 +3042,7 @@ static uint32_t ep_pixel(const char *bmp, int x, int y);
 static void step_rich_text(st_t *st, const app_opts_t *base)
 {
     const char *id = "29";
-    int fb = st_step_begin(st, id, "F5 rich text (italic/bold/small caps/sup, heading, list, quote, table, footnote sheet on tap, light/dark)");
+    int fb = st_step_begin(st, id, "F5 rich text (italic/bold/small caps/sup, heading, list, quote, table, footnote sheet on tap, light/dark/classic)");
     if(st->o->rich_package_dir == NULL || access(st->o->rich_package_dir, F_OK) != 0) {
         st_check(st, 0, "rich fixture missing (%s): run fixture/make_rich_fixture.py",
                  st->o->rich_package_dir ? st->o->rich_package_dir : "(none)");
@@ -3207,6 +3207,15 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
     st_shot(st, app, "90_rich_reader_dark");
     fg_show_sentence(st, app, s_q);
     st_shot(st, app, "90_rich_blocks_dark");
+    ra_theme_set(RA_THEME_CLASSIC);
+    ra_ui_apply_theme(ui);
+    advance_ms(st, app, 50);
+    fg_show_sentence(st, app, s_em);
+    lv_refr_now(NULL);
+    st_check(st, ra_skin_missing(ra_ui_root(ui)) == 0, "Classic rich reader: all hooked (%d missing)", ra_skin_missing(ra_ui_root(ui)));
+    st_shot(st, app, "90_rich_reader_classic");
+    fg_show_sentence(st, app, s_q);
+    st_shot(st, app, "90_rich_blocks_classic");
     ra_theme_set(RA_THEME_LIGHT);
     ra_ui_apply_theme(ui);
     advance_ms(st, app, 50);
@@ -6547,7 +6556,7 @@ static void tr_shot_path(st_t *st, char *out, size_t cap, const char *name)
 static void step_transitions(st_t *st, const app_opts_t *base)
 {
     const char *id = "27";
-    int fb = st_step_begin(st, id, "F11 interactive transitions: three edges, spring back, 1/3 release, fling, alloc failure, low-lead snap, Slide/Instant, mid-drag goldens light + dark, frame cost");
+    int fb = st_step_begin(st, id, "F11 interactive transitions: three edges, spring back, 1/3 release, fling, alloc failure, low-lead snap, Slide/Instant, mid-drag goldens light + dark + classic, frame cost");
 
     /* 0. settings.cfg: transitions=instant only for the non-default choice. */
     {
@@ -6675,11 +6684,12 @@ static void step_transitions(st_t *st, const app_opts_t *base)
     char rest[1600], mid[1600], dest[1600];
     tr_shot_path(st, rest, sizeof(rest), "f11_rest_reader");
     int timers0 = tr_timer_count();
-    for(int t = 0; t < 2; t++) {
-        const char *tn = t ? "dark" : "light";
+    for(int t = 0; t < 3; t++) {
+        const char *tn = t == 2 ? "classic" : t ? "dark" : "light";
         if(t) {
-            ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
+            ra_ui_choose_setting(ui, RA_UI_SET_THEME, t == 2 ? RA_THEME_CLASSIC : RA_THEME_DARK);
             advance_ms(st, app, 60);
+            st_check(st, ra_theme_get() == (t == 2 ? RA_THEME_CLASSIC : RA_THEME_DARK), "F11 edges: %s theme on", tn);
         }
         for(int k = 0; k < 3; k++) {
             const tr_edge_t *e = &k_tr_edges[k];
@@ -6969,7 +6979,14 @@ static int hs_check_frame(st_t *st, const char *mid, const char *rest, const uin
             uint32_t got = ep_pixel(mid, x, y), want;
             int moving = x >= d;
             if(!moving && x >= d - RA_TR_SHADOW_PX - 2) continue;    /* the shadow strip */
-            if(moving) { want = ep_pixel(rest, x - d, y); n_mov++; }
+            if(moving) {
+                /* The moving Library is its RGB565 snapshot: compare with
+                 * the rest pixel as 565 stores it (Classic's dark text on
+                 * silver sits right at a 5-bit step). */
+                uint32_t r = ep_pixel(rest, x - d, y);
+                want = hs_rgb((uint16_t)(((r >> 8) & 0xF800) | ((r >> 5) & 0x07E0) | ((r & 0xFF) >> 3)), 0);
+                n_mov++;
+            }
             else { want = hs_rgb(home ? home[y * RA_TR_W + x + lag] : RA_TR_HOME_FILL, dim); n_dst++; }
             if(!ep_near(got, want, 10)) {
                 if(bad < 3) st_out(st, "    %s: (%d,%d) %s got %06x want %06x", what, x, y, moving ? "library" : "home",
@@ -6996,7 +7013,7 @@ static int hs_check_frame(st_t *st, const char *mid, const char *rest, const uin
 static void step_home_swipe(st_t *st, const app_opts_t *base)
 {
     const char *id = "42";
-    int fb = st_step_begin(st, id, "F11c swipe out to Home: left-edge drag over the launch Home picture, 1/3 + fling request Home once, park, spring back, refused, Instant, low lead, wallpaper fallback, off-edge/vertical/landscape not offered, goldens light + dark");
+    int fb = st_step_begin(st, id, "F11c swipe out to Home: left-edge drag over the launch Home picture, 1/3 + fling request Home once, park, spring back, refused, Instant, low lead, wallpaper fallback, off-edge/vertical/landscape not offered, goldens light + dark + classic");
     uint16_t *home = hs_load(st->o->home_snapshot);
     st_check(st, home != NULL, "Home picture fixture %s is 240x432 RGB565", st->o->home_snapshot ? st->o->home_snapshot : "(none)");
 
@@ -7044,11 +7061,12 @@ static void step_home_swipe(st_t *st, const app_opts_t *base)
     int timers0 = tr_timer_count();
     uint32_t done0 = ra_trans_count(RA_TR_OUT_DONE);
 
-    for(int t = 0; t < 2; t++) {
-        const char *tn = t ? "dark" : "light";
+    for(int t = 0; t < 3; t++) {
+        const char *tn = t == 2 ? "classic" : t ? "dark" : "light";
+        int gi = t == 2 ? 0 : t;   /* b1/b3 light + classic, b2/b4 dark */
         if(t) {
             ra_library_t *lib = (ra_library_t *)app_library(app);
-            ra_theme_set(RA_THEME_DARK);
+            ra_theme_set(t == 2 ? RA_THEME_CLASSIC : RA_THEME_DARK);
             ra_library_apply_theme(lib);
             advance_ms(st, app, 60);
         }
@@ -7080,7 +7098,7 @@ static void step_home_swipe(st_t *st, const app_opts_t *base)
         snprintf(what, sizeof(what), "home %s mid-drag", tn);
         tr_shot_path(st, mid, sizeof(mid), "f11c_mid");
         app_screenshot(app, mid);
-        snprintf(g, sizeof(g), "b%d_f11c_home_mid_%s", 1 + t, tn);
+        snprintf(g, sizeof(g), "b%d_f11c_home_mid_%s", 1 + gi, tn);
         st_shot(st, app, g);
         hs_check_frame(st, mid, rest, home, far, what);
         tr_hold_release(app, &edge, far, 120);
@@ -7094,7 +7112,7 @@ static void step_home_swipe(st_t *st, const app_opts_t *base)
                  (unsigned)ls->frames, (unsigned)ls->settle_frames);
         tr_shot_path(st, mid, sizeof(mid), "f11c_parked");
         app_screenshot(app, mid);
-        snprintf(g, sizeof(g), "b%d_f11c_home_parked_%s", 3 + t, tn);
+        snprintf(g, sizeof(g), "b%d_f11c_home_parked_%s", 3 + gi, tn);
         st_shot(st, app, g);
         {
             int off = 0, n = 0;
@@ -7303,6 +7321,12 @@ static int sb_catch(st_t *st, app_t *app, sb_shot_t *s, const char *gname, const
              "%s: settled within 220 ms and freed (outcome %d, play %d)", what, ls->outcome, ls->play);
     st_check(st, ls->frames >= 3 && ls->settle_frames == ls->frames,
              "%s: %u frames, all played (no finger)", what, (unsigned)ls->frames);
+    /* Every theme takes the direct blit: a draw task left queued under the
+     * overlay (Classic's gloss strips) once sent each frame down the
+     * unscaled LVGL path. */
+    st_check(st, ls->blit_parts > 0 && ls->direct_parts == ls->blit_parts,
+             "%s: every overlay draw took the direct blit (%u of %u)", what, (unsigned)ls->direct_parts,
+             (unsigned)ls->blit_parts);
     st_check(st, lv_anim_count_running() == 0 || s->kind == RA_TR_LIBRARY, "%s: no animation left", what);
     app_screenshot(app, s->after);
     return 1;
@@ -7446,7 +7470,7 @@ static void sb_tap(app_t *app, lv_obj_t *o)
 static void step_slides_everywhere(st_t *st, const app_opts_t *base)
 {
     const char *id = "29";
-    int fb = st_step_begin(st, id, "F11b slides everywhere: Library open, Back, Contents, chapter, Settings, Library Settings, Contents figure, figure zoom (real taps, mid-flight goldens light + dark, Instant, low lead)");
+    int fb = st_step_begin(st, id, "F11b slides everywhere: Library open, Back, Contents, chapter, Settings, Library Settings, Contents figure, figure zoom (real taps, mid-flight goldens light + dark + classic, every frame on the direct blit, Instant, low lead)");
     if(st->o->figures_package_dir == NULL || access(st->o->figures_package_dir, F_OK) != 0) {
         st_check(st, 0, "figures fixture missing for F11b");
         st_step_end(st, id, fb, NULL, "no figures fixture");
@@ -7487,10 +7511,10 @@ static void step_slides_everywhere(st_t *st, const app_opts_t *base)
     int timers0 = -1;
     int kinds_done[5] = { 0 };
     ra_trans_set_enabled(1);
-    int timers_round[2] = { -1, -1 };
+    int timers_round[3] = { -1, -1, -1 };
 
-    for(int t = 0; t < 2; t++) {
-        const char *tn = t ? "dark" : "light";
+    for(int t = 0; t < 3; t++) {
+        const char *tn = t == 2 ? "classic" : t ? "dark" : "light";
         ra_ui_t *ui;
 
         /* 1. Library -> reader: the reader comes in from the right. */
@@ -7510,6 +7534,10 @@ static void step_slides_everywhere(st_t *st, const app_opts_t *base)
         if(t == 0) timers0 = tr_timer_count();
         if(t == 1 && ra_ui_settings(ui)->theme != RA_THEME_DARK) {
             ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
+            advance_ms(st, app, 40);
+        }
+        if(t == 2 && ra_ui_settings(ui)->theme != RA_THEME_CLASSIC) {
+            ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_CLASSIC);
             advance_ms(st, app, 40);
         }
 
@@ -7742,17 +7770,28 @@ static void step_slides_everywhere(st_t *st, const app_opts_t *base)
             advance_ms(st, app, 40);
             st_check(st, ra_theme_get() == RA_THEME_DARK && !ra_trans_active(), "Dark chosen on the Library's panel");
         }
+        if(t == 1 && gear) {
+            /* The Classic pass: the third Theme segment, same real taps. */
+            ra_trans_set_enabled(0);
+            sb_tap(app, gear);
+            lv_obj_t *cl = app_library_setpanel(app) ? ra_setpanel_segment(app_library_setpanel(app), RA_UI_BTN_SET_CLASSIC - RA_UI_BTN_SET_LIGHT) : NULL;
+            sb_tap(app, cl);
+            sb_tap(app, lsb);
+            ra_trans_set_enabled(1);
+            advance_ms(st, app, 40);
+            st_check(st, ra_theme_get() == RA_THEME_CLASSIC && !ra_trans_active(), "Classic chosen on the Library's panel");
+        }
         advance_ms(st, app, 40);
         timers_round[t] = tr_timer_count();
     }
-    st_check(st, kinds_done[1] == 2 && kinds_done[2] == 2 && kinds_done[3] == 2 && kinds_done[4] == 2,
-             "every kind played in both themes (Library %d, Contents %d, Settings %d, Zoom %d)", kinds_done[1], kinds_done[2],
+    st_check(st, kinds_done[1] == 3 && kinds_done[2] == 3 && kinds_done[3] == 3 && kinds_done[4] == 3,
+             "every kind played in all three themes (Library %d, Contents %d, Settings %d, Zoom %d)", kinds_done[1], kinds_done[2],
              kinds_done[3], kinds_done[4]);
     if(timers0 >= 0) st_out(st, "    timers: %d at the first open, %d now", timers0, tr_timer_count());
     st_check(st, app_library_in_library(app) && timers_round[0] > 0 && timers_round[1] == timers_round[0] &&
-                     lv_anim_count_running() == 0,
-             "back in the Library after each full round: %d then %d timers, no animation left (%d)",
-             timers_round[0], timers_round[1], (int)lv_anim_count_running());
+                     timers_round[2] == timers_round[0] && lv_anim_count_running() == 0,
+             "back in the Library after each full round: %d, %d then %d timers, no animation left (%d)",
+             timers_round[0], timers_round[1], timers_round[2], (int)lv_anim_count_running());
 
     /* 10. Instant: no overlay anywhere, the same switches. */
     {
@@ -8656,6 +8695,23 @@ static void step_search(st_t *st, const app_opts_t *base)
                 st_check(st, ra_ui_bookmarks(ui)[0].tag == RA_UI_TAG_IDEA, "tap again: Idea (%d)", ra_ui_bookmarks(ui)[0].tag);
                 st_check(st, ra_ui_drawer_open(ui), "the chip does not jump (Contents stays)");
                 st_shot(st, app, "40_bookmark_note_light");
+                /* The same chip in Classic: hooked, then back to Light. */
+                ra_theme_set(RA_THEME_CLASSIC);
+                ra_ui_apply_theme(ui);
+                advance_ms(st, app, 50);
+                lv_obj_scroll_to_view_recursive(chip, LV_ANIM_OFF);
+                unsigned miss0 = ra_skin_stats()->missing_h;
+                lv_obj_invalidate(ra_ui_root(ui));
+                lv_refr_now(NULL);
+                st_check(st, ra_skin_missing(ra_ui_root(ui)) == 0, "Classic bookmark note chip: all hooked (%d missing)",
+                         ra_skin_missing(ra_ui_root(ui)));
+                st_check(st, ra_skin_stats()->missing_h == miss0,
+                         "Classic bookmark note chip: every gloss body found a strip of its height (last miss %u px)",
+                         ra_skin_stats()->last_missing_h);
+                st_shot(st, app, "40_bookmark_note_classic");
+                ra_theme_set(RA_THEME_LIGHT);
+                ra_ui_apply_theme(ui);
+                advance_ms(st, app, 50);
             }
             char bm[1600], exp[1600];
             snprintf(bm, sizeof(bm), "%s/the-lantern-keeper.bm", statedir);
@@ -9546,7 +9602,7 @@ static int voc_stage(st_t *st, const char *dir, const char *id)
 static void step_vocalizer(st_t *st, const app_opts_t *base)
 {
     const char *id = "41";
-    int fb = st_step_begin(st, id, "Vocalizer: a text-only book read by the iPod voice, voice badge, same reader");
+    int fb = st_step_begin(st, id, "Vocalizer: a text-only book read by the iPod voice, voice badge, same reader (light, dark, classic)");
 
     char libdir[1400], statedir[1400], booksdir[1500], rec[1600], voc[1600], cmd[3400];
     snprintf(libdir, sizeof(libdir), "%s/voclib", st->sandbox);
@@ -9571,8 +9627,10 @@ static void step_vocalizer(st_t *st, const app_opts_t *base)
                  "voice manifest must parse as vocalizer with no audio or cues (%s)", err);
     }
 
-    for(int theme = APP_THEME_LIGHT; theme <= APP_THEME_DARK; theme++) {
-        const char *tn = theme == APP_THEME_DARK ? "dark" : "light";
+    static const int voc_themes[3] = { APP_THEME_LIGHT, APP_THEME_DARK, APP_THEME_CLASSIC };
+    for(int vt = 0; vt < 3; vt++) {
+        int theme = voc_themes[vt];
+        const char *tn = theme == APP_THEME_CLASSIC ? "classic" : theme == APP_THEME_DARK ? "dark" : "light";
         app_opts_t ao = *base;
         ao.package_dir = NULL;
         ao.library_dir = booksdir;
