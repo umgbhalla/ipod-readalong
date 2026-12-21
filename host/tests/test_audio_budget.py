@@ -1,6 +1,8 @@
 """Check the real fixed-clock run, then corrupt one signal at a time."""
 import gzip
+import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -44,8 +46,7 @@ class BudgetTests(unittest.TestCase):
 
     def test_two_hour_figure_replay(self):
         root = ROOT / "evidence/emulator/audio/g7"
-        with gzip.open(root / "after.txt.gz", "rt") as f:
-            rows, header, skipped = ab.trace_check.parse_text(f.read())
+        rows, header, skipped = ab.load_trace(root / "after.txt.gz")
         self.assertEqual((len(rows), header["lost"], skipped), (31158, 0, 0))
         result = ab.soak(rows, root / "after.csv.gz")
         self.assertEqual(result["errors"], [])
@@ -65,8 +66,7 @@ class BudgetTests(unittest.TestCase):
 
     def test_long_heap_can_pass_during_audio_gaps(self):
         root = ROOT / "evidence/emulator/audio/g7"
-        with gzip.open(root / "before.txt.gz", "rt") as f:
-            rows, header, skipped = ab.trace_check.parse_text(f.read())
+        rows, header, skipped = ab.load_trace(root / "before.txt.gz")
         self.assertEqual((len(rows), header["lost"], skipped), (30297, 0, 0))
         result = ab.heap(rows)
         self.assertEqual(result["errors"], [])
@@ -74,6 +74,30 @@ class BudgetTests(unittest.TestCase):
         errors = ab.soak(rows, root / "before.csv.gz")["errors"]
         self.assertIn("unexpected mixer empty at line 30526, frame 215377344", errors)
         self.assertIn("need one uninterrupted playback session", errors)
+
+    def test_archived_trace_has_to_finish_decompressing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trace.txt"
+            path.write_bytes(b"RAHEAP 0x00400000 0x00400000\n")
+            archive = path.with_suffix(".txt.gz")
+            archive.write_bytes(gzip.compress(path.read_bytes()))
+            self.assertEqual(ab.load_trace(path), ab.load_trace(archive))
+            archive.write_bytes(archive.read_bytes()[:-4])
+            with self.assertRaises(EOFError):
+                ab.load_trace(archive)
+
+    def test_merged_count_mismatch_even_when_zero_lost(self):
+        source = ROOT / "evidence/emulator/audio/g7/after.txt.gz"
+        lines = gzip.decompress(source.read_bytes()).splitlines(keepends=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trace.txt.gz"
+            wrong_header = lines[0].replace(b"count=31158", b"count=31159")
+            for data in (lines[:3] + lines[4:], [wrong_header] + lines[1:]):
+                path.write_bytes(gzip.compress(b"".join(data), compresslevel=1))
+                result = subprocess.run([sys.executable, ab.__file__, "--heap", path],
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("unreadable or lost trace rows", json.loads(result.stdout)["errors"])
 
     def test_release_power_after_ring_wrap(self):
         rows = fixture("g8/release")

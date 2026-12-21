@@ -7,6 +7,7 @@ import gzip
 import json
 from pathlib import Path
 import sys
+import zlib
 
 if __package__:
     from . import trace_check
@@ -340,9 +341,17 @@ def power(entries):
                 passes_per_s=round(1000 * passes / elapsed, 3) if elapsed else None)
 
 
+def load_trace(path):
+    """Read an archived text trace or use the existing text and raw-ring loader."""
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8") as stream:
+            return trace_check.parse_text(stream.read())
+    return trace_check.load(path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("trace", type=Path)
+    parser.add_argument("trace", type=Path, help="text trace, text trace.gz or raw ring image")
     kind = parser.add_mutually_exclusive_group()
     kind.add_argument("--steady-only", action="store_true", help="omit startup check for older traces")
     kind.add_argument("--heap", action="store_true", help="grade heap reports since the last audio open")
@@ -353,7 +362,7 @@ def main():
                       help="grade playing seek handoffs against the guest SFX event CSV")
     args = parser.parse_args()
     try:
-        entries, header, skipped = trace_check.load(args.trace)
+        entries, header, skipped = load_trace(args.trace)
         if args.seek_events:
             result = seeks(entries, read_events(args.seek_events))
         elif args.power:
@@ -362,9 +371,12 @@ def main():
             result = soak(entries, args.soak_events)
         else:
             result = heap(entries) if args.heap else budget(entries, args.steady_only)
-    except (OSError, EOFError, ValueError, TypeError, KeyError, csv.Error, trace_check.TraceError) as exc:
+    except (OSError, EOFError, ValueError, TypeError, KeyError, csv.Error, zlib.error,
+            trace_check.TraceError) as exc:
         parser.error(str(exc))
-    if skipped or (header and header.get("lost")):
+    incomplete = (header and "merged" in header and
+                  not header["count"] == header["merged"] == len(entries))
+    if skipped or incomplete or (header and header.get("lost")):
         result["errors"].append("unreadable or lost trace rows")
     print(json.dumps(result, indent=2))
     return int(bool(result["errors"]))
