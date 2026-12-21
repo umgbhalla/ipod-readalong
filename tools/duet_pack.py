@@ -19,8 +19,8 @@ This converter turns that parity index into the device format:
     stay text cues and are counted separately in alignment-report.json
   * no timings are invented: unmatched/near/audio classification is preserved
   * --reviewed-times can insert listener-checked intervals at unique
-    caption joins or exact starts, or correct an isolated aside inside
-    one continuing sentence (see docs/research/G6.md)
+    caption joins or exact starts, correct an isolated aside inside one
+    sentence, or move a shared sentence boundary (see docs/research/G6.md)
 
 The Mac is used only to run this once during sync. The device reads the
 resulting manifest.json + chapters/*.txt + chapters/*.cues with no Mac, no
@@ -135,10 +135,10 @@ def main(argv=None):
     epub_sha = sha256_file(Path(args.epub))
     hashes = dict(audio_sha256=audio_sha, epub_sha256=epub_sha,
                   duet_sha256=hashlib.sha256(source).hexdigest())
-    reviewed, approved = {}, {}
+    reviewed, approved, boundaries = {}, {}, {}
     if args.reviewed_times:
         try:
-            reviewed, approved = duet_timing.read_review(args.reviewed_times, hashes)
+            reviewed, approved, boundaries = duet_timing.read_review(args.reviewed_times, hashes)
         except (OSError, ValueError) as exc:
             ap.error(f"invalid --reviewed-times: {exc}")
     out = Path(args.out)
@@ -402,6 +402,7 @@ def main(argv=None):
     try:
         evidence = duet_timing.scan(paragraphs, para_info, cues, chapters, reviewed)
         evidence.update(duet_timing.continuations(cues, para_info, chapters, approved))
+        evidence["boundaries"] = duet_timing.move_boundaries(cues, chapters, boundaries)
     except ValueError as exc:
         ap.error(f"invalid --reviewed-times: {exc}")
     evidence["sources"] = hashes

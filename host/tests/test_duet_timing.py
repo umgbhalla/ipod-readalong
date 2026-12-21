@@ -69,6 +69,64 @@ class DuetTimingTests(unittest.TestCase):
         self.assertFalse(audit["recovered"])
         self.assertEqual(len(rows), 2)
 
+    def test_boundary_only_moves_the_reviewed_edge(self):
+        audit, before = self.pack()
+        self.assertEqual(audit["boundaries"], [])
+        for cut in (3200, 4300):
+            move = dict(left_tid=before[0][0], right_tid=before[1][0], old_ms=4000, new_ms=cut)
+            checked, after = self.pack(dict(**audit["sources"], intervals=[], boundaries=[move]))
+            self.assertEqual(checked["boundaries"], [move])
+            self.assertEqual(checked["recovered"], [])
+            self.assertEqual(after, [[before[0][0], "0", str(cut), "text"],
+                                     [before[1][0], str(cut), "8000", "text"]])
+        self.assertEqual(self.pack(), (audit, before))
+
+    def test_stale_or_malformed_boundaries_leave_existing_package_intact(self):
+        audit, rows = self.pack()
+        move = dict(left_tid=rows[0][0], right_tid=rows[1][0], old_ms=4000, new_ms=3900)
+        for bad in (None, {}, [None], [move, move], [dict(move, old_ms=4001)],
+                    [dict(move, new_ms=4000)], [dict(move, new_ms=3999.0)],
+                    [dict(move, new_ms=True)], [dict(move, new_ms=119)],
+                    [dict(move, new_ms=7881)], [dict(move, left_tid=self.target)],
+                    [dict(move, right_tid=rows[0][0])], [dict(move, extra=0)]):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                self.pack(dict(**audit["sources"], intervals=[], boundaries=bad))
+        path = self.root / "package/chapters/ch01.cues"
+        self.assertEqual([r.split("\t") for r in path.read_text().splitlines()], rows)
+
+    def test_boundaries_cannot_replace_reviewed_intervals_or_cross_silence(self):
+        review = self.reviewed()
+        review["intervals"][0]["end_ms"] = 4000
+        _, rows = self.pack(review)
+        move = dict(left_tid=self.target, right_tid=rows[2][0], old_ms=4000, new_ms=3900)
+        with self.assertRaises(SystemExit):
+            self.pack(dict(review, boundaries=[move]))
+        left, right = self.duet["cues"]
+        move["left_tid"] = rows[0][0]
+        for end, kind in ((3.99, "match"), (4.01, "match"), (4, "aside"), (4, "near")):
+            left.update(kind=kind, end=end)
+            audit, _ = self.pack()
+            with self.subTest(end=end, kind=kind), self.assertRaises(SystemExit):
+                self.pack(dict(**audit["sources"], intervals=[], boundaries=[move]))
+        left.update(marks=[3, 4])  # approximate first caption with a marked heading
+        audit, _ = self.pack()
+        result, _ = self.pack(dict(**audit["sources"], intervals=[], boundaries=[move]))
+        self.assertEqual(result["boundaries"], [move])
+
+    def test_multiple_boundaries_cannot_cross_a_caption_or_each_other(self):
+        item = self.interrupted()
+        audit, rows = self.pack()
+        first = dict(left_tid=item["tid"], right_tid=self.target, old_ms=5000, new_ms=5400)
+        second = dict(left_tid=self.target, right_tid=rows[-1][0], old_ms=6000, new_ms=5600)
+        review = dict(**audit["sources"], intervals=[], continuations=[item])
+        result, after = self.pack(dict(review, boundaries=[second, first]))
+        self.assertEqual(result["boundaries"], [first, second])
+        self.assertEqual(after[1][1:3], ["5400", "5600"])
+        for bad in ([dict(first, new_ms=2900)], [first, dict(second, new_ms=5350)],
+                    [first, dict(second, new_ms=5519)]):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                self.pack(dict(review, boundaries=bad))
+
     def interrupted(self):
         self.duet["cues"] = [
             dict(t=0, end=2, text="Early birds", kind="match", p=0, word=0, marks=[0, 1]),

@@ -61,11 +61,26 @@ class Review:
     caption: str | None = None
 
 
+def _edits(rows, name, key, ids, numbers):
+    """An edit must pin both printed IDs and its original position exactly."""
+    if not isinstance(rows, list):
+        raise ValueError(f"expected a list of {name}")
+    result = {}
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != set(ids + numbers)
+                or any(type(row[k]) is not int or row[k] < 0 for k in numbers)
+                or any(not isinstance(row[k], str) or not row[k] for k in ids)
+                or row[ids[0]] == row[ids[1]] or row[key] in result):
+            raise ValueError(f"invalid or repeated entry in {name}")
+        result[row[key]] = row
+    return result
+
+
 def read_review(path, hashes):
     """Check both new cuts and corrections against these three sources."""
     data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys)
-    continuations = data.pop("continuations", []) if isinstance(data, dict) else []
-    if not isinstance(data, dict) or set(data) != set(hashes) | {"intervals"}:
+    required = set(hashes) | {"intervals"}
+    if not isinstance(data, dict) or set(data) - {"continuations", "boundaries"} != required:
         raise ValueError("need the three source hashes and intervals")
     for name, digest in hashes.items():
         if data[name] != digest:
@@ -90,17 +105,11 @@ def read_review(path, hashes):
         if "caption" in row and (not isinstance(caption, str) or not words(caption)):
             raise ValueError(f"empty or invalid caption for {tid}")
         result[tid] = Review(start, end, heard, caption)
-    if not isinstance(continuations, list):
-        raise ValueError("expected a list of continuations")
-    approved = {}
-    for row in continuations:
-        if (not isinstance(row, dict) or set(row) != {"cue", "from_tid", "tid", "start_ms", "end_ms"}
-                or any(type(row[k]) is not int for k in ("cue", "start_ms", "end_ms"))
-                or any(not isinstance(row[k], str) for k in ("from_tid", "tid"))
-                or row["cue"] in approved):
-            raise ValueError("invalid or repeated continuation")
-        approved[row["cue"]] = row
-    return result, approved
+    approved = _edits(data.get("continuations", []), "continuations", "cue",
+                      ("from_tid", "tid"), ("cue", "start_ms", "end_ms"))
+    boundaries = _edits(data.get("boundaries", []), "boundaries", "old_ms",
+                        ("left_tid", "right_tid"), ("old_ms", "new_ms"))
+    return result, approved, boundaries
 
 
 def _same_sentence(cues, i, para_info, tid):
@@ -172,6 +181,45 @@ def continuations(cues, para_info, chapters, approved):
     if len(applied) != len(approved):
         raise ValueError("unmatched continuation review")
     return {"continuation_candidates": candidates, "continued": applied}
+
+
+def move_boundaries(cues, chapters, approved):
+    """Move a shared edge inside two adjoining captions after listening."""
+    if not approved:
+        return []
+    joins = {}
+    for a, b in zip(cues, cues[1:]):
+        old = round(1000 * b["t"])
+        if old in approved and old == round(1000 * a["end"]):
+            if old in joins:
+                raise ValueError(f"ambiguous caption boundary at {old}")
+            joins[old] = a, b
+    applied = []
+    for ch in chapters:
+        rows = ch["rows"]
+        for j, (left, right) in enumerate(zip(rows, rows[1:])):
+            old = left["end"]
+            if old not in joins or right["start"] != old:
+                continue
+            edit = approved[old]
+            new = edit["new_ms"]
+            a, b = joins[old]
+            lo, hi = round(1000 * a["t"]), round(1000 * b["end"])
+            # A chapter heading can have a short approximate first caption.
+            marks = a.get("marks")
+            heading = (j == 0 and left["start"] == lo and a.get("kind") == "near"
+                       and isinstance(marks, list) and len(marks) >= 2 and a.get("word") == marks[0])
+            if (not lo < old < hi or new == old or left["kind"] != "text" or right["kind"] != "text"
+                    or left["text_id"] != edit["left_tid"] or right["text_id"] != edit["right_tid"]
+                    or (left["dkind"] != "match" and not heading) or right["dkind"] != "match"
+                    or (a.get("kind") != "match" and not heading) or b.get("kind") != "match"
+                    or new < max(left["start"], lo) + 120 or new > min(right["end"], hi) - 120):
+                raise ValueError(f"invalid reviewed boundary at {old}")
+            left["end"] = right["start"] = new
+            applied.append(edit)
+    if len(applied) != len(approved):
+        raise ValueError("unmatched boundary review")
+    return applied
 
 
 def _one_correction(heard, caption):
