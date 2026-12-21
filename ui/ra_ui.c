@@ -922,26 +922,34 @@ static int preview_line_h(void)
     return lv_font_get_line_height(ra_font_body);
 }
 
-/* Bytes of t to keep so that its last line [start, end) plus "..." fits the
- * text width: trailing spaces go, then whole words from the end. */
+static int preview_space(char c)
+{
+    return c == ' ' || c == '\n' || c == '\r' || c == '\t';
+}
+
+/* Leave room for dots even when a single word fills the final line.
+ * Back up to a word boundary in the visible prefix only. */
 static int preview_keep_with_dots(const char *t, int start, int end, const lv_font_t *font)
 {
     char lb[200];
     int keep = end;
-    for(;;) {
-        while(keep > start && (t[keep - 1] == ' ' || t[keep - 1] == '\n')) keep--;
-        int n = keep - start;
-        if(n <= 0 || n + 4 > (int)sizeof(lb)) return keep;
-        lv_memcpy(lb, t + start, (size_t)n);
-        lv_memcpy(lb + n, "...", 4);
-        lv_point_t sz;
-        lv_text_get_size(&sz, lb, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        if(sz.x <= RA_UI_SENT_TEXT_W) return keep;
-        int k = keep;
-        while(k > start && t[k - 1] != ' ') k--;
-        if(k <= start) return keep;          /* one long word: leave it */
-        keep = k;
+    if(!preview_space(t[end])) {
+        while(keep && !preview_space(t[keep - 1])) keep--;
     }
+    while(keep > 0) {
+        while(keep && preview_space(t[keep - 1])) keep--;
+        int n = keep - start;
+        if(n <= 0) return keep;
+        if(n + 4 <= (int)sizeof(lb)) {
+            lv_memcpy(lb, t + start, (size_t)n);
+            lv_memcpy(lb + n, "...", 4);
+            lv_point_t sz;
+            lv_text_get_size(&sz, lb, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            if(sz.x <= RA_UI_SENT_TEXT_W) return keep;
+        }
+        while(keep && !preview_space(t[keep - 1])) keep--;
+    }
+    return 0;
 }
 
 /* Ask the same LVGL line breaker for byte offsets only on tall items.
@@ -1109,16 +1117,24 @@ static void rebuild_page(ra_ui_t *ui)
     else {
         lv_obj_move_to_index(ui->preview, -1);
     }
-    if(lines >= 1) {
+    const char *pt = lines ? ui->texts[next] : NULL;
+    int cut = pt && pt[preview_bytes];
+    int keep = cut ? preview_keep_with_dots(pt, last_start, preview_bytes, body) : preview_bytes;
+    if(keep > 0) {
         int h = lines * preview_line_h() + (lines - 1) * RA_UI_TEXT_LINE_SPACE + 2 * RA_UI_SENT_PAD_V;
         /* A cut sentence ends in "..." on its last line (whole words only),
          * so the preview never reads as a truncated rendering. */
-        const char *pt = ui->texts[next];
-        int keep = preview_bytes;
-        if(pt[preview_bytes]) keep = preview_keep_with_dots(pt, last_start, preview_bytes, body);
-        if(keep < preview_bytes || pt[preview_bytes]) lv_label_set_text_fmt(ui->preview, "%.*s...", keep, pt);
+        if(cut) lv_label_set_text_fmt(ui->preview, "%.*s...", keep, pt);
         else lv_label_set_text_fmt(ui->preview, "%.*s", keep, pt);
         ui->stat_lv_sets++;
+        /* A word spanning several lines may have disappeared entirely.
+         * Blank space below the remaining text must still turn the page. */
+        if(cut && keep <= last_start) {
+            lv_point_t size;
+            lv_text_get_size(&size, lv_label_get_text(ui->preview), body, 0, RA_UI_TEXT_LINE_SPACE,
+                             RA_UI_SENT_TEXT_W, LV_TEXT_FLAG_NONE);
+            h = size.y + 2 * RA_UI_SENT_PAD_V;
+        }
         if(lv_obj_get_style_height(ui->preview, LV_PART_MAIN) != h) lv_obj_set_height(ui->preview, h);
         ui_set_hidden(ui, ui->preview, 0);
         ui->preview_sentence = next;

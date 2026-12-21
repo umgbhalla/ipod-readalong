@@ -134,11 +134,22 @@ static int check_pages(ra_ui_t *ui, chapter_view_t *v)
             REQUIRE(lv_obj_get_y(preview) + lv_obj_get_height(preview) <= RA_UI_PAGE_BUDGET);
             REQUIRE(lv_label_get_long_mode(preview) == LV_LABEL_LONG_MODE_WRAP);
             const char *prefix = lv_label_get_text(preview);
-            REQUIRE(*prefix && !strncmp(v->lines[end], prefix, strlen(prefix)));
+            size_t bytes = strlen(prefix);
+            if (strcmp(prefix, v->lines[end])) {
+                REQUIRE(bytes >= 3 && !strcmp(prefix + bytes - 3, "..."));
+                bytes -= 3;
+                REQUIRE(bytes < strlen(v->lines[end]));
+            }
+            REQUIRE(bytes && !strncmp(v->lines[end], prefix, bytes));
             lv_point_t size;
             lv_text_get_size(&size, prefix, ra_font_body, 0, RA_UI_TEXT_LINE_SPACE,
                              RA_UI_SENT_TEXT_W, LV_TEXT_FLAG_NONE);
-            REQUIRE(size.y + 2 * RA_UI_SENT_PAD_V <= lv_obj_get_height(preview));
+            if (size.y + 2 * RA_UI_SENT_PAD_V > lv_obj_get_height(preview)) {
+                fprintf(stderr, "preview overflow: ch=%d page=%d item=%d bytes=%zu need=%d have=%d\n",
+                        current + 1, page + 1, end, bytes, (int)size.y + 2 * RA_UI_SENT_PAD_V,
+                        (int)lv_obj_get_height(preview));
+            }
+            REQUIRE(size.y + 2 * RA_UI_SENT_PAD_V == lv_obj_get_height(preview));
         }
         for (int i = first; i < end; ++i) {
             lv_obj_t *label = ra_ui_sentence_widget(ui, i);

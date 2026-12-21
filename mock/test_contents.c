@@ -338,6 +338,39 @@ static void check_continuations(int family)
     ra_ui_destroy(ui);
 }
 
+/* No partial word before the dots, even if the final word is much wider
+ * than the visible lines. A preview with no complete word has no target. */
+static void check_preview_word(int family)
+{
+    ra_font_family_set(family);
+    char long_word[1201];
+    memset(long_word, 'W', sizeof(long_word) - 1);
+    long_word[sizeof(long_word) - 1] = 0;
+    char prefixed[1250] = "Café ";
+    strcat(prefixed, long_word);
+    for(int first_word = 0; first_word <= 1; first_word++) {
+        const char *text[] = {"Before.", first_word ? prefixed : long_word};
+        assert(!ra_chapter_init(&chapter, "ch1", "Title", "main", 1000, 0, 1000));
+        for(int i = 0; i < 2; ++i) assert(ra_chapter_add_sentence(&chapter, text[i]) == i);
+        assert(ra_chapter_add_cue(&chapter, chapter.text_id[0], 0, 1000, RA_CUE_TEXT) == 0);
+        assert(!ra_chapter_finish(&chapter));
+        assert(!ra_ui_paginate(&chapter, text, NULL, NULL));
+        ra_ui_callbacks_t cb = {0};
+        ra_ui_open_opts_t opts = {.book_title = "Book", .chapter_id = "ch1", .audio_id = "main"};
+        ra_ui_t *ui = ra_ui_create(lv_screen_active(), &cb);
+        ra_ui_open_chapter(ui, &chapter, text, NULL, &opts);
+        assert(ra_ui_preview_sentence(ui) == (first_word ? 1 : -1));
+        lv_obj_t *area = lv_obj_get_parent(ra_ui_sentence_widget(ui, 0));
+        lv_obj_t *preview = lv_obj_get_child(area, -1);
+        assert(lv_obj_is_visible(preview) == first_word);
+        if(first_word) {
+            assert(!strcmp(lv_label_get_text(preview), "Café..."));
+            assert(lv_obj_get_height(preview) == lv_font_get_line_height(ra_font_body) + 2 * RA_UI_SENT_PAD_V);
+        }
+        ra_ui_destroy(ui);
+    }
+}
+
 static int lib_chapter, lib_playing, lib_progress, lib_reads, lib_other_reads, lib_invalidations;
 static int lib_count(void *ctx) { return RA_LIB_MAX_BOOKS; }
 static int lib_now(void *ctx, int *chapter, int *playing)
@@ -451,6 +484,8 @@ int main(void)
     check_line_count(RA_FONT_INTER);
     check_continuations(RA_FONT_VIBES);
     check_continuations(RA_FONT_INTER);
+    check_preview_word(RA_FONT_VIBES);
+    check_preview_word(RA_FONT_INTER);
     for(int illustrated = 0; illustrated <= 1; illustrated++) {
         check_caption(RA_FONT_VIBES, illustrated);
         check_caption(RA_FONT_INTER, illustrated);
