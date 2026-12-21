@@ -61,6 +61,14 @@ Read [G8](../docs/research/G8.md) before comparing recordings.
 
 ## Local thread ownership
 
+When the SDK and runtime advertise `HB_SERVICE_AUDIO_POWER`, local
+playback refreshes the automatic-sleep vote under the decoder gate.
+Pause, end and unload release it. A platform worker owns an independent
+vote when the app is away. This leaves display power under OS control.
+Build with the matching RC4.1 platform SDK or newer. An older runtime
+can still suspend a playing reader after the screen goes dark.
+See [G8](../docs/research/G8.md) for the paired captures.
+
 The local backend uses `ra_refill.h`. It starts one joinable RetailOS
 task with a 64 KiB stack after checking the firmware signatures and heap.
 That task calls `ra_audio_tick` independently of LVGL. A failed spawn

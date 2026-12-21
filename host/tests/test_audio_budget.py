@@ -20,6 +20,30 @@ def fixture(stem):
 
 
 class BudgetTests(unittest.TestCase):
+    def test_dark_display_needs_the_power_service(self):
+        root = ROOT / "evidence/emulator/audio/sleep"
+        for name, frames in (("nobghome", 5941152), ("nolocaldark", 3288096)):
+            with self.subTest(control=name):
+                with self.assertRaisesRegex(ValueError, f"unexpected mixer empty .*frame {frames}"):
+                    ab.continuous_mixer(root / (name + ".csv.gz"))
+        for name, frames in (("pinhome", 6978078), ("pinlocaldark", 6978474),
+                             ("pinfore", 6978079), ("pinlocal", 6978475),
+                             ("crossdark", 6977460), ("crosslocal", 6977901)):
+            with self.subTest(capture=name):
+                rows, header, skipped = ab.load_trace(root / (name + ".txt.gz"))
+                self.assertEqual((header["lost"], skipped), (0, 0))
+                self.assertEqual(ab.continuous_mixer(root / (name + ".csv.gz")),
+                                 dict(completed_blocks=494, frames=frames, events=990))
+                tags = ab.records(rows)
+                self.assertTrue(tags["BGPOWER"][0][1] & 8)
+                if name.startswith("cross"):
+                    self.assertEqual(tags["RAOPEN"][0][1], 1230000)
+                    self.assertEqual([ch for ch, _ in tags["RACHMISS"]], [1])
+                if name in ("pinlocaldark", "crossdark", "crosslocal"):
+                    # Complete PCM does not restore absent timing records.
+                    self.assertEqual(tags["RALOST"], [(88, 0)])
+                    self.assertIn("RALOST", ab.budget(rows)["errors"])
+
     def test_home_uses_the_copied_map_after_app_unload(self):
         rows = fixture("g4/home")
         tags = ab.records(rows)
