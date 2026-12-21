@@ -25,6 +25,20 @@ class ReaderLoadTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load.hud_windows(bad)
 
+    def test_service_capture_checks_both_clocks_and_the_window_count(self):
+        start = "[nano7-replay] 45000000 45000000 trace"
+        stop = "[nano7-replay] 163000000 163000000 trace"
+        lines = ([start, "[nano7-hud] cpu 0.964"] +
+                 ["[nano7-hud] cpu 0.072"] * 319 + [stop])
+        self.assertEqual(load.hud_windows(lines, service=True), [72] * 319)
+        for bad in (hud(), lines[1:], lines[:-1], [start] + lines,
+                    [start, "[nano7-hud] cpu "] + lines[2:],
+                    lines[:1] + lines[2:], lines[:2] + lines[1:],
+                    [start.replace("000 trace", "001 trace")] + lines[1:],
+                    lines[:-1] + [stop.replace("000 trace", "001 trace")]):
+            with self.assertRaises(ValueError):
+                load.hud_windows(bad, service=True)
+
     def test_exact_marker_sequence_and_counter_order(self):
         first = struct.pack("=3Q", 3, 9, 0)
         last = struct.pack("=3Q", 75, 11, 1)

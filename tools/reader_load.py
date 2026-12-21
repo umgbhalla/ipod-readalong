@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the fixed G8 playing replay from NanoEmu HUD and reader_counts.c."""
+"""Measure fixed G8 replays from the NanoEmu HUD and optional instruction counts."""
 import argparse
 import json
 from pathlib import Path
@@ -12,8 +12,12 @@ else:
     import audio_budget
 
 
-def hud_windows(lines):
+def hud_windows(lines, *, service=False):
     """Keep whole 250-sample windows between two replay trace boundaries."""
+    # The 118 s service interval spans 320 windows at the Session 1 clock.
+    # Both replays discard the first window, which crosses the start marker.
+    start, stop, count = (("45000000", "163000000", 319) if service else
+                          ("30040000", "138040000", 292))
     started = False
     samples = []
     for line in lines:
@@ -21,22 +25,32 @@ def hud_windows(lines):
             fields = line.split()
             if len(fields) < 4 or fields[3] != "trace":
                 continue
-            if fields[1] == "30040000":
+            if fields[1] in (start, stop) and fields[1] != fields[2]:
+                raise ValueError("replay boundary did not occur on schedule")
+            if fields[1] == start:
+                if started:
+                    raise ValueError("duplicate replay start")
                 started = True
-            if fields[1] == "138040000":
-                # The first HUD interval straddles the opening boundary.
-                if len(samples) != 293:
+            if fields[1] == stop:
+                if len(samples) != count + 1:
                     break
                 return samples[1:]
         elif started and line.startswith("[nano7-hud] cpu "):
-            value = line.split()[2]
+            fields = line.split()
+            value = fields[2] if len(fields) > 2 else ""
             if not re.fullmatch(r"[01]\.\d{3}", value):
                 raise ValueError("malformed HUD reading")
             permille = int(value.replace(".", ""))
             if permille > 1000 or permille % 4:
                 raise ValueError("expected a fraction of 250 HUD readings")
             samples.append(permille)
-    raise ValueError("expected 292 whole HUD windows in the G8 replay")
+    raise ValueError(f"expected {count} whole HUD windows in the G8 replay")
+
+
+def hud_report(folder, *, service=False):
+    with (folder / "boot.err").open(errors="replace") as log:
+        samples = hud_windows(log, service=service)
+    return dict(hud_windows=len(samples), busy_pct=round(sum(samples) / (10 * len(samples)), 5))
 
 
 def instructions(stream, size, offset, snapshots):
@@ -81,25 +95,27 @@ def measure(folder):
     order = [k for k, _, _ in rows if k in ("RAWORK", "RABUSY")]
     if order != ["RAWORK", "RABUSY"] * 22:
         raise ValueError("expected 22 paired worker reports")
-    with (folder / "boot.err").open(errors="replace") as f:
-        hud = hud_windows(f)
+    hud = hud_report(folder)
     with (folder / "reader-work.bin").open("rb") as f:
         total, app = instructions(f, size, pc - base, len(windows))
     # Snapshot one is already at the end of the first worker interval.
     span = sum(us for _, us in windows[1:])
     return dict(base=hex(base), text_bytes=size, sample_pc=hex(pc), snapshots=len(windows),
                 span_us=span, all_insns=total, app_insns=app, app_per_s=round(app * 1e6 / span),
-                hud_windows=len(hud), busy_pct=round(sum(hud) / (10 * len(hud)), 5),
+                **hud,
                 worker_pct=budget["worker_occupancy_pct"], peak_ui_us=budget["max_ui_us"],
                 margin_us=budget["margin_us"])
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--service-hud", action="store_true",
+                        help="measure guest CPU only in the 45 to 163 s service replay interval")
     parser.add_argument("capture", type=Path, nargs="+", help="G8 profile capture folder")
     args = parser.parse_args()
     try:
         for path in args.capture:
-            print(json.dumps({"capture": path.name, **measure(path)}))
+            result = hud_report(path, service=True) if args.service_hud else measure(path)
+            print(json.dumps({"capture": path.name, **result}))
     except (OSError, ValueError, audio_budget.trace_check.TraceError) as exc:
         parser.error(str(exc))
