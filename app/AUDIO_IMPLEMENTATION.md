@@ -40,6 +40,12 @@ the stream to the local worker at that time. Reopen the book at 1x to
 use the service again. See [the P8 replay](../docs/research/P8.md)
 for the tested versions, compatibility limits and failure controls.
 
+With an SDK that defines `HB_BG_MAX_CUES`, a new service playback
+session copies the book's text cue times once before starting audio.
+After Home, the platform can navigate these occurrences with the
+same next, previous and restart rules. The copy belongs to audiod.
+It is kept on live reattachment. See [G4](../docs/research/G4.md).
+
 Starting with 6f4ee5b, ReadAlong can sample the cached battery value
 while attached to P8. The first playing position save starts a new
 interval. Further saves sample after at least 30 s and on a transition
@@ -437,6 +443,8 @@ stages only the first replacement block. A resume uses the quiet handoff.
 | `RACUM` | cumulative ms inside playing worker ticks including preemption | cumulative playing worker ticks, absent on UI fallback |
 | `P8BTIME` | first playing checkpoint uptime ms | elapsed ms at this foreground reading |
 | `P8BATT` | first cached battery sample for this interval | current value using the RABATT packing |
+| `P8CUES` | text occurrences accepted by the service, 0 on failure | cold map load and copy time in us |
+| `RAKFROM` | last sequence in a foreground seek batch | starting position in ms |
 | `RACHWAIT` | chapter index awaiting hidden layout | current media position ms |
 | `RAUI` | maximum app frame us | mean app frame us |
 | `RACAD` | app frames | elapsed us |

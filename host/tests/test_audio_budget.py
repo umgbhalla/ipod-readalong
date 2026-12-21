@@ -20,6 +20,23 @@ def fixture(stem):
 
 
 class BudgetTests(unittest.TestCase):
+    def test_home_uses_the_copied_map_after_app_unload(self):
+        rows = fixture("g4/home")
+        tags = ab.records(rows)
+        self.assertEqual(tags["BGCUES"], [(tags["P8OPEN"][0][0], 9)])
+        self.assertEqual(tags["P8CUES"], [(9, 9096)])
+        self.assertEqual(tags["P8ATTACH"], [(9614, 1)])
+        self.assertEqual([t for t, _, _ in rows if t in ("RAKEYEV", "UNLOAD", "BGKEY", "LAUNCH")],
+                         ["LAUNCH", "RAKEYEV", "UNLOAD"] + ["BGKEY"] * 6 + ["LAUNCH"])
+        self.assertEqual([code for code, _ in tags["BGKEY"]], [1, 2, 3, 1, 2, 3])
+        self.assertEqual(tags["BGRESULT"], [(4641, 0), (7488, 0), (0, 0),
+                                            (0, 1), (7488, 1), (7488, 1)])
+        self.assertEqual([ms for ms, _ in tags["RAJUMP"]], [7488, 7488])
+        events = ab.read_events(ROOT / "evidence/emulator/audio/g4/home.csv")
+        self.assertEqual([e for e in events if e[0] not in ("take", "complete")],
+                         [("replace", 204782), ("replace", 531268), ("replace", 676700),
+                          ("exit", 985533)])
+
     def test_side_key_replays_with_pause_and_restart(self):
         root = ROOT / "evidence/emulator/audio/g4"
         for suffix, final, frames in (("", 3, 1215371), ("-local", 2, 1215506)):
