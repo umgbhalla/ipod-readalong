@@ -189,7 +189,7 @@ static int s_figures_on = 1;
 static int s_speed = RA_SPEED_1X;   /* settings.cfg speed= (RA_SPEED_*) */
 static int s_sleep_min = 0;         /* settings.cfg sleep= (minutes, 0 = off) */
 static ra_settings_t s_cfg = {       /* the rest of settings.cfg (font=) */
-    .figures_on = 1, .speed = RA_SPEED_1X,
+    .figures_on = 1, .speed = RA_SPEED_1X, .hints = RA_HINTS_ALL,
 };
 
 static ra_figure_t *s_fig;

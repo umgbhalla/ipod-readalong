@@ -1,5 +1,6 @@
 /* ra_widgets.c — shared chrome components, see ra_widgets.h. */
 #include "ra_widgets.h"
+#include "ra_depth.h"
 #include "src/misc/lv_text_private.h"   /* the line breaks lv_label uses */
 
 #define HEX(c) lv_color_hex(c)
@@ -115,7 +116,7 @@ static void mirror(lv_obj_t *obj, lv_state_t st)
     for(uint32_t i = 0; i < n; i++) {
         lv_obj_t *c = lv_obj_get_child(obj, (int32_t)i);
         if(lv_obj_has_flag(c, LV_OBJ_FLAG_CLICKABLE)) continue;   /* its own control */
-        lv_state_t cur = lv_obj_get_state(c) & (LV_STATE_PRESSED | LV_STATE_CHECKED);
+        lv_state_t cur = lv_obj_get_state(c) & (LV_STATE_PRESSED | LV_STATE_CHECKED | RA_W_STATE_HELD);
         if(cur != st) {
             lv_state_t add = st & (lv_state_t)~cur, rem = cur & (lv_state_t)~st;
             if(add) lv_obj_add_state(c, add);
@@ -130,7 +131,7 @@ static void state_cb(lv_event_t *e)
     lv_obj_t *b = lv_event_get_current_target(e);
     if(b != lv_event_get_target(e)) return;
     checkpoint();
-    mirror(b, lv_obj_get_state(b) & (LV_STATE_PRESSED | LV_STATE_CHECKED));
+    mirror(b, lv_obj_get_state(b) & (LV_STATE_PRESSED | LV_STATE_CHECKED | RA_W_STATE_HELD));
     checkpoint();
 }
 
@@ -139,28 +140,174 @@ void ra_w_follow_state(lv_obj_t *btn)
     if(btn) lv_obj_add_event_cb(btn, state_cb, LV_EVENT_STATE_CHANGED, NULL);
 }
 
+/* ---- Press feedback (depth-system.md section 5) ----------------------------
+ * A pressed control sinks: a well (L-1) inset 4 px is drawn under its
+ * content, the content moves 1 px down, and the well stays 80 ms after the
+ * release (RA_W_STATE_HELD) so a quick tap is seen. A press that turns into
+ * a drag (10 px) loses it at once. One timer for the whole app, one-shot. */
+static lv_obj_t *s_held;
+static lv_timer_t *s_held_timer;
+static lv_point_t s_press_pt;
+
+static int sunk(const lv_obj_t *o)
+{
+    return lv_obj_has_state(o, LV_STATE_PRESSED) || lv_obj_has_state(o, RA_W_STATE_HELD);
+}
+
+void ra_w_clear_held(void)
+{
+    lv_obj_t *o = s_held;
+    s_held = NULL;
+    if(s_held_timer) lv_timer_pause(s_held_timer);
+    if(o) lv_obj_remove_state(o, RA_W_STATE_HELD);
+}
+
+static void held_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    ra_w_clear_held();
+}
+
+static void hold_over(lv_obj_t *o)
+{
+    ra_w_clear_held();
+    if(s_held_timer == NULL) {
+        s_held_timer = lv_timer_create(held_timer_cb, RA_W_HOLD_OVER_MS, NULL);
+        if(s_held_timer == NULL) return;
+    }
+    s_held = o;
+    lv_obj_add_state(o, RA_W_STATE_HELD);
+    lv_timer_set_period(s_held_timer, RA_W_HOLD_OVER_MS);
+    lv_timer_reset(s_held_timer);
+    lv_timer_resume(s_held_timer);
+}
+
+static void press_cb(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_current_target(e);
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *indev = lv_indev_active();
+    if(code == LV_EVENT_PRESSED) {
+        if(s_held && s_held != o) ra_w_clear_held();
+        if(indev) lv_indev_get_point(indev, &s_press_pt);
+    }
+    else if(code == LV_EVENT_PRESSING) {
+        if(indev == NULL || !lv_obj_has_state(o, LV_STATE_PRESSED)) return;
+        lv_point_t p;
+        lv_indev_get_point(indev, &p);
+        int dx = p.x - s_press_pt.x, dy = p.y - s_press_pt.y;
+        if(dx < 0) dx = -dx;
+        if(dy < 0) dy = -dy;
+        if(dx >= RA_W_DRAG_SLOP || dy >= RA_W_DRAG_SLOP) lv_obj_remove_state(o, LV_STATE_PRESSED);
+    }
+    else if(code == LV_EVENT_RELEASED) {
+        /* Still pressed at the release (not dragged off): hold the well. */
+        if(lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;
+        if(lv_obj_has_state(o, LV_STATE_PRESSED)) hold_over(o);
+    }
+    else if(code == LV_EVENT_DELETE) {
+        if(s_held == o) {
+            s_held = NULL;
+            if(s_held_timer) lv_timer_pause(s_held_timer);
+        }
+    }
+    else if(code == LV_EVENT_DRAW_MAIN_BEGIN) {
+        if(!sunk(o)) return;
+        lv_area_t a;
+        lv_obj_get_coords(o, &a);
+        a.x1 += 4; a.y1 += 4; a.x2 -= 4; a.y2 -= 4;
+        int w = lv_area_get_width(&a), h = lv_area_get_height(&a);
+        if(w <= 0 || h <= 0) return;
+        ra_depth_well(lv_event_get_layer(e), &a, (w <= 64 && h <= 64) ? 12 : 8);
+    }
+}
+
+static void press_events(lv_obj_t *btn, int well)
+{
+    lv_obj_add_event_cb(btn, press_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(btn, press_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(btn, press_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(btn, press_cb, LV_EVENT_DELETE, NULL);
+    if(well) lv_obj_add_event_cb(btn, press_cb, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
+}
+
 void ra_w_pressable(lv_obj_t *btn, uint32_t pressed_bg)
 {
+    (void)pressed_bg;   /* rev 2: a well, never an accent flood */
     if(btn == NULL) return;
-    lv_obj_set_style_bg_color(btn, HEX(pressed_bg), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, LV_STATE_PRESSED);
+    press_events(btn, 1);
     ra_w_follow_state(btn);
+}
+
+/* ---- Depth bodies ------------------------------------------------------- */
+static void depth_cb(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_current_target(e);
+    const ra_w_depth_t *d = lv_event_get_user_data(e);
+    if(lv_event_get_code(e) == LV_EVENT_REFR_EXT_DRAW_SIZE) {
+        if(d->shadow != RA_W_DEPTH_NONE) lv_event_set_ext_draw_size(e, ra_depth_shadow_ext(d->shadow));
+        return;
+    }
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    int down = sunk(o), on = lv_obj_has_state(o, LV_STATE_CHECKED);
+    int body = on ? (down ? d->checked_down : d->checked) : (down ? d->down : d->body);
+    if(!on && !down && d->shadow != RA_W_DEPTH_NONE) ra_depth_shadow(layer, &a, d->shadow);
+    if(body != RA_W_DEPTH_NONE) ra_depth_body(layer, &a, body);
+}
+
+void ra_w_depth(lv_obj_t *o, const ra_w_depth_t *d)
+{
+    if(o == NULL || d == NULL) return;
+    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, LV_STATE_CHECKED);
+    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, LV_STATE_CHECKED | LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(o, 0, 0);
+    lv_obj_set_style_border_width(o, 0, LV_STATE_CHECKED);
+    lv_obj_set_style_border_width(o, 0, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(o, depth_cb, LV_EVENT_DRAW_MAIN_BEGIN, (void *)d);
+    lv_obj_add_event_cb(o, depth_cb, LV_EVENT_REFR_EXT_DRAW_SIZE, (void *)d);
+    lv_obj_refresh_ext_draw_size(o);
+    press_events(o, 0);
+    ra_w_follow_state(o);
+}
+
+const ra_w_depth_t ra_w_depth_segment = {
+    RA_DK_SEG_RAISED, RA_DK_SEG_PRESS, RA_DK_SEG_ACCENT, RA_DK_SEG_ACCENT_DOWN, RA_DS_L2_R6_H44,
+};
+const ra_w_depth_t ra_w_depth_fig_row = {
+    RA_DK_FIG_ROW, RA_DK_SEG_PRESS, RA_DK_FIG_ROW, RA_DK_SEG_PRESS, RA_DS_L2_R6_H44,
+};
+const ra_w_depth_t ra_w_depth_card = {
+    RA_DK_CARD, RA_DK_WELL8, RA_DK_CARD, RA_DK_WELL8, RA_DS_L2_R8,
+};
+
+/* Pressed content keeps its colour on the well and sits 1 px lower (the
+ * 96% scale of the spec is not done: a scaled glyph would need a layer per
+ * press and resample the text, see polish-spec section 14). Selected
+ * (CHECKED, accent fill) content takes the on-accent colour. */
+static void sink_style(lv_obj_t *o)
+{
+    lv_obj_set_style_translate_y(o, 1, LV_STATE_PRESSED);
+    lv_obj_set_style_translate_y(o, 1, RA_W_STATE_HELD);
 }
 
 void ra_w_text_states(lv_obj_t *label, uint32_t normal, uint32_t active)
 {
     lv_obj_set_style_text_color(label, HEX(normal), 0);
-    lv_obj_set_style_text_color(label, HEX(active), LV_STATE_PRESSED);
     lv_obj_set_style_text_color(label, HEX(active), LV_STATE_CHECKED);
     lv_obj_set_style_text_color(label, HEX(active), LV_STATE_CHECKED | LV_STATE_PRESSED);
+    sink_style(label);
 }
 
 void ra_w_icon_states(lv_obj_t *img, uint32_t normal, uint32_t active)
 {
     lv_obj_set_style_image_recolor(img, HEX(normal), 0);
-    lv_obj_set_style_image_recolor(img, HEX(active), LV_STATE_PRESSED);
     lv_obj_set_style_image_recolor(img, HEX(active), LV_STATE_CHECKED);
     lv_obj_set_style_image_recolor(img, HEX(active), LV_STATE_CHECKED | LV_STATE_PRESSED);
+    sink_style(img);
 }
 
 lv_obj_t *ra_w_top_bar(lv_obj_t *parent)
@@ -214,16 +361,9 @@ lv_obj_t *ra_w_segment(lv_obj_t *parent, int x, int y, int w, const char *text,
     const ra_palette_t *p = PAL;
     lv_obj_t *b = ra_w_button(parent, x, y, w, RA_W_SEG_H);
     lv_obj_set_style_radius(b, RA_W_SEG_R, 0);
-    lv_obj_set_style_bg_color(b, HEX(p->surface), 0);
-    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(b, 1, 0);
-    lv_obj_set_style_border_color(b, HEX(p->line_strong), 0);
-    lv_obj_set_style_border_opa(b, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_opa(b, LV_OPA_TRANSP, LV_STATE_CHECKED);
-    lv_obj_set_style_border_opa(b, LV_OPA_TRANSP, LV_STATE_PRESSED);
-    lv_obj_set_style_bg_color(b, HEX(p->accent_fill), LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(b, HEX(p->accent_fill), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_color(b, HEX(p->accent_down), LV_STATE_CHECKED | LV_STATE_PRESSED);
+    /* L2 raised; pressed it sinks to a well, selected it is sunk accent
+     * (depth-system.md 5): all pre-rendered 3-slices, no style fill. */
+    ra_w_depth(b, &ra_w_depth_segment);
     lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(b, 4, 0);

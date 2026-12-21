@@ -42,6 +42,7 @@ typedef struct {
     int create_ui;             /* 1 = create the UI (default); 0 = internal only (tests) */
     int quiet;                 /* 1 = suppress app_log output */
     int theme;                 /* --theme: APP_THEME_FILE (settings file / light), _LIGHT or _DARK */
+    int hints;                 /* headless: 1 = keep the first-launch hints (Rev 4); 0 = seen */
 } app_opts_t;
 
 #define APP_THEME_FILE  0

@@ -94,6 +94,22 @@ int ra_w_icon_set(lv_obj_t *img, int icon, int px);
 lv_obj_t *ra_w_button(lv_obj_t *parent, int x, int y, int w, int h);
 /* Pressed look: bg fill while pressed (accent_fill), and children follow
  * the PRESSED / CHECKED state (see header). */
+/* Press feedback (depth-system.md 5): a well inset 4 px, content 1 px down,
+ * held RA_W_HOLD_OVER_MS after the release in RA_W_STATE_HELD, cleared when
+ * the press becomes a drag. pressed_bg is ignored (kept for callers). */
+#define RA_W_STATE_HELD     LV_STATE_USER_1
+#define RA_W_HOLD_OVER_MS   80
+#define RA_W_DRAG_SLOP      10
+/* Drop a hold-over now (before a snapshot). */
+void ra_w_clear_held(void);
+
+/* A depth body drawn by the object itself (RA_DK_* / RA_DS_*, 0xff none):
+ * at rest body + shadow, pressed down, selected checked / checked_down. */
+#define RA_W_DEPTH_NONE 0xff
+typedef struct { uint8_t body, down, checked, checked_down, shadow; } ra_w_depth_t;
+void ra_w_depth(lv_obj_t *o, const ra_w_depth_t *d);
+extern const ra_w_depth_t ra_w_depth_segment, ra_w_depth_fig_row, ra_w_depth_card;
+
 void ra_w_pressable(lv_obj_t *btn, uint32_t pressed_bg);
 void ra_w_follow_state(lv_obj_t *btn);
 /* Child colours: normal, and while the control is pressed or checked. */

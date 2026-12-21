@@ -94,7 +94,7 @@ int ra_settings_format(int theme, int figures_on, char *buf, int cap);
  * Lines are written only when they differ from the default, so a light,
  * figures-on, 1x, no-sleep file stays exactly "theme=light\n":
  *   theme=light|dark   figures=off   speed=0.5|2   sleep=15|30|60   font=inter
- *   transitions=instant (F11; slide is the default)
+ *   transitions=instant (F11; slide is the default)   hints=0..3 (Rev 4)
  * (lines a newer or older build wrote, such as the dropped F7 motion= and
  * key_y_*=, are ignored and not written back).
  * speed is the narration rate choice (RA_SPEED_*); sleep_min is the sleep
@@ -110,7 +110,12 @@ typedef struct {
     int sleep_min;    /* 0, 15, 30 or 60 */
     int font;         /* RA_FONT_VIBES (default) / RA_FONT_INTER: font= (F8) */
     int transitions;  /* RA_TRANS_SLIDE (default) / RA_TRANS_INSTANT: transitions= (F11) */
+    int hints;        /* Rev 4 first-launch hints still to show: RA_HINT_* bits,
+                       * default both; hints=N is written when not the default */
 } ra_settings_t;
+#define RA_HINT_OVERLAY 1   /* the three edge cards, once */
+#define RA_HINT_TOAST   2   /* the toast on the first tap that hits no sentence */
+#define RA_HINTS_ALL    (RA_HINT_OVERLAY | RA_HINT_TOAST)
 #define RA_TRANS_SLIDE   0
 #define RA_TRANS_INSTANT 1
 #ifndef RA_FONT_VIBES

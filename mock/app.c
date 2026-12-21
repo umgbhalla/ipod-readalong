@@ -1350,6 +1350,9 @@ static void mock_load_theme(app_t *a)
         a->sleep_min = s.sleep_min;
         ra_trans_set_enabled(s.transitions == RA_TRANS_SLIDE);
     }
+    /* Headless runs (selftest) start with the hints seen unless a test asks
+     * for them, so every other check sees the plain reader. */
+    if(a->opts.headless && !a->opts.hints) a->cfg.hints = 0;
     if(a->opts.theme == APP_THEME_DARK) theme = RA_THEME_DARK;
     else if(a->opts.theme == APP_THEME_LIGHT) theme = RA_THEME_LIGHT;
     ra_theme_set(theme);
@@ -1480,6 +1483,7 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
     a->speed = RA_SPEED_1X;
     a->sleep_min = 0;
     ra_settings_defaults(&a->cfg);
+    if(a->opts.headless && !a->opts.hints) a->cfg.hints = 0;   /* see mock_load_theme */
     a->fig_heap_largest = MOCK_FIG_HEAP_DEFAULT;
     for(int i = 0; i < RA_PKG_MAX_CHAPTERS; i++) a->chapter_pos[i] = -1;
 

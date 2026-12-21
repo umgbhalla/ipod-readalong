@@ -2,9 +2,14 @@
  * ra_ui.c — shared LVGL reader UI for ReadAlong.
  *
  * Real LVGL widgets for the 240x432 panel, laid out exactly as
- * docs/ux/polish-spec.md (sections 6-9, 13, 14): top bar (Back "Library",
- * Contents, gear), the text column with tint + bar highlight, the two-target
- * status strip, the Contents panel and the Settings panel (ra_setpanel.c).
+ * docs/ux/polish-spec.md (sections 5, 9, 14) and landscape-spec Rev 4 in
+ * portrait: the reader is pure text (12..412) over an L1 state bar
+ * (424..432: progress line + play-state dot). Every control lives in the
+ * drawer (the "sheet", L3, rising from the bottom: Library, gear, chapter,
+ * progress, Contents, Bookmarks, Play/Pause); Settings is a pull down from
+ * the top edge, Library a swipe from the left edge. Errors show as an L4
+ * band over the last text rows, notices as an L4 pill. Depth comes from
+ * pre-rendered assets (ra_depth.c, docs/ux/depth-system.md).
  * Icons are A8 images (ui/icons), never font glyphs. There is no SDL or
  * filesystem access in this file; see ui/ra_ui.h for the host contract.
  *
@@ -31,6 +36,7 @@
 #include "ra_inline.h"
 #include "ra_transition.h"
 #include "ra_present.h"
+#include "ra_depth.h"
 
 /* ---- Palette (current global theme, read at call time) ------------------- */
 #define PAL               (ra_theme())
@@ -49,6 +55,7 @@
 #define COL_MARK_INK      (PAL->mark_ink)
 #define COL_MARK_BAR      (PAL->mark_bar)
 #define COL_WARN          (PAL->warn)
+#define COL_TRACK_        (PAL->track)
 #define HEX(c)            lv_color_hex(c)
 #define FONT_UI           RA_W_FONT_UI
 #define FONT_ROW          RA_W_FONT_ROW
@@ -75,11 +82,13 @@ typedef struct {
 #define MO_FLING 1   /* momentum after a flick */
 #define MO_ANIM  2   /* ease-out glide (follow) or bounce back (overscroll) */
 
-/* Top bar: Back 0..80 | 8 | Contents 88..188 | 8 | gear 196..240. */
-#define MENU_BTN_X     88
-#define MENU_BTN_W     100
-#define MENU_TEXT_W    80
-#define GEAR_X         196
+#define MENU_TEXT_W    80      /* the position text's widest form (host API) */
+#define BAR_DOT_PLAY   1
+#define BAR_DOT_PAUSE  2
+#define BAR_DOT_WARN   3
+#define BAR_DOT_BROWSE 4
+#define BAR_X0         16      /* track 16..224 */
+#define BAR_W          208
 /* Contents rows: pitch 58 (57 + a 1 px rule), recycled window of slots. */
 #define CHAPTER_ROW_H  RA_UI_CONTENTS_ROW_H
 #define BM_ROW_H       RA_UI_BOOKMARK_ROW_H
@@ -123,6 +132,25 @@ struct ra_ui {
     int strip_state, strip_under, strip_follow, b_accent;
     int b_icon_id, a_icon_id;
     char strip_buf[96];
+
+    /* Rev 4: state bar drawing, the drawer (sheet), band, pill, hints */
+    int bar_head, bar_dot;      /* head x (px) and BAR_DOT_* last drawn */
+    lv_obj_t *bar_glyph;        /* now_reading at the head while browsing */
+    lv_obj_t *scrim;            /* the page dim under the resting sheet */
+    lv_obj_t *sheet;
+    lv_obj_t *sh_over, *sh_title, *sh_track, *sh_fill, *sh_pct, *sh_left;
+    lv_obj_t *sh_bm_count, *sh_play_label, *sh_play_time;
+    lv_obj_t *sh_bm_btn;
+    int sheet_open;
+    int sh_title_ch;            /* chapter the title was fitted for */
+    lv_timer_t *sheet_timer;    /* 6 s idle: the sheet closes */
+    lv_obj_t *band, *band_icon, *band_l1, *band_l2;
+    char band_for[64];          /* the error the band was shown for */
+    int band_on;
+    lv_timer_t *band_timer;
+    lv_obj_t *toast, *toast_label;
+    int toast_act;              /* the pill is a target (Back to / Resumed) */
+    lv_obj_t *hints;            /* first-launch overlay, NULL once seen */
 
     /* legacy hidden labels and hooks (host introspection) */
     char status_text[32];       /* host/selftest status word (no widget) */
@@ -423,8 +451,13 @@ static void refresh_bookmark_rows(ra_ui_t *ui);
 static void refresh_figure_rows(ra_ui_t *ui);
 static int bookmark_index(const ra_ui_t *ui, int chapter, int sentence);
 static int current_chapter(const ra_ui_t *ui);
+static int scroll_percent(const ra_ui_t *ui);
+static int sheet_play(ra_ui_t *ui, int open);
+static void sheet_show(ra_ui_t *ui, int open);
+static void strip_action(ra_ui_t *ui);
 
 #define SLEEP_NOTICE "Sleep timer \xC2\xB7 Paused"
+#define HINT_TOAST   "Tap a sentence to listen from it"
 
 static void wire_button(ra_ui_t *ui, lv_obj_t *btn, int id)
 {
@@ -537,39 +570,249 @@ static void ui_set_rect(ra_ui_t *ui, lv_obj_t *o, int x, int y, int w, int h)
 
 /* ---- Widget tree construction ------------------------------------------- */
 
-static void build_top_bar(ra_ui_t *ui)
+/* ---- Rev 4 chrome: state bar, sheet, band, pill, hints -------------------- */
+
+static void bar_draw_cb(lv_event_t *e)
 {
-    ui->chrome_top = ra_w_top_bar(ui->root);
-    bubble(ui->chrome_top);
+    ra_ui_t *ui = lv_event_get_user_data(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t c;
+    lv_obj_get_coords(lv_event_get_current_target(e), &c);
+    int y = c.y1 + (RA_UI_BAR_Y - RA_UI_STRIP_Y);
+    lv_area_t a = { c.x1, y, c.x2, y + RA_UI_BAR_H - 1 };
+    ra_depth_ledge(layer, &a, RA_DEPTH_UP);
+    /* Track 16..224 x 427..429, accent up to the head, the dot on it. */
+    lv_area_t t = { c.x1 + BAR_X0, y + 3, c.x1 + BAR_X0 + BAR_W - 1, y + 4 };
+    ra_depth_fill(layer, &t, COL_TRACK_, 1);
+    if(ui->bar_head > BAR_X0) {
+        lv_area_t f = t;
+        f.x2 = c.x1 + ui->bar_head - 1;
+        ra_depth_fill(layer, &f, COL_ACCENT, 1);
+    }
+    if(ui->bar_dot != BAR_DOT_BROWSE) {
+        uint32_t col = ui->bar_dot == BAR_DOT_PLAY ? COL_ACCENT : ui->bar_dot == BAR_DOT_WARN ? COL_WARN : COL_INK_SOFT;
+        lv_area_t d = { c.x1 + ui->bar_head - 3, y + 1, c.x1 + ui->bar_head + 2, y + 6 };
+        ra_depth_fill(layer, &d, col, 3);
+    }
+}
 
-    ui->chrome_library_btn = ra_w_back_button(ui->chrome_top, "Library", &ui->chrome_library_label);
-    bubble(ui->chrome_library_btn);
-    wire_button(ui, ui->chrome_library_btn, RA_UI_BTN_LIBRARY);
+static void build_state_bar(ra_ui_t *ui)
+{
+    /* Touch 0..240 x 412..432; the ledge is drawn at 424..432 (its contact
+     * shadow 418..424 stays inside this object). No press look: the
+     * drawer's motion is the feedback (depth-system.md 5). */
+    ui->chrome_bottom = ra_w_box(ui->root, 0, RA_UI_STRIP_Y, RA_UI_W, RA_UI_STRIP_H, COL_PAPER, LV_OPA_TRANSP);
+    lv_obj_add_flag(ui->chrome_bottom, LV_OBJ_FLAG_CLICKABLE);
+    bubble(ui->chrome_bottom);
+    lv_obj_add_event_cb(ui->chrome_bottom, bar_draw_cb, LV_EVENT_DRAW_MAIN_BEGIN, ui);
+    ui->b_btn = ui->chrome_bottom;
+    wire_button(ui, ui->b_btn, RA_UI_BTN_STRIP);
+    ui->buttons[RA_UI_BTN_FOLLOW] = ui->b_btn;
+    ui->bar_glyph = ra_w_icon(ui->chrome_bottom, 0, 0, RA_ICON_NOW_READING, 16, COL_ACCENT);
+    lv_obj_add_flag(ui->bar_glyph, LV_OBJ_FLAG_HIDDEN);
+    ui->bar_head = BAR_X0;
+    ui->bar_dot = BAR_DOT_PAUSE;
+    ui->b_icon_id = -1;
+    ui->strip_state = 0;
 
-    /* Contents: contents icon 16 + 4 px + the position label (ink), centred. */
-    lv_obj_t *b = ra_w_button(ui->chrome_top, MENU_BTN_X, 0, MENU_BTN_W, RA_UI_HEADER_H);
-    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(b, 4, 0);
-    ui->menu_icon = ra_w_icon(b, 0, 0, RA_ICON_CONTENTS, 16, COL_ACCENT);
-    ra_w_icon_states(ui->menu_icon, COL_ACCENT, COL_ON_ACCENT);
-    ui->menu_label = lv_label_create(b);
-    lv_obj_remove_style_all(ui->menu_label);
-    lv_obj_remove_flag(ui->menu_label, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_text_font(ui->menu_label, FONT_UI, 0);
-    lv_label_set_long_mode(ui->menu_label, LV_LABEL_LONG_MODE_CLIP);
-    lv_obj_set_style_max_width(ui->menu_label, MENU_TEXT_W, 0);
-    lv_label_set_text(ui->menu_label, "Contents");
-    ra_w_text_states(ui->menu_label, COL_INK, COL_ON_ACCENT);
-    ra_w_pressable(b, COL_ACCENT_FILL);
-    ui->menu_btn = b;
-    bubble(b);
-    wire_button(ui, b, RA_UI_BTN_DRAWER_TOGGLE);
+    /* Legacy hidden hooks (never drawn, never clickable). */
+    ui->rewind_btn = ra_w_button(ui->root, 0, 0, 1, 1);
+    lv_obj_add_flag(ui->rewind_btn, LV_OBJ_FLAG_HIDDEN);
+    wire_button(ui, ui->rewind_btn, RA_UI_BTN_REWIND15);
+    ui->save_btn = ra_w_button(ui->root, 0, 0, 1, 1);
+    lv_obj_add_flag(ui->save_btn, LV_OBJ_FLAG_HIDDEN);
+    wire_button(ui, ui->save_btn, RA_UI_BTN_BOOKMARK);
+    ui->chrome_open = 1;
+}
 
-    ui->gear_btn = ra_w_icon_button(ui->chrome_top, GEAR_X, 0, RA_UI_W - GEAR_X, RA_UI_HEADER_H,
-                                    RA_ICON_SETTINGS, 20, COL_ACCENT, NULL);
+static void sheet_draw_cb(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_current_target(e);
+    if(lv_event_get_code(e) == LV_EVENT_REFR_EXT_DRAW_SIZE) {
+        lv_event_set_ext_draw_size(e, 10);       /* the up profile above it */
+        return;
+    }
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    lv_area_t p = { a.x1, a.y1 - 10, a.x2, a.y1 - 1 };
+    ra_depth_edge(layer, &p, RA_DE_L3_UP);
+    ra_depth_body(layer, &a, RA_DK_SHEET);
+}
+
+static lv_obj_t *sheet_row(ra_ui_t *ui, int y, int icon, int icon_px, const char *text, lv_obj_t **out_label)
+{
+    lv_obj_t *row = ra_w_button(ui->sheet, 0, y, RA_UI_W, RA_UI_SHEET_ROW_H);
+    ra_w_pressable(row, COL_ACCENT_FILL);
+    bubble(row);
+    ra_w_rule(ui->sheet, 20, y, RA_UI_W - 40);
+    int lh = lv_font_get_line_height(FONT_ROW);
+    lv_obj_t *im = ra_w_icon(row, 18 + (20 - icon_px) / 2, (RA_UI_SHEET_ROW_H - icon_px) / 2, icon, icon_px,
+                             COL_ACCENT);
+    ra_w_icon_states(im, COL_ACCENT, COL_ACCENT);
+    lv_obj_t *l = ra_w_label(row, 48, (RA_UI_SHEET_ROW_H - lh) / 2, 120, lh, text, FONT_ROW, COL_INK,
+                             LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
+    ra_w_text_states(l, COL_INK, COL_INK);
+    if(out_label) *out_label = l;
+    return row;
+}
+
+static void scrim_cb(lv_event_t *e);
+static void sheet_timer_cb(lv_timer_t *t);
+
+static void build_sheet(ra_ui_t *ui)
+{
+    /* The page dim at rest: 0..124 (the sheet's corners round over it). */
+    ui->scrim = ra_w_box(ui->root, 0, 0, RA_UI_W, RA_UI_SHEET_Y + 14, 0x000000, RA_DEPTH_DIM_OPA);
+    lv_obj_add_flag(ui->scrim, LV_OBJ_FLAG_CLICKABLE);
+    bubble(ui->scrim);
+    lv_obj_add_event_cb(ui->scrim, scrim_cb, LV_EVENT_CLICKED, ui);
+    lv_obj_add_flag(ui->scrim, LV_OBJ_FLAG_HIDDEN);
+
+    ui->sheet = ra_w_box(ui->root, 0, RA_UI_SHEET_Y, RA_UI_W, RA_UI_SHEET_H, COL_PAPER, LV_OPA_TRANSP);
+    lv_obj_add_flag(ui->sheet, LV_OBJ_FLAG_CLICKABLE);
+    bubble(ui->sheet);
+    lv_obj_add_event_cb(ui->sheet, sheet_draw_cb, LV_EVENT_DRAW_MAIN_BEGIN, ui);
+    lv_obj_add_event_cb(ui->sheet, sheet_draw_cb, LV_EVENT_REFR_EXT_DRAW_SIZE, ui);
+    lv_obj_refresh_ext_draw_size(ui->sheet);
+    int lh = lv_font_get_line_height(FONT_UI);
+
+    lv_obj_t *grab = ra_w_box(ui->sheet, 102, 8, 36, 4, ra_theme_get() == RA_THEME_DARK ? COL_INK_FAINT : PAL->line_strong,
+                              LV_OPA_COVER);
+    lv_obj_set_style_radius(grab, 2, 0);
+
+    /* Library 0..120 x 110..154 (back 20 at 14, "Library" from x 38). */
+    lv_obj_t *lib = ra_w_button(ui->sheet, 0, 0, 120, 44);
+    ra_w_pressable(lib, COL_ACCENT_FILL);
+    bubble(lib);
+    lv_obj_t *im = ra_w_icon(lib, 14, 22, RA_ICON_BACK, 20, COL_ACCENT);
+    ra_w_icon_states(im, COL_ACCENT, COL_ACCENT);
+    ui->chrome_library_label = ra_w_label(lib, 38, 32 - lh / 2, 80, lh, "Library", FONT_UI, COL_ACCENT,
+                                          LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
+    ra_w_text_states(ui->chrome_library_label, COL_ACCENT, COL_ACCENT);
+    ui->chrome_library_btn = lib;
+    wire_button(ui, lib, RA_UI_BTN_LIBRARY);
+
+    /* Gear 176..240 x 110..154, icon 206..226 x 132..152. */
+    ui->gear_btn = ra_w_button(ui->sheet, 176, 0, 64, 44);
+    ra_w_pressable(ui->gear_btn, COL_ACCENT_FILL);
     bubble(ui->gear_btn);
+    im = ra_w_icon(ui->gear_btn, 30, 22, RA_ICON_SETTINGS, 20, COL_INK_SOFT);
+    ra_w_icon_states(im, COL_INK_SOFT, COL_INK_SOFT);
     wire_button(ui, ui->gear_btn, RA_UI_BTN_SETTINGS);
+
+    /* "Chapter N of M" (baseline 182), the title on two lines (208 / 232). */
+    ui->sh_over = ra_w_label(ui->sheet, 20, 58, 200, lh, "", FONT_UI, COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP,
+                             LV_TEXT_ALIGN_LEFT);
+    /* The title follows the font family (ra_font_head), as screen titles do. */
+    ui->sh_title = ra_w_label(ui->sheet, 20, 79, 200, 48, "", ra_font_head, COL_INK, LV_LABEL_LONG_MODE_WRAP,
+                              LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_style_text_line_space(ui->sh_title, 24 - lv_font_get_line_height(ra_font_head), 0);
+    ui->sh_title_ch = -2;
+    /* Progress 20..220 x 250..252, labels baseline 272. */
+    ui->sh_track = ra_w_box(ui->sheet, 20, 140, 200, 2, COL_TRACK_, LV_OPA_COVER);
+    ui->sh_fill = ra_w_box(ui->sh_track, 0, 0, 0, 2, COL_ACCENT, LV_OPA_COVER);
+    ui->sh_pct = ra_w_label(ui->sheet, 20, 148, 100, lh, "", FONT_UI, COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP,
+                            LV_TEXT_ALIGN_LEFT);
+    ui->sh_left = ra_w_label(ui->sheet, 120, 148, 100, lh, "", FONT_UI, COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP,
+                             LV_TEXT_ALIGN_RIGHT);
+
+    int ry = RA_UI_SHEET_ROW_Y - RA_UI_SHEET_Y;
+    ui->menu_btn = sheet_row(ui, ry, RA_ICON_CONTENTS, 16, "Contents", &ui->menu_label);
+    ui->menu_icon = NULL;
+    ui->b_chev = ra_w_icon(ui->menu_btn, 204, 14, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
+    ra_w_icon_states(ui->b_chev, COL_INK_SOFT, COL_INK_SOFT);
+    wire_button(ui, ui->menu_btn, RA_UI_BTN_DRAWER_TOGGLE);
+    ui->menu_label = NULL;      /* the row says "Contents"; the position is host text only */
+
+    ui->sh_bm_btn = sheet_row(ui, ry + RA_UI_SHEET_ROW_H, RA_ICON_BOOKMARK, 20, "Bookmarks", NULL);
+    ui->sh_bm_count = ra_w_label(ui->sh_bm_btn, 150, (RA_UI_SHEET_ROW_H - lh) / 2, 46, lh, "", FONT_UI, COL_INK_SOFT,
+                                 LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_RIGHT);
+    ra_w_text_states(ui->sh_bm_count, COL_INK_SOFT, COL_INK_SOFT);
+    im = ra_w_icon(ui->sh_bm_btn, 204, 14, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
+    ra_w_icon_states(im, COL_INK_SOFT, COL_INK_SOFT);
+    wire_button(ui, ui->sh_bm_btn, RA_UI_BTN_BOOKMARK_LIST);
+
+    ui->a_btn = sheet_row(ui, ry + 2 * RA_UI_SHEET_ROW_H, RA_ICON_PAUSE, 20, "Pause", &ui->sh_play_label);
+    ui->a_icon = lv_obj_get_child(ui->a_btn, 0);
+    ui->a_icon_id = RA_ICON_PAUSE;
+    ui->sh_play_time = ra_w_label(ui->a_btn, 120, (RA_UI_SHEET_ROW_H - lh) / 2, 100, lh, "", FONT_UI, COL_INK_SOFT,
+                                  LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_RIGHT);
+    ra_w_text_states(ui->sh_play_time, COL_INK_SOFT, COL_INK_SOFT);
+    wire_button(ui, ui->a_btn, RA_UI_BTN_STRIP_A);
+    ui->buttons[RA_UI_BTN_PLAY_PAUSE] = ui->a_btn;
+
+    lv_obj_add_flag(ui->sheet, LV_OBJ_FLAG_HIDDEN);
+    ui->sheet_open = 0;
+    ui->sheet_timer = lv_timer_create(sheet_timer_cb, RA_UI_SHEET_IDLE_MS, ui);
+    if(ui->sheet_timer) lv_timer_pause(ui->sheet_timer);
+}
+
+static const ra_w_depth_t k_band_depth = { RA_DK_BAND, RA_DK_WELL8, RA_DK_BAND, RA_DK_WELL8, RA_DS_L4_R8_H60 };
+static const ra_w_depth_t k_pill_depth = { RA_DK_PILL, RA_DK_PILL, RA_DK_PILL, RA_DK_PILL, RA_DS_L4_R16_H32 };
+static const ra_w_depth_t k_hint_depth = { RA_DK_HINT, RA_DK_HINT, RA_DK_HINT, RA_DK_HINT, RA_DS_L4_R8_H48 };
+
+static void band_cb(lv_event_t *e);
+static void band_timer_cb(lv_timer_t *t);
+static void toast_cb(lv_event_t *e);
+
+static void build_layers(ra_ui_t *ui)
+{
+    int lh = lv_font_get_line_height(FONT_UI);
+    /* Band 12..228 x 352..412: the last three grid rows (L4). */
+    ui->band = ra_w_box(ui->root, 12, RA_UI_BAND_Y, 216, 60, COL_PAPER, LV_OPA_TRANSP);
+    lv_obj_add_flag(ui->band, LV_OBJ_FLAG_CLICKABLE);
+    bubble(ui->band);
+    ra_w_depth(ui->band, &k_band_depth);
+    lv_obj_add_event_cb(ui->band, band_cb, LV_EVENT_CLICKED, ui);
+    ui->band_icon = ra_w_icon(ui->band, 12, 20, RA_ICON_WARNING, 20, COL_WARN);
+    ui->band_l1 = ra_w_label(ui->band, 44, 21 - lh / 2, 164, lh, "", FONT_UI, COL_WARN, LV_LABEL_LONG_MODE_DOTS,
+                             LV_TEXT_ALIGN_LEFT);
+    ui->band_l2 = ra_w_label(ui->band, 44, 41 - lh / 2, 164, lh, "", FONT_UI, COL_INK_SOFT, LV_LABEL_LONG_MODE_DOTS,
+                             LV_TEXT_ALIGN_LEFT);
+    lv_obj_add_flag(ui->band, LV_OBJ_FLAG_HIDDEN);
+    ui->band_timer = lv_timer_create(band_timer_cb, RA_UI_BAND_MS, ui);
+    if(ui->band_timer) lv_timer_pause(ui->band_timer);
+
+    /* Notices: an L4 pill r16, 32 tall, text + 32 wide, centred, 380..412. */
+    ui->toast = ra_w_box(ui->root, 20, RA_UI_TOAST_Y, 200, 32, COL_PAPER, LV_OPA_TRANSP);
+    bubble(ui->toast);
+    ra_w_depth(ui->toast, &k_pill_depth);
+    lv_obj_add_event_cb(ui->toast, toast_cb, LV_EVENT_CLICKED, ui);
+    ui->toast_label = ra_w_label(ui->toast, 16, (32 - lh) / 2, 168, lh, "", FONT_UI, COL_INK,
+                                 LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
+    lv_obj_add_flag(ui->toast, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* First launch (hints & RA_HINT_OVERLAY): the page dims and three L4 cards
+ * point at the edges. Not a target: the first touch anywhere dismisses all
+ * three and still does what it does (root_event_cb). */
+static void build_hints(ra_ui_t *ui)
+{
+    if(ui->hints || !(ui->set.hints & RA_HINT_OVERLAY)) return;
+    ui->hints = ra_w_box(ui->root, 0, 0, RA_UI_W, RA_UI_H, 0x000000, RA_DEPTH_DIM_OPA);
+    static const struct { int y; const char *t; } cards[3] = {
+        { 28, "Pull down from the top: Settings" },
+        { 184, "Swipe from the left edge: Library" },
+        { 344, "Pull up or tap the bar: chapter, contents, play" },
+    };
+    for(int i = 0; i < 3; i++) {
+        lv_obj_t *c = ra_w_box(ui->hints, 16, cards[i].y, 208, 48, COL_PAPER, LV_OPA_TRANSP);
+        ra_w_depth(c, &k_hint_depth);
+        lv_obj_remove_flag(c, LV_OBJ_FLAG_CLICKABLE);
+        ra_w_label(c, 12, 6, 184, 36, cards[i].t, FONT_UI, COL_INK, LV_LABEL_LONG_MODE_WRAP, LV_TEXT_ALIGN_LEFT);
+    }
+}
+
+static void hints_seen(ra_ui_t *ui, int bits)
+{
+    if(!(ui->set.hints & bits)) return;
+    ui->set.hints &= ~bits;
+    if((bits & RA_HINT_OVERLAY) && ui->hints) {
+        lv_obj_delete(ui->hints);
+        ui->hints = NULL;
+    }
+    if(ui->cbs.settings_changed) ui->cbs.settings_changed(ui->cbs.ctx, &ui->set, RA_UI_SET_HINTS);
 }
 
 static void build_reader(ra_ui_t *ui)
@@ -605,64 +848,6 @@ static void build_reader(ra_ui_t *ui)
     ui->marks_page = -1;
     ui->marks_serial = -1;
     ui->pressed_sentence = -1;
-}
-
-static void build_strip(ra_ui_t *ui)
-{
-    /* Two fixed targets, never relaid out: A play/pause 0..48, B 56..240. */
-    ui->chrome_bottom = ra_w_box(ui->root, 0, RA_UI_STRIP_Y, RA_UI_W, RA_UI_STRIP_H, COL_SURFACE, LV_OPA_COVER);
-    bubble(ui->chrome_bottom);
-
-    ui->a_btn = ra_w_icon_button(ui->chrome_bottom, 0, 0, RA_UI_STRIP_A_W, RA_UI_STRIP_H,
-                                 RA_ICON_PLAY, 20, COL_INK, &ui->a_icon);
-    ui->a_icon_id = RA_ICON_PLAY;
-    bubble(ui->a_btn);
-    wire_button(ui, ui->a_btn, RA_UI_BTN_STRIP_A);
-    ui->buttons[RA_UI_BTN_PLAY_PAUSE] = ui->a_btn;
-
-    lv_obj_t *b = ra_w_button(ui->chrome_bottom, RA_UI_STRIP_B_X, 0, RA_UI_W - RA_UI_STRIP_B_X, RA_UI_STRIP_H);
-    lv_obj_set_style_bg_color(b, HEX(COL_SURFACE), 0);
-    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-    int lh = lv_font_get_line_height(FONT_UI);
-    ui->b_icon = ra_w_icon(b, 8, 14, RA_ICON_NOW_READING, 20, COL_ACCENT);
-    ra_w_icon_states(ui->b_icon, COL_ACCENT, COL_ON_ACCENT);
-    lv_obj_add_flag(ui->b_icon, LV_OBJ_FLAG_HIDDEN);
-    ui->b_icon_id = -1;
-    ui->b_text = ra_w_label(b, 8, (RA_UI_STRIP_H - lh) / 2, 144, lh, "", FONT_UI, COL_INK,
-                            LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
-    ra_w_text_states(ui->b_text, COL_INK, COL_ON_ACCENT);
-    ui->b_text2 = ra_w_label(b, 32, 25, 144, lh, "", FONT_UI, COL_INK_SOFT,
-                             LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
-    ra_w_text_states(ui->b_text2, COL_INK_SOFT, COL_ON_ACCENT);
-    lv_obj_add_flag(ui->b_text2, LV_OBJ_FLAG_HIDDEN);
-    /* Fixed-width right-aligned time: a tick redraws only this label. */
-    ui->b_time = ra_w_label(b, 136 - RA_UI_STRIP_B_X, (RA_UI_STRIP_H - lh) / 2, 88, lh, "", FONT_UI,
-                            COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_RIGHT);
-    ra_w_text_states(ui->b_time, COL_INK_SOFT, COL_ON_ACCENT);
-    ui->b_chev = ra_w_icon(b, 212 - RA_UI_STRIP_B_X, 14, RA_ICON_CHEVRON_RIGHT, 20, COL_ON_ACCENT);
-    ra_w_icon_states(ui->b_chev, COL_ON_ACCENT, COL_ON_ACCENT);
-    lv_obj_add_flag(ui->b_chev, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_style_bg_color(b, HEX(COL_ACCENT_FILL), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
-    ra_w_follow_state(b);
-    ui->b_btn = b;
-    bubble(b);
-    wire_button(ui, b, RA_UI_BTN_STRIP);
-    ui->buttons[RA_UI_BTN_FOLLOW] = b;
-    ui->strip_state = 0;
-    /* The top rule is a child made after A and B, so it is drawn over B's
-     * fill: one unbroken line across the strip (not a border: exact
-     * hitboxes, and not covered by an opaque B). */
-    ra_w_rule(ui->chrome_bottom, 0, 0, RA_UI_W);
-
-    /* Legacy hidden hooks (never drawn, never clickable). */
-    ui->rewind_btn = ra_w_button(ui->root, 0, 0, 1, 1);
-    lv_obj_add_flag(ui->rewind_btn, LV_OBJ_FLAG_HIDDEN);
-    wire_button(ui, ui->rewind_btn, RA_UI_BTN_REWIND15);
-    ui->save_btn = ra_w_button(ui->root, 0, 0, 1, 1);
-    lv_obj_add_flag(ui->save_btn, LV_OBJ_FLAG_HIDDEN);
-    wire_button(ui, ui->save_btn, RA_UI_BTN_BOOKMARK);
-    ui->chrome_open = 1;
 }
 
 /* One Contents chapter row slot (pitch 58). */
@@ -712,6 +897,9 @@ static void build_drawer(ra_ui_t *ui)
     ui->done_btn = ra_w_back_button(bar, "Back", NULL);
     bubble(ui->done_btn);
     wire_button(ui, ui->done_btn, RA_UI_BTN_DRAWER_DONE);
+    /* Rev 3/4: no back arrow; the left-edge swipe or a pull down at the top
+     * of the list closes Contents (the hidden button keeps the host API). */
+    lv_obj_add_flag(ui->done_btn, LV_OBJ_FLAG_HIDDEN);
     ui->drawer_title = ra_w_panel_title(bar, "Contents");
 
     ui->chapter_list = ra_w_box(ui->drawer, 0, LIST_Y, RA_UI_W, RA_UI_H - LIST_Y, COL_PAPER, LV_OPA_TRANSP);
@@ -788,6 +976,7 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     ui->fig_from = -1;
     ui->pal = ra_theme();
     ra_settings_defaults(&ui->set);
+    ui->set.hints = 0;          /* the host's settings (ra_ui_set_settings) turn hints on */
     ui->set.theme = ra_theme_get();
     ui->set.font = ra_font_family_get();
     ui->fam = ra_font_family_get();
@@ -805,8 +994,9 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     lv_obj_add_event_cb(ui->root, root_event_cb, LV_EVENT_ALL, ui);
 
     build_reader(ui);
-    build_top_bar(ui);
-    build_strip(ui);
+    build_state_bar(ui);
+    build_layers(ui);
+    build_sheet(ui);
     build_drawer(ui);
     ra_setpanel_cbs_t sc;
     lv_memzero(&sc, sizeof(sc));
@@ -835,8 +1025,10 @@ void ra_ui_destroy(ra_ui_t *ui)
     /* A drag still bound to this reader ends; a completed slide settles on. */
     if(ui->sw.tr == 1 && ra_trans_dragging()) ra_trans_abort();
     motion_stop(ui);
-    lv_timer_t **timers[4] = { &ui->notice_timer, &ui->back_timer, &ui->resumed_timer, &ui->bm_prompt_timer };
-    for(int i = 0; i < 4; i++) {
+    lv_timer_t **timers[6] = { &ui->notice_timer, &ui->back_timer, &ui->resumed_timer, &ui->bm_prompt_timer,
+                               &ui->sheet_timer, &ui->band_timer };
+    ra_w_clear_held();
+    for(int i = 0; i < 6; i++) {
         if(*timers[i]) lv_timer_delete(*timers[i]);
         *timers[i] = NULL;
     }
@@ -1324,7 +1516,10 @@ static int scroll_set(ra_ui_t *ui, int32_t y)
     const ra_trans_env_t *env = ra_trans_env();
     lv_area_t view;
     lv_obj_get_coords(ui->text_area, &view);
-    if(ui->ep.on && !ui->drawer_open && !ui->settings_open && !lead_low() && env &&
+    /* The pixel shift needs nothing stationary over the viewport: not with
+     * the sheet, the band, the pill or the hints over the text. */
+    int over = ui->sheet_open || ui->hints || ra_ui_band(ui) || ra_ui_toast(ui);
+    if(ui->ep.on && !ui->drawer_open && !ui->settings_open && !over && !lead_low() && env &&
        ra_present_move(ui->col, view, 0, -y, env->surface)) {
         /* The position bar is fixed above the moving text. */
         view.x1 = RA_UI_SCROLLBAR_X;
@@ -1749,6 +1944,8 @@ int ra_ui_apply_fonts(ra_ui_t *ui)
     if(ui->fam == to) return 0;
     /* Only the book text and the screen titles follow the family. */
     int writes = ra_font_family_restyle(ui->text_area, ui->fam);
+    writes += ra_font_family_restyle(ui->sheet, ui->fam);      /* the drawer's chapter title */
+    ui->sh_title_ch = -2;
     ra_setpanel_apply_fonts(ui->setp);
     ui->fam = to;
     ui->menu_full[0] = '\0';
@@ -2133,6 +2330,206 @@ static void notice_icon(const char *msg, int *icon, uint32_t *color)
     }
 }
 
+/* ---- Rev 4 rendering of the strip states -----------------------------------
+ * The strip state machine (RA_UI_STRIP_*) is unchanged; what it shows moved:
+ *   following / book end -> the state bar dot (accent playing, ink_soft
+ *                           paused) and the drawer's Play/Pause row;
+ *   browsing             -> the now_reading glyph at the bar's head (a tap on
+ *                           the bar glides back to the voice);
+ *   error                -> the band (4000 ms, a tap or a scroll start), then
+ *                           the warn dot and "No sound" in the drawer;
+ *   notice, Back to, Resumed, The end -> the L4 pill (Back to and Resumed
+ *                           are targets, as strip B was).
+ * Every write is change-only; the bar is invalidated only when its head
+ * pixel or its dot changes. */
+
+static int32_t book_ms_total(const ra_ui_t *ui, int cur, int32_t *before)
+{
+    int n = ui->cbs.chapter_count ? ui->cbs.chapter_count(ui->cbs.ctx) : 0;
+    int32_t total = 0, b = 0;
+    for(int i = 0; i < n; i++) {
+        int32_t d = chapter_ms(ui, i);
+        if(d < 0) return -1;
+        if(i < cur) b += d;
+        total += d;
+    }
+    if(before) *before = b;
+    return total;
+}
+
+/* Chapter progress 0..1000 (narration when there is audio, else the view). */
+static int chapter_permille(const ra_ui_t *ui)
+{
+    ra_chapter_t *ch = ui->chapter;
+    if(ch == NULL) return 0;
+    if(ui->st.has_audio && ch->audio_duration_ms > 0) {
+        int32_t at = ui->st.media_ms - (int32_t)ch->start_ms;
+        int32_t len = (int32_t)ch->audio_duration_ms - (int32_t)ch->start_ms;
+        if(len <= 0) len = (int32_t)ch->audio_duration_ms, at = ui->st.media_ms;
+        if(at < 0) at = 0;
+        if(at > len) at = len;
+        return (int)((int64_t)at * 1000 / len);
+    }
+    return scroll_percent(ui) * 10;
+}
+
+static void render_sheet(ra_ui_t *ui, int state)
+{
+    if(ui->sheet == NULL || !ui->sheet_open) return;
+    ra_chapter_t *ch = ui->chapter;
+    int cur = current_chapter(ui);
+    int total = ui->cbs.chapter_count ? ui->cbs.chapter_count(ui->cbs.ctx) : 0;
+    char buf[64];
+    if(cur >= 0 && total > 0) lv_snprintf(buf, sizeof(buf), "Chapter %d of %d", cur + 1, total);
+    else buf[0] = 0;
+    ui_set_text(ui, ui->sh_over, buf);
+    if(ui->sh_title_ch != cur + 1000 * ui->fam) {
+        ui->sh_title_ch = cur + 1000 * ui->fam;
+        const char *t = (cur >= 0 && ui->cbs.chapter_title) ? ui->cbs.chapter_title(ui->cbs.ctx, cur) : NULL;
+        char fit[160];
+        if(lv_obj_get_style_text_font(ui->sh_title, LV_PART_MAIN) != ra_font_head) {
+            lv_obj_set_style_text_font(ui->sh_title, ra_font_head, 0);
+            lv_obj_set_style_text_line_space(ui->sh_title, 24 - lv_font_get_line_height(ra_font_head), 0);
+        }
+        ra_w_fit_text(fit, (int)sizeof(fit), t ? t : ui->book_title, ra_font_head, 200, 2);
+        ui_set_text(ui, ui->sh_title, fit);
+    }
+    /* % of the book and the time left in it (chapter lengths from the host;
+     * without them the chapter). */
+    int pm = chapter_permille(ui);
+    int32_t before = 0, all = cur >= 0 ? book_ms_total(ui, cur, &before) : -1;
+    int32_t chl = ch ? (int32_t)ch->audio_duration_ms - (int32_t)ch->start_ms : 0;
+    int32_t left;
+    int book_pm;
+    if(all > 0 && chl > 0) {
+        int32_t at = before + (int32_t)((int64_t)chl * pm / 1000);
+        book_pm = (int)((int64_t)at * 1000 / all);
+        left = all - at;
+        char c[16];
+        fmt_clock(c, sizeof(c), left);
+        lv_snprintf(buf, sizeof(buf), "%d%% of book", book_pm / 10);
+        ui_set_text(ui, ui->sh_pct, buf);
+        lv_snprintf(buf, sizeof(buf), "%s left", c);
+        ui_set_text(ui, ui->sh_left, buf);
+    }
+    else {
+        book_pm = pm;
+        lv_snprintf(buf, sizeof(buf), "%d%% of chapter", pm / 10);
+        ui_set_text(ui, ui->sh_pct, buf);
+        ui_set_text(ui, ui->sh_left, "");
+    }
+    int fw = 200 * book_pm / 1000;
+    if(lv_obj_get_style_width(ui->sh_fill, LV_PART_MAIN) != fw) {
+        lv_obj_set_width(ui->sh_fill, fw);
+        ui->stat_lv_sets++;
+    }
+    if(ui->bm_count > 0) lv_snprintf(buf, sizeof(buf), "%d", ui->bm_count);
+    else buf[0] = 0;
+    ui_set_text(ui, ui->sh_bm_count, buf);
+
+    /* Play/Pause row: pause/play, "No sound" when nothing can play. */
+    int a_ok = ui->st.audio_ok && !ui->err1[0] && !book_end(ui);
+    int a_icon = (ui->st.playing && a_ok) ? RA_ICON_PAUSE : RA_ICON_PLAY;
+    const char *word = ui->st.playing && a_ok ? "Pause" : "Play";
+    if(state == RA_UI_STRIP_ERROR) { a_icon = RA_ICON_AUDIO_OFF; word = "No sound"; }
+    else if(book_end(ui) && !ui->st.playing) word = "The end";
+    ui_set_icon(ui, ui->a_icon, a_icon, 20);
+    ui->a_icon_id = a_icon;
+    ui_set_img_color(ui, ui->a_icon, a_ok ? COL_ACCENT : COL_INK_FAINT);
+    ui_set_text(ui, ui->sh_play_label, word);
+    ui_set_text_color(ui, ui->sh_play_label, a_ok ? COL_INK : COL_INK_FAINT);
+    int32_t cl = ch ? (int32_t)ch->audio_duration_ms - ui->st.media_ms : 0;
+    if(cl < 0) cl = 0;
+    char c[16];
+    fmt_clock(c, sizeof(c), cl);
+    lv_snprintf(buf, sizeof(buf), "%s left", c);
+    ui_set_text(ui, ui->sh_play_time, a_ok ? buf : "");
+}
+
+static void band_hide(ra_ui_t *ui)
+{
+    ui->band_on = 0;
+    if(ui->band_timer) lv_timer_pause(ui->band_timer);
+    ui_set_hidden(ui, ui->band, 1);
+}
+
+static void render_chrome(ra_ui_t *ui, int state, int icon, const char *t1, const char *t2, const char *time)
+{
+    (void)time;
+    int panel = ui->drawer_open || ui->settings_open;
+    /* State bar: head and dot. */
+    int pm = chapter_permille(ui);
+    int head = BAR_X0 + 3 + (BAR_W - 6) * pm / 1000;
+    int dot = state == RA_UI_STRIP_ERROR ? BAR_DOT_WARN
+            : ui->strip_follow ? BAR_DOT_BROWSE
+            : (ui->st.playing && ui->st.audio_ok) ? BAR_DOT_PLAY : BAR_DOT_PAUSE;
+    if(head != ui->bar_head || dot != ui->bar_dot) {
+        if(dot == BAR_DOT_BROWSE) ui_set_pos(ui, ui->bar_glyph, head - 8, 0);
+        ui->bar_head = head;
+        ui->bar_dot = dot;
+        lv_obj_invalidate(ui->chrome_bottom);
+        ui->stat_lv_sets++;
+    }
+    ui_set_hidden(ui, ui->bar_glyph, dot != BAR_DOT_BROWSE);
+    ui->b_icon_id = dot == BAR_DOT_BROWSE ? RA_ICON_NOW_READING : icon;
+    {
+        int a_ok = ui->st.audio_ok && !ui->err1[0] && !book_end(ui);
+        ui->a_icon_id = state == RA_UI_STRIP_ERROR ? RA_ICON_AUDIO_OFF
+                      : (ui->st.playing && a_ok) ? RA_ICON_PAUSE : RA_ICON_PLAY;
+        ui_set_clickable(ui, ui->a_btn, a_ok);
+    }
+
+    /* Band: once per error, 4000 ms, until a tap or a scroll start. */
+    if(state == RA_UI_STRIP_ERROR) {
+        char key[64];
+        lv_snprintf(key, sizeof(key), "%s|%s", t1, t2 ? t2 : "");
+        if(lv_strcmp(key, ui->band_for) != 0) {
+            lv_strlcpy(ui->band_for, key, sizeof(ui->band_for));
+            ui->band_on = 1;
+            if(ui->band_timer) {
+                lv_timer_reset(ui->band_timer);
+                lv_timer_resume(ui->band_timer);
+            }
+        }
+        ui_set_icon(ui, ui->band_icon, icon >= 0 ? icon : RA_ICON_WARNING, 20);
+        ui_set_img_color(ui, ui->band_icon, icon == RA_ICON_AUDIO_OFF ? COL_INK_SOFT : COL_WARN);
+        ui_set_text(ui, ui->band_l1, t1);
+        ui_set_text(ui, ui->band_l2, t2 ? t2 : "");
+    }
+    else if(ui->band_for[0]) {
+        ui->band_for[0] = 0;
+        band_hide(ui);
+    }
+    ui_set_hidden(ui, ui->band, !ui->band_on || panel || ui->sheet_open);
+
+    /* Pill: notices and the one-shot states. */
+    const char *pill = NULL;
+    int act = 0;
+    switch(state) {
+        case RA_UI_STRIP_NOTICE: pill = ui->notice; break;
+        case RA_UI_STRIP_BACK_TO: pill = "Back to where I was"; act = 1; break;
+        case RA_UI_STRIP_RESUMED: pill = t1; act = 1; break;
+        case RA_UI_STRIP_BOOK_END: pill = "The end"; break;
+        default: break;
+    }
+    int show = pill && pill[0] && !panel && !ui->sheet_open && !ui->band_on;
+    if(show) {
+        int w = ra_w_text_w(pill, FONT_UI) + 32;
+        if(w > RA_UI_W - 24) w = RA_UI_W - 24;
+        ui_set_rect(ui, ui->toast, (RA_UI_W - w) / 2, RA_UI_TOAST_Y, w, 32);
+        if(lv_obj_get_style_width(ui->toast_label, LV_PART_MAIN) != w - 32) {
+            lv_obj_set_width(ui->toast_label, w - 32);
+            ui->stat_lv_sets++;
+        }
+        ui_set_text(ui, ui->toast_label, pill);
+        ui_set_text_color(ui, ui->toast_label, act ? COL_ACCENT : COL_INK);
+    }
+    ui->toast_act = show && act;
+    ui_set_clickable(ui, ui->toast, ui->toast_act);
+    ui_set_hidden(ui, ui->toast, !show);
+    render_sheet(ui, state);
+}
+
 static void refresh_strip(ra_ui_t *ui)
 {
     ra_chapter_t *ch = ui->chapter;
@@ -2208,61 +2605,8 @@ static void refresh_strip(ra_ui_t *ui)
         }
     }
 
-    /* B fill: accent whenever its tap navigates (rule 3), pressed one step
-     * darker; surface otherwise, pressed accent_fill. */
-    ui_set_bg_color(ui, ui->b_btn, accent ? COL_ACCENT_FILL : COL_SURFACE);
-    if(accent != ui->b_accent) {
-        ui->b_accent = accent;
-        lv_obj_set_style_bg_color(ui->b_btn, HEX(accent ? COL_ACCENT_DOWN : COL_ACCENT_FILL), LV_STATE_PRESSED);
-        ui->stat_lv_sets++;
-    }
-    /* B is a target only while it navigates (accent fill, rule 3): a slot
-     * that shows a status ("Paused 0:48 left", a notice, "Resumed") is a
-     * label, and play/pause lives on A alone, so a press on B never fills a
-     * plain status line with slate and never pauses by surprise. */
-    ui_set_clickable(ui, ui->b_btn, clickable && accent);
-
-    int lh = lv_font_get_line_height(FONT_UI);
-    int x = icon >= 0 ? 32 : 8;
-    ui_set_hidden(ui, ui->b_icon, icon < 0);
-    if(icon >= 0) {
-        ui_set_icon(ui, ui->b_icon, icon, 20);
-        ui_set_img_color(ui, ui->b_icon, accent ? COL_ON_ACCENT : icon_col);
-    }
-    ui->b_icon_id = icon;
-    ui_set_text(ui, ui->b_text, t1);
-    ui_set_text_color(ui, ui->b_text, accent ? COL_ON_ACCENT : t1_col);
-    ui_set_hidden(ui, ui->b_text2, t2 == NULL);
-    if(t2) {
-        ui_set_text(ui, ui->b_text2, t2);
-        ui_set_pos(ui, ui->b_text, x, 5);
-        ui_set_pos(ui, ui->b_text2, x, 25);
-    }
-    else {
-        ui_set_pos(ui, ui->b_text, x, (RA_UI_STRIP_H - lh) / 2);
-    }
-    /* Following: the word sits at x 64 (no icon), the time fills 136..224. */
-    int tw = chev >= 0 ? 152 - x : (show_time ? 72 : 176 - x);
-    if(lv_obj_get_style_width(ui->b_text, LV_PART_MAIN) != tw) {
-        lv_obj_set_width(ui->b_text, tw);
-        ui->stat_lv_sets++;
-    }
-    ui_set_hidden(ui, ui->b_time, !show_time);
-    ui_set_text(ui, ui->b_time, show_time ? tbuf : "");
-    ui_set_hidden(ui, ui->b_chev, chev < 0);
-    if(chev >= 0) ui_set_icon(ui, ui->b_chev, chev, 20);
-
-    /* A: always play/pause; play in ink_faint and not clickable at the
-     * book end; audio_off in ink_faint without usable audio, so the greyed
-     * control says why it cannot play. */
-    int a_ok = ui->st.audio_ok && !ui->err1[0] && !book_end(ui);
-    int a_icon = (ui->st.playing && a_ok) ? RA_ICON_PAUSE : RA_ICON_PLAY;
-    if(state == RA_UI_STRIP_ERROR) a_icon = RA_ICON_AUDIO_OFF;   /* every error: nothing plays */
-    ui_set_icon(ui, ui->a_icon, a_icon, 20);
-    ui->a_icon_id = a_icon;
-    ui_set_img_color(ui, ui->a_icon, a_ok ? COL_INK : COL_INK_FAINT);
-    ui_set_clickable(ui, ui->a_btn, a_ok);
-
+    (void)icon_col; (void)t1_col; (void)accent; (void)clickable; (void)chev;
+    render_chrome(ui, state, icon, t1, t2, show_time ? tbuf : "");
     /* Text for hosts and tests: words, second line and time joined. */
     lv_snprintf(ui->strip_buf, sizeof(ui->strip_buf), "%s%s%s%s%s", t1, t2 ? " " : "", t2 ? t2 : "",
                 show_time ? " " : "", show_time ? tbuf : "");
@@ -2292,7 +2636,7 @@ static int scroll_percent(const ra_ui_t *ui)
  * percent does. */
 static void refresh_menu(ra_ui_t *ui)
 {
-    if(ui->menu_label == NULL || ui->chapter == NULL) return;
+    if(ui->chapter == NULL) return;
     char buf[32];
     int cur = current_chapter(ui);
     int total = ui->cbs.chapter_count ? ui->cbs.chapter_count(ui->cbs.ctx) : ui->chapter_btn_count;
@@ -2318,9 +2662,13 @@ static void refresh_menu(ra_ui_t *ui)
  * redraws beneath it). */
 static void reader_hidden(ra_ui_t *ui, int hidden)
 {
-    lv_obj_t *nodes[4] = { ui->chrome_top, ui->text_area, ui->chrome_bottom, NULL };
+    lv_obj_t *nodes[3] = { ui->text_area, ui->chrome_bottom, NULL };
     for(int i = 0; nodes[i]; i++) ui_set_hidden(ui, nodes[i], hidden);
-    if(hidden) ui_set_hidden(ui, ui->sbar, 1);
+    if(hidden) {
+        ui_set_hidden(ui, ui->sbar, 1);
+        ui_set_hidden(ui, ui->band, 1);
+        ui_set_hidden(ui, ui->toast, 1);
+    }
 }
 
 void ra_ui_refresh(ra_ui_t *ui)
@@ -2515,6 +2863,8 @@ void ra_ui_open_chapter(ra_ui_t *ui, ra_chapter_t *ch,
     if(ui == NULL || ch == NULL || opts == NULL) return;
 
     lv_strlcpy(ui->book_title, opts->book_title ? opts->book_title : "", sizeof(ui->book_title));
+    build_hints(ui);            /* first launch only (settings hints) */
+    ui->sh_title_ch = -2;
     ui->chapter = ch;
     ui->last_spoken = -1;
     ui->last_spoken_ch = NULL;
@@ -2706,6 +3056,10 @@ int ra_ui_on_column_tap(ra_ui_t *ui, int y)
     if(ui == NULL) return -1;
     int r = ra_ui_column_hit(ui, y);
     if(r >= 0) ra_ui_on_tap_sentence(ui, r);
+    else if(ui->set.hints & RA_HINT_TOAST) {      /* first tap that hits no sentence */
+        hints_seen(ui, RA_HINT_TOAST);
+        ra_ui_set_notice(ui, HINT_TOAST);
+    }
     /* r == -2, the rows below the chapter's last item: nothing. */
     return r;
 }
@@ -2960,6 +3314,7 @@ static int ui_play(ra_ui_t *ui, int kind, int push, ra_trans_switch_fn sw, int a
         return 0;
     }
     set_pressed_sentence(ui, -1);                    /* the snapshot shows it at rest */
+    ra_w_clear_held();
     return ra_trans_play(kind, push, lv_obj_get_screen(ui->root), sw, ui);
 }
 
@@ -2967,6 +3322,11 @@ static int sw_drawer(void *ctx)
 {
     ra_ui_t *ui = ctx;
     ra_ui_set_drawer_open(ui, ui->tr_arg);
+    if(ui->tr_arg == 2 && ui->drawer_open && ui->bm_header) {    /* at Bookmarks */
+        lv_obj_update_layout(ui->chapter_list);
+        lv_obj_scroll_to_y(ui->chapter_list, lv_obj_get_y(ui->bm_header), LV_ANIM_OFF);
+        ui->scrolled_cur = current_chapter(ui);
+    }
     return ui->drawer_open == (ui->tr_arg ? 1 : 0);
 }
 
@@ -2998,6 +3358,7 @@ static int sw_library(void *ctx)
     if(ui->drawer_open) ra_ui_set_drawer_open(ui, 0);
     if(ui->settings_open) ra_ui_set_settings_open(ui, 0);
     ui_status(ui, "library");
+    if(ui->sheet_open) sheet_show(ui, 0);
     if(cbs.exit_to_library) cbs.exit_to_library(cbs.ctx);     /* may destroy ui */
     lv_obj_t *lib = cbs.library_root ? cbs.library_root(cbs.ctx) : NULL;
     return lib != NULL && !lv_obj_has_flag(lib, LV_OBJ_FLAG_HIDDEN);
@@ -3067,6 +3428,123 @@ int ra_ui_close_figure(ra_ui_t *ui, ra_trans_switch_fn close, void *ctx)
 
 /* ---- Panels --------------------------------------------------------------- */
 
+/* ---- The drawer (sheet) ------------------------------------------------------ */
+
+static void sheet_show(ra_ui_t *ui, int open)
+{
+    open = open ? 1 : 0;
+    if(ui->sheet == NULL) return;
+    if(open && (ui->drawer_open || ui->settings_open)) return;
+    ui->sheet_open = open;
+    ui_set_hidden(ui, ui->sheet, !open);
+    ui_set_hidden(ui, ui->scrim, !open);
+    if(open) {
+        lv_obj_move_to_index(ui->scrim, -1);
+        lv_obj_move_to_index(ui->sheet, -1);
+        if(ui->hints) lv_obj_move_to_index(ui->hints, -1);
+        ui->sh_title_ch = -2;
+        if(ui->sheet_timer) {
+            lv_timer_reset(ui->sheet_timer);
+            lv_timer_resume(ui->sheet_timer);
+        }
+    }
+    else if(ui->sheet_timer) lv_timer_pause(ui->sheet_timer);
+    ra_ui_refresh(ui);
+}
+
+static int sw_sheet(void *ctx)
+{
+    ra_ui_t *ui = ctx;
+    sheet_show(ui, ui->tr_arg);
+    return ui->sheet_open == (ui->tr_arg ? 1 : 0);
+}
+
+/* Open or close the sheet, played (ra_trans_sheet) when slides are on. */
+static int sheet_play(ra_ui_t *ui, int open)
+{
+    ui->tr_arg = open ? 1 : 0;
+    if(ui->sheet_open == ui->tr_arg) return 0;
+    if(!ui_slides(ui) || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) {
+        sw_sheet(ui);
+        return 0;
+    }
+    set_pressed_sentence(ui, -1);
+    ra_w_clear_held();
+    return ra_trans_sheet(open, lv_obj_get_screen(ui->root), sw_sheet, ui);
+}
+
+static void sheet_timer_cb(lv_timer_t *t)
+{
+    ra_ui_t *ui = lv_timer_get_user_data(t);
+    lv_timer_pause(t);
+    if(ui == NULL || !ui->sheet_open) return;
+    if(ui->sw.down || ra_trans_active()) {       /* a finger is on it: wait again */
+        lv_timer_reset(t);
+        lv_timer_resume(t);
+        return;
+    }
+    ui_status(ui, "drawer: idle close");
+    sheet_play(ui, 0);
+}
+
+static void scrim_cb(lv_event_t *e)
+{
+    ra_ui_t *ui = lv_event_get_user_data(e);
+    if(ui == NULL || !ui->sheet_open || ui->sw.long_tap) return;
+    ui_status(ui, "drawer: tap on the page closes it");
+    sheet_play(ui, 0);
+}
+
+static void band_timer_cb(lv_timer_t *t)
+{
+    ra_ui_t *ui = lv_timer_get_user_data(t);
+    lv_timer_pause(t);
+    if(ui == NULL) return;
+    band_hide(ui);
+    ra_ui_refresh(ui);
+}
+
+static void band_cb(lv_event_t *e)
+{
+    ra_ui_t *ui = lv_event_get_user_data(e);
+    if(ui == NULL) return;
+    band_hide(ui);
+    ra_ui_refresh(ui);
+}
+
+static void toast_cb(lv_event_t *e)
+{
+    ra_ui_t *ui = lv_event_get_user_data(e);
+    if(ui == NULL || !ui->toast_act) return;
+    strip_action(ui);
+}
+
+/* A scroll start dismisses the band and the hint toast (rule 6). */
+static void layers_scrolled(ra_ui_t *ui)
+{
+    if(ui->band_on) band_hide(ui);
+    if(ui->notice[0] && lv_strcmp(ui->notice, HINT_TOAST) == 0) drop_notice(ui);
+}
+
+void ra_ui_set_sheet_open(ra_ui_t *ui, int open)
+{
+    if(ui == NULL) return;
+    sheet_show(ui, open);
+}
+
+int ra_ui_sheet_open(const ra_ui_t *ui) { return ui ? ui->sheet_open : 0; }
+lv_obj_t *ra_ui_sheet(const ra_ui_t *ui) { return ui ? ui->sheet : NULL; }
+lv_obj_t *ra_ui_state_bar(const ra_ui_t *ui) { return ui ? ui->chrome_bottom : NULL; }
+lv_obj_t *ra_ui_band(const ra_ui_t *ui)
+{
+    return ui && ui->band && !lv_obj_has_flag(ui->band, LV_OBJ_FLAG_HIDDEN) ? ui->band : NULL;
+}
+lv_obj_t *ra_ui_toast(const ra_ui_t *ui)
+{
+    return ui && ui->toast && !lv_obj_has_flag(ui->toast, LV_OBJ_FLAG_HIDDEN) ? ui->toast : NULL;
+}
+lv_obj_t *ra_ui_hints(const ra_ui_t *ui) { return ui ? ui->hints : NULL; }
+
 void ra_ui_set_chrome_open(ra_ui_t *ui, int open)
 {
     (void)open;
@@ -3110,6 +3588,12 @@ void ra_ui_set_drawer_open(ra_ui_t *ui, int open)
     if(ui == NULL || ui->drawer == NULL) return;
     open = open ? 1 : 0;
     if(open && ui->settings_open) hide_settings(ui);
+    if(open && ui->sheet_open) {
+        ui->sheet_open = 0;
+        lv_obj_add_flag(ui->sheet, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(ui->scrim, LV_OBJ_FLAG_HIDDEN);
+        if(ui->sheet_timer) lv_timer_pause(ui->sheet_timer);
+    }
     ui->drawer_open = open;
     ui->scrolled_cur = -1;
     if(!open) set_bm_prompt(ui, -1);
@@ -3136,6 +3620,12 @@ void ra_ui_set_settings_open(ra_ui_t *ui, int open)
     if(open && ui->drawer_open) {
         ui->drawer_open = 0;
         lv_obj_add_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
+    }
+    if(open && ui->sheet_open) {
+        ui->sheet_open = 0;
+        lv_obj_add_flag(ui->sheet, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(ui->scrim, LV_OBJ_FLAG_HIDDEN);
+        if(ui->sheet_timer) lv_timer_pause(ui->sheet_timer);
     }
     if(ui->settings_open == open) return;
     if(open) {
@@ -3175,6 +3665,10 @@ void ra_ui_set_settings(ra_ui_t *ui, const ra_settings_t *s)
     ui->sleep_running = 0;
     ra_setpanel_sync(ui->setp, &ui->set);
     ra_trans_set_enabled(ui->set.transitions == RA_TRANS_SLIDE);
+    if(ui->hints && !(ui->set.hints & RA_HINT_OVERLAY)) {
+        lv_obj_delete(ui->hints);
+        ui->hints = NULL;
+    }
 }
 
 const ra_settings_t *ra_ui_settings(const ra_ui_t *ui)
@@ -3243,8 +3737,8 @@ int ra_ui_swipe_classify(int x0, int y0, int dx, int dy)
         if(dx > 0 && x0 < RA_UI_EDGE_PX && ax >= RA_UI_EDGE_TRAVEL) return RA_UI_SWIPE_LIBRARY;
         return RA_UI_SWIPE_NONE;
     }
-    if(dy < 0 && y0 >= RA_UI_STRIP_Y) return RA_UI_SWIPE_CONTENTS;
-    if(dy > 0 && y0 < RA_UI_HEADER_H) return RA_UI_SWIPE_SETTINGS;
+    if(dy < 0 && y0 >= RA_UI_STRIP_Y) return RA_UI_SWIPE_SHEET;          /* Rev 4: the drawer */
+    if(dy > 0 && y0 < RA_UI_TOP_EDGE_PX) return RA_UI_SWIPE_SETTINGS;
     return RA_UI_SWIPE_NONE;
 }
 
@@ -3282,6 +3776,14 @@ static void swipe_act(ra_ui_t *ui, int act, int path)
             ui_status(ui, "swipe: contents");
             ra_ui_set_drawer_open(ui, 1);
             break;
+        case RA_UI_SWIPE_SHEET:
+            ui_status(ui, "swipe: drawer");
+            sheet_show(ui, 1);
+            break;
+        case RA_UI_SWIPE_SHEET_CLOSE:
+            ui_status(ui, "swipe: close drawer");
+            sheet_show(ui, 0);
+            break;
         case RA_UI_SWIPE_SETTINGS:
             ui_status(ui, "swipe: settings");
             ra_ui_set_settings_open(ui, 1);
@@ -3304,6 +3806,10 @@ static int on_swipe(ra_ui_t *ui, int x0, int y0, int dx, int dy, int path, int l
         return RA_UI_SWIPE_NONE;
     int act;
     if(ui->drawer_open) act = contents_closes(list_top0, x0, dx, dy) ? RA_UI_SWIPE_CLOSE : RA_UI_SWIPE_NONE;
+    else if(ui->sheet_open) {
+        int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+        act = (dy >= RA_UI_SWIPE_MIN_PX && ay > ax && y0 >= RA_UI_SHEET_Y) ? RA_UI_SWIPE_SHEET_CLOSE : RA_UI_SWIPE_NONE;
+    }
     else act = ra_ui_swipe_classify(x0, y0, dx, dy);
     if(act == RA_UI_SWIPE_NONE) {
         ui->swipe_stats.ignored++;
@@ -3361,6 +3867,23 @@ static int tr_dest(void *ctx, int kind, int on)
             if(on) ra_setpanel_sync(ui->setp, &ui->set);
             ra_setpanel_show(ui->setp, on);
             return 1;
+        case RA_TR_SHEET:
+        case RA_TR_SHEET_DOWN: {
+            if(ui->sheet == NULL) return 0;
+            int open = kind == RA_TR_SHEET ? on : !on;
+            ui->sheet_open = open;
+            lv_obj_t *o[2] = { ui->scrim, ui->sheet };
+            for(int i = 0; i < 2; i++) {
+                if(open) {
+                    lv_obj_remove_flag(o[i], LV_OBJ_FLAG_HIDDEN);
+                    lv_obj_move_to_index(o[i], -1);
+                }
+                else lv_obj_add_flag(o[i], LV_OBJ_FLAG_HIDDEN);
+            }
+            ui->sh_title_ch = -2;
+            ra_ui_refresh(ui);
+            return 1;
+        }
         default:
             return 0;
     }
@@ -3368,7 +3891,7 @@ static int tr_dest(void *ctx, int kind, int on)
 
 static int tr_travel(int kind, int dx, int dy)
 {
-    return kind == RA_TR_LIBRARY ? dx : kind == RA_TR_CONTENTS ? -dy : dy;
+    return kind == RA_TR_LIBRARY ? dx : (kind == RA_TR_CONTENTS || kind == RA_TR_SHEET) ? -dy : dy;
 }
 
 static void set_pressed_sentence(ra_ui_t *ui, int s);
@@ -3389,14 +3912,20 @@ static void tr_track(ra_ui_t *ui, int dx, int dy)
     if(ui->drawer_open || ui->settings_open || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) return;
     if(lv_tick_elaps(ui->sw.t0) > RA_UI_SWIPE_MAX_MS) return;
     int kind = RA_TR_NONE;
-    if(ui->sw.x0 < RA_UI_EDGE_PX && dx > 0 && ax > ay) kind = RA_TR_LIBRARY;
-    else if(ui->sw.y0 >= RA_UI_STRIP_Y && dy < 0 && ay > ax) kind = RA_TR_CONTENTS;
-    else if(ui->sw.y0 < RA_UI_HEADER_H && dy > 0 && ay > ax) kind = RA_TR_SETTINGS;
+    if(ui->sheet_open) {
+        /* Drag down on the drawer: it follows the finger back down. */
+        if(ui->sw.y0 >= RA_UI_SHEET_Y && dy > 0 && ay > ax) kind = RA_TR_SHEET_DOWN;
+    }
+    else if(ui->sw.x0 < RA_UI_EDGE_PX && dx > 0 && ax > ay) kind = RA_TR_LIBRARY;
+    else if(ui->sw.y0 >= RA_UI_STRIP_Y && dy < 0 && ay > ax) kind = RA_TR_SHEET;
+    else if(ui->sw.y0 < RA_UI_TOP_EDGE_PX && dy > 0 && ay > ax) kind = RA_TR_SETTINGS;
     if(kind == RA_TR_NONE) return;
     /* The snapshot shows the reader at rest: no pressed tint. */
     set_pressed_sentence(ui, -1);
     lv_obj_t *act = lv_indev_get_active_obj();
     if(act) lv_obj_remove_state(act, LV_STATE_PRESSED);
+    ra_w_clear_held();
+    if(ui->hints) hints_seen(ui, RA_HINT_OVERLAY);
     if(!ra_trans_begin(kind, lv_obj_get_screen(ui->root), tr_dest, ui)) {
         ui_status(ui, "slide refused: instant switch");
         return;
@@ -3426,7 +3955,9 @@ static int tr_release(ra_ui_t *ui, lv_indev_t *indev, int dx, int dy)
         return 1;
     }
     int act = kind == RA_TR_LIBRARY ? RA_UI_SWIPE_LIBRARY :
-              kind == RA_TR_CONTENTS ? RA_UI_SWIPE_CONTENTS : RA_UI_SWIPE_SETTINGS;
+              kind == RA_TR_CONTENTS ? RA_UI_SWIPE_CONTENTS :
+              kind == RA_TR_SHEET ? RA_UI_SWIPE_SHEET :
+              kind == RA_TR_SHEET_DOWN ? RA_UI_SWIPE_SHEET_CLOSE : RA_UI_SWIPE_SETTINGS;
     swipe_act(ui, act, RA_UI_SWIPE_PATH_SLIDE);     /* may destroy ui */
     ra_trans_raise();
     return 1;
@@ -3494,6 +4025,8 @@ static void root_event_cb(lv_event_t *e)
             /* A press anywhere else ends a sentence's pressed tint that a
              * lost release (indev reset) may have left behind. */
             if(lv_event_get_target(e) != ui->text_area) set_pressed_sentence(ui, -1);
+            if(ui->hints) hints_seen(ui, RA_HINT_OVERLAY);   /* any touch, and it still acts */
+            if(ui->sheet_open && ui->sheet_timer) lv_timer_reset(ui->sheet_timer);
             ui->sw.down = 1;
             ui->sw.done = 0;
             ui->sw.held = 0;
@@ -3688,6 +4221,7 @@ static void drag_begin(ra_ui_t *ui, int32_t y)
     motion_stop(ui);
     ep_begin(ui, RA_UI_SCROLL_FINGER);
     ui->scroll_stats.drags++;
+    layers_scrolled(ui);
     pause_follow(ui);
     refresh_strip(ui);
 }
@@ -3774,8 +4308,11 @@ static void text_area_event_cb(lv_event_t *e)
              * scrolls. */
             if(ui->sw.axis || indev == NULL) return;
             ui->sw.axis = 1;                 /* decided once, at the slop */
-            if(ui->sw.down && !ui->sw.held && !ui->sw.still && !ui->sw.done &&
-               my >= mx && row_count(ui) > 0 && !ui->drawer_open && !ui->settings_open)
+            /* A pull down that starts in the top edge zone is Settings,
+             * not a scroll (the root tracker takes it). */
+            int top_pull = ui->sw.y0 < RA_UI_TOP_EDGE_PX && p.y > ui->sw.y0;
+            if(ui->sw.down && !ui->sw.held && !ui->sw.still && !ui->sw.done && !top_pull &&
+               my >= mx && row_count(ui) > 0 && !ui->drawer_open && !ui->settings_open && !ui->sheet_open)
                 drag_begin(ui, p.y);
             return;
         }
@@ -3851,6 +4388,22 @@ static void text_area_event_cb(lv_event_t *e)
     }
 }
 
+/* A tap on the pill: "Back to where I was" jumps back, "Resumed" plays. */
+static void strip_action(ra_ui_t *ui)
+{
+    int st = ui->strip_state == RA_UI_STRIP_NOTICE ? ui->strip_under : ui->strip_state;
+    switch(st) {
+        case RA_UI_STRIP_BACK_TO: jump_back(ui); break;
+        case RA_UI_STRIP_BROWSING: ra_ui_follow(ui); break;
+        case RA_UI_STRIP_RESUMED:
+            clear_resumed(ui);
+            if(!ui->st.playing) ra_ui_on_play_pause(ui);
+            else ra_ui_refresh(ui);
+            break;
+        default: break;
+    }
+}
+
 static void btn_event_cb(lv_event_t *e)
 {
     btn_ctx_t *bc = lv_event_get_user_data(e);
@@ -3890,6 +4443,9 @@ static void btn_event_cb(lv_event_t *e)
         case RA_UI_BTN_DRAWER_TOGGLE:
             ui_play(ui, RA_TR_CONTENTS, ui->drawer_open ? RA_TR_PLAY_PUSH : RA_TR_PLAY_BACK, sw_drawer, !ui->drawer_open);
             break;
+        case RA_UI_BTN_BOOKMARK_LIST:      /* the drawer's Bookmarks row: Contents at Bookmarks */
+            if(!ui->drawer_open) ui_play(ui, RA_TR_CONTENTS, RA_TR_PLAY_BACK, sw_drawer, 2);
+            break;
         case RA_UI_BTN_DRAWER_DONE:
             if(ui->drawer_open) ui_play(ui, RA_TR_CONTENTS, RA_TR_PLAY_PUSH, sw_drawer, 0);
             break;
@@ -3904,24 +4460,12 @@ static void btn_event_cb(lv_event_t *e)
             ra_ui_on_play_pause(ui);
             break;
         case RA_UI_BTN_STRIP:
-        case RA_UI_BTN_FOLLOW: {
-            int st = ui->strip_state == RA_UI_STRIP_NOTICE ? ui->strip_under : ui->strip_state;
-            switch(st) {
-                case RA_UI_STRIP_BACK_TO: jump_back(ui); break;
-                case RA_UI_STRIP_BROWSING: ra_ui_follow(ui); break;
-                case RA_UI_STRIP_RESUMED:
-                    clear_resumed(ui);
-                    if(!ui->st.playing) ra_ui_on_play_pause(ui);
-                    else ra_ui_refresh(ui);
-                    break;
-                case RA_UI_STRIP_FOLLOWING:
-                    if(!ui->st.follow && ui->st.audio_ok) ra_state_follow_now(&ui->st);
-                    ra_ui_on_play_pause(ui);
-                    break;
-                default: break;   /* errors and the book end: no tap */
-            }
+        case RA_UI_BTN_FOLLOW:
+            /* The state bar: glide back to the voice while browsing, else
+             * the drawer (Rev 4: it never plays or pauses by itself). */
+            if(ui->strip_follow) ra_ui_follow(ui);
+            else sheet_play(ui, 1);
             break;
-        }
         case RA_UI_BTN_SETTINGS:
             if(!ui->settings_open) ui_play(ui, RA_TR_SETTINGS, RA_TR_PLAY_BACK, sw_settings, 1);
             break;
@@ -4104,7 +4648,7 @@ int ra_ui_bookmark_prompt(const ra_ui_t *ui)
 
 const char *ra_ui_position_text(const ra_ui_t *ui)
 {
-    return (ui && ui->menu_label) ? lv_label_get_text(ui->menu_label) : "";
+    return ui ? ui->menu_text : "";
 }
 
 int ra_ui_chapter_button_count(const ra_ui_t *ui) { return ui ? ui->chapter_btn_count : 0; }

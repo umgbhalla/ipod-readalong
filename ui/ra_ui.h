@@ -40,16 +40,29 @@ extern "C" {
  * list rows are the stated exception. */
 #define RA_UI_HEADER_H          44
 #define RA_UI_TEXT_COL_X        16    /* text inset; the tap target spans 0..240 */
-#define RA_UI_TEXT_COL_Y        52
+#define RA_UI_TEXT_COL_Y        12    /* Rev 4: pure text, no top bar */
 #define RA_UI_TEXT_COL_W        208
-#define RA_UI_TEXT_COL_H        324   /* 52 .. 376 */
-#define RA_UI_STRIP_Y           384
-#define RA_UI_STRIP_H           48
-#define RA_UI_STRIP_A_W         48    /* play/pause target 0..48 */
-#define RA_UI_STRIP_B_X         56    /* slot target 56..240 */
+#define RA_UI_TEXT_COL_H        400   /* 12 .. 412 */
+/* Rev 4 state bar: L1 ledge 0..240 x 424..432 (progress line + play-state
+ * dot), touch 0..240 x 412..432 (tap: drawer, or glide back while browsing;
+ * drag up: drawer). */
+#define RA_UI_STRIP_Y           412   /* the state bar's touch top */
+#define RA_UI_STRIP_H           20
+#define RA_UI_BAR_Y             424   /* the drawn ledge */
+#define RA_UI_BAR_H             8
+#define RA_UI_TOP_EDGE_PX       20    /* drag down from 0..20: Settings */
+/* The drawer ("sheet"): the only control surface, L3, rises from the bottom. */
+#define RA_UI_SHEET_Y           110
+#define RA_UI_SHEET_H           (RA_UI_H - RA_UI_SHEET_Y)
+#define RA_UI_SHEET_ROW_Y       288   /* Contents, Bookmarks, Pause rows, 44 tall */
+#define RA_UI_SHEET_ROW_H       44
+#define RA_UI_SHEET_IDLE_MS     6000
+#define RA_UI_BAND_MS           4000
+#define RA_UI_BAND_Y            352   /* the error band 12..228 x 352..412 */
+#define RA_UI_TOAST_Y           380   /* notices: an L4 pill 380..412 */
 #define RA_UI_SIDE_MARGIN       16    /* paper beside the text; part of the column target */
 #define RA_UI_TARGET_GAP        8
-#define RA_UI_MARK_BAR_X        12    /* 4 px current-sentence bar 12..16 */
+#define RA_UI_MARK_BAR_X        8     /* 4 px current-sentence bar 8..12 */
 #define RA_UI_MARK_BAR_W        4
 /* Strip errors (7.5 state 1): line 1 says what is wrong, line 2 what still
  * works. Each fits B's 144 px. */
@@ -127,7 +140,7 @@ extern "C" {
 #define RA_UI_SCROLLBAR_MIN_H   24
 #define RA_UI_SCROLL_FINGER     1
 #define RA_UI_SCROLL_GLIDE      2
-#define RA_UI_SENT_PAD_H        6
+#define RA_UI_SENT_PAD_H        4     /* text 20..220, tint 16..224 */
 #define RA_UI_SENT_PAD_V        4
 #define RA_UI_SENT_TEXT_W       (RA_UI_TEXT_COL_W - 2 * RA_UI_SENT_PAD_H)
 #define RA_UI_FIG_ICON_W        20    /* figure row: 16 px icon + 4 px before "Figure N" */
@@ -239,6 +252,7 @@ typedef struct ra_ui_figure_info {
 /* 5 was the F7 key-echo motion setting (dropped). */
 #define RA_UI_SET_FONT    6   /* F8: Vibes Mono / Inter */
 #define RA_UI_SET_TRANS   7   /* F11: RA_TRANS_SLIDE / RA_TRANS_INSTANT */
+#define RA_UI_SET_HINTS   8   /* Rev 4: a first-launch hint was seen (s->hints) */
 
 typedef enum {
     RA_UI_BTN_DRAWER_TOGGLE = 0,
@@ -266,7 +280,8 @@ typedef enum {
     RA_UI_BTN_SET_FONT_INTER,   /* F8: Inter */
     RA_UI_BTN_SET_TRANS_SLIDE,  /* F11: interactive slide (default) */
     RA_UI_BTN_SET_TRANS_INSTANT,/* F11: instant switch */
-    RA_UI_BTN_STRIP_A,          /* strip play/pause (0..48), = RA_UI_BTN_PLAY_PAUSE */
+    RA_UI_BTN_STRIP_A,          /* the drawer's Play/Pause row, = RA_UI_BTN_PLAY_PAUSE */
+    RA_UI_BTN_BOOKMARK_LIST,    /* the drawer's Bookmarks row (Contents at Bookmarks) */
     RA_UI_BTN_BOOKMARK_ROW0,    /* Contents bookmark rows (RA_UI_MAX_BOOKMARKS) */
     RA_UI_BTN_FIGURE_ROW0 = RA_UI_BTN_BOOKMARK_ROW0 + RA_UI_MAX_BOOKMARKS, /* Contents figure rows */
     RA_UI_BTN_CHAPTER_BASE = RA_UI_BTN_FIGURE_ROW0 + RA_UI_MAX_FIGURES,
@@ -389,6 +404,16 @@ void ra_ui_on_chapter_button(ra_ui_t *ui, int index);
  * the chapter is ready. */
 void ra_ui_set_chapter_loading(ra_ui_t *ui, int index);
 
+/* Rev 4 drawer (the sheet: chapter, progress, Contents, Bookmarks, Pause),
+ * instant. ra_ui_set_drawer_open is the full-screen Contents panel. */
+void ra_ui_set_sheet_open(ra_ui_t *ui, int open);
+int ra_ui_sheet_open(const ra_ui_t *ui);
+lv_obj_t *ra_ui_sheet(const ra_ui_t *ui);
+lv_obj_t *ra_ui_state_bar(const ra_ui_t *ui);
+/* The error band and the notice pill (NULL when hidden), the hint overlay. */
+lv_obj_t *ra_ui_band(const ra_ui_t *ui);
+lv_obj_t *ra_ui_toast(const ra_ui_t *ui);
+lv_obj_t *ra_ui_hints(const ra_ui_t *ui);
 void ra_ui_set_drawer_open(ra_ui_t *ui, int open);
 int ra_ui_drawer_open(const ra_ui_t *ui);
 
@@ -417,6 +442,8 @@ void ra_ui_set_sleep_test_ms(ra_ui_t *ui, uint32_t ms);
 #define RA_UI_SWIPE_CONTENTS  4
 #define RA_UI_SWIPE_SETTINGS  5
 #define RA_UI_SWIPE_CLOSE     6   /* close the open Contents / Settings panel */
+#define RA_UI_SWIPE_SHEET     7   /* Rev 4: up from the bottom edge, the drawer */
+#define RA_UI_SWIPE_SHEET_CLOSE 8 /* down on the open drawer */
 #define RA_UI_SWIPE_PATH_GESTURE 1   /* LVGL LV_EVENT_GESTURE */
 #define RA_UI_SWIPE_PATH_DELTA   2   /* press/release delta fallback */
 #define RA_UI_SWIPE_PATH_SLIDE   3   /* F11 interactive transition completed */
