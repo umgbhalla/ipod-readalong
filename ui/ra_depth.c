@@ -54,7 +54,13 @@ static void cell(lv_layer_t *layer, const lv_image_dsc_t *img, int32_t x, int32_
     d.image_area.x2 = x + (int32_t)img->header.w - 1;
     d.image_area.y2 = y + (int32_t)img->header.h - 1;
     if(tile) {
+        /* LVGL draws the last tile whole up to the layer's clip, past the
+         * cell: clip to the cell, else that tile lands on the next cell too
+         * and a shadow there is drawn twice (a dark seam by a corner). */
+        lv_area_t old = layer->_clip_area;
+        layer->_clip_area = clip;
         lv_draw_image(layer, &d, &area);
+        layer->_clip_area = old;
         return;
     }
     /* A corner cell larger than its slot (a body smaller than two corners):

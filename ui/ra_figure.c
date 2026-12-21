@@ -74,8 +74,6 @@ struct ra_figure {
     uint32_t tap_tick;
     int tap_x, tap_y, tap_armed;
 
-    /* Section 13 on the bar buttons: a hold or a drift is no tap. */
-    ra_w_tap_t back_tap, fit_tap, in_tap, out_tap;
     /* Edge swipe on the body (right from x < 16, travel >= 60, at Fit: Back). */
     int sw_down, sw_still, sw_moved;
     lv_point_t sw0;
@@ -130,43 +128,11 @@ static lv_obj_t *mk_box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t b
 /* Disabled controls are ink_faint at full strength (3.4:1 or more, the
  * spec's disabled-ink floor): visibly a control that cannot act now, never
  * a faded ghost of one. The Fit control is a label. */
-static void set_enabled(lv_obj_t *btn, lv_obj_t *icon, int on)
-{
-    const ra_palette_t *p = ra_theme();
-    lv_color_t c = HEX(on ? p->accent : p->ink_faint);
-    int is_label = lv_obj_check_type(icon, &lv_label_class);
-    lv_style_prop_t prop = is_label ? LV_STYLE_TEXT_COLOR : LV_STYLE_IMAGE_RECOLOR;
-    lv_style_value_t v;
-    if(!(lv_obj_get_local_style_prop(icon, prop, &v, 0) == LV_STYLE_RES_FOUND && lv_color_eq(v.color, c))) {
-        if(is_label) lv_obj_set_style_text_color(icon, c, 0);
-        else lv_obj_set_style_image_recolor(icon, c, 0);
-    }
-    if(lv_obj_get_style_opa(icon, LV_PART_MAIN) != LV_OPA_COVER) lv_obj_set_style_opa(icon, LV_OPA_COVER, 0);
-    if(on) lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-    else lv_obj_remove_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-}
-
-static void set_shown(lv_obj_t *o, int on)
-{
-    if(on == lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) {
-        if(on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
-    }
-}
-
+/* Rev 4: no on-screen controls. Back is the swipe from the left edge,
+ * zoom is the pinch, Fit and 2x the double tap: nothing to update. */
 static void update_controls(ra_figure_t *f)
 {
-    int have = f->dsc != NULL;
-    /* No figure (loading, or it does not fit in memory): nothing to zoom,
-     * so the zoom and Fit controls are not shown at all. */
-    /* Fit appears only when there is something to fit back (zoomed in):
-     * at Fit it would be a disabled word told apart by colour alone. The
-     * whole zoom bar goes with the figure: no empty toolbar. */
-    set_shown(f->fit_btn, have && f->zoom > f->fit);
-    set_shown(f->bottom, have);
-    set_enabled(f->fit_btn, f->fit_label, have && f->zoom > f->fit);
-    set_enabled(f->out_btn, f->out_label, have && f->zoom > f->fit);
-    set_enabled(f->in_btn, f->in_label, have && f->zoom < f->max && !f->view_refused);
+    (void)f;
 }
 
 static int view_w(const ra_figure_t *f) { return f->disp_w < RA_FIG_BODY_W ? f->disp_w : RA_FIG_BODY_W; }
@@ -317,42 +283,11 @@ static void point_at(const ra_figure_t *f, int bx, int by, int *fx, int *fy)
 
 /* ---- events ---------------------------------------------------------------- */
 
-/* Every bar button: a press held RA_W_HOLD_MS or that travelled
- * RA_W_TAP_SLOP at any point is not a tap (section 13). */
-static int fig_tap_ok(ra_figure_t *f, ra_w_tap_t *t)
+void ra_figure_back(ra_figure_t *f)
 {
-    if(ra_w_tap_ok(t)) return 1;
-    fig_status(f, "figure button press ignored: a hold or a drift");
-    return 0;
-}
-
-static void back_cb(lv_event_t *e)
-{
-    ra_figure_t *f = lv_event_get_user_data(e);
-    if(!fig_tap_ok(f, &f->back_tap)) return;
+    if(f == NULL) return;
     fig_status(f, "figure back");
     if(f->cbs.close) f->cbs.close(f->cbs.ctx);
-}
-
-static void fit_cb(lv_event_t *e)
-{
-    ra_figure_t *f = lv_event_get_user_data(e);
-    if(!fig_tap_ok(f, &f->fit_tap)) return;
-    ra_figure_fit(f);
-}
-
-static void zoom_in_cb(lv_event_t *e)
-{
-    ra_figure_t *f = lv_event_get_user_data(e);
-    if(!fig_tap_ok(f, &f->in_tap)) return;
-    ra_figure_zoom_step(f, +1);
-}
-
-static void zoom_out_cb(lv_event_t *e)
-{
-    ra_figure_t *f = lv_event_get_user_data(e);
-    if(!fig_tap_ok(f, &f->out_tap)) return;
-    ra_figure_zoom_step(f, -1);
 }
 
 int ra_figure_edge_swipe_closes(int x0, int dx, int dy, int at_fit)
@@ -423,14 +358,24 @@ static void body_input_cb(lv_event_t *e)
     }
 }
 
-/* The body's touch area keeps 8 px from Back/Fit and the zoom buttons
- * (rule 2); a press in those bands lands on the root and does nothing. */
-static void body_hit_cb(lv_event_t *e)
+/* Above and below the body (the title, the notice band): the swipe from
+ * the left edge goes back there too. */
+static void root_input_cb(lv_event_t *e)
 {
-    lv_hit_test_info_t *info = lv_event_get_param(e);
-    if(info == NULL || info->point == NULL) return;
-    int y = (int)info->point->y;
-    if(y < RA_FIG_BODY_Y + RA_FIG_HIT_GAP || y >= RA_FIG_BOTTOM_Y - RA_FIG_HIT_GAP) info->res = false;
+    ra_figure_t *f = lv_event_get_user_data(e);
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *indev = lv_indev_active();
+    if(indev == NULL) return;
+    lv_point_t pt;
+    lv_indev_get_point(indev, &pt);
+    if(code == LV_EVENT_PRESS_LOST) {
+        f->sw_down = 0;
+        return;
+    }
+    if(body_edge_swipe(f, code, pt)) {
+        fig_status(f, "figure back: swipe from the edge");
+        if(f->cbs.close) f->cbs.close(f->cbs.ctx);
+    }
 }
 
 static void note_timer_cb(lv_timer_t *t)
@@ -466,6 +411,10 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
 
     f->root = mk_box(parent, 0, 0, RA_FIG_W, RA_FIG_H, p->paper);
     lv_obj_add_flag(f->root, LV_OBJ_FLAG_CLICKABLE);   /* swallow taps meant for the reader */
+    lv_obj_add_event_cb(f->root, root_input_cb, LV_EVENT_PRESSED, f);
+    lv_obj_add_event_cb(f->root, root_input_cb, LV_EVENT_PRESSING, f);
+    lv_obj_add_event_cb(f->root, root_input_cb, LV_EVENT_RELEASED, f);
+    lv_obj_add_event_cb(f->root, root_input_cb, LV_EVENT_PRESS_LOST, f);
 
 
     f->body = mk_box(f->root, 0, RA_FIG_BODY_Y, RA_FIG_BODY_W, RA_FIG_BODY_H, p->paper);
@@ -476,8 +425,6 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     lv_obj_add_event_cb(f->body, body_input_cb, LV_EVENT_PRESSING, f);
     lv_obj_add_event_cb(f->body, body_input_cb, LV_EVENT_RELEASED, f);
     lv_obj_add_event_cb(f->body, body_input_cb, LV_EVENT_PRESS_LOST, f);
-    lv_obj_add_flag(f->body, LV_OBJ_FLAG_ADV_HITTEST);
-    lv_obj_add_event_cb(f->body, body_hit_cb, LV_EVENT_HIT_TEST, f);
 
     f->msg_icon = ra_w_icon(f->body, (RA_FIG_BODY_W - 20) / 2, 0, RA_ICON_WARNING, 20, p->warn);
     lv_obj_add_flag(f->msg_icon, LV_OBJ_FLAG_HIDDEN);
@@ -504,21 +451,16 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     lv_obj_add_flag(f->msg_detail, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_flag(f->msg_detail, LV_OBJ_FLAG_HIDDEN);
 
-    /* Bottom bar 384..432 (surface, rule y 384): Zoom out 0..116, Zoom in
-     * 124..240, 24 px icons; ink_faint and not clickable at Fit / at 4x. */
-    lv_obj_t *bottom = mk_box(f->root, 0, RA_FIG_BOTTOM_Y, RA_FIG_W, RA_FIG_H - RA_FIG_BOTTOM_Y, p->surface);
-    f->bottom = bottom;
-    ra_w_rule(bottom, 0, 0, RA_FIG_W);
+    /* Rev 4: no bars and no buttons (the left-edge swipe goes back, the
+     * pinch zooms, the double tap toggles Fit / 2x). Below the body a
+     * strip-style notice (not a target) shows for RA_FIG_NOTE_MS. */
     int bh = RA_FIG_H - RA_FIG_BOTTOM_Y;
-    f->out_btn = ra_w_icon_button(bottom, 0, 0, 116, bh, RA_ICON_ZOOM_OUT, 24, p->accent, &f->out_label);
-    f->in_btn = ra_w_icon_button(bottom, 124, 0, 116, bh, RA_ICON_ZOOM_IN, 24, p->accent, &f->in_label);
-    ra_w_tap_track(f->out_btn, &f->out_tap);
-    ra_w_tap_track(f->in_btn, &f->in_tap);
-    lv_obj_add_event_cb(f->out_btn, zoom_out_cb, LV_EVENT_CLICKED, f);
-    lv_obj_add_event_cb(f->in_btn, zoom_in_cb, LV_EVENT_CLICKED, f);
-    /* A strip-style notice over the bottom bar (not a target: taps reach
-     * the zoom buttons under it), shown for RA_FIG_NOTE_MS. */
+    lv_obj_t *bottom = mk_box(f->root, 0, RA_FIG_BOTTOM_Y, RA_FIG_W, bh, p->paper);
+    lv_obj_remove_flag(bottom, LV_OBJ_FLAG_CLICKABLE);
+    f->bottom = bottom;
+    f->out_btn = f->out_label = f->in_btn = f->in_label = NULL;
     f->note = mk_box(bottom, 0, 1, RA_FIG_W, bh - 1, p->surface);
+    ra_w_rule(f->note, 0, 0, RA_FIG_W);
     lv_obj_t *ni = ra_w_icon(f->note, 16, (bh - 1 - 20) / 2, RA_ICON_WARNING, 20, p->warn);
     (void)ni;
     int nlh = lv_font_get_line_height(RA_W_FONT_UI);
@@ -528,30 +470,12 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     f->note_timer = lv_timer_create(note_timer_cb, RA_FIG_NOTE_MS, f);
     if(f->note_timer) lv_timer_pause(f->note_timer);
 
-    /* Top bar 0..44 (surface, rule y 43): Back 0..80 and Fit 196..240, both
-     * 44 tall. Title "Figure N" set like every screen title (Inter SemiBold
-     * 20, centred on the screen in 64..176); no status icon beside it. */
-    lv_obj_t *bar = mk_box(f->root, 0, 0, RA_FIG_W, RA_FIG_BAR_H, p->surface);
-    ra_w_rule(bar, 0, RA_FIG_BAR_H - 1, RA_FIG_W);
-    int lh = lv_font_get_line_height(RA_W_FONT_UI);
+    /* Title "Figure N" over the paper at the top (Inter SemiBold 20, centred
+     * in 64..176), a label, not a bar: no Back or Fit beside it. */
     int th = lv_font_get_line_height(RA_W_FONT_TITLE);
     f->title = ra_w_label(f->root, RA_W_TITLE_X, (RA_FIG_BAR_H - th) / 2, RA_W_TITLE_W, th, "", RA_W_FONT_TITLE, p->ink,
                           LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
-    f->back_btn = ra_w_back_button(f->root, "Back", &f->back_label);
-    lv_obj_set_height(f->back_btn, RA_W_BAR_H);
-    lv_obj_t *bi = lv_obj_get_child(f->back_btn, 0);
-    lv_obj_set_y(bi, (RA_FIG_BAR_H - 20) / 2);
-    lv_obj_set_y(f->back_label, (RA_FIG_BAR_H - lh) / 2);
-    /* "Fit" as a word: an icon alone did not say what it does. */
-    f->fit_btn = ra_w_button(f->root, 196, 0, 44, RA_W_BAR_H);
-    ra_w_pressable(f->fit_btn, p->accent_fill);
-    f->fit_label = ra_w_label(f->fit_btn, 0, (RA_FIG_BAR_H - lh) / 2, 44, lh, "Fit", RA_W_FONT_UI, p->accent,
-                              LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
-    ra_w_text_states(f->fit_label, p->accent, p->on_accent);
-    ra_w_tap_track(f->back_btn, &f->back_tap);
-    ra_w_tap_track(f->fit_btn, &f->fit_tap);
-    lv_obj_add_event_cb(f->back_btn, back_cb, LV_EVENT_CLICKED, f);
-    lv_obj_add_event_cb(f->fit_btn, fit_cb, LV_EVENT_CLICKED, f);
+    f->back_btn = f->back_label = f->fit_btn = f->fit_label = NULL;
 
     ra_figure_set_message(f, "Loading figure\xE2\x80\xA6");
     update_controls(f);
@@ -573,7 +497,7 @@ void ra_figure_destroy(ra_figure_t *f)
 /* The words as shown. Over a figure (a refused zoom): "Not enough memory"
  * then what it stops, as a two-line note. With no figure: a head line
  * (warn) and a plain second line in ink_soft saying what happened, under
- * the warning icon; Back in the bar already says the way out. */
+ * the warning icon; the way out is the swipe from the edge. */
 static const char k_mem_head[] = "Not enough memory";
 static int is_mem_msg(const char *m)
 {

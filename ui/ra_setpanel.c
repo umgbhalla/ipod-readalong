@@ -214,8 +214,8 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
 
     const lv_font_t *ui = RA_W_FONT_UI;
     int lh = lv_font_get_line_height(ui);
-    /* One row design for every setting: the label at x 16 (ink_soft, up to
-     * two lines, centred on its segments), the segments in one column
+    /* One row design for every setting: the label at x 16 (ink_soft, one
+     * line in the 64 px slot, one style for all, centred on its segments), the segments in one column
      * 84..232 (two of 70 or three of 44, 8 px apart). The sleep timer's four
      * choices take two lines of two. Rows are 10 px apart. The Font segments
      * are samples: each word is set in the face it picks. */
@@ -224,9 +224,9 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
         { "Font",               RA_SETPANEL_ROW0_Y + 54,  11, 2, 70 },
         { "Speed",              RA_SETPANEL_ROW0_Y + 108, 2, 3, 44 },
         { "Figures",            RA_SETPANEL_ROW0_Y + 162, 9, 2, 70 },
-        { "Sleep\ntimer",       RA_SETPANEL_ROW0_Y + 216, 5, 4, 70 },
-        { "Transitions",        RA_SETPANEL_ROW0_Y + 322, 13, 2, 70 },
-        { "Word\nunderline",    RA_SETPANEL_ROW0_Y + 376, 15, 2, 70 },
+        { "Sleep",              RA_SETPANEL_ROW0_Y + 216, 5, 4, 70 },
+        { "Motion",             RA_SETPANEL_ROW0_Y + 322, 13, 2, 70 },
+        { "Words",              RA_SETPANEL_ROW0_Y + 376, 15, 2, 70 },
     };
     static const char *const names[RA_SETPANEL_SEGS] = {
         "Light", "Dark", "0.5\xC3\x97", "1\xC3\x97", "2\xC3\x97", "Off", "15 min", "30 min", "60 min",
@@ -245,9 +245,6 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
                                      RA_SETPANEL_SEG_X - 16 - 4, ll * lh, rows[r].label, ui,
                                      c->ink_soft, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
         if(k_choice[rows[r].first].what == RA_UI_SET_SPEED) p->speed_label = label;
-        /* "Transitions" is 71 px in Inter 14, the label 64: tighten its
-         * tracking by 1 px rather than hyphenate the word. */
-        if(k_choice[rows[r].first].what == RA_UI_SET_TRANS) lv_obj_set_style_text_letter_space(label, -1, 0);
         int theme_row = k_choice[rows[r].first].what == RA_UI_SET_THEME;
         for(int i = 0; i < rows[r].n + theme_row; i++) {
             /* Theme: Light, Dark, Classic (F6). Three of 44 cannot hold

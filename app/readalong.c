@@ -466,6 +466,7 @@ static void fig_pump(void)
         hb_trace_log("RAFIG", 0x0E000000u | s_fig_got, (uint32_t)got);
         fig_stop_load();
         if (!detail) ra_figure_set_message(s_fig, "Could not read this figure");
+        if (!detail && s_ui) ra_ui_figure_ready(s_ui);
         return;
     }
     s_fig_got += (uint32_t)got;
@@ -488,6 +489,7 @@ static void fig_pump(void)
     } else {
         fig_set_dsc(&s_fig_dsc, s_fig_load, s_fig_cur.w, s_fig_cur.h);
         ra_figure_set_image(s_fig, &s_fig_dsc);
+        if (s_ui) ra_ui_figure_ready(s_ui);   /* a zoom from the row plays now, figure and all */
         hb_trace_log("RAFIG", 0x02000000u | fig_kb(s_fig_need), s_fig_max_us);
     }
     s_fig_px = s_fig_load;
@@ -534,6 +536,7 @@ static void fig_touch_cb(lv_timer_t *t)
 static void fig_close_now(void)
 {
     if (!s_fig) return;
+    if (s_ui) ra_ui_figure_cancel(s_ui);
     if (s_fig_touch_timer) { lv_timer_delete(s_fig_touch_timer); s_fig_touch_timer = 0; }
     uint32_t held = s_fig_px_bytes + s_fig_need + (s_fig_view ? (uint32_t)RA_FIG_VIEW_BYTES : 0u);
     ra_figure_destroy(s_fig);            /* the image goes before its pixels */
@@ -824,6 +827,7 @@ static void fig_load_first(void)
     int rc = fig_start_load(s_fig_cur.file, s_fig_cur.w, s_fig_cur.h, 0);
     if (rc == -1) ra_figure_set_message(s_fig, "Not enough memory for this figure");
     else if (rc != 0) ra_figure_set_message(s_fig, "Could not read this figure");
+    if (rc != 0 && s_ui) ra_ui_figure_ready(s_ui);
 }
 
 static void open_fig_meta(const fig_meta_t *meta, int number, int slot, int sentence)
@@ -846,7 +850,9 @@ static void open_fig_meta(const fig_meta_t *meta, int number, int slot, int sent
         lv_snprintf(ft, sizeof ft, "Figure %d", number > 0 ? number : slot + 1);
         ra_figure_set_title(s_fig, ft, s_ui ? ra_ui_state(s_ui)->playing : 0);
     }
-    if (s_ui) lv_obj_add_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN);
+    /* A zoom from a figure row keeps the viewer hidden until the figure is
+     * in (ra_ui_figure_ready), then the zoom hides the reader. */
+    if (s_ui && !ra_ui_figure_defer(s_ui, ra_figure_root(s_fig))) lv_obj_add_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN);
     hb_trace_log("RAFIG", 0x01000000u | ((uint32_t)slot << 16) | (uint32_t)(sentence & 0xffff), hb_os_heap_largest());
     /* F11b: opened inside a slide or zoom, its two snapshots are still
      * held: the figure's block is taken (and its heap checked) once they

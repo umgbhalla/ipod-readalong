@@ -1215,6 +1215,7 @@ static void fig_timer_cb(lv_timer_t *t)
         int detail = a->fig_load_detail;
         fig_stop_load(a);
         if(!detail && a->fig) ra_figure_set_message(a->fig, "Could not read this figure");
+        if(!detail && a->ui) ra_ui_figure_ready(a->ui);
         return;
     }
     if(a->fig_got < a->fig_need) return;
@@ -1255,6 +1256,7 @@ static void fig_timer_cb(lv_timer_t *t)
         a->fig_px_bytes = a->fig_need;
         a->fig_load_px = NULL;
         ra_figure_set_image(a->fig, d);
+        if(a->ui) ra_ui_figure_ready(a->ui);     /* a zoom from the row plays now, figure and all */
         app_log(a, "figure: %s %dx%d loaded (%zu B in %d-byte reads, live %zu B)", a->fig_meta.file,
                 a->fig_meta.w, a->fig_meta.h, a->fig_need, MOCK_FIG_CHUNK, a->fig_live_bytes);
     }
@@ -1322,6 +1324,7 @@ static int fig_start_load(app_t *a, const char *rel, int w, int h, int detail)
 static void fig_close_now(app_t *a)
 {
     if(a->fig == NULL) return;
+    if(a->ui) ra_ui_figure_cancel(a->ui);
     fig_stop_load(a);
     ra_figure_destroy(a->fig);          /* drops the image before its pixels go */
     a->fig = NULL;
@@ -1420,13 +1423,16 @@ static void open_figure_meta(app_t *a, const ra_figure_meta_t *meta, int number,
         ra_figure_set_title(a->fig, ft, a->ui ? ra_ui_state(a->ui)->playing : 0);
     }
     /* The opaque viewer covers the reader; hiding the reader keeps its 10 Hz
-     * label updates from invalidating (and redrawing) the figure. */
-    if(a->ui) lv_obj_add_flag(ra_ui_root(a->ui), LV_OBJ_FLAG_HIDDEN);
+     * label updates from invalidating (and redrawing) the figure. A zoom
+     * from a figure row keeps the viewer hidden until the figure is in
+     * (ra_ui_figure_ready below), then the zoom hides the reader. */
+    if(a->ui && !ra_ui_figure_defer(a->ui, ra_figure_root(a->fig))) lv_obj_add_flag(ra_ui_root(a->ui), LV_OBJ_FLAG_HIDDEN);
     app_log(a, "figure: open slot %d (sentence %d) %s %dx%d%s", slot, sentence, a->fig_meta.file,
             a->fig_meta.w, a->fig_meta.h, a->fig_meta.file2x[0] ? " (+detail)" : "");
     int rc = fig_start_load(a, a->fig_meta.file, a->fig_meta.w, a->fig_meta.h, 0);
     if(rc == -1) ra_figure_set_message(a->fig, "Not enough memory for this figure");
     else if(rc != 0) ra_figure_set_message(a->fig, "Could not read this figure");
+    if(rc != 0 && a->ui) ra_ui_figure_ready(a->ui);      /* the message is what it shows */
 }
 
 static void cb_open_figure(void *ctx, int slot, int sentence)

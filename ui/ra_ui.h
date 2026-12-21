@@ -51,10 +51,14 @@ extern "C" {
 #define RA_UI_BAR_Y             424   /* the drawn ledge */
 #define RA_UI_BAR_H             8
 #define RA_UI_TOP_EDGE_PX       20    /* drag down from 0..20: Settings */
-/* The drawer ("sheet"): the only control surface, L3, rises from the bottom. */
-#define RA_UI_SHEET_Y           66    /* 110 before the Search row */
+/* The drawer ("sheet"): the only control surface, L3, rises from the bottom.
+ * It holds only what no gesture or key reaches: the chapter and progress,
+ * then Contents, Bookmarks and Search rows. No Library button (the left-edge
+ * swipe), no gear (the pull down from the top edge), no Play/Pause row (the
+ * physical play/pause key). */
+#define RA_UI_SHEET_Y           144
 #define RA_UI_SHEET_H           (RA_UI_H - RA_UI_SHEET_Y)
-#define RA_UI_SHEET_ROW_Y       244   /* Contents, Bookmarks, Search, Pause rows, 44 tall */
+#define RA_UI_SHEET_ROW_Y       288   /* Contents, Bookmarks, Search rows, 44 tall, to 420 */
 #define RA_UI_SHEET_ROW_H       44
 #define RA_UI_SHEET_IDLE_MS     6000
 #define RA_UI_BAND_MS           4000
@@ -274,9 +278,9 @@ typedef enum {
     RA_UI_BTN_REWIND15,
     RA_UI_BTN_BOOKMARK,
     RA_UI_BTN_DRAWER_DONE,
-    RA_UI_BTN_LIBRARY,
+    RA_UI_BTN_LIBRARY,          /* no widget: the left-edge swipe (ra_ui_command) */
     RA_UI_BTN_STRIP,            /* bottom status strip (FOLLOW / PLAY_PAUSE alias it) */
-    RA_UI_BTN_SETTINGS,         /* gear in the top bar */
+    RA_UI_BTN_SETTINGS,         /* no widget: the pull down from the top (ra_ui_command) */
     RA_UI_BTN_SETTINGS_DONE,
     RA_UI_BTN_SET_LIGHT,
     RA_UI_BTN_SET_DARK,
@@ -296,7 +300,7 @@ typedef enum {
     RA_UI_BTN_SET_WORDS_ON,     /* word underline on (default) */
     RA_UI_BTN_SET_WORDS_OFF,
     RA_UI_BTN_SET_CLASSIC,      /* F6: Classic (2012) theme (third Theme segment) */
-    RA_UI_BTN_STRIP_A,          /* the drawer's Play/Pause row, = RA_UI_BTN_PLAY_PAUSE */
+    RA_UI_BTN_STRIP_A,          /* = RA_UI_BTN_PLAY_PAUSE (no widget: the play/pause key) */
     RA_UI_BTN_BOOKMARK_LIST,    /* the drawer's Bookmarks row (Contents at Bookmarks) */
     RA_UI_BTN_SEARCH,           /* the drawer's Search row: the Search panel */
     RA_UI_BTN_BOOKMARK_ROW0,    /* Contents bookmark rows (RA_UI_MAX_BOOKMARKS) */
@@ -466,6 +470,14 @@ lv_obj_t *ra_ui_state_bar(const ra_ui_t *ui);
 /* The error band and the notice pill (NULL when hidden), the hint overlay. */
 lv_obj_t *ra_ui_band(const ra_ui_t *ui);
 lv_obj_t *ra_ui_toast(const ra_ui_t *ui);
+/* The paper strip that hides text the view's foot or the notice pill would
+ * cut (NULL when hidden). */
+lv_obj_t *ra_ui_veil(const ra_ui_t *ui);
+/* The k-th bookmark mark shown in the column's margin (NULL if none). */
+lv_obj_t *ra_ui_bookmark_mark(const ra_ui_t *ui, int k);
+/* Pixels of a text line cut by the view's top edge (bottom 0) or showing
+ * in part above its foot or the veil (bottom 1); 0 when no line is cut. */
+int ra_ui_view_cut_px(const ra_ui_t *ui, int bottom);
 lv_obj_t *ra_ui_hints(const ra_ui_t *ui);
 void ra_ui_set_drawer_open(ra_ui_t *ui, int open);
 int ra_ui_drawer_open(const ra_ui_t *ui);
@@ -538,6 +550,18 @@ int ra_ui_sliding(const ra_ui_t *ui);
  * closed); it always runs, at once with Instant, a low lead or no memory.
  * Returns 1 while the overlay animates. */
 int ra_ui_close_figure(ra_ui_t *ui, int (*close)(void *ctx), void *ctx);
+/* F11b: a figure row's zoom waits for the figure. Inside open_figure the
+ * host offers its new viewer's root: 1 = the reader hid it and the host
+ * must not hide the reader (the zoom will); 0 = show it as usual. Once the
+ * pixels (or a problem message) are in, the host calls ra_ui_figure_ready:
+ * the zoom out of the row plays with the figure in it. After
+ * RA_UI_FIG_WAIT_MS it plays anyway. A viewer closed before that calls
+ * ra_ui_figure_cancel. */
+#define RA_UI_FIG_WAIT_MS 800
+int ra_ui_figure_defer(ra_ui_t *ui, lv_obj_t *viewer_root);
+int ra_ui_figure_waiting(const ra_ui_t *ui);
+void ra_ui_figure_ready(ra_ui_t *ui);
+void ra_ui_figure_cancel(ra_ui_t *ui);
 /* F11b: the visible part of a column row on screen (the zoom's start). */
 int ra_ui_figure_row_area(const ra_ui_t *ui, int sentence, lv_area_t *out);
 void ra_ui_swipe_stats(const ra_ui_t *ui, ra_ui_swipe_stats_t *out);
@@ -641,6 +665,12 @@ void ra_ui_refresh(ra_ui_t *ui);
 const ra_state_t *ra_ui_state(const ra_ui_t *ui);
 /* Offscreen chapter rows outside the reusable window return NULL. */
 lv_obj_t *ra_ui_button(ra_ui_t *ui, int button_id);
+/* The same action as the control with this id. Some ids have no widget
+ * (Rev 4 drops on-screen controls a gesture or key already gives):
+ * RA_UI_BTN_LIBRARY (the left-edge swipe), RA_UI_BTN_SETTINGS (the pull down
+ * from the top edge) and RA_UI_BTN_PLAY_PAUSE (the play/pause key; it also
+ * rejoins follow). Hosts map keys here; tests use it for those paths. */
+void ra_ui_command(ra_ui_t *ui, int button_id);
 /* Label for sentence `sentence` while its row is in view (bound), else NULL. */
 lv_obj_t *ra_ui_sentence_widget(ra_ui_t *ui, int sentence);
 int ra_ui_sentence_widget_count(const ra_ui_t *ui);
@@ -694,7 +724,7 @@ lv_obj_t *ra_ui_root(const ra_ui_t *ui);
 void ra_ui_set_chrome_open(ra_ui_t *ui, int open);
 int ra_ui_chrome_open(const ra_ui_t *ui);
 lv_obj_t *ra_ui_chrome_strip(const ra_ui_t *ui);   /* tap target: toggles chrome */
-lv_obj_t *ra_ui_chrome_library(const ra_ui_t *ui); /* Library button in top bar */
+lv_obj_t *ra_ui_chrome_library(const ra_ui_t *ui); /* NULL: no Library button (left-edge swipe) */
 /* Show/hide the honest MOCK badge (default shown; real audio hides it). */
 void ra_ui_set_mock_badge(ra_ui_t *ui, int on);
 

@@ -1,18 +1,18 @@
 /*
  * ra_setpanel.h — the Settings panel (docs/ux/polish-spec.md section 9), one
  * full-screen opaque panel used over the Reader (ra_ui owns one) and over
- * the Library (the host owns one). No scrolling. One row design: the label
- * at x 16 (up to two lines, centred on its segments), the segments in one
- * column 84..232:
+ * the Library (the host owns one). No scrolling. One row design: a one-word
+ * label at x 16 (one line, one style for every row, centred on its
+ * segments), the segments in one column 84..232:
  *
  *   Theme      Light 84..154 | Dark 162..232                 y  52..96
  *   Font       Mono 84..154 | Sans 162..232 (each in its face) y 106..150
  *   Speed      0.5x 84..128 | 1x 136..180 | 2x 188..232      y 160..204
  *   Figures    On 84..154 | Off 162..232                      y 214..258
  *   Sleep      Off 84..154 | 15 min 162..232                  y 268..312
- *   timer      30 min 84..154 | 60 min 162..232               y 320..364
- *   Transitions  Slide 84..154 | Instant 162..232             y 374..418
- *   Word underline  On 84..154 | Off 162..232                 y 428..472
+ *              30 min 84..154 | 60 min 162..232               y 320..364
+ *   Motion     Slide 84..154 | Instant 162..232               y 374..418
+ *   Words      On 84..154 | Off 162..232                      y 428..472
  *
  * Rows are 10 px apart, segments 8 px apart, 14 px of paper under the last.
  * The rows overflow the panel, so they scroll under the fixed top bar

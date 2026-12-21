@@ -164,6 +164,18 @@ static int do_click(st_t *st, lv_obj_t *w, const char *what)
     return 0;
 }
 
+/* An action with no on-screen control (Rev 4): Play/Pause is the physical
+ * key, Library the left-edge swipe, Settings the pull down from the top. */
+static int do_cmd(st_t *st, ra_ui_t *ui, int id, const char *what)
+{
+    if(ui == NULL) {
+        st_check(st, 0, "no reader for: %s", what);
+        return -1;
+    }
+    ra_ui_command(ui, id);
+    return 0;
+}
+
 /* Advance time: virtual (headless) or real (--window). In virtual mode every
  * 10 ms step increments the LVGL tick, advances the MOCK backend clock by the
  * same amount through app_tick(), and runs LVGL timers (the 10 Hz snapshot
@@ -338,7 +350,7 @@ static void step_start_narration(st_t *st, app_t *app)
     open_drawer(st, app);
     st_shot(st, app, "01_drawer_playback_paused");
 
-    st_check(st, do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "Play") == 0, "click Play failed");
+    st_check(st, do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "Play") == 0, "click Play failed");
     lv_timer_handler();
     s = app_state(app);
     st_check(st, s->playing == 1 && app_last_media(app)->playing == 1, "MOCK backend should be playing after Play");
@@ -438,7 +450,7 @@ static void step_pause_1s(st_t *st, app_t *app)
     int fb = st_step_begin(st, id, "pause for 1 s (Pause via drawer -> state saved on pause; clock and highlight freeze)");
     ra_ui_t *ui = ui_of(app);
     open_drawer(st, app);
-    st_check(st, do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "Pause") == 0, "click Pause failed");
+    st_check(st, do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "Pause") == 0, "click Pause failed");
     lv_timer_handler();
 
     const ra_state_t *s = app_state(app);
@@ -485,7 +497,7 @@ static void step_resume(st_t *st, app_t *app)
     int fb = st_step_begin(st, id, "resume (Play in the still-open drawer; clock advances from the paused position)");
     ra_ui_t *ui = ui_of(app);
     int32_t p0 = mock_backend_position(app_backend(app));
-    st_check(st, do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "Play") == 0, "click Play failed");
+    st_check(st, do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "Play") == 0, "click Play failed");
     lv_timer_handler();
     const ra_state_t *s = app_state(app);
     st_check(st, s->playing == 1 && mock_backend_playing(app_backend(app)) == 1, "MOCK backend should be playing after resume");
@@ -898,7 +910,7 @@ static void step_relaunch_resume(st_t *st, const app_opts_t *base, const ra_save
 
     /* Resume playback from the restored position using the drawer Play button. */
     open_drawer(st, app);
-    st_check(st, do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "Play (relaunch)") == 0, "click Play failed after relaunch");
+    st_check(st, do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "Play (relaunch)") == 0, "click Play failed after relaunch");
     lv_timer_handler();
     close_drawer(st, app);
     advance_ms(st, app, 600);
@@ -1068,10 +1080,10 @@ static void step_chapter_switch_unmatched(st_t *st, const app_opts_t *base)
 
     /* Move the playhead a little so in-session resume is non-trivial, then pause. */
     open_drawer(st, app);
-    do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "Play (phase D)");
+    do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "Play (phase D)");
     lv_timer_handler();
     advance_ms(st, app, 500);
-    do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "Pause (phase D)");
+    do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "Pause (phase D)");
     lv_timer_handler();
     int32_t resume0 = mock_backend_position(app_backend(app));
     st_check(st, app_state(app)->playing == 0, "phase D app should be paused before switching chapters");
@@ -1431,7 +1443,20 @@ static void check_row_title(st_t *st, lv_obj_t *row, const char *title, const ch
              lv_label_get_long_mode(tl) == LV_LABEL_LONG_MODE_WRAP,
              "row title '%s' is %d line(s) at 72..208, y r+8 (got x %d y %d w %d h %d)", title, lines, (int)lv_obj_get_x(tl),
              (int)ty, (int)lv_obj_get_width(tl), (int)lv_obj_get_height(tl));
-    st_check(st, ay == 82 && lv_obj_get_x(al) == 16 && lv_obj_get_width(al) == 208,
+    {
+        /* The progress line stays inside the card (r+4..r+121) and the
+         * now-reading ribbon keeps a gap from the cover (x 16). */
+        int bar_bad = 0, rib_bad = 0;
+        for(uint32_t i = 0; i < lv_obj_get_child_count(row); i++) {
+            lv_obj_t *c = lv_obj_get_child(row, (int32_t)i);
+            int32_t cx = lv_obj_get_x(c), cy = lv_obj_get_y(c), cw = lv_obj_get_width(c), ch_ = lv_obj_get_height(c);
+            if(cw == 208 && ch_ <= 3 && cx == 16 && cy + ch_ > 121) bar_bad++;
+            if(cw == 3 && cx < 16 && ch_ > 40 && cx + cw > 16 - 3) rib_bad++;
+        }
+        st_check(st, bar_bad == 0 && rib_bad == 0, "row '%s': progress line inside the card, ribbon clear of the cover (%d, %d)", title,
+                 bar_bad, rib_bad);
+    }
+    st_check(st, ay == 79 && lv_obj_get_x(al) == 16 && lv_obj_get_width(al) == 208,
              "row author '%s' full width 16..224 under the cover (got x %d y %d w %d)", author, (int)lv_obj_get_x(al), (int)ay,
              (int)lv_obj_get_width(al));
     /* Nothing in the row is cut with ASCII dots: a fitted line ends in "…"
@@ -1516,10 +1541,10 @@ static void step_library(st_t *st, const app_opts_t *base)
 
     /* Play a little, then return to Library through the chrome Library button. */
     ra_ui_t *ui = (ra_ui_t *)app_ui(app);
-    lv_obj_t *lib_btn = ui ? ra_ui_chrome_library(ui) : NULL;
+    st_check(st, ui == NULL || (ra_ui_chrome_library(ui) == NULL && ra_ui_button(ui, RA_UI_BTN_LIBRARY) == NULL),
+             "no on-screen Library button: the left-edge swipe goes back");
     if(ui != NULL) {
-        lv_obj_t *play = ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE);
-        if(play != NULL) do_click(st, play, "library reader play");
+        do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "library reader play (key)");
         advance_ms(st, app, 3200);
         app_poll_now(app);
     }
@@ -1536,11 +1561,11 @@ static void step_library(st_t *st, const app_opts_t *base)
         ra_ui_on_hold_sentence(ui, bm_sentence);
         st_check(st, ra_ui_bookmark_count(ui) == n0 + 1, "a hold adds a bookmark (%d -> %d)", n0, ra_ui_bookmark_count(ui));
     }
-    if(lib_btn != NULL) {
-        do_click(st, lib_btn, "persistent Library button");
+    if(ui != NULL) {
+        ra_ui_on_swipe(ui, 4, 200, 120, 0, RA_UI_SWIPE_PATH_GESTURE);   /* the left-edge swipe */
         lv_timer_handler();
     }
-    st_check(st, app_library_in_library(app) == 1, "Library button must return to the Library screen");
+    st_check(st, app_library_in_library(app) == 1, "the left-edge swipe must return to the Library screen");
     st_check(st, app_ui(app) == NULL, "reader UI must be destroyed while in the Library");
     st_shot(st, app, "20_library_with_progress");
 
@@ -1787,8 +1812,7 @@ static void step_theme(st_t *st, const app_opts_t *base)
         return;
     }
     st_check(st, th_bg_is(ra_ui_root(ui), D->paper), "dark reader page background");
-    lv_obj_t *play = ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE);
-    do_click(st, play, "dark reader play");
+    do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "dark reader play");
     advance_ms(st, app, 3000);
     app_poll_now(app);
     int hi = ra_ui_highlighted_sentence(ui);
@@ -1805,12 +1829,12 @@ static void step_theme(st_t *st, const app_opts_t *base)
     st_check(st, th_text_is(other, D->ink_body), "dark inactive body text colour");
     st_check(st, ra_ui_strip_state(ui) == RA_UI_STRIP_FOLLOWING && ra_ui_strip_a_icon(ui) == RA_ICON_PAUSE,
              "dark state bar: following, playing (its dot is drawn from the theme at draw time)");
-    st_check(st, th_text_is(lv_obj_get_child(ra_ui_chrome_library(ui), 1), D->accent), "dark drawer '< Library' accent");
+    st_check(st, ra_ui_chrome_library(ui) == NULL, "dark drawer: no '< Library' button");
     st_check(st, ra_ui_layout_overflow_px(ui) == 0, "dark page must not overflow");
     st_shot(st, app, "24_theme_reader_dark");
 
     /* S1: idle paused polls after a theme switch stay at 0 sets. */
-    do_click(st, play, "dark reader pause");
+    do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "dark reader pause");
     advance_ms(st, app, 300);
     ra_ui_reset_counters(ui);
     uint32_t applies0 = ra_ui_theme_apply_count(ui);
@@ -1832,7 +1856,7 @@ static void step_theme(st_t *st, const app_opts_t *base)
 
     /* A live reader across a switch (the device keeps its reader hidden
      * while the Library shows): one recolour, then nothing. */
-    do_click(st, play, "dark reader play again");
+    do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "dark reader play again");
     advance_ms(st, app, 400);
     ra_theme_set(RA_THEME_LIGHT);
     int writes = ra_ui_apply_theme(ui);
@@ -2056,13 +2080,12 @@ static void step_fonts(st_t *st, const app_opts_t *base)
     st_check(st, ui != NULL && ra_ui_layout_overflow_px(ui) == 0, "typography page must not overflow (%d px)", ui ? ra_ui_layout_overflow_px(ui) : -1);
     st_check(st, app_loaded(app)->max_page_used_px <= RA_UI_PAGE_BUDGET, "paginated with Vibes Mono 14 metrics within the page budget (%d/%d)",
              app_loaded(app)->max_page_used_px, RA_UI_PAGE_BUDGET);
-    lv_obj_t *play = ui ? ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) : NULL;
-    do_click(st, play, "typography play");
+    do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "typography play");
     advance_ms(st, app, 8500);    /* into sentence 2 (the quoted one) */
     app_poll_now(app);
     int hi = ui ? ra_ui_highlighted_sentence(ui) : -1;
     st_check(st, hi >= 1, "a typographic sentence must be highlighted while playing (got %d)", hi);
-    do_click(st, play, "typography pause");
+    do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "typography pause");
     lv_timer_handler();
     st_shot(st, app, "27_fonts_reader_typography");
 
@@ -2242,10 +2265,11 @@ static void *fg_view_once(void *ctx, uint32_t bytes)
     return p;
 }
 
+/* Back from the viewer: the swipe from the left edge (no Back button). */
 static void fg_back(st_t *st, app_t *app)
 {
     ra_figure_t *fig = app_figure(app);
-    if(fig != NULL) do_click(st, ra_figure_back_button(fig), "figure Back");
+    if(fig != NULL) ra_figure_back(fig);
     advance_ms(st, app, 40);
 }
 
@@ -2539,8 +2563,12 @@ static void step_figures(st_t *st, const app_opts_t *base)
     st_check(st, fig != NULL && strncmp(ra_figure_title_text(fig), "Figure ", 7) == 0,
              "the viewer bar is titled 'Figure N' (is '%s')", fig ? ra_figure_title_text(fig) : "?");
     if(fig != NULL) {
+        /* Rev 4: while the figure loads the viewer stays hidden behind the
+         * reader (the zoom opens on the figure, never on 'Loading'). */
+        st_check(st, ra_ui_figure_waiting(ui) && lv_obj_has_flag(ra_figure_root(fig), LV_OBJ_FLAG_HIDDEN) &&
+                     !lv_obj_has_flag(ra_ui_root(ui), LV_OBJ_FLAG_HIDDEN),
+                 "loading: the viewer waits hidden, the reader stays (no zoom onto 'Loading figure')");
         pol_targets(st, ra_figure_root(fig), "figure viewer loading");
-        pol_hit_scan(st, ra_figure_root(fig), "figure viewer loading");
     }
     /* Frame budget (ra_figure_pace, shared with the device): a frame that has
      * already spent more than RA_FIG_FRAME_US reads no chunk at all. */
@@ -2568,9 +2596,18 @@ static void step_figures(st_t *st, const app_opts_t *base)
     st_check(st, lv_obj_has_flag(ra_ui_root(ui), LV_OBJ_FLAG_HIDDEN), "reader is hidden under the opaque viewer");
     st_check(st, ra_figure_zoom(fig) == ra_figure_fit_zoom(fig) && ra_figure_fit_zoom(fig) == 256, "opens at Fit (1:1 for a fitted figure)");
     st_check(st, fig && th_bg_is(ra_figure_root(fig), L->paper), "light viewer background");
-    st_check(st, fig && th_text_is(lv_obj_get_child(ra_figure_back_button(fig), 0), L->accent), "'< Back' in accent");
-    st_check(st, fig && lv_obj_has_flag(ra_figure_fit_button(fig), LV_OBJ_FLAG_HIDDEN),
-             "'Fit' is not shown at Fit (no disabled word told apart by colour alone)");
+    st_check(st, fig && ra_figure_back_button(fig) == NULL && ra_figure_fit_button(fig) == NULL &&
+                 ra_figure_zoom_in_button(fig) == NULL && ra_figure_zoom_out_button(fig) == NULL,
+             "the viewer has no Back, Fit or zoom buttons (swipe back, pinch, double tap)");
+    {
+        int targets = 0;
+        lv_obj_t *fr = fig ? ra_figure_root(fig) : NULL;
+        for(uint32_t i = 0; fr && i < lv_obj_get_child_count(fr); i++) {
+            lv_obj_t *c = lv_obj_get_child(fr, (int32_t)i);
+            if(c != ra_figure_body(fig) && lv_obj_has_flag(c, LV_OBJ_FLAG_CLICKABLE)) targets++;
+        }
+        st_check(st, fig && targets == 0, "no on-screen control in the viewer besides the figure itself (%d)", targets);
+    }
     {
         /* One header system: the title is set like every screen title and
          * stands alone (no unexplained speaker beside it). */
@@ -2585,8 +2622,6 @@ static void step_figures(st_t *st, const app_opts_t *base)
                  "viewer title '%s' is a screen title centred in 64..176, no status icon (%d icons)", fig ? ra_figure_title_text(fig) : "?",
                  icons);
     }
-    st_check(st, fig && lv_obj_get_width(ra_figure_back_button(fig)) >= 72 && lv_obj_get_height(ra_figure_zoom_in_button(fig)) >= 40,
-             "viewer controls are real tap targets");
     advance_ms(st, app, 400);
     st_check(st, mock_backend_position(app_backend(app)) > pos0 + 500, "narration keeps playing behind the viewer");
     /* S1: the viewer adds nothing to the idle poll (paused). */
@@ -2604,7 +2639,7 @@ static void step_figures(st_t *st, const app_opts_t *base)
     /* 4. Zoom in: the viewer samples the base into its view buffer at once
      * (no LVGL scaling: the NanoApps LVGL cannot scale RGB565); the sharper
      * copy streams in and replaces the base. */
-    do_click(st, ra_figure_zoom_in_button(fig), "Zoom in");
+    ra_figure_zoom_step(fig, +1);       /* a pinch step: x1.5 */
     st_check(st, ra_figure_zoom(fig) == 384, "Zoom in = x1.5 (got %d)", ra_figure_zoom(fig));
     st_check(st, app_figure_loading(app), "first zoom past Fit must start the detail load");
     /* No chunk read while a pan is redrawing the view; the load resumes after. */
@@ -2623,8 +2658,6 @@ static void step_figures(st_t *st, const app_opts_t *base)
     st_check(st, dsc != NULL && dsc->header.w == 313 && dsc->header.h == 418, "detail copy 313x418 must replace the base");
     st_check(st, ra_figure_view_buffer(fig) && app_figure_live_bytes(app) == 313u * 418u * 2u + RA_FIG_VIEW_BYTES,
              "base pixels freed after the swap; detail + one view buffer held (%zu B)", app_figure_live_bytes(app));
-    st_check(st, th_text_is(lv_obj_get_child(ra_figure_fit_button(fig), 0), L->accent) &&
-                 !lv_obj_has_flag(ra_figure_fit_button(fig), LV_OBJ_FLAG_HIDDEN), "'Fit' shown and active when zoomed");
     lv_obj_t *img = ra_figure_image(fig);
     st_check(st, ra_figure_display_w(fig) == 360 && ra_figure_display_h(fig) == 480, "displayed size follows zoom (got %dx%d)",
              ra_figure_display_w(fig), ra_figure_display_h(fig));
@@ -2707,10 +2740,10 @@ static void step_figures(st_t *st, const app_opts_t *base)
     advance_ms(st, app, 100);
     ra_figure_tap(fig, 120, 120);
     st_check(st, ra_figure_zoom(fig) == 2 * ra_figure_fit_zoom(fig), "double tap at Fit zooms to 2x (got %d)", ra_figure_zoom(fig));
-    do_click(st, ra_figure_fit_button(fig), "Fit");
+    ra_figure_fit(fig);
     st_check(st, ra_figure_zoom(fig) == ra_figure_fit_zoom(fig) && ra_figure_scroll_x(fig) == 0 && ra_figure_scroll_y(fig) == 0,
              "Fit shows the whole figure again");
-    do_click(st, ra_figure_zoom_out_button(fig), "Zoom out at Fit");
+    ra_figure_zoom_step(fig, -1);
     st_check(st, ra_figure_zoom(fig) == ra_figure_fit_zoom(fig), "Zoom out stops at Fit");
 
     /* 8. Back frees everything and returns to the same reader page. */
@@ -2730,11 +2763,9 @@ static void step_figures(st_t *st, const app_opts_t *base)
     st_check(st, fig && strstr(ra_figure_message(fig), "Not enough memory") != NULL && !app_figure_loading(app) &&
              app_figure_live_bytes(app) == 0, "low memory: viewer says so and allocates nothing");
     fg_msg_fits(st, fig, "low memory");
-    st_check(st, fig && !lv_obj_is_visible(ra_figure_zoom_in_button(fig)) && !lv_obj_is_visible(ra_figure_zoom_out_button(fig)) &&
-                 !lv_obj_is_visible(lv_obj_get_parent(ra_figure_zoom_in_button(fig))) &&
-                 lv_obj_has_flag(ra_figure_fit_button(fig), LV_OBJ_FLAG_HIDDEN) &&
+    st_check(st, fig && ra_figure_zoom_in_button(fig) == NULL && ra_figure_fit_button(fig) == NULL &&
                  strstr(lv_label_get_text(ra_figure_message_label(fig)), "Back returns") == NULL,
-             "low memory: no empty zoom bar, no Fit, and the message does not repeat Back");
+             "low memory: no zoom bar, no Fit, and the message does not repeat Back");
     if(fig != NULL) {
         pol_targets(st, ra_figure_root(fig), "figure viewer low memory");
         pol_hit_scan(st, ra_figure_root(fig), "figure viewer low memory");
@@ -2748,10 +2779,9 @@ static void step_figures(st_t *st, const app_opts_t *base)
     fg_open_marker(st, app, "marker tap (no room to zoom)");
     fig = app_figure(app);
     fg_wait_loaded(st, app, 2000);
-    do_click(st, ra_figure_zoom_in_button(fig), "Zoom in (no view buffer)");
+    if(fig) ra_figure_zoom_step(fig, +1);
     st_check(st, fig && ra_figure_zoom(fig) == ra_figure_fit_zoom(fig) && strstr(ra_figure_message(fig), "Not enough memory to enlarge") &&
              ra_figure_dsc(fig) && ra_figure_dsc(fig)->header.w == 240, "no room for the view buffer: stays at Fit and says so");
-    st_check(st, fig && th_text_is(lv_obj_get_child(ra_figure_zoom_in_button(fig), 0), L->ink_faint), "Zoom in dimmed when zoom is impossible");
     fg_msg_fits(st, fig, "no zoom");
     st_shot(st, app, "37b_figures_viewer_no_zoom");
     fg_all_msgs_fit(st, fig, "over a figure", "Not enough memory to enlarge");
@@ -2760,7 +2790,7 @@ static void step_figures(st_t *st, const app_opts_t *base)
     fg_open_marker(st, app, "marker tap (no room for detail)");
     fig = app_figure(app);
     fg_wait_loaded(st, app, 2000);
-    do_click(st, ra_figure_zoom_in_button(fig), "Zoom in (no detail)");
+    if(fig) ra_figure_zoom_step(fig, +1);
     fg_wait_loaded(st, app, 1000);
     dsc = fig ? ra_figure_dsc(fig) : NULL;
     app_figure_stats(app, &opens, &frees, &refused, &details, &maxread);
@@ -2795,8 +2825,6 @@ static void step_figures(st_t *st, const app_opts_t *base)
                  ra_figure_display_w(sf) == 100 && ra_figure_message(sf)[0] == 0,
                  "small figure, no view buffer: shown 1:1 without a note (zoom %d, w %d, '%s')",
                  sf ? ra_figure_zoom(sf) : -1, sf ? ra_figure_display_w(sf) : -1, sf ? ra_figure_message(sf) : "");
-        st_check(st, sf && th_text_is(lv_obj_get_child(ra_figure_zoom_in_button(sf), 0), L->ink_faint),
-                 "small figure, no view buffer: Zoom in dimmed");
         ra_figure_zoom_step(sf, 1);
         st_check(st, sf && ra_figure_zoom(sf) == 256, "small figure, no view buffer: zoom stays 1:1");
         ra_figure_destroy(sf);
@@ -2843,14 +2871,13 @@ static void step_figures(st_t *st, const app_opts_t *base)
     fg_wait_loaded(st, app, 2000);
     st_check(st, fig && th_bg_is(ra_figure_root(fig), D->paper) && th_bg_is(ra_figure_body(fig), D->paper),
              "dark viewer background");
-    st_check(st, fig && th_text_is(lv_obj_get_child(ra_figure_back_button(fig), 0), D->accent) &&
-             th_text_is(lv_obj_get_child(ra_figure_zoom_in_button(fig), 0), D->accent), "dark viewer controls");
+    st_check(st, fig && ra_figure_back_button(fig) == NULL && ra_figure_zoom_in_button(fig) == NULL, "dark viewer: no controls");
     st_shot(st, app, "38_figures_viewer_dark");
     /* 16.3 in the dark theme too: at Fit and zoomed. */
     if(fig != NULL) {
         pol_targets(st, ra_figure_root(fig), "figure viewer at Fit (dark)");
         pol_hit_scan(st, ra_figure_root(fig), "figure viewer (dark)");
-        do_click(st, ra_figure_zoom_in_button(fig), "Zoom in (dark)");
+        ra_figure_zoom_step(fig, +1);
         fg_wait_loaded(st, app, 2000);
         st_check(st, ra_figure_zoom(fig) > ra_figure_fit_zoom(fig), "dark viewer zooms in");
         pol_targets(st, ra_figure_root(fig), "figure viewer zoomed (dark)");
@@ -2983,6 +3010,13 @@ static void ptr_tap(app_t *app, int x, int y)
     lv_timer_handler();
 }
 
+/* Back from the figure viewer with a real pointer: the swipe from the left
+ * edge (the viewer has no Back button). */
+static void fg_swipe_back(app_t *app)
+{
+    SWIPE_FAST(app, 4, 230, 124, 230);
+    lv_timer_handler();
+}
 
 /* F5 rich text: emphasis, small caps, superscripts, headings, lists, block
  * quotes and table cells from chapters/chNN.rich draw with synthetic styles
@@ -3327,10 +3361,9 @@ static void step_swipes(st_t *st, const app_opts_t *base)
                  "Follow and the strip id are the state bar");
         lv_obj_t *sheet = ra_ui_sheet(ui);
         st_check(st, sheet && lv_obj_has_flag(sheet, LV_OBJ_FLAG_HIDDEN) && !ra_ui_sheet_open(ui), "the drawer is closed at rest");
-        lv_obj_t *ctl[] = { ra_ui_button(ui, RA_UI_BTN_LIBRARY), ra_ui_button(ui, RA_UI_BTN_SETTINGS),
-                            ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE), ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE),
-                            ra_ui_button(ui, RA_UI_BTN_BOOKMARK_LIST) };
-        for(int i = 0; i < 5; i++)
+        lv_obj_t *ctl[] = { ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE), ra_ui_button(ui, RA_UI_BTN_BOOKMARK_LIST),
+                            ra_ui_button(ui, RA_UI_BTN_SEARCH) };
+        for(int i = 0; i < 3; i++)
             st_check(st, ctl[i] && lv_obj_get_parent(ctl[i]) == sheet, "control %d lives in the drawer (no top bar, no strip)", i);
         int nsent = 0;
         for(int s = 0; s < ch->sentence_count; s++) {
@@ -3370,24 +3403,26 @@ static void step_swipes(st_t *st, const app_opts_t *base)
              "a tap on the state bar opens the drawer");
     st_check(st, app_state(app)->playing == 0, "the state bar never plays or pauses by itself");
     {
-        lv_obj_t *rows[] = { ra_ui_button(ui, RA_UI_BTN_LIBRARY), ra_ui_button(ui, RA_UI_BTN_SETTINGS),
-                             ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE), ra_ui_button(ui, RA_UI_BTN_BOOKMARK_LIST),
-                             ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) };
-        const char *nm[] = { "Library", "Settings", "Contents", "Bookmarks", "Play/Pause" };
-        for(int i = 0; i < 5; i++) {
+        lv_obj_t *rows[] = { ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE), ra_ui_button(ui, RA_UI_BTN_BOOKMARK_LIST),
+                             ra_ui_button(ui, RA_UI_BTN_SEARCH) };
+        const char *nm[] = { "Contents", "Bookmarks", "Search" };
+        for(int i = 0; i < 3; i++) {
             lv_obj_update_layout(rows[i]);
             st_check(st, lv_obj_get_width(rows[i]) >= 44 && lv_obj_get_height(rows[i]) >= 44, "%s is >= 44x44", nm[i]);
             for(int j = 0; j < i; j++) st_check(st, sw_gap(rows[i], rows[j]) >= 0, "%s and %s never overlap", nm[i], nm[j]);
         }
         lv_area_t pa;
-        lv_obj_get_coords(rows[4], &pa);
-        st_check(st, pa.y1 == 376 && pa.y2 == 419, "Play/Pause row is 376..420 (got %d..%d)", (int)pa.y1, (int)pa.y2 + 1);
+        lv_obj_get_coords(rows[2], &pa);
+        st_check(st, pa.y1 == 376 && pa.y2 == 419, "Search row is 376..420 (got %d..%d)", (int)pa.y1, (int)pa.y2 + 1);
+        st_check(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) == NULL && ra_ui_button(ui, RA_UI_BTN_LIBRARY) == NULL &&
+                     ra_ui_button(ui, RA_UI_BTN_SETTINGS) == NULL,
+                 "no Play row, Library button or gear in the drawer (the key and the edge swipes do those)");
     }
     st_shot(st, app, "40_drawer_open");
-    ptr_tap(app, 120, 398);
+    do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "the play/pause key with the drawer open");
     advance_ms(st, app, 200);
-    st_check(st, app_state(app)->playing == 1, "the drawer's Play row plays");
-    st_check(st, ra_ui_strip_a_icon(ui) == RA_ICON_PAUSE, "playing: the row shows pause");
+    st_check(st, app_state(app)->playing == 1 && ra_ui_sheet_open(ui), "the play/pause key plays with the drawer open");
+    st_check(st, ra_ui_strip_a_icon(ui) == RA_ICON_PAUSE, "playing: the state bar shows pause");
     st_check(st, strstr(ra_ui_strip_text(ui), "Playing") != NULL, "playing state reads 'Playing' (is '%s')", ra_ui_strip_text(ui));
     ptr_tap(app, 120, 60);
     advance_ms(st, app, 400);
@@ -3553,12 +3588,12 @@ static void step_swipes(st_t *st, const app_opts_t *base)
             advance_ms(st, app, 100);
             st_check(st, app_state(app)->follow == 1 && app_state(app)->playing == 1,
                      "a tap on strip B over the narration does nothing (narration keeps playing)");
-            ptr_tap(app, 24, RA_UI_H - 20);
+            do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "the play/pause key");
             advance_ms(st, app, 100);
-            st_check(st, app_state(app)->playing == 0, "strip A pauses there");
-            ptr_tap(app, 24, RA_UI_H - 20);
+            st_check(st, app_state(app)->playing == 0, "the play/pause key pauses there");
+            do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "the play/pause key again");
             advance_ms(st, app, 100);
-            st_check(st, app_state(app)->playing == 1, "strip A plays again");
+            st_check(st, app_state(app)->playing == 1, "the play/pause key plays again");
         }
     }
 
@@ -3673,11 +3708,9 @@ static void step_swipes(st_t *st, const app_opts_t *base)
              "sleep timer pause: strip B reads 'Sleep timer · Paused' (is '%s')", ra_ui_strip_text(ui));
     ra_ui_set_sleep_test_ms(ui, 0);
     ra_ui_set_settings_open(ui, 0);
-    ptr_tap(app, 120, 428);                        /* the state bar: the drawer */
-    advance_ms(st, app, 400);
-    ptr_tap(app, 120, 398);                        /* its Play row */
+    do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "the play/pause key after the sleep timer");
     advance_ms(st, app, 100);
-    st_check(st, app_state(app)->playing == 1, "tapping Play in the drawer after the sleep timer plays again");
+    st_check(st, app_state(app)->playing == 1, "the play/pause key after the sleep timer plays again");
     st_check(st, strstr(ra_ui_strip_text(ui), "Playing") != NULL, "after the sleep-timer resume the strip reads Playing (is '%s')",
              ra_ui_strip_text(ui));
     ra_ui_set_settings_open(ui, 1);
@@ -4103,7 +4136,7 @@ static void step_contents_figures(st_t *st, const app_opts_t *base)
                      fig ? ra_figure_title_text(fig) : "-");
             if(fig) opened++;
             if(fig && theme == 0) st_shot(st, app, "83_contents_figure_viewer_light");
-            if(fig) cf_tap_obj(app, ra_figure_back_button(fig), -1);
+            if(fig) fg_swipe_back(app);
             advance_ms(st, app, 60);
             st_check(st, app_figure(app) == NULL && ra_ui_drawer_open(ui) &&
                          !lv_obj_has_flag(ra_ui_root(ui), LV_OBJ_FLAG_HIDDEN),
@@ -4144,7 +4177,7 @@ static void step_contents_figures(st_t *st, const app_opts_t *base)
                 ra_figure_t *fig = app_figure(app);
                 st_check(st, fig != NULL && strcmp(ra_figure_title_text(fig), "Figure 1") == 0,
                          "%s: a real tap at x %d on the figure row opens Figure 1", tn, xs[k]);
-                if(fig) cf_tap_obj(app, ra_figure_back_button(fig), -1);
+                if(fig) fg_swipe_back(app);
                 advance_ms(st, app, 60);
                 st_check(st, app_figure(app) == NULL && ra_ui_built_page(ui) == pg,
                          "%s: Back returns to the same page (x %d)", tn, xs[k]);
@@ -4330,7 +4363,7 @@ static void step_vibes(st_t *st, const app_opts_t *base)
 
     /* 5b. While narrating: the playhead sentence stays shown and highlighted. */
     ra_ui_set_settings_open(ui, 0);
-    do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "F8 play");
+    do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "F8 play");
     advance_ms(st, app, 9000);
     app_poll_now(app);
     for(int k = 0; k < 2; k++) {
@@ -4345,7 +4378,7 @@ static void step_vibes(st_t *st, const app_opts_t *base)
                  "playing switch %d: sentence %d highlighted on its page (hi %d, page %d)", k, (int)s->active_sentence,
                  ra_ui_highlighted_sentence(ui), (int)s->page + 1);
     }
-    do_click(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), "F8 pause");
+    do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "F8 pause");
     advance_ms(st, app, 100);
     ra_ui_set_settings_open(ui, 1);
     lv_timer_handler();
@@ -4359,10 +4392,10 @@ static void step_vibes(st_t *st, const app_opts_t *base)
     open_drawer(st, app);
     st_shot(st, app, "67_f8_contents_dark");
     do_click(st, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), "Contents Back");
-    do_click(st, ra_ui_button(ui, RA_UI_BTN_LIBRARY), "Library");
+    do_cmd(st, ui, RA_UI_BTN_LIBRARY, "Library (the left-edge swipe's command)");
     lv_timer_handler();
     lib = (ra_library_t *)app_library(app);
-    st_check(st, app_library_in_library(app) == 1, "Library button returns to the Library");
+    st_check(st, app_library_in_library(app) == 1, "the Library command returns to the Library");
     st_check(st, lib != NULL && ra_library_overflow_px(lib) == 0, "dark Vibes Library must not overflow");
     st_shot(st, app, "68_f8_library_dark");
     app_destroy(app);
@@ -4709,8 +4742,19 @@ static void pol_reader_matrix(st_t *st, app_t *app, const char *tn, const char *
     POL_SHOT("76_reader", "following_playing");
     ra_ui_on_play_pause(ui);
     advance_ms(st, app, 40);
+    /* Browse later from the top, so the column really moves (following can
+     * leave the view at the chapter's end already, where +1 does nothing). */
+    mock_backend_reanchor(app_backend(app), 0);   /* narration on sentence 1 */
+    app_poll_now(app);
+    ra_ui_follow(ui);
+    advance_ms(st, app, 400);
+    int32_t by0 = ra_ui_scroll_y(ui);
     ra_ui_browse(ui, +1);
     advance_ms(st, app, 40);
+    st_check(st, ra_ui_scroll_y(ui) > by0 && ra_ui_strip_follow(ui) && ra_ui_strip_state(ui) == RA_UI_STRIP_BROWSING &&
+                 !app_state(app)->follow,
+             "browsing_later (%s %s): the column scrolled (%d -> %d) and the bar shows browsing (strip %d follow %d)", tn, fn, (int)by0,
+             (int)ra_ui_scroll_y(ui), ra_ui_strip_state(ui), app_state(app)->follow);
     POL_SHOT("76_reader", "browsing_later");
     snprintf(nm, sizeof(nm), "76_reader_pressed_b_browsing%s%s_%s", fn[0] ? "_" : "", fn, tn);
     pol_pressed_shot(st, app, 150, RA_UI_STRIP_Y + 24, nm);
@@ -4724,14 +4768,39 @@ static void pol_reader_matrix(st_t *st, app_t *app, const char *tn, const char *
     ra_ui_set_notice(ui, "Bookmark added");
     advance_ms(st, app, 40);
     POL_SHOT("76_reader", "notice");
+    if(st->o->evidence_dir != NULL) {
+        /* The pill's shadow fades evenly under it: no darker seam where the
+         * nine-patch tiles meet (rows 412..419 at the pill's middle). */
+        char pth[1400];
+        snprintf(pth, sizeof(pth), "%s/%s.bmp", st->o->evidence_dir, nm);
+        int seam = 0, prev = -1, at = -1;
+        for(int y = RA_UI_TOAST_Y + 32; y < RA_UI_TOAST_Y + 40; y++) {
+            uint32_t c = ep_pixel(pth, RA_UI_W / 2, y);
+            int lum = (int)((c >> 16) & 255) + (int)((c >> 8) & 255) + (int)(c & 255);
+            if(prev >= 0 && lum < prev - 6 && at < 0) { seam++; at = y; }
+            prev = lum;
+        }
+        /* Along the shadow's first row, no column darker than its middle
+         * (the tiles' last cell drawn twice made a dark block). */
+        lv_obj_t *pill = ra_ui_toast(ui);
+        int px = pill ? (int)lv_obj_get_style_x(pill, 0) : 0, pw = pill ? (int)lv_obj_get_style_width(pill, 0) : 0;
+        uint32_t cm = ep_pixel(pth, px + pw / 2, RA_UI_TOAST_Y + 32);
+        int lm = (int)((cm >> 16) & 255) + (int)((cm >> 8) & 255) + (int)(cm & 255);
+        for(int x = px + 16; pill && x < px + pw - 16; x++) {
+            uint32_t c = ep_pixel(pth, x, RA_UI_TOAST_Y + 32);
+            int lum = (int)((c >> 16) & 255) + (int)((c >> 8) & 255) + (int)(c & 255);
+            if(lum < lm - 12) { if(at < 0) at = 1000 + x; seam++; }
+        }
+        st_check(st, pill && seam == 0, "pill shadow fades evenly, no seam (%s %s, first dark at %d)", tn, fn, at);
+    }
     advance_ms(st, app, 3000);
     /* The one wording and icon for wrong audio everywhere (the strip error,
      * 11_wrong_audio_warning, notices): warning + "Audio doesn't match" /
      * "Text only, no sound", and A shows audio_off. */
     ra_ui_set_error(ui, RA_UI_ERR_WRONG_AUDIO, RA_UI_ERR_TEXT_ONLY);
     advance_ms(st, app, 40);
-    st_check(st, ra_ui_strip_a_icon(ui) == RA_ICON_AUDIO_OFF && !lv_obj_has_flag(ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), LV_OBJ_FLAG_CLICKABLE),
-             "an error shows audio_off on A, not clickable (%s %s, icon %d)", tn, fn, ra_ui_strip_a_icon(ui));
+    st_check(st, ra_ui_strip_a_icon(ui) == RA_ICON_AUDIO_OFF && ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) == NULL,
+             "an error shows audio_off on A, no on-screen play control (%s %s, icon %d)", tn, fn, ra_ui_strip_a_icon(ui));
     POL_SHOT("76_reader", "error");
     ra_ui_set_error(ui, NULL, NULL);
     /* "Resumed" only for a real position: at 0:00 there is nothing to resume. */
@@ -5966,7 +6035,7 @@ static void pr_figure_taps(st_t *st, app_t *app, ra_figure_t *fig, const char *m
     advance_ms(st, app, 40);
     st_check(st, ra_figure_zoom(fig) == 2 * fit, "a double tap with 8 px jitter zooms Fit to 2x (%s, got %d)", mode,
              ra_figure_zoom(fig));
-    ptr_tap(app, 218, 22);
+    ra_figure_fit(fig);                 /* no Fit button: pinch out or double tap */
     advance_ms(st, app, 40);
     st_check(st, ra_figure_zoom(fig) == fit, "Fit after the jittery double tap (%s)", mode);
 }
@@ -6027,39 +6096,27 @@ static void pr_figure(st_t *st, const app_opts_t *base)
     if(fig != NULL && ra_figure_dsc(fig) != NULL) {
         int fit = ra_figure_fit_zoom(fig);
         pr_figure_taps(st, app, fig, "paused");
-        /* Zoom in: hold and drift do nothing; a tap zooms. */
+        /* No zoom bar: a hold where Zoom in was zooms nothing; a zoom step
+         * (pinch) zooms, and a hold or drift on the zoomed figure keeps it. */
         pr_hold(app, 182, 408, 700);
         advance_ms(st, app, 40);
-        st_check(st, ra_figure_zoom(fig) == fit, "misfire: a 700 ms hold on Zoom in zooms nothing (%d -> %d)", fit,
+        st_check(st, ra_figure_zoom(fig) == fit, "misfire: a 700 ms hold at the foot zooms nothing (%d -> %d)", fit,
                  ra_figure_zoom(fig));
-        ptr_tap(app, 182, 408);
+        ra_figure_zoom_step(fig, +1);
         advance_ms(st, app, 40);
         int z1 = ra_figure_zoom(fig);
-        st_check(st, z1 > fit, "a tap on Zoom in zooms (%d -> %d)", fit, z1);
-        pr_drift(app, 182, 408, 30, 0);
-        advance_ms(st, app, 40);
-        st_check(st, ra_figure_zoom(fig) == z1, "misfire: a 30 px drift on Zoom in zooms nothing (%d -> %d)", z1,
-                 ra_figure_zoom(fig));
-        /* Zoom out and Fit (shown while zoomed in). */
-        pr_hold(app, 58, 408, 700);
-        advance_ms(st, app, 40);
-        st_check(st, ra_figure_zoom(fig) == z1, "misfire: a 700 ms hold on Zoom out zooms nothing (%d -> %d)", z1,
-                 ra_figure_zoom(fig));
+        st_check(st, z1 > fit, "a zoom step zooms (%d -> %d)", fit, z1);
         pr_hold(app, 218, 22, 700);
         advance_ms(st, app, 40);
-        st_check(st, ra_figure_zoom(fig) == z1, "misfire: a 700 ms hold on Fit resets nothing (%d -> %d)", z1,
-                 ra_figure_zoom(fig));
-        pr_drift(app, 218, 22, -30, 0);
-        advance_ms(st, app, 40);
-        st_check(st, ra_figure_zoom(fig) == z1, "misfire: a 30 px drift on Fit resets nothing (%d -> %d)", z1,
+        st_check(st, ra_figure_zoom(fig) == z1, "misfire: a 700 ms hold at the top right resets nothing (%d -> %d)", z1,
                  ra_figure_zoom(fig));
         /* Zoomed in, the edge drag pans: it never closes. */
         SWIPE_FAST(app, 4, 200, 104, 200);
         advance_ms(st, app, 40);
         st_check(st, app_figure(app) == fig, "zoomed in, a swipe right from the edge pans and closes nothing");
-        ptr_tap(app, 218, 22);
+        ra_figure_fit(fig);
         advance_ms(st, app, 40);
-        st_check(st, ra_figure_zoom(fig) == fit, "a tap on Fit returns to Fit (%d)", ra_figure_zoom(fig));
+        st_check(st, ra_figure_zoom(fig) == fit, "back to Fit (%d)", ra_figure_zoom(fig));
         /* At Fit, a hold then a drag from the edge is no swipe. */
         {
             ptr_step(app, 4, 200, 1, 0);
@@ -6577,14 +6634,22 @@ static void step_transitions(st_t *st, const app_opts_t *base)
                      "Transitions row is 84..154 | 162..232 x 374..418 (got %d..%d x %d..%d)", (int)a.x1, (int)a.x2 + 1,
                      (int)a.y1, (int)a.y2 + 1);
         }
-        lv_obj_t *lab = cf_label_prefix(ra_setpanel_root(sp), "Transitions");
-        st_check(st, lab != NULL, "the row is labelled Transitions");
-        if(lab) {
+        lv_obj_t *lab = cf_label_prefix(ra_setpanel_root(sp), "Motion");
+        st_check(st, lab != NULL, "the row is labelled Motion");
+        lv_obj_t *ref = cf_label_prefix(ra_setpanel_root(sp), "Theme");
+        static const char *const rowl[] = { "Theme", "Font", "Figures", "Sleep", "Motion", "Words" };
+        for(int i = 0; i < 6 && ref; i++) {
+            lv_obj_t *l = cf_label_prefix(ra_setpanel_root(sp), rowl[i]);
+            if(!st_check(st, l != NULL, "Settings row label '%s'", rowl[i])) continue;
             lv_point_t sz;
-            lv_text_get_size(&sz, lv_label_get_text(lab), lv_obj_get_style_text_font(lab, 0),
-                             lv_obj_get_style_text_letter_space(lab, 0), 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-            lv_obj_update_layout(lab);
-            st_check(st, sz.x <= lv_obj_get_width(lab), "the label fits (%d px in %d)", (int)sz.x, (int)lv_obj_get_width(lab));
+            lv_text_get_size(&sz, lv_label_get_text(l), lv_obj_get_style_text_font(l, 0),
+                             lv_obj_get_style_text_letter_space(l, 0), 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            lv_obj_update_layout(l);
+            st_check(st, sz.x <= lv_obj_get_width(l) && lv_obj_get_style_text_letter_space(l, 0) == lv_obj_get_style_text_letter_space(ref, 0) &&
+                         lv_obj_get_style_text_font(l, 0) == lv_obj_get_style_text_font(ref, 0) &&
+                         lv_obj_get_height(l) <= lv_font_get_line_height(lv_obj_get_style_text_font(l, 0)) + 2,
+                     "Settings label '%s' on one line in the row style (%d px in %d, h %d)", rowl[i], (int)sz.x,
+                     (int)lv_obj_get_width(l), (int)lv_obj_get_height(l));
         }
         st_shot(st, app, "90_f11_transitions_setting_light");
         /* Instant persists; the slide then never starts. */
@@ -7512,7 +7577,7 @@ static void step_slides_everywhere(st_t *st, const app_opts_t *base)
         sb_path(st, s.after, sizeof(s.after), "after");
         SB_SHEET(st, app, ui);
         app_screenshot(app, s.before);
-        sb_tap(app, ra_ui_button(ui, RA_UI_BTN_SETTINGS));
+        do_cmd(st, ui, RA_UI_BTN_SETTINGS, "Settings (no gear: the command a host key maps)");
         snprintf(what, sizeof(what), "%s Settings open", tn);
         st_check(st, ra_ui_settings_open(ui), "%s: Settings open at once", what);
         snprintf(g, sizeof(g), "a5_f11b_settings_open_mid_%s", tn);
@@ -7547,11 +7612,21 @@ static void step_slides_everywhere(st_t *st, const app_opts_t *base)
         if(st_check(st, ms >= 0 && ra_ui_figure_row_area(ui, ms, &s.row), "%s: the figure row is on screen", what)) {
             app_screenshot(app, s.before);
             ptr_tap(app, 120, (s.row.y1 + s.row.y2) / 2);
-            st_check(st, app_figure(app) != NULL && lv_obj_has_flag(ra_ui_root(ui), LV_OBJ_FLAG_HIDDEN), "%s: the viewer is open at once", what);
+            st_check(st, app_figure(app) != NULL && ra_ui_figure_waiting(ui) && !ra_trans_active() &&
+                         !lv_obj_has_flag(ra_ui_root(ui), LV_OBJ_FLAG_HIDDEN) &&
+                         lv_obj_has_flag(ra_figure_root(app_figure(app)), LV_OBJ_FLAG_HIDDEN),
+                     "%s: the viewer loads hidden; the reader stays until the figure is in", what);
+            int waited = 0;
+            while(waited < RA_UI_FIG_WAIT_MS && ra_ui_figure_waiting(ui) && !ra_trans_active()) {
+                advance_ms(st, app, 10);
+                waited += 10;
+            }
+            st_check(st, ra_trans_active() && app_figure(app) && ra_figure_dsc(app_figure(app)) != NULL &&
+                         waited < RA_UI_FIG_WAIT_MS,
+                     "%s: the zoom starts once the figure is in (%d ms), never over 'Loading figure'", what, waited);
             snprintf(g, sizeof(g), "a7_f11b_figure_zoom_mid_%s", tn);
-            /* Inside the rect only the viewer's bar is compared: the figure
-             * streams in after the snapshot. */
-            if(sb_catch(st, app, &s, g, what)) { sb_check_zoom(st, &s, RA_W_BAR_H - 2, what); kinds_done[4]++; }
+            /* The whole viewer is compared: the figure is in the snapshot. */
+            if(sb_catch(st, app, &s, g, what)) { sb_check_zoom(st, &s, RA_UI_H, what); kinds_done[4]++; }
             fg_wait_loaded(st, app, 2000);
             advance_ms(st, app, 40);
             lv_area_t row = s.row;
@@ -7564,7 +7639,7 @@ static void step_slides_everywhere(st_t *st, const app_opts_t *base)
             sb_path(st, s.after, sizeof(s.after), "after");
             app_screenshot(app, s.before);
             ra_figure_t *fig = app_figure(app);
-            if(fig) cf_tap_obj(app, ra_figure_back_button(fig), -1);
+            if(fig) fg_swipe_back(app);
             lv_timer_handler();      /* the host closes on its async call */
             snprintf(what, sizeof(what), "%s figure Back zooms into its row", tn);
             st_check(st, app_figure(app) == NULL && !lv_obj_has_flag(ra_ui_root(ui), LV_OBJ_FLAG_HIDDEN), "%s: the viewer is closed at once", what);
@@ -7604,7 +7679,7 @@ static void step_slides_everywhere(st_t *st, const app_opts_t *base)
         app_screenshot(app, s.before);
         {
             ra_figure_t *fig = app_figure(app);
-            if(fig) cf_tap_obj(app, ra_figure_back_button(fig), -1);
+            if(fig) fg_swipe_back(app);
             lv_timer_handler();
         }
         snprintf(what, sizeof(what), "%s Contents figure Back", tn);
@@ -7623,7 +7698,7 @@ static void step_slides_everywhere(st_t *st, const app_opts_t *base)
         sb_path(st, s.after, sizeof(s.after), "lib_rest");
         SB_SHEET(st, app, ui);
         app_screenshot(app, s.before);
-        sb_tap(app, ra_ui_button(ui, RA_UI_BTN_LIBRARY));
+        do_cmd(st, ui, RA_UI_BTN_LIBRARY, "reader Back (no button: the command a host key maps)");
         snprintf(what, sizeof(what), "%s reader Back", tn);
         st_check(st, app_library_in_library(app), "%s: the Library is back at once", what);
         snprintf(g, sizeof(g), "ab_f11b_back_mid_%s", tn);
@@ -7706,7 +7781,7 @@ static void step_slides_everywhere(st_t *st, const app_opts_t *base)
         s_tr_lead = 120;
         uint32_t low0 = ra_trans_count(RA_TR_OUT_LOW_LEAD);
         SB_SHEET(st, app, ui);
-        if(ui) sb_tap(app, ra_ui_button(ui, RA_UI_BTN_SETTINGS));
+        if(ui) ra_ui_command(ui, RA_UI_BTN_SETTINGS);
         st_check(st, ui && !ra_trans_active() && ra_ui_settings_open(ui) && ra_trans_count(RA_TR_OUT_LOW_LEAD) == low0 + 1,
                  "low lead: the gear opens Settings at once, no overlay (refused)");
         s_tr_lead = 2000;
@@ -7735,7 +7810,7 @@ static void step_slides_everywhere(st_t *st, const app_opts_t *base)
         };
         for(int i = 0; ui && i < 3; i++) {
             SB_SHEET(st, app, ui);
-            sb_tap(app, ra_ui_button(ui, k[i].btn));
+            ra_ui_command(ui, k[i].btn);
             advance_ms(st, app, 260);
             const ra_trans_stats_t *ls = ra_trans_last();
             st_out(st, "    F11b mock cost %s: snapshots %.2f ms, %u frames, blit avg %u us worst %u us", k[i].name,
@@ -8099,10 +8174,148 @@ static void step_scroll(st_t *st, const app_opts_t *base)
             st_shot(st, app, nm);
         }
         ra_theme_set(RA_THEME_LIGHT);
-        ra_font_family_set(RA_FONT_VIBES);
         ra_ui_refresh(ui);
         advance_ms(st, app, 40);
     }
+
+    /* 10. Device review regressions (Inter, the longer column). */
+    {
+        if(app_state(app)->playing) ra_ui_on_play_pause(ui);
+        mock_backend_reanchor(app_backend(app), 0);
+        app_poll_now(app);
+        ra_ui_follow(ui);
+        ui_settle(st, app);
+        int32_t mx = ra_ui_scroll_max(ui);
+
+        /* a. A tap during a follow glide seeks the sentence under the
+         *    finger, not one the glide was about to bring there. */
+        ra_ui_scroll_to(ui, mx);
+        advance_ms(st, app, 40);
+        ra_ui_follow(ui);
+        lv_timer_handler();
+        advance_ms(st, app, 60);
+        int gl = ra_ui_scroll_moving(ui);
+        int ts = -1, ty = 0;
+        for(int s = 0; s < ch->sentence_count && gl; s++) {
+            if(ch->sentence_cue[s] < 0 || !ra_ui_row_in_view(ui, s) || s == app_state(app)->active_sentence) continue;
+            ts = s;
+            ty = RA_UI_TEXT_COL_Y + (int)(ra_ui_row_top(ui, s) - ra_ui_scroll_y(ui)) + ra_ui_row_height(ui, s) / 2;
+            break;
+        }
+        if(st_check(st, gl && ts >= 0, "glide tap: a glide runs with a narrated sentence in view (moving %d, s %d)", gl, ts)) {
+            ptr_step(app, 120, ty, 1, 0);
+            lv_timer_handler();
+            int32_t at = ra_ui_scroll_y(ui);
+            ptr_step(app, 120, ty, 1, 30);
+            ptr_step(app, 120, ty, 0, 30);
+            lv_timer_handler();
+            advance_ms(st, app, 60);
+            int want = -1;
+            for(int s = 0; s < ch->sentence_count; s++) {
+                int32_t cy = at + (ty - RA_UI_TEXT_COL_Y);
+                if(cy >= ra_ui_row_top(ui, s) && cy < ra_ui_row_top(ui, s) + ra_ui_row_height(ui, s)) want = s;
+            }
+            st_check(st, want >= 0 && app_state(app)->active_sentence == want,
+                     "glide tap: a tap during the glide seeks the sentence under the finger at the press (%d, got %d)", want,
+                     (int)app_state(app)->active_sentence);
+        }
+        ui_settle(st, app);
+
+        /* b. A press on the state bar catches a fling (the column never
+         *    moves under the drawer or a slide). */
+        ra_ui_scroll_to(ui, 0);
+        advance_ms(st, app, 40);
+        ra_ui_scroll_stats(ui, &s0);
+        SWIPE_FAST(app, 120, 300, 120, 240);
+        advance_ms(st, app, 20);
+        int fl = ra_ui_scroll_moving(ui);
+        ptr_step(app, 120, RA_UI_H - 6, 1, 0);
+        lv_timer_handler();
+        int32_t caught = ra_ui_scroll_y(ui);
+        int still = !ra_ui_scroll_moving(ui);
+        ptr_step(app, 120, RA_UI_H - 6, 0, 30);
+        lv_timer_handler();
+        advance_ms(st, app, 300);
+        ra_ui_scroll_stats(ui, &s1);
+        st_check(st, fl == 1 && still && s1.catches > s0.catches && (ra_ui_scroll_y(ui) == caught || ra_ui_sheet_open(ui)),
+                 "a press on the state bar catches the fling (moving %d, caught at %d, catches %u -> %u)", fl, (int)caught,
+                 (unsigned)s0.catches, (unsigned)s1.catches);
+        st_check(st, ra_ui_scroll_y(ui) == caught, "the column stays put under the drawer (%d -> %d)", (int)caught,
+                 (int)ra_ui_scroll_y(ui));
+        ra_ui_set_sheet_open(ui, 0);
+        advance_ms(st, app, 300);
+        ra_ui_scroll_to(ui, 0);
+        advance_ms(st, app, 40);
+        SWIPE_FAST(app, 120, 300, 120, 240);
+        advance_ms(st, app, 20);
+        fl = ra_ui_scroll_moving(ui);
+        SWIPE_FAST(app, 130, 4, 130, 160);
+        int32_t at_open = ra_ui_scroll_y(ui);
+        advance_ms(st, app, 400);
+        st_check(st, fl == 1 && ra_ui_settings_open(ui) && ra_ui_scroll_y(ui) == at_open && !ra_ui_scroll_moving(ui),
+                 "a fling caught by the edge drag to Settings: the column under the panel stays put (%d -> %d)",
+                 (int)at_open, (int)ra_ui_scroll_y(ui));
+        ra_ui_set_settings_open(ui, 0);
+        advance_ms(st, app, 300);
+
+        /* c. No line cut at the top after follow or browse; none half
+         *    shown at the foot at rest. */
+        ra_ui_follow(ui);
+        ui_settle(st, app);
+        int cut_bad = 0;
+        for(int k = 0; k < 6; k++) {
+            if(k < 3) ra_ui_browse(ui, +1);
+            else ra_ui_browse(ui, -1);
+            ui_settle(st, app);
+            if(ra_ui_view_cut_px(ui, 0) || ra_ui_view_cut_px(ui, 1)) {
+                if(cut_bad++ < 3) st_out(st, "    browse %d: y %d, top cut %d, foot shows %d px of a line (veil %d)", k, (int)ra_ui_scroll_y(ui),
+                                        ra_ui_view_cut_px(ui, 0), ra_ui_view_cut_px(ui, 1), ra_ui_veil(ui) ? (int)lv_obj_get_style_y(ra_ui_veil(ui), 0) : -1);
+            }
+        }
+        for(int s = 0; s < ch->sentence_count; s += 3) {
+            const ra_cue_t *cue = ch->sentence_cue[s] >= 0 ? &ch->cues[ch->sentence_cue[s]] : NULL;
+            if(cue == NULL) continue;
+            mock_backend_reanchor(app_backend(app), (int32_t)cue->start_ms + 50);
+            app_poll_now(app);
+            ra_ui_follow(ui);
+            ui_settle(st, app);
+            if(ra_ui_view_cut_px(ui, 0) || ra_ui_view_cut_px(ui, 1)) {
+                if(cut_bad++ < 3) st_out(st, "    follow %d: y %d, top cut %d, foot shows %d px of a line", s, (int)ra_ui_scroll_y(ui),
+                                        ra_ui_view_cut_px(ui, 0), ra_ui_view_cut_px(ui, 1));
+            }
+        }
+        st_check(st, cut_bad == 0, "follow and browse leave no line cut at the top or half shown at the foot (%d)", cut_bad);
+
+        /* d. The notice pill: the veil clears the text out of its field
+         *    (no text under the pill or around its shadow). */
+        ra_ui_set_notice(ui, "Bookmark added");
+        advance_ms(st, app, 40);
+        lv_obj_t *veil = ra_ui_veil(ui);
+        int vy = veil ? (int)lv_obj_get_style_y(veil, 0) : -1;
+        st_check(st, ra_ui_toast(ui) && veil && vy <= RA_UI_TOAST_Y - 6 && ra_ui_view_cut_px(ui, 1) == 0,
+                 "notice: the veil hides the text from %d (pill at %d), no line half shown", vy, RA_UI_TOAST_Y);
+        st_shot(st, app, "99b_notice_veil_light");
+        advance_ms(st, app, 3200);
+
+        /* e. A bookmark mark sits left of the scroll bar, never under it. */
+        ra_ui_follow(ui);
+        ui_settle(st, app);
+        int bs = app_state(app)->active_sentence >= 0 ? app_state(app)->active_sentence : 0;
+        ra_ui_on_hold_sentence(ui, bs);
+        advance_ms(st, app, 40);
+        lv_obj_t *bmk = ra_ui_bookmark_mark(ui, 0);
+        if(st_check(st, bmk != NULL, "a bookmark shows its mark (sentence %d)", bs)) {
+            lv_area_t ma, sa;
+            lv_obj_update_layout(bmk);
+            lv_obj_get_coords(bmk, &ma);
+            lv_obj_get_coords(ra_ui_scrollbar(ui), &sa);
+            st_check(st, ma.x2 < RA_UI_SCROLLBAR_X && ma.x2 < sa.x1,
+                     "the bookmark mark ends at %d, left of the scroll bar (%d)", (int)ma.x2 + 1, (int)sa.x1);
+        }
+    }
+    ra_font_family_set(RA_FONT_VIBES);
+    ra_ui_refresh(ui);
+    advance_ms(st, app, 40);
 
 done:
     ptr_detach();
@@ -9172,11 +9385,14 @@ static void step_classic(st_t *st, const app_opts_t *base)
             if(st_check(st, fig != NULL, "Classic: a tap on a figure row opens the viewer")) {
                 st_check(st, ra_skin_missing(ra_figure_root(fig)) == 0, "figure viewer: all hooked (%d missing)",
                          ra_skin_missing(ra_figure_root(fig)));
-                gloss = cl_bar_gloss(st, app);
-                st_check(st, gloss >= 20, "figure viewer bar is glossy (luma %d)", gloss);
+                /* Rev 4: no bar and no buttons in the viewer (the edge
+                 * swipe goes back), so no gloss to show there. */
+                st_check(st, ra_figure_back_button(fig) == NULL && ra_figure_zoom_in_button(fig) == NULL,
+                         "Classic figure viewer: no Back bar, no zoom buttons");
                 st_shot(st, app, "c6_classic_figure_viewer");
-                cf_tap_obj(app, ra_figure_back_button(fig), -1);
+                fg_swipe_back(app);
                 advance_ms(st, app, 60);
+                st_check(st, app_figure(app) == NULL, "Classic: the edge swipe closes the viewer");
             }
         }
     }
@@ -9393,15 +9609,19 @@ static void step_vocalizer(st_t *st, const app_opts_t *base)
         st_check(st, vs == APP_SAY_IDLE && ra_ui_highlighted_sentence(ui) < 0 && !app_state(app)->playing,
                  "an opened voice book waits for Play (state %d)", vs);
 
-        /* Play in the drawer: preparing, then the first sentence lights. */
-        voc_drawer_tap(st, app, RA_UI_BTN_PLAY_PAUSE);
+        /* Play (the physical key: no Play row on screen): preparing, then
+         * the first sentence lights. */
+        st_check(st, app_key_press(app, APP_KEY_TOGGLE, 0) == APP_KEY_ACT_PLAY, "the play/pause key plays the voice book");
         advance_ms(st, app, 50);
         app_voice(app, &vs, &vi, &starts, &joins);
         st_check(st, vs == APP_SAY_PREPARING && app_state(app)->playing,
                  "Play starts the voice (preparing, state %d)", vs);
-        st_check(st, ra_ui_sheet_open(ui) && lib_row_label(ra_ui_sheet(ui), "Preparing\xE2\x80\xA6") != NULL,
-                 "the drawer says the voice is preparing");
+        st_check(st, strstr(ra_ui_strip_text(ui), "Preparing") != NULL,
+                 "the state bar says the voice is preparing (is '%s')", ra_ui_strip_text(ui));
         snprintf(shot, sizeof(shot), "41_voice_drawer_%s", tn);
+        ptr_tap(app, 120, RA_UI_H - 8);
+        advance_ms(st, app, 400);
+        st_check(st, ra_ui_sheet_open(ui), "a tap on the state bar opens the drawer");
         st_shot(st, app, shot);
         voc_drawer_close(st, app);
         app_voice(app, &vs, &vi, &starts, &joins);
@@ -9462,9 +9682,9 @@ static void step_vocalizer(st_t *st, const app_opts_t *base)
         app_voice(app, &vs, &vi, &starts, &joins);
         st_check(st, app_state(app)->follow && ra_ui_row_in_view(ui, vi), "Now reading glides back to the spoken sentence");
 
-        /* Pause in the drawer: held, highlight kept, nothing repaints. */
-        voc_drawer_tap(st, app, RA_UI_BTN_PLAY_PAUSE);
-        voc_drawer_close(st, app);
+        /* Pause (the key): held, highlight kept, nothing repaints. */
+        app_key_press(app, APP_KEY_TOGGLE, 0);
+        advance_ms(st, app, 50);
         app_voice(app, &vs, &vi, &starts, &joins);
         st_check(st, vs == APP_SAY_HELD && !app_state(app)->playing && ra_ui_highlighted_sentence(ui) == vi,
                  "Pause holds the voice and keeps the highlight (state %d)", vs);
@@ -9473,8 +9693,8 @@ static void step_vocalizer(st_t *st, const app_opts_t *base)
         lv_display_remove_event_cb_with_user_data(lv_display_get_default(), ep_invalidate_cb, NULL);
         st_check(st, idle == 0, "a held voice book never redraws (%d areas in 3 s)", idle);
         int held_at = vi;
-        voc_drawer_tap(st, app, RA_UI_BTN_PLAY_PAUSE);
-        voc_drawer_close(st, app);
+        app_key_press(app, APP_KEY_TOGGLE, 0);
+        advance_ms(st, app, 50);
         app_voice(app, &vs, &vi, &starts, &joins);
         st_check(st, vs == APP_SAY_PLAYING && vi == held_at, "Play resumes the held sentence (%d)", vi);
 
@@ -9503,8 +9723,8 @@ static void step_vocalizer(st_t *st, const app_opts_t *base)
         snprintf(shot, sizeof(shot), "41_voice_next_chapter_%s", tn);
         st_shot(st, app, shot);
 
-        /* Library stops the voice (as the device's Library does). */
-        voc_drawer_tap(st, app, RA_UI_BTN_LIBRARY);
+        /* Library (the left-edge swipe) stops the voice (as the device's Library does). */
+        SWIPE_FAST(app, 4, 200, 140, 204);
         advance_ms(st, app, 600);
         app_voice(app, &vs, &vi, &starts, &joins);
         st_check(st, app_library_in_library(app) && app_ui(app) == NULL && vs == APP_SAY_IDLE,

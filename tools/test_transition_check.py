@@ -112,6 +112,42 @@ class TransitionCheckTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lcd.audit(p, [group])
 
+    def test_drawer_kinds(self):
+        # The Rev 4 drawer: RA_TR_SHEET (5) rising and RA_TR_SHEET_DOWN (6)
+        # dropping, dragged like the slides, are graded (they used to fail
+        # as "slide 5 ended with open" before any grading).
+        rows = sample()
+        up = [(t, (a & ~15) | 5 if t == "RATRANS" else a, b) for t, a, b in rows]
+        down = [(t, (a & ~15) | 6 if t == "RATRANS" else a, b) for t, a, b in rows]
+        g, = check.slides(up)
+        self.assertEqual((g["kind"], g["fps"]), (5, 60.0))
+        self.assertEqual(check.slides(down)[0]["kind"], 6)
+        with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()) as out:
+            trace = Path(td) / "trace"
+            trace.write_text("".join(f"{k} 0x{a:x} 0x{b:x}\n" for k, a, b in up + down))
+            self.assertEqual(check.main([str(trace), "--silent", "--expect", "2"]), 0)
+        self.assertIn("Drawer   return", out.getvalue())
+        self.assertIn("DrawerDn return", out.getvalue())
+        with self.assertRaises(ValueError):
+            check.slides([(t, (a & ~15) | 7 if t == "RATRANS" else a, b) for t, a, b in rows])
+
+    def test_drawer_panel_rate(self):
+        # The drawer's LCD rate counts each changed frame in the profiled
+        # span; a repeated picture is not a new frame.
+        with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
+            p = Path(td)
+            (p / "frames").mkdir()
+            log = []
+            shots = [(0.017, 1, 1), (0.034, 2, 2), (0.051, 3, 2), (0.068, 4, 3)]
+            for i, (time, pulse, level) in enumerate(shots, 1):
+                name = f"screen-{i:07}.ppm"
+                (p / "frames" / name).write_bytes(lcd.HEADER + bytes([level]) * (240 * 432 * 3))
+                log += [f"present {i} bridge TE {pulse} region 0,0-240,432",
+                        f"console {i} match", f"t={time:.3f} s TE {pulse} screen -> frames/{name}"]
+            (p / "boot.err").write_text("\n".join(log))
+            group = {"kind": 5, "count": 3, "steps": [(17000, 10, 0), (34000, 40, 0), (68000, 120, 1)]}
+            self.assertEqual(lcd.audit(p, [group]), [40])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,16 +3,15 @@
  *
  * Portable LVGL 9 widget for the 240x432 panel (mock + NanoApps): no file I/O,
  * no libc. The host owns the pixels (an RGB565 lv_image_dsc_t it loaded on
- * demand) and frees them after ra_figure_destroy(). Layout, all visible:
+ * demand) and frees them after ra_figure_destroy(). Layout (Rev 4: no
+ * on-screen controls, every action is a gesture):
  *
- *   y   0..44   top bar     "‹ Back" (left) | "Figure N" (centred) | "Fit"
- *                           (right, only while zoomed in)
+ *   y   0..44   "Figure N" centred over the paper (a label, no bar)
  *   y  44..384  body        the figure; drag pans, double tap toggles
  *                           Fit / 2x, pinch zooms (host feeds ra_figure_pinch
- *                           from its multi-touch source). Its touch area is
- *                           52..376 (8 px from the bars' targets, rule 2).
- *   y 384..432  bottom bar  "Zoom out" (left) | "Zoom in" (right); hidden
- *                           with no figure (loading, not enough memory)
+ *                           from its multi-touch source)
+ *   y 384..432  a notice strip shown only for RA_FIG_NOTE_MS
+ *   anywhere    a swipe right from the left edge at Fit goes back
  *
  * Colours come from ra_theme() when the viewer is created (the theme can only
  * change in the Library, so a viewer never lives across a switch).
@@ -51,8 +50,7 @@ extern "C" {
 #define RA_FIG_BODY_W     240
 #define RA_FIG_BODY_H     340
 #define RA_FIG_BOTTOM_Y   384
-#define RA_FIG_HIT_GAP    8        /* body touch area 52..376: 8 px from the bars */
-#define RA_FIG_NOTE_MS    2500     /* "Not enough memory to enlarge" in the bottom bar */
+#define RA_FIG_NOTE_MS    2500     /* "Not enough memory to enlarge" below the body */
 #define RA_FIG_MAX_MUL    4        /* max zoom = 4 x fit                      */
 #define RA_FIG_STEP_Q8    384      /* one Zoom in/out step = x1.5             */
 #define RA_FIG_PINCH_MS   66       /* apply pinch zoom at most ~15 Hz          */
@@ -74,8 +72,9 @@ extern "C" {
 
 typedef struct {
     void *ctx;
-    /* "‹ Back": the host destroys the viewer (from its own context, after
-     * this returns) and frees the pixels. */
+    /* Back (the left-edge swipe, ra_figure_back): the host destroys the
+     * viewer (from its own context, after this returns) and frees the
+     * pixels. */
     void (*close)(void *ctx);
     /* First zoom past Fit: the host may load the sharper detail copy and hand
      * it over with ra_figure_set_image(). Optional. */
@@ -135,6 +134,8 @@ void ra_figure_pinch(ra_figure_t *f, int phase, int x0, int y0, int x1, int y1);
  * tests can drive double taps): two taps within RA_FIG_DTAP_MS / _PX toggle
  * Fit <-> 2 x fit around the tap. */
 void ra_figure_tap(ra_figure_t *f, int x, int y);
+/* The same as the swipe from the left edge: the close callback. */
+void ra_figure_back(ra_figure_t *f);
 
 /* ---- Load pacing (device and mock share it) --------------------------------
  * The host streams figure pixels in chunks from its per-frame hook, after its
@@ -159,6 +160,7 @@ int ra_figure_pace(ra_figure_pace_t *p, const ra_figure_t *f, uint32_t spent_us,
 lv_obj_t *ra_figure_root(const ra_figure_t *f);
 lv_obj_t *ra_figure_body(const ra_figure_t *f);
 lv_obj_t *ra_figure_image(const ra_figure_t *f);
+/* Rev 4: always NULL (no Back, Fit or zoom buttons). */
 lv_obj_t *ra_figure_back_button(const ra_figure_t *f);
 lv_obj_t *ra_figure_fit_button(const ra_figure_t *f);
 lv_obj_t *ra_figure_zoom_in_button(const ra_figure_t *f);

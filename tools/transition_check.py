@@ -5,14 +5,16 @@ F11b adds played transitions (a button, not a finger): RATRANS a bits 8..11
 are 0 for a drag, 1 for a played BACK and 2 for a played PUSH, kind 4 is the
 figure viewer's zoom from its row (played only), and RATRSW (a = kind |
 play << 8, b = microseconds in the screen switch) follows each played one.
-A played transition always ends done (outcome 1).
+A played transition always ends done (outcome 1). Kinds 5 and 6 are the
+Rev 4 drawer (RA_TR_SHEET rising, RA_TR_SHEET_DOWN dropping), dragged or
+played like the slides.
 """
 import argparse
 from pathlib import Path
 
 import trace_check
 
-KINDS = {1: "Library", 2: "Contents", 3: "Settings", 4: "Zoom"}
+KINDS = {1: "Library", 2: "Contents", 3: "Settings", 4: "Zoom", 5: "Drawer", 6: "DrawerDn"}
 OUTCOMES = {1: "open", 2: "return", 3: "lead-drop", 4: "allocation",
             5: "low-lead", 6: "abort"}
 PLAYS = {1: "back", 2: "push"}

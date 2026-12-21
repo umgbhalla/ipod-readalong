@@ -396,7 +396,7 @@ this table):
 | Font | "Font" | Mono `84..154 x 106..150` (drawn in Vibes Mono), Sans `162..232` (Inter) | each word in its own face, so the choice shows what it does |
 | Speed | "Speed" | 0.5× `84..128 x 160..204`, 1× `136..180`, 2× `188..232` | text; "0.5×" not "½×": the ½ glyph drew smaller than 1 and 2 and spaced the × differently |
 | Figures | "Figures" | On `84..154 x 214..258`, Off `162..232` | text |
-| Sleep timer | "Sleep" / "timer" | Off `84..154 x 268..312`, 15 min `162..232`; 30 min `84..154 x 320..364`, 60 min `162..232` | text |
+| Sleep timer | "Sleep" (one line, as every label; Transitions is "Motion") | Off `84..154 x 268..312`, 15 min `162..232`; 30 min `84..154 x 320..364`, 60 min `162..232` | text |
 
 Rows are 10 px apart vertically, segments 8 px apart horizontally (gaps >= 8 px
 everywhere); `364..432` is panel paper (opaque). The "Play key feedback" row

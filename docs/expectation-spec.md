@@ -43,7 +43,7 @@ One screen, 240 × 432. From top to bottom:
 | Top | Nothing: the reader is pure text (Rev 4, no top bar). A pull down from the top 20 px opens Settings |
 | Text | The current page in Vibes Mono 14 by default, or Inter 16 when Settings → Font is Inter (the book font set, docs/fonts.md): curly quotes, dashes, ellipsis and the accents the packaged books use draw as themselves, never as boxes. The narrated sentence is highlighted with a solid marker. The narrated sentence has a tint and a 4 px bar on its left. The text is set in x 20..220 in 12..412 (the tint spans 16..224, the bar 8..12); there are no tap margins, and the sentences own the full 240 px width as tap targets. A tap picks the sentence under the finger or within 8 px of it, so a one-line sentence gets a 44 px band; a tap more than 8 px below the last sentence does nothing. Each page fills from the top bar to the strip: a sentence that does not fit continues on the next page at a line boundary (no preview lines, no "...") |
 | State bar (8 px, 424..432; touch 412..432) | Only state, never buttons: a 2 px chapter progress line with the play-state dot as its head (accent playing, ink_soft paused, warn after an audio error). After browsing away the head shows the accent now-reading glyph. A tap opens the drawer, or glides back to the voice while it shows the glyph; a drag up from the bottom edge opens the drawer under the finger |
-| Drawer (Rev 4, the only control surface) | Rises from the bottom over the dimmed page (0..240 x 110..432): `‹ Library`, the gear, `Chapter N of M` and the chapter title (two lines, then "…"), a progress line with `41% of book` and the time left, then the rows Contents, Bookmarks (with their count) and Play/Pause (with `0:32 left`; `No sound` when nothing can play). It closes by a drag down on it, a tap on the dimmed page, or 6 s without a touch. Narration keeps playing and following under it |
+| Drawer (Rev 4, the only control surface) | Rises from the bottom over the dimmed page (0..240 x 144..432): `Chapter N of M` and the chapter title (two lines, then "…"), a progress line with `41% of book` and the book's time left, then the rows Contents, Bookmarks (with their count) and Search. No Library button, gear or Play/Pause row: the left-edge swipe, the pull down from the top and the play/pause key do those. It closes by a drag down on it, a tap on the dimmed page, or 6 s without a touch. Narration keeps playing and following under it |
 | Band and pill | An audio error shows once as a band over the last text rows (warning, `Audio doesn't match` / `Text only, no sound`) for 4 s, a tap or the next scroll; then the state bar's dot turns warn. Notices (`Bookmark added`, `Not narrated`, sleep timer), `Back to where I was` (5 s after a jump; tap to go back), `Resumed · 12:04` (3 s) and `The end` show as a pill at 380..412 |
 | First launch | Three hint cards over the dimmed page name the three edges (pull down: Settings; from the left: Library; pull up or tap the bar: the drawer). Any touch dismisses them and still acts; the first tap that hits no sentence shows a one-time hint pill. Seen hints are saved as `hints=N` in settings.cfg |
 
@@ -72,15 +72,15 @@ the page of the spoken part.
 
 | Input | Action |
 | --- | --- |
-| Physical Play/Pause (primary), or Play/Pause in the drawer | Play or pause |
+| Physical Play/Pause (the only play control on screen or off) | Play or pause |
 | Tap a sentence | Seek to its narration and follow it. Unnarrated sentence: shows `Not narrated` |
 | Swipe left / right in the page | Next / previous page (the only way to turn a page). Audio keeps playing, follow turns off |
 | The state bar while it shows the now-reading glyph | Glide back to the spoken sentence |
-| Tap the state bar, or drag up from the bottom edge | The drawer (chapter, progress, Contents, Bookmarks, Play/Pause, Library, gear) |
+| Tap the state bar, or drag up from the bottom edge | The drawer (chapter, progress, Contents, Bookmarks, Search) |
 | Contents (drawer) | Contents, full screen, no back arrow (a left-edge swipe or a pull down at the list top closes it). Pick a chapter to jump there, a figure to open it, or a bookmark; the drawer's Bookmarks row opens it at Bookmarks |
-| Swipe right from the left edge, or `‹ Library` in the drawer | Save and go back to the Library. Narration keeps playing; the Library shows a "Now reading" card that returns to the book |
-| Pull down from the top edge (reader or Library), or the drawer's gear | Open Settings (full screen, no back arrow: a swipe up or the left edge closes it). Choose Light or Dark, Mono (Vibes Mono) or Sans (Inter) book text, speed 0.5x, 1x or 2x, sleep timer off, 15, 30 or 60 minutes, and figures on or off. Choices persist in `settings.cfg`. |
-| Tap a `Figure N` row in the text, or a figure in Contents → Figures | Open the figure viewer. Audio keeps playing; Back returns to where it was opened |
+| Swipe right from the left edge | Save and go back to the Library. Narration keeps playing; the Library shows a "Now reading" card that returns to the book |
+| Pull down from the top edge (reader or Library) | Open Settings (full screen, no back arrow: a swipe up or the left edge closes it). Choose Light or Dark, Mono (Vibes Mono) or Sans (Inter) book text, speed 0.5x, 1x or 2x, Sleep (timer) off, 15, 30 or 60 minutes, figures on or off, and Motion (Slide or Instant). Choices persist in `settings.cfg`. |
+| Tap a `Figure N` row in the text, or a figure in Contents → Figures | Open the figure viewer. Audio keeps playing; a swipe right from the left edge returns to where it was opened |
 
 The sleep timer counts uninterrupted playback. When it pauses, the pill
 shows `Sleep timer · Paused`; Play in the drawer (or the key) resumes.
@@ -98,16 +98,16 @@ Physical Play/Pause belongs to ReadAlong while a book is open or narrating: 1 cl
 ## Figure viewer
 
 Full screen, same theme as the reader. The figure loads when its row is tapped
-(`Loading figure…` meanwhile) and its memory is returned on `‹ Back`.
+and zooms out of its row once the pixels are in (the reader stays meanwhile; after 0.8 s the viewer opens with `Loading figure…`). Its memory is returned when a swipe right from the left edge (at Fit) closes it.
 
 | Area | Shows |
 | --- | --- |
-| Top bar | Back icon and `Back` on the left, the figure title, `Fit` on the right (dimmed at Fit) |
+| Top | The figure title (not a target) |
 | Figure | Fitted to the screen at first. Drag pans when zoomed |
-| Bottom bar | Zoom-out and zoom-in icon buttons, left and right halves (dimmed and not tappable at the limits) |
+| Foot | The caption note, if any. No Back, Fit or zoom buttons |
 
 Pinch with two fingers zooms around the fingers. Double tap switches between
-Fit and 2×. `Zoom in` and `Zoom out` step by 1.5×, up to 4× Fit. When zoomed,
+Fit and 2×; zoom goes up to 4× Fit. When zoomed,
 a sharper copy replaces the fitted one if memory allows. Without enough memory
 the viewer says `Not enough memory for this figure` and the reader is
 unaffected. A zoom that needs memory the viewer cannot get says `Not enough

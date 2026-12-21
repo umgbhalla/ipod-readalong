@@ -90,12 +90,40 @@ def screens(folder):
     return log
 
 
+SHEETS = (5, 6)
+
+
+def presented_sheet(folder, log, group):
+    """The drawer (kinds 5 and 6) rises or drops over a dimming page, so no
+    single translated picture matches it: count each LCD frame inside the
+    profiled span that differs from the one before it as one presented
+    position (a repeated picture is no new frame)."""
+    steps = group["steps"]
+    if not steps or len(steps) != group["count"]:
+        raise ValueError("LCD grading needs a full RA_TR_PROFILE trace")
+    if steps[-1][0] < steps[0][0]:
+        raise ValueError("use a short replay before timer wrap for LCD grading")
+    result, previous = [], None
+    for t, pulse, filename in log:
+        if t < steps[0][0] - 500 or t > steps[-1][0] + 50_000:
+            continue
+        raw = (folder / "frames" / filename).read_bytes()
+        if not raw.startswith(HEADER) or len(raw) != len(HEADER) + 240 * 432 * 3:
+            raise ValueError(f"invalid LCD dump {filename}")
+        if raw != previous:
+            result.append((pulse, len(result), 0))
+        previous = raw
+    if len(result) < 2:
+        raise ValueError("too few changed LCD frames")
+    return result
+
+
 def audit(folder, groups):
     log = screens(folder)
     print("LCD   Frames/App  FirstTE LastTE  Skipped  Longest60  Panel_fps Worst_ms")
     rates = []
     for j, g in enumerate(groups, 1):
-        frames = presented(folder, log, g)
+        frames = (presented_sheet if g["kind"] in SHEETS else presented)(folder, log, g)
         start, end = frames[0][0], frames[-1][0]
         streak = longest = 1
         for a, b in zip(frames, frames[1:]):

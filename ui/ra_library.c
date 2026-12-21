@@ -61,15 +61,15 @@
 #define RA_LIB_LINE_H         18     /* author, meta and snippet lines (Inter 14) */
 #define RA_LIB_WIDE_X         16     /* author and snippet: 16..224 under the cover */
 #define RA_LIB_WIDE_W         208
-#define RA_LIB_AUTHOR_Y       82     /* 8 px under the cover (r+12..74) */
-#define RA_LIB_SNIPPET_Y      100
+#define RA_LIB_AUTHOR_Y       79     /* 5 px under the cover (r+12..74) */
+#define RA_LIB_SNIPPET_Y      96
 #define RA_LIB_COVER_X        16
 #define RA_LIB_COVER_Y        12
 #define RA_LIB_COVER_W        44
 #define RA_LIB_COVER_H        62
 #define RA_LIB_TEXT_X         72
 #define RA_LIB_TEXT_W         136    /* 72..208 */
-#define RA_LIB_BAR_Y          120
+#define RA_LIB_BAR_Y          115    /* 115..117: inside the current card (r+4..r+121) */
 #define RA_UI_TARGET_GAP_LIB  8      /* rule 2 gap (RA_UI_TARGET_GAP) */
 #define RA_LIB_BAR_X          16
 #define RA_LIB_BAR_W          208    /* 16..224 */
@@ -871,9 +871,10 @@ static void create_row(ra_library_t *ui, int i)
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_RELEASED, r);
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_PRESS_LOST, r);
     r->row = row;
-    /* The current card's ribbon: 3 px mark_bar, 5 px in from the card's
-     * left edge (x 8), 12 px from its top and bottom. */
-    r->nbar = ra_w_box(row, 13, 16, 3, RA_LIB_ROW_H - 33, COL_MARK_BAR, LV_OPA_COVER);
+    /* The current card's ribbon: 3 px mark_bar 10..13, 2 px in from the
+     * card's left edge (x 8) and 3 px clear of the cover (x 16), 12 px from
+     * the card's top and bottom. */
+    r->nbar = ra_w_box(row, 10, 16, 3, RA_LIB_ROW_H - 33, COL_MARK_BAR, LV_OPA_COVER);
     lv_obj_set_style_radius(r->nbar, 1, 0);
     lv_obj_add_flag(r->nbar, LV_OBJ_FLAG_HIDDEN);
 
