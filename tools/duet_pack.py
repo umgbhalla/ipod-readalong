@@ -18,7 +18,7 @@ This converter turns that parity index into the device format:
   * audio-only cues (p is None) become `unmatched` rows; moved/approximate cues
     stay text cues and are counted separately in alignment-report.json
   * no timings are invented: unmatched/near/audio classification is preserved
-  * --reviewed-times can insert a checked interval between text neighbours
+  * --reviewed-times can insert checked intervals between text neighbours
     at a unique caption join (see docs/research/G6.md)
 
 The Mac is used only to run this once during sync. The device reads the

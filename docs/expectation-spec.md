@@ -119,8 +119,8 @@ two cues; tapping it seeks to the first.
 
 | Book | Original Duet export | With reviewed intervals |
 | --- | ---: | ---: |
-| Thinking in Systems | 3,104 / 3,354 | 3,129 / 3,354 |
-| The Art of Doing Science and Engineering | 4,485 / 5,217 | 4,516 / 5,217 |
+| Thinking in Systems | 3,104 / 3,354 | 3,147 / 3,354 |
+| The Art of Doing Science and Engineering | 4,485 / 5,217 | 4,542 / 5,217 |
 
 [G6](research/G6.md) records the listening evidence. Keep silent passages
 readable without a timed highlight. Use sentence highlighting. The word

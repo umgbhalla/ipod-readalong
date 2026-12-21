@@ -69,6 +69,70 @@ class DuetTimingTests(unittest.TestCase):
         self.assertFalse(audit["recovered"])
         self.assertEqual(len(rows), 2)
 
+    def pair(self):
+        self.duet["paragraphs"][0]["text"] = f"{self.first} {self.mid} Turn left. {self.last}"
+        left, right = self.duet["cues"]
+        left.update(text=f"{self.first} {self.mid} Turn left.")
+        right.update(word=12, t=4, kind="match")
+        self.second = duet_pack.hp.make_text_id("ch01", "Turn left.")
+        review = self.reviewed(sentences=4)
+        review["intervals"][0].update(end_ms=3300)
+        review["intervals"].append(dict(tid=self.second, start_ms=3300, end_ms=4100))
+        return review
+
+    def test_complete_reviewed_pair_in_one_caption(self):
+        review = self.pair()
+        raw, before = self.pack(sentences=4)
+        self.assertEqual(raw["original_missing"], 2)
+        self.assertEqual(len(before), 2)
+        review["intervals"].reverse()
+        audit, rows = self.pack(review, sentences=4)
+        self.assertEqual(rows[1:3], [[self.target, "2800", "3300", "text"],
+                                     [self.second, "3300", "4100", "text"]])
+        self.assertEqual((rows[0][2], rows[3][1]), ("2800", "4100"))
+        self.assertEqual(audit["recovered"], review["intervals"][::-1])
+
+    def test_incomplete_reversed_or_overlapping_pair(self):
+        for bad in ("first", "last", "overlap", "reversed", "heard", "outside"):
+            with self.subTest(bad=bad):
+                review = self.pair()
+                second = review["intervals"][1]
+                if bad == "first":
+                    review["intervals"].pop(0)
+                elif bad == "last":
+                    review["intervals"].pop()
+                elif bad == "overlap":
+                    second.update(start_ms=3299)
+                elif bad == "reversed":
+                    second.update(start_ms=1000, end_ms=2000)
+                elif bad == "heard":
+                    second.update(heard="Turn left.")
+                elif bad == "outside":
+                    second.update(start_ms=4000, end_ms=4500)
+                with self.assertRaises(SystemExit):
+                    self.pack(review, sentences=4)
+
+    def test_pair_needs_matching_captions_without_a_gap(self):
+        for bad in ("text", "kind", "gap", "repeat"):
+            with self.subTest(bad=bad):
+                self.pair()
+                left, right = self.duet["cues"]
+                if bad == "text":
+                    left["text"] = left["text"].replace("left", "right")
+                elif bad == "kind":
+                    right["kind"] = "near"
+                elif bad == "gap":
+                    right["t"] = 4.01
+                elif bad == "repeat":
+                    self.duet["paragraphs"][0]["text"] += f" {self.mid}"
+                audit, _ = self.pack(sentences=4)
+                review = dict(**audit["sources"], intervals=[
+                    dict(tid=self.target, start_ms=2800, end_ms=3300),
+                    dict(tid=self.second, start_ms=3300, end_ms=4100),
+                ])
+                with self.assertRaises(SystemExit):
+                    self.pack(review, sentences=4)
+
     def test_review_can_shorten_neighbours(self):
         _, original = self.pack()
         review = self.reviewed()
