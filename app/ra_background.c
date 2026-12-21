@@ -8,6 +8,9 @@
 
 #ifdef HB_SERVICE_DIRECTORY
 #include "hb_background.h"
+#ifdef HB_BG_MAX_CUES
+#include "hb_heap.h"
+#endif
 #include "hb_position.h"
 #include "hb_resume.h"
 #include "ra_keys.h"
@@ -254,6 +257,71 @@ int ra_playback_local_when_held(const package_t *pkg, const char *root)
 { (void)pkg; (void)root; return 1; }
 void ra_playback_close(void) { ra_refill_close(); }
 #endif
+
+#ifdef HB_BG_MAX_CUES
+/* Keep only the times of spoken occurrences, including repeated text.
+ * Leave room for the daemon's copy. No heap or file work during playback. */
+static int grow_cues(hb_bg_cue_t **rows, uint32_t *capacity)
+{
+    if (*capacity >= HB_BG_MAX_CUES) return 0;
+    uint32_t next = *capacity ? *capacity * 2u : 256u;
+    if (next > HB_BG_MAX_CUES) next = HB_BG_MAX_CUES;
+    uint32_t bytes = next * sizeof **rows;
+    if (hb_os_heap_largest() < bytes * 2u + 128u * 1024u) return 0;
+    hb_bg_cue_t *p = hb_os_alloc(bytes);
+    if (!p) return 0;
+    if (*rows) {
+        memcpy(p, *rows, *capacity * sizeof *p);
+        hb_os_free(*rows);
+    }
+    *rows = p;
+    *capacity = next;
+    return 1;
+}
+#endif
+
+int ra_playback_publish_cues(const package_t *pkg, chapter_read_fn read, chapter_load_t *scratch)
+{
+#ifdef HB_BG_MAX_CUES
+    int32_t duration = pkg->files[0].stream.duration_ms;
+    if (!active_track || !platform() || active_track != ra_recording_id(pkg) || duration <= 0)
+        return 0;
+    hb_bg_cue_t *rows = NULL;
+    uint32_t started = hb_time_uptime_us(), count = 0, capacity = 0, last = 0;
+    int ok = 0;
+    for (int i = 0; i < pkg->chapter_count; ++i) {
+        const chapter_meta_t *m = &pkg->chapters[i];
+        char *p = scratch->cues;
+        int n = read(m->cues, p, sizeof scratch->cues);
+        if (n <= 0 || n >= (int)sizeof scratch->cues) goto done;
+        p[n] = 0;
+        if ((int)strlen(p) != n) goto done;
+        int seen = 0;
+        while (*p) {
+            const char *id;
+            ra_cue_t cue;
+            int row = chapter_next_cue(&p, &id, &cue);
+            if (row < 0) goto done;
+            if (!row) continue;
+            if (++seen > RA_MAX_CUES || cue.start_ms < last || cue.start_ms < m->start_ms ||
+                cue.end_ms > m->end_ms || cue.end_ms > (uint32_t)duration) goto done;
+            last = cue.end_ms;
+            if (cue.kind != RA_CUE_TEXT) continue;
+            if (!*id || !strcmp(id, "-") || strlen(id) >= RA_TEXT_ID_CAP) goto done;
+            if (count == capacity && !grow_cues(&rows, &capacity)) goto done;
+            rows[count++] = (hb_bg_cue_t){cue.start_ms, cue.end_ms};
+        }
+    }
+    if (count) ok = hb_bg_set_cues(active_track, rows, count);
+done:
+    if (rows) hb_os_free(rows);
+    hb_trace_log("P8CUES", ok ? count : 0, hb_time_uptime_us() - started);
+    return ok;
+#else
+    (void)pkg; (void)read; (void)scratch;
+    return 0;
+#endif
+}
 
 int ra_playback_open(const package_t *pkg, const char *root, const audio_file_t *file,
                      ra_open_source_t source, unsigned speed, int32_t ms)

@@ -14,6 +14,9 @@ uint32_t ra_live_recording(void);
 ra_open_source_t ra_playback_lookup(const package_t *pkg, int32_t *ms);
 int ra_playback_open(const package_t *pkg, const char *root, const audio_file_t *file,
                      ra_open_source_t source, unsigned speed, int32_t ms);
+/* Cold service open only, before PLAY. The daemon copies the timing map
+ * synchronously. A live reattachment keeps the map it already owns. */
+int ra_playback_publish_cues(const package_t *pkg, chapter_read_fn read, chapter_load_t *scratch);
 int ra_playback_background(void);
 int ra_playback_state(ra_audio_state_t *out);
 int ra_playback_play(int32_t ms);

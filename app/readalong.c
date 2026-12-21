@@ -2111,6 +2111,8 @@ static void open_book_index(int i, int auto_start)
             unsigned percent = (unsigned)(ra_speed_permille(s_speed) / 10);
             if (ra_playback_open(&s_pkg, s_root, af, source, percent, start_pos)) {
                 s_audio_active = 1;
+                if (source != RA_OPEN_LIVE && ra_playback_background())
+                    ra_playback_publish_cues(&s_pkg, read_pkg_file, &s_loading);
                 apply_speed();
                 if (source == RA_OPEN_LIVE) {
                     ra_audio_state_t live;
