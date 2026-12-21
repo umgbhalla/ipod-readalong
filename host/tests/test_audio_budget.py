@@ -20,6 +20,42 @@ def fixture(stem):
 
 
 class BudgetTests(unittest.TestCase):
+    def test_side_key_replays_with_pause_and_restart(self):
+        root = ROOT / "evidence/emulator/audio/g4"
+        for suffix, final, frames in (("", 3, 1215371), ("-local", 2, 1215506)):
+            for build in ("rc31", "notice"):
+                name = build + suffix
+                with self.subTest(capture=name):
+                    tags = ab.records(fixture("g4/" + name))
+                    self.assertEqual([code for code, _ in tags["RAKEYEV"]],
+                                     [1, 2, 3, 2, 3, 1, 2, 3, 1, 3])
+                    self.assertEqual(tags["RAPHK"], [(0x1009d54e, i) for i in range(1, 11)])
+                    self.assertEqual(tags["RAPHKAPP"],
+                                     list(enumerate([1, 2, 3, 2, 3, 0, 2, 3, 1, 3], 1)))
+                    self.assertEqual(tags["RAKNAV"], [(1, 7488), (2, 0), (1, 7488),
+                                                     (3, 7488), (1, 11728), (2, 7488),
+                                                     (final, 7488)])
+                    if build == "notice":
+                        source = dict(tags["RAKFROM"])
+                        self.assertEqual(list(source), [2, 3, 4, 5, 7, 8, 10])
+                        self.assertLessEqual(source[3] - 7488, 2000)
+                        self.assertGreater(source[5] - 7488, 2000)
+                        self.assertEqual(source[8], 11728)
+                    # The two held seeks must not re-arm the mixer.
+                    self.assertEqual([ms for ms, _ in tags["RAJUMP"]], [7488, 0, 7488, 7488, 7488])
+                    self.assertEqual(len(tags["RAHAND"]), 5)
+                    self.assertTrue(all(0 < cost < left for left, cost in tags["RAHAND"]))
+                    self.assertEqual(len(tags["RAPAUS"]), 1)
+                    for tag in ("RAUND", "RAKDROP", "RAERR", "RAHWERR", "RALOST"):
+                        self.assertFalse(tags[tag])
+                    events = ab.read_events(root / (name + ".csv"))
+                    self.assertEqual(events[-1], ("exit", frames))
+                    self.assertEqual([k for k, _ in events if k not in ("take", "complete")],
+                                     ["replace"] * 6 + ["exit"])
+                    for i, (event, frame) in enumerate(events):
+                        if event == "replace":
+                            self.assertEqual(events[i + 1], ("take", frame))
+
     def test_hidden_chapter_relayout_during_font_change(self):
         base = "library/gear/"
         control = ab.records(fixture(base + "rc31-double"))
