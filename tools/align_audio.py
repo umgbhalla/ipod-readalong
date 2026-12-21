@@ -28,6 +28,10 @@ SMALL = ("zero one two three four five six seven eight nine ten eleven twelve "
          "thirteen fourteen fifteen sixteen seventeen eighteen nineteen").split()
 TENS = "zero ten twenty thirty forty fifty sixty seventy eighty ninety".split()
 NUMBERS = frozenset(SMALL + TENS)
+CALLOUT = re.compile(
+    r"\b(?:fig(?:ure)?s?\.?|tables?)\s+\d+(?:[.\-–]\d+)*[a-z]?"
+    r"(?:\s*(?:and|&|to|[-–])\s*\d+(?:[.\-–]\d+)*[a-z]?)*\b", re.I)
+NOTE = re.compile(r"""(?<=[a-zA-Z][.!?,;:])(?:[”"’'])?\d{1,3}(?=\s|$)|\[\d{1,3}\]""")
 
 
 def spoken_words(text, english=True):
@@ -48,6 +52,17 @@ def spoken_words(text, english=True):
         else:
             result.append(token)
     return result
+
+
+def narration_text(text, spoken_labels):
+    """Ignore silent editorial references, preserving prose and its quantities."""
+    text = NOTE.sub(" ", text)
+
+    def keep_if_read(match):
+        label = match.group()
+        return label if tuple(spoken_words(label)[:2]) in spoken_labels else " "
+
+    return CALLOUT.sub(keep_if_read, text)
 
 
 def excluded(text):
@@ -170,11 +185,6 @@ def align(book, windows):
     seen = Counter(s.text_id for s in sentences)
     reasons = {}
     printed, spoken = [], []
-    for s in sentences:
-        reason = excluded(s.text) or ("repeated_text" if seen[s.text_id] > 1 else None)
-        if reason:
-            reasons[s.text_id] = reason
-        printed.append([] if reason else spoken_words(s.text, english))
     repeats = 0
     for w in windows:
         tokens = spoken_words(w.text, english)
@@ -182,6 +192,15 @@ def align(book, windows):
             repeats += 1
             tokens = []
         spoken.append([] if excluded(w.text) else tokens)
+
+    spoken_labels = {(a, b) for words in spoken for a, b in zip(words, words[1:])
+                     if a in ("figure", "figures", "fig", "figs", "table", "tables")}
+    for s in sentences:
+        text = narration_text(s.text, spoken_labels) if english else s.text
+        reason = excluded(text) or ("repeated_text" if seen[s.text_id] > 1 else None)
+        if reason:
+            reasons[s.text_id] = reason
+        printed.append([] if reason else spoken_words(text, english))
 
     windows, spoken = sentence_windows(printed, windows, spoken, english)
 
