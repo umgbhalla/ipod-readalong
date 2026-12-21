@@ -866,3 +866,52 @@ box. Proposal, for the human to approve before anyone builds it:
  +------------------------+        +------------------------+
    reading                           drawer open
 ```
+
+
+## Rev 3 (human, 2026-12-21): collapsed rail + full-screen lists
+
+Supersedes the always-open reader column and the side-column layouts for Library, Contents and Settings.
+
+### Reader: collapsed rail by default
+- Default state: text page spans x 0..408 (24 px margins kept), a 24 px **rail** at x 408..432 on level 1 depth (soft left shadow, 1 px highlight).
+- Rail shows only state, never buttons: a 4x4 play-state dot (accent = playing, ink_soft = paused) at the optical centre and a 2 px vertical progress line for % of chapter.
+- **A touch on the rail never activates anything.** Tap or drag left on it expands the panel (finger-tracked, ra_transition, 180 ms ease-out) to 108 px over the text (level 3 shadow, page dims 25%). Only then do gear, play/pause + time left, Contents/drawer work.
+- Expanded panel has a collapse chevron at the bottom (44x44, `>`), and auto-collapses after 4 s with no touch, after a drag right on it, or after a tap on the text.
+- Hardware Play/Pause, Vol keys always work, collapsed or not. Browsing away: the rail dot becomes the accent now-reading glyph; tapping the rail expands with "back to the voice" as the first control.
+- Text never reflows on expand/collapse: the panel overlays; line length is fixed for the 408 px page.
+
+### Library, Contents, Settings: full-screen
+- No side column. Full width 432 with a compact header row (y 0..40): back arrow left (44x44 hit), title in title type, secondary count right-aligned muted (e.g. "3 books", "Ch 1 of 2"), gear or Bookmarks as the trailing control where relevant. Header sits on level 1 with a soft bottom shadow while content is scrolled, flat at the top.
+- Content y 40..240 with the same optical margins (24 px) and baseline grid as the reader.
+- Library: two-column card grid (cover + title + status + thin progress), 2 cards across, ~2 rows visible, vertical scroll.
+- Contents: full-width rows; Figures and Bookmarks as section headers; the active chapter is a raised card with a left accent bar.
+- Settings: two-column rows (label left, segmented control right) filling the width, vertical scroll.
+- Same depth system (docs/ux/depth-system.md), same press feedback.
+
+```text
+ READER, collapsed (default)                                     rail
+ ┌──────────────────────────────────────────────────────────────┬──┐
+ │   Every evening, just as the sun slipped behind the hills,  │  │
+ │   Mara climbed the winding path to the old stone lighthouse.│ ┃│ progress
+ │  ▌She carried a small brass lantern carefully in her right  │ •│ state dot
+ │  ▌hand.                                                      │  │
+ │   At the top of the tower, she trimmed the wick and lit the │  │
+ └──────────────────────────────────────────────────────────────┴──┘
+ READER, expanded (tap rail; first tap only expands)
+ ┌────────────────────────────────────────────────┬──────────────────┐
+ │   Every evening, just as the sun slipped       ▒       ⚙          │
+ │   Mara climbed the winding path to the old     ▒       ❚❚         │
+ │  ▌She carried a small brass lantern carefully  ▒    0:32 left     │
+ │   (page dims, panel casts shadow)              ▒       ≡          │
+ │                                                ▒       ›  collapse│
+ └────────────────────────────────────────────────┴──────────────────┘
+ LIBRARY, full-screen
+ ┌─────────────────────────────────────────────────────────────────┐
+ │  Library                                         3 books    ⚙   │
+ ├─────────────────────────────────────────────────────────────────┤
+ │  ┌──┐ The Lantern Keeper          ┌──┐ The Tide Almanac         │
+ │  │LK│ 🔊 Ch 1 · Playing           │TA│ New                      │
+ │  └──┘ ━━━━━─────────              └──┘                          │
+ │  ┌──┐ Thinking in Systems                                       │
+ └─────────────────────────────────────────────────────────────────┘
+```
