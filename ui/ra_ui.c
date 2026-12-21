@@ -949,7 +949,7 @@ static void apply_highlight(ra_ui_t *ui)
     ui_set_hidden(ui, ui->mark_bar, bar_obj == NULL);
 }
 
-static lv_obj_t *mk_sentence_label(ra_ui_t *ui, int fig)
+static lv_obj_t *mk_sentence_label(ra_ui_t *ui)
 {
     lv_obj_t *l = lv_label_create(ui->text_area);
     lv_obj_remove_style_all(l);
@@ -958,9 +958,9 @@ static lv_obj_t *mk_sentence_label(ra_ui_t *ui, int fig)
     lv_obj_set_width(l, RA_UI_TEXT_COL_W);
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_style_text_font(l, ra_font_body, 0);
-    lv_obj_set_style_text_color(l, HEX(fig ? COL_ACCENT : COL_INK_BODY), 0);
+    lv_obj_set_style_text_color(l, HEX(COL_INK_BODY), 0);
     lv_obj_set_style_text_line_space(l, RA_UI_TEXT_LINE_SPACE, 0);
-    lv_obj_set_style_pad_left(l, RA_UI_SENT_PAD_H + (fig ? RA_UI_FIG_ICON_W : 0), 0);
+    lv_obj_set_style_pad_left(l, RA_UI_SENT_PAD_H, 0);
     lv_obj_set_style_pad_right(l, RA_UI_SENT_PAD_H, 0);
     lv_obj_set_style_pad_bottom(l, RA_UI_SENT_PAD_V, 0);
     lv_obj_set_style_radius(l, RA_UI_SENT_RADIUS, 0);
@@ -969,6 +969,25 @@ static lv_obj_t *mk_sentence_label(ra_ui_t *ui, int fig)
     /* Synthetic CLICKED on a label (hosts, tests) taps that sentence. */
     lv_obj_add_event_cb(l, sentence_event_cb, LV_EVENT_CLICKED, ui);
     return l;
+}
+
+/* Keep the column intact when a figure enters or leaves a page. Only
+ * the marker needs a child and a different inset. The column owns taps. */
+static void set_marker(ra_ui_t *ui, page_label_t *pl, int fig)
+{
+    if(pl->figure == fig) return;
+    pl->figure = fig;
+    lv_obj_set_style_pad_left(pl->obj, RA_UI_SENT_PAD_H + (fig ? RA_UI_FIG_ICON_W : 0), 0);
+    ui_set_text_color(ui, pl->obj, fig ? COL_ACCENT : COL_INK_BODY);
+    if(fig) {
+        ui_set_bg_color(ui, pl->obj, COL_MARK_TINT);
+        pl->icon = ra_w_icon(pl->obj, -RA_UI_FIG_ICON_W, 0, RA_ICON_FIGURE, 16, COL_ACCENT);
+        lv_obj_add_flag(pl->icon, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    }
+    else {
+        lv_obj_delete(pl->icon);
+        pl->icon = NULL;
+    }
 }
 
 static int preview_line_h(void)
@@ -1061,17 +1080,12 @@ static void rebuild_page(ra_ui_t *ui)
                (last == first + 1 && (first + 1 < ch->sentence_count ? (int)ch->sentence_page[first + 1]
                                                                      : ch->page_count) > page + 1);
 
-    /* Keep styled rows across page turns. Never retarget a held finger or
-     * reuse a marker as body text (or the reverse). */
+    /* Keep styled rows across page turns. Never retarget a held finger. */
     int reset = ui->label_capacity == 0;
     for(int i = 0; i < ui->label_capacity && !reset; i++) {
         page_label_t *pl = &ui->page_labels[i];
         if(lv_obj_get_style_text_font(pl->obj, LV_PART_MAIN) != body) reset = 1;
         if(lv_obj_has_state(pl->obj, LV_STATE_PRESSED)) reset = 1;   /* never retarget a held row */
-        if(i < last - first) {
-            int marker = ui->figure_slot && ui->figure_slot[first + i];
-            if(pl->figure != marker) reset = 1;
-        }
     }
     if(reset) {
         lv_obj_clean(ui->text_area);
@@ -1087,19 +1101,14 @@ static void rebuild_page(ra_ui_t *ui)
     for(int s = first; s < last; s++) {
         int para = (ui->para_start != NULL && ui->para_start[s]) ? 1 : 0;
         int fig = (ui->figure_slot != NULL && ui->figure_slot[s] != 0) ? 1 : 0;
-        if(s != first && (s - first) % 3 == 0) ra_w_yield();
-        page_label_t *pl;
-        if(ui->label_count < ui->label_capacity) {
-            pl = &ui->page_labels[ui->label_count++];
-        }
-        else {
-            pl = &ui->page_labels[ui->label_count++];
-            pl->obj = mk_sentence_label(ui, fig);
-            pl->figure = fig;
-            pl->icon = fig ? ra_w_icon(pl->obj, -RA_UI_FIG_ICON_W, 0, RA_ICON_FIGURE, 16, COL_ACCENT) : NULL;
-            if(pl->icon) lv_obj_add_flag(pl->icon, LV_OBJ_FLAG_IGNORE_LAYOUT);
+        page_label_t *pl = &ui->page_labels[ui->label_count++];
+        if(ui->label_count > ui->label_capacity) {
+            ra_w_yield();
+            *pl = (page_label_t){.obj = mk_sentence_label(ui)};
             ui->label_capacity = ui->label_count;
         }
+        else if(s != first && (s - first) % 3 == 0) ra_w_yield();
+        set_marker(ui, pl, fig);
         lv_obj_t *l = pl->obj;
         pl->sentence = s;
         lv_obj_set_user_data(l, (void *)(intptr_t)s);

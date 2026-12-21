@@ -148,6 +148,30 @@ static void check_pages(void)
     ra_ui_open_chapter(ui, &chapter, text, para, &opts);
     second = ra_ui_sentence_widget(ui, 1);
     assert(second && lv_obj_get_child_count(second) == 1);   /* the figure icon */
+    first = ra_ui_sentence_widget(ui, 0);
+    lv_obj_add_event_cb(first, deleted, LV_EVENT_DELETE, NULL);
+    lv_obj_add_event_cb(second, deleted, LV_EVENT_DELETE, NULL);
+    for(int i = 0; i < 12; ++i) {
+        assert(lv_obj_get_style_pad_left(second, 0) == RA_UI_SENT_PAD_H + RA_UI_FIG_ICON_W);
+        assert(lv_color_eq(lv_obj_get_style_text_color(second, 0), lv_color_hex(ra_theme()->accent)));
+        if(i % 2) {
+            /* A short page leaves the marker hidden until a later page
+             * needs that row for ordinary text. */
+            ra_ui_update(ui, "main", 2100, 1);
+            assert(!lv_obj_is_visible(second) && ra_ui_sentence_widget(ui, 2) == first);
+        }
+        ra_ui_update(ui, "main", 3100, 1);
+        assert(row_deleted == 1 && ra_ui_sentence_widget(ui, 3) == first);
+        assert(ra_ui_sentence_widget(ui, 4) == second && !lv_obj_get_child_count(second));
+        assert(lv_obj_get_style_pad_left(second, 0) == RA_UI_SENT_PAD_H);
+        assert(lv_color_eq(lv_obj_get_style_text_color(second, 0), lv_color_hex(ra_theme()->ink_body)));
+        ra_theme_set(i % 2 ? RA_THEME_LIGHT : RA_THEME_DARK);
+        ra_ui_update(ui, "main", 0, 1);
+        assert(row_deleted == 1 && ra_ui_sentence_widget(ui, 1) == second);
+        assert(lv_obj_get_child_count(second) == 1 && !ra_ui_layout_overflow_px(ui));
+        assert(lv_color_eq(lv_obj_get_style_image_recolor(lv_obj_get_child(second, 0), 0),
+                           lv_color_hex(ra_theme()->accent)));
+    }
     lv_obj_send_event(second, LV_EVENT_CLICKED, NULL);
     assert(figures == 1 && taps == 20);
     opts.figure_slot = NULL;
