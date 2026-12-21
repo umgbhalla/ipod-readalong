@@ -22,9 +22,27 @@ RetailOS SFX voice chain: 3 × 7056-frame LPCM descriptors + 1 quiet block
 declaration mode. The header's only local change is the `static` scratch
 buffer in `mp3dec_decode_frame`.
 
-## Thread ownership
+## Background playback and ownership
 
-The UI uses `ra_refill.h`. The default build starts one joinable RetailOS
+The foreground application routes audio through `ra_background.c`.
+Build with the P8 SDK for background narration. A runtime with the
+matching directory can own one 1x MP3 recording without figure tables.
+It needs the original recording SHA-256 and a stable book ID. Home
+leaves audiod running and releases the reader's key claim. A subsequent
+launch opens the chapter at the live mixer time. A cold launch with a
+matching checkpoint stays held. The UI writes checkpoints only while
+it exists. The sleep timer also needs the foreground UI.
+
+Without the service, or for figure books and other rates, the local
+worker described below owns playback. A speed change on a P8 stream
+requires pausing first. Selecting a different speed while held moves
+the stream to the local worker at that time. Reopen the book at 1x to
+use the service again. See [the P8 replay](../docs/research/P8.md)
+for the tested versions, compatibility limits and failure controls.
+
+## Local thread ownership
+
+The local backend uses `ra_refill.h`. It starts one joinable RetailOS
 task with a 64 KiB stack after checking the firmware signatures and heap.
 That task calls `ra_audio_tick` independently of LVGL. A failed spawn
 selects the foreground pump and records RATHREAD 0. The UI can still use

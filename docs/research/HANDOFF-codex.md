@@ -15,7 +15,14 @@ you created. No device action by agents, firmware changes or resident writes.
 
 ## What has been measured
 
-The app reference is 3bbd9f8, with the packer at d96b56e.
+The [P8 app](P8.md) at 65912c9 uses the P2 key ring and the optional
+service directory in NanoApps-platform cb6b6cc. Guest ZIP SHA-256
+`d9b4e09db97efbd6194464a90f87dba458cc2dc2ed52889c141bbbe22ae52bbb`.
+It passed Home, Quiz, a hidden chapter crossing, fresh attachment
+and cold resume. Building against the original SDK selects local
+playback only. Keep the release tag and the P8 test build distinct.
+
+The local worker reference is 3bbd9f8, with the packer at d96b56e.
 ARM ZIP SHA-256 `9522f252d16adf46fb586b44ca1abd4ccce1b62da227f69402ecc29e4f524b11`.
 The executable inside has SHA-256
 `15773d52be6a3c2483b2367e97607ad08c6dc7ef5d6bb10f123923ae5ff301ee`.

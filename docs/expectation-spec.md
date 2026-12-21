@@ -107,11 +107,18 @@ same word. The highlight follows the real audio position, never a timer.
 Narration carries on into the next chapter. At the end of the book it stops.
 If the audio doesn't match the text, the reader shows `Audio doesn't match` / `Text only, no sound` and won't play; a book with no audio shows `No audio found` / `Text only, no sound`.
 
-The ARM engine supports 0.5x, 1x and 2x for standard 22050 Hz mono
+The local ARM engine supports 0.5x, 1x and 2x for standard 22050 Hz mono
 packages. A selection made while paused applies when playback starts.
 During playback, already queued speech finishes at the old speed. The
 highlight follows the rate that has reached the mixer. Changing speed
 does not restart the voice. Other audio formats support 1x only.
+
+With the [P8 app and runtime](research/P8.md), a single 1x recording
+with its original digest and no figure table can continue across Home.
+Reopening ReadAlong follows the playing sentence. After a cold start,
+the saved recording opens paused. On a background stream, pause before
+selecting 0.5x or 2x. That choice switches to local playback. Local
+playback stops on Home. The reader sleep timer runs in the foreground.
 
 ## Matching
 
@@ -133,9 +140,10 @@ timestamps are too inconsistent for a moving word highlight.
 - The operator reported smooth narration, page changes, a tap seek,
   single presses, sleep and wake on 4b43e8a. The trace from that build
   still failed the stricter reserve check. See [G2](research/G2.md).
-- On the merged Settings and font build, [G8](research/G8.md) checks
-  all three speeds in NanoEmu. [G7](research/G7.md) covers both complete
-  books with a simulated mixer and actual LVGL layout.
+- [G8](research/G8.md) checks all three speeds in NanoEmu.
+  [G7](research/G7.md) covers both complete books with a simulated
+  mixer and actual LVGL layout, plus a 122-minute NanoEmu replay
+  with a flat largest block and 323147000 matching stereo frames.
 - The current build still needs a physical chapter crossing, a long heap
   trace, a listen at all three speeds and a P2 multi-click test. Retain
   the requirement for continuous playback during these checks.
