@@ -115,12 +115,25 @@ void ra_refill_log(const char *tag, uint32_t a, uint32_t b)
     logbuf[nlog++].b = b;
 }
 
+/* The SDK reads three cached PMU words on 39A10023. No conversion, file
+ * access or extra timer. Zero means the cache did not yield a reading. */
+static uint32_t battery_sample(void)
+{
+    uint32_t mv = hb_battery_voltage_mv();
+    uint32_t level = hb_battery_level_0_to_15();
+    uint32_t state = hb_battery_charger_state();
+    if (!mv || mv > UINT16_MAX || level > 15 || state > UINT8_MAX) return 0;
+    return (mv << 16) | (level << 8) | state;
+}
+
 /* Sample while the task is playing, including when there are no UI frames.
- * Exclude cold allocation and pauses. Keep extrema separately from the
- * short trace queue, so even a multi-hour dark interval can be checked. */
+ * Exclude cold allocation and pauses. Keep extrema and totals separately
+ * from the short trace queue so they survive a multi-hour dark interval. */
 static struct {
     uint32_t previous_ms, playing_ms, next_sample, next_report;
     uint32_t first, low, high, current, first_free, free;
+    uint32_t first_battery, battery, passes;
+    uint64_t busy_us;
     int active, report;
 } heap;
 
@@ -135,9 +148,11 @@ static void sample_heap(int playing)
     heap.next_sample = heap.playing_ms + 5000u;
     uint32_t largest = hb_os_heap_largest();
     heap.free = hb_os_heap_free();
+    heap.battery = battery_sample();
     if (!heap.next_report) {
         heap.first = heap.low = heap.high = largest;
         heap.first_free = heap.free;
+        heap.first_battery = heap.battery;
     }
     if (largest < heap.low) heap.low = largest;
     if (largest > heap.high) heap.high = largest;
@@ -159,6 +174,8 @@ static void drain(void)
         hb_trace_log("RAHEXT", heap.low, heap.high);
         hb_trace_log("RAHFREE", heap.first_free, heap.free);
         hb_trace_log("RAHSPAN", heap.playing_ms, heap.next_sample - 5000u);
+        hb_trace_log("RABATT", heap.first_battery, heap.battery);
+        if (thread) hb_trace_log("RACUM", (uint32_t)(heap.busy_us / 1000u), heap.passes);
         heap.report = 0;
     }
 }
@@ -193,6 +210,12 @@ static void *pump(void *arg)
             ticks++;
             uint32_t end = hb_time_uptime_us();
             busy += end - t;
+            if (a.playing) {
+                /* Time inside the refill gate, including any preemption.
+                 * Keep sub-ms work until the (infrequent) report. */
+                heap.busy_us += end - t;
+                heap.passes++;
+            }
             if (end - start >= 5000000u) {
                 if (a.playing) {
                     ra_refill_log("RAWORK", ticks, (uint32_t)a.pos_ms);

@@ -10,14 +10,20 @@ static atomic_int holding, stall, hits, stopped;
 static int flushed;
 static uint32_t us;
 static uint32_t largest = 1024u * 1024u;
+static uint32_t voltage = 4100, level = 14, charger;
+static uint32_t initial_battery, latest_battery, busy_ms, passes;
+uint32_t hb_battery_voltage_mv(void) { return voltage; }
+uint32_t hb_battery_level_0_to_15(void) { return level; }
+uint32_t hb_battery_charger_state(void) { return charger; }
 uint32_t hb_os_heap_free(void) { return 2u * 1024u * 1024u; }
 uint32_t hb_os_heap_largest(void) { return largest; }
 uint32_t hb_time_uptime_us(void) { return us; }
 void hb_trace_log(const char *tag, uint32_t a, uint32_t b)
 {
-    (void)a; (void)b;
     assert(pthread_equal(pthread_self(), ui));
     if (!strcmp(tag, "RATEST")) flushed++;
+    if (!strcmp(tag, "RABATT")) { initial_battery = a; latest_battery = b; }
+    if (!strcmp(tag, "RACUM")) { busy_ms = a; passes = b; }
 }
 int ra_audio_open(const char *root, const ra_stream_info_t *info)
 {
@@ -32,6 +38,7 @@ void ra_audio_tick(void)
     atomic_store(&holding, 1);
     while (atomic_load(&stall)) sleep_us(1000);
     engine.pos_ms += 20;
+    us += 555;  /* sub-ms work must survive aggregation */
     ra_refill_log("RATEST", 1, 2);
     atomic_fetch_add(&hits, 1);
     atomic_store(&holding, 0);
@@ -74,6 +81,7 @@ int main(int argc, char **argv)
     heap.next_sample = 10000;
     for (unsigned t = 0; t <= 7200; ++t) {
         largest = (t == 1200) ? 500000u : 1000000u;
+        if (t == 1200) { voltage = 3970; level = 11; charger = 5; }
         sample_heap(1);
         us += 1000000u;
     }
@@ -84,6 +92,12 @@ int main(int argc, char **argv)
     sample_heap(1);
     assert(heap.playing_ms == 7200000);
     assert(ra_refill_open("book", NULL));
+    assert(initial_battery == ((4100u << 16) | (14u << 8)));
+    assert(latest_battery == ((3970u << 16) | (11u << 8) | 5u));
+    assert(!heap.first_battery && !heap.busy_us && !heap.passes);
+    level = 16;
+    assert(!battery_sample());
+    level = 11;
     assert(ra_refill_set_speed(200));
     assert(!ra_refill_set_speed(0));
     assert(ra_refill_start_at(500));
@@ -95,6 +109,7 @@ int main(int argc, char **argv)
         assert(ra_refill_pause());
         ra_refill_checkpoint();
         assert(atomic_load(&hits) == 2);
+        assert(!heap.passes && !heap.busy_us);
         ra_refill_close();
         assert(ra_refill_shutdown());
         assert(!atomic_load(&detached));
@@ -105,7 +120,12 @@ int main(int argc, char **argv)
     ra_refill_frame();
     assert(ra_refill_pause());
     assert(atomic_load(&hits) == flushed);
+    while (!ra_refill_try_hold()) sleep_us(1000);
+    assert(heap.passes == (uint32_t)flushed && heap.busy_us == 555u * heap.passes);
+    heap.report = 1;
+    ra_refill_release();
     assert(ra_refill_seek(1234));
+    assert(passes == (uint32_t)flushed && busy_ms == (555u * passes) / 1000u);
     ra_audio_state_t a;
     /* A pump can hold the gate for one empty tick just after the seek. */
     while (!ra_refill_get_state(&a)) sleep_us(1000);

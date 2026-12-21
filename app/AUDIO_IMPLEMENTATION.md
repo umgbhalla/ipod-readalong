@@ -402,6 +402,8 @@ stages only the first replacement block. A resume uses the quiet handoff.
 | `RAHEAP` / `RAHFREE` | initial largest / free bytes | latest value |
 | `RAHEXT` | minimum largest block | maximum largest block |
 | `RAHSPAN` | active ms | last sample at active ms |
+| `RABATT` | first cached battery sample | latest sample, each packed as mV in bits 31..16, level 0..15 in 15..8 and raw charger state in 7..0, zero if unavailable |
+| `RACUM` | cumulative ms inside playing worker ticks including preemption | cumulative playing worker ticks, absent on UI fallback |
 | `RAUI` | maximum app frame us | mean app frame us |
 | `RACAD` | app frames | elapsed us |
 | `RADRAW` / `RAFLUSH` | full draw peak us / count | partial draw peak us / count |
