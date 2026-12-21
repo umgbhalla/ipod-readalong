@@ -8,7 +8,7 @@ import trace_check
 import transition_lcd
 
 
-def episodes(entries):
+def episodes(entries, *, allow_paused=False):
     result = []
     pending = None
     for tag, a, b in entries:
@@ -22,7 +22,7 @@ def episodes(entries):
             kind, count, ms, worst = pending
             if kind not in (1, 2) or count < 2 or not ms or not b:
                 raise ValueError("incomplete scroll")
-            if a == 0xffffffff or a < 400:
+            if (a == 0xffffffff and not allow_paused) or a < 400:
                 raise ValueError("missing audio lead or below 400 ms")
             result.append((kind, count, ms, worst, a, b))
             pending = None
@@ -47,16 +47,31 @@ def gestures(schedule):
             down = None
 
 
-def unique_rows(raw):
+def unique_rows(raw, landscape=False):
     """Ignore chrome, position bar and repeated background scanlines."""
     if not raw.startswith(transition_lcd.HEADER) or len(raw) != len(transition_lcd.HEADER) + 432*720:
         raise ValueError("invalid portrait capture")
     pixels = raw[len(transition_lcd.HEADER):]
     rows = {}
-    for y in range(52, 376):
-        row = pixels[y*720 + 48:y*720 + 672]
+    for y in (range(24, 184) if landscape else range(52, 376)):
+        if landscape:
+            # Home on the left. A logical row runs up panel column y.
+            # The order within a row only has to be consistent.
+            row = tuple(pixels[48*720 + 3*y + c:408*720:720] for c in range(3))
+        else:
+            row = pixels[y*720 + 48:y*720 + 672]
         rows[row] = None if row in rows else y
     return {r: y for r, y in rows.items() if y is not None}
+
+
+def translation(previous, current):
+    """Return a displacement only if at least twelve unique rows agree."""
+    votes = Counter(y - previous[r] for r, y in current.items() if r in previous)
+    if votes:
+        dy, n = votes.most_common(1)[0]
+        if n >= 12:
+            return dy
+    return 0
 
 
 def visible(folder, log, start, stop):
@@ -74,11 +89,8 @@ def visible(folder, log, start, stop):
         if isinstance(previous, str):
             previous = unique_rows((folder / "frames" / previous).read_bytes())
         current = unique_rows((folder / "frames" / file).read_bytes())
-        votes = Counter(y - previous[r] for r, y in current.items() if r in previous)
-        if votes:
-            dy, n = votes.most_common(1)[0]
-            if dy and n >= 12:
-                pulses.append(pulse)
+        if translation(previous, current):
+            pulses.append(pulse)
         previous = current
     if len(pulses) < 2 or any(a >= b for a, b in zip(pulses, pulses[1:])):
         raise ValueError("insufficient or unordered LCD movement")

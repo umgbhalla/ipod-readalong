@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 import scroll_check as sc
+import scroll_profile as profile
 
 
 class ScrollTest(unittest.TestCase):
@@ -38,3 +39,70 @@ class ScrollTest(unittest.TestCase):
                 sc.visible(folder, log, 1, 49000)
             with self.assertRaises(ValueError):
                 sc.unique_rows(b"bad")
+
+    def test_landscape_rows_move_with_the_panel_turned(self):
+        def rows(offset):
+            row = b"".join((y + offset).to_bytes(3, "big") for y in range(240))
+            return sc.unique_rows(sc.transition_lcd.HEADER + row * 432, landscape=True)
+
+        self.assertEqual(sc.translation(rows(0), rows(7)), -7)
+        self.assertEqual(sc.translation(rows(7), rows(0)), 7)
+        self.assertEqual(sc.translation(rows(7), rows(7)), 0)
+
+    def test_profile_distinguishes_work_from_missed_pulses(self):
+        raw = [("RASCMOVE", 10000, 500 << 20 | 2000),
+               ("RASCMOVE", 26000, 460 << 20 | 3000),
+               ("RASCMOVE", 76000, 450 << 20 | 11000 | 1 << 31)]
+        rows = profile.measure(list(profile.samples(raw)),
+                               [(16000, 1, 1), (33000, 2, 1), (83000, 5, 1)],
+                               [("playing", 0, 90000)])
+        r = rows["playing"]
+        self.assertEqual((r["moves"], r["lcd_frames"], r["refused"]), (3, 3, 1))
+        self.assertEqual((r["worst_work_ms"], r["lcd_gap_ms"], r["missed"]), (11, 50, 2))
+        self.assertEqual((r["lead_ms"], r["mean_fps"]), (450, 30))
+        self.assertAlmostEqual(r["ui_percent"], 100 * 16000 / 68000)
+
+    def test_follow_glides_exclude_stationary_reading_time(self):
+        times = [20000, 36000, 1020000, 1036000]
+        moves = [(t, 4000, 600, 0) for t in times]
+        pulses = [(t, p, 2) for t, p in zip(times, (2, 3, 62, 63))]
+        windows = [("follow", 0, 1100000)]
+        row = profile.measure(moves, pulses, windows)["follow"]
+        self.assertEqual((row["gestures"], row["median_fps"], row["missed"]), (2, 60, 0))
+        with self.assertRaises(ValueError):
+            profile.measure(moves, pulses[:2], windows)
+        with self.assertRaises(ValueError):
+            profile.measure([], [], windows)
+
+    def test_release_uses_only_real_lcd_pulses(self):
+        pulses = [(16000, 1, 5), (33000, 2, 5), (83000, 5, 4), (283000, 17, 2), (300000, 18, 1)]
+        follow = profile.measure(None, pulses, [("follow", 0, 310000)])["follow"]
+        self.assertEqual((follow["gestures"], follow["lcd_frames"], follow["lcd_gap_ms"]), (2, 5, 50))
+        self.assertNotIn("ui_percent", follow)
+        drag = profile.measure(None, pulses, [("playing", 0, 310000)])["playing"]
+        self.assertEqual((drag["gestures"], drag["lcd_gap_ms"]), (1, 200))
+        with self.assertRaises(ValueError):
+            profile.measure(None, pulses, [("playing", 0, 90000), ("playing", 80000, 310000)])
+        with self.assertRaises(ValueError):
+            profile.measure(None, pulses[:1], [("playing", 0, 90000)])
+
+    def test_paused_scroll_does_not_lower_the_playback_lead_gate(self):
+        frame = ("RASCROLL", 17 << 16 | 58, 1 << 28 | 999)
+        paused = ("RASCRLD", 0xffffffff, 100)
+        self.assertEqual(len(sc.episodes([frame, paused], allow_paused=True)), 1)
+        with self.assertRaises(ValueError):
+            sc.episodes([frame, paused])
+        with self.assertRaises(ValueError):
+            sc.episodes([frame, ("RASCRLD", 399, 100)], allow_paused=True)
+
+    def test_tint_change_alone_is_not_motion(self):
+        def tinted(low, high, shift):
+            rows = {}
+            for i in range(18):
+                green = bytes([low] * (10 + i) + [high] * 3 + [low] * (35 - i))
+                rows[(b"", green, b"")] = 40 + i + shift
+            return profile.outlines(rows)
+
+        before = tinted(20, 200, 0)
+        self.assertEqual(sc.translation(before, tinted(45, 251, 0)), 0)
+        self.assertEqual(sc.translation(before, tinted(45, 251, -3)), -3)
