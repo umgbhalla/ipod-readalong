@@ -1,0 +1,3 @@
+#!/bin/sh
+# Add one book from the Mac. See tools/add_book.py (or: tools/add_book serve).
+exec nice -n 15 "${PYTHON:-python3}" "$(dirname "$0")/add_book.py" "$@"
