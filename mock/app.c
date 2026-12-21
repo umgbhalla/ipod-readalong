@@ -2337,6 +2337,7 @@ void app_destroy(app_t *app)
         mock_free_book_covers(app);
         lv_display_t *d = app->disp;
         app->disp = NULL;
+        ra_present_forget(d);
         lv_display_delete(d);
     }
     else if(lv_ok && app->poll_timer) {
@@ -2618,8 +2619,15 @@ const uint32_t *app_fb_pixels(app_t *app, int *w, int *h, int *stride)
 
 int app_fb_stale(app_t *app, lv_area_t *box)
 {
-    if(app == NULL || !app->opts.direct || app->disp == NULL) return -1;
+    if(!app || !app->disp || !app->opts.direct) return -1;
     lv_refr_now(app->disp);
+    return app_fb_diff(app, box);
+}
+
+int app_fb_diff(app_t *app, lv_area_t *box)
+{
+    if(app == NULL || !app->opts.direct || app->disp == NULL) return -1;
+    /* Read the already presented frame. A second refresh could hide a late invalidation. */
     lv_draw_buf_t *b = lv_display_get_buf_active(app->disp);
     lv_obj_t *scr = lv_screen_active();
     if(b == NULL || b->data == NULL || scr == NULL) return -1;
@@ -2627,23 +2635,17 @@ int app_fb_stale(app_t *app, lv_area_t *box)
     lv_draw_buf_t *snap = lv_snapshot_take(scr, LV_COLOR_FORMAT_XRGB8888);
     if(snap == NULL) return -1;
     int w = (int)b->header.w, h = (int)b->header.h, n = 0;
-    if((int)snap->header.w < w) w = (int)snap->header.w;
-    if((int)snap->header.h < h) h = (int)snap->header.h;
+    if((int)snap->header.w != w || (int)snap->header.h != h) {
+        lv_draw_buf_destroy(snap);
+        return -1;
+    }
     lv_area_t bb = { 0x7fff, 0x7fff, -1, -1 };
     for(int y = 0; y < h; y++) {
         const uint32_t *p = (const uint32_t *)(b->data + (size_t)y * b->header.stride);
         const uint32_t *q = (const uint32_t *)(snap->data + (size_t)y * snap->header.stride);
         for(int x = 0; x < w; x++) {
             uint32_t u = p[x] & 0xffffffu, v = q[x] & 0xffffffu;
-            /* A channel off by 24 or less is not a stale pixel: the fades'
-             * blur (ra_comp edges) clamps at the edge of the area being
-             * redrawn, so a strip redrawn in pieces differs from one
-             * redrawn whole by a few levels near the seams. A shadow left
-             * behind or a missing glyph is off by far more. */
-            int dr = (int)((u >> 16) & 255) - (int)((v >> 16) & 255);
-            int dg = (int)((u >> 8) & 255) - (int)((v >> 8) & 255);
-            int db = (int)(u & 255) - (int)(v & 255);
-            if(dr < -24 || dr > 24 || dg < -24 || dg > 24 || db < -24 || db > 24) {
+            if(u != v) {
                 n++;
                 if(x < bb.x1) bb.x1 = x;
                 if(y < bb.y1) bb.y1 = y;

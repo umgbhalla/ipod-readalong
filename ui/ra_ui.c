@@ -31,6 +31,9 @@
 #include "src/misc/lv_text_private.h"   /* same line breaks as lv_text_get_size */
 #include "src/misc/lv_area_private.h"   /* lv_area_intersect (F11b zoom rect) */
 #include "src/core/lv_refr_private.h"   /* lv_inv_area: the word underline's strips */
+#ifdef RA_TR_PROFILE
+#include "src/display/lv_display_private.h"
+#endif
 #include "ra_icons.h"
 #include "ra_widgets.h"
 #include "ra_setpanel.h"
@@ -39,6 +42,7 @@
 #include "ra_rich.h"
 #include "ra_transition.h"
 #include "ra_present.h"
+#include "ra_scroll.h"
 #include "ra_depth.h"
 #include "ra_comp.h"
 
@@ -329,7 +333,7 @@ struct ra_ui {
         int sub_y;          /* second line: right under a one-line title */
     } crow[CHAPTER_ROWS];
     int chapter_first;
-    int32_t chapter_scroll_y;   /* Contents list scroll at the last scroll event (blit) */
+    ra_list_t contents;
     int chapter_btn_count;
     int loading_ch;             /* chapter row whose second line reads "Loading…", -1 */
     int drawer_open;
@@ -385,12 +389,8 @@ struct ra_ui {
         int scroll;         /* F12: this press drags the column */
         int axis;           /* F12: past the slop, the press chose its axis (once) */
         int stopped;        /* F12: this press stopped a fling: never a tap */
-        int32_t scroll0;    /* column offset when the drag started */
-        int32_t anchor_y;   /* finger y when the drag started */
+        ra_scroll_t track;
         int32_t at_press;   /* column offset when the finger went down */
-        int32_t vy[4];      /* last finger samples (y, tick) for the fling speed */
-        uint32_t vt[4];
-        int vn;
     } sw;
     ra_ui_swipe_stats_t swipe_stats;
 
@@ -434,8 +434,6 @@ struct ra_ui {
         lv_timer_t *timer;
         int mode;               /* MO_* */
         uint32_t t_last;
-        int64_t pos_m;          /* fling position in milli-px */
-        int32_t v;              /* fling speed, px/s (+ = toward the end) */
         int32_t an_from, an_to;
         uint32_t an_t0, an_ms;
         int an_kind;            /* RA_UI_SCROLL_GLIDE or RA_UI_SCROLL_FINGER (bounce) */
@@ -444,6 +442,7 @@ struct ra_ui {
         int on, kind;
         uint32_t frames, first, last, worst;
         int32_t min_lead, y0, dist;
+        uint16_t moved, full;   /* frames by pixel shift / by full redraw */
     } ep;
     ra_ui_scroll_stats_t scroll_stats;
     uint32_t stat_binds, stat_pool_full;
@@ -618,7 +617,6 @@ static void set_pressed_sentence(ra_ui_t *ui, int s);
 static int ui_open_figure_row(ra_ui_t *ui, int slot, int sentence);
 static void on_bookmark_row(ra_ui_t *ui, int k);
 static void chapter_scroll_cb(lv_event_t *e);
-static void chapter_blit_cb(lv_event_t *e);
 static void motion_stop(ra_ui_t *ui);
 static int32_t follow_target(const ra_ui_t *ui, int s, int force);
 static void refresh_bookmark_rows(ra_ui_t *ui);
@@ -1034,7 +1032,7 @@ static void build_reader(ra_ui_t *ui)
     lv_obj_remove_flag(ui->veil, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(ui->veil, LV_OBJ_FLAG_HIDDEN);
     /* Over the text, under the chrome: the fades (top 24 under the inset,
-     * bottom 56 above a solid foot behind the pill) with the progressive blur,
+     * bottom 56 above a solid foot behind the pill) with fixed alpha ramps,
      * then the scroll thumb. Neither is a target. */
     ui->edges = ra_comp_edges(ui->root, 0, 0, RA_UI_W, RA_UI_H, RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP, RA_UI_TEXT_COL_Y,
                               RA_UI_FADE_BOTTOM + (RA_UI_H - RA_UI_TEXT_COL_Y - RA_UI_TEXT_COL_H),
@@ -1134,14 +1132,7 @@ static void build_drawer(ra_ui_t *ui)
     lv_obj_set_style_text_align(ui->drawer_title, LV_TEXT_ALIGN_LEFT, 0);
 
     ui->chapter_list = ra_w_box(ui->drawer, 0, LIST_Y, RA_UI_W, RA_UI_H - LIST_Y, COL_PAPER, LV_OPA_TRANSP);
-    lv_obj_add_flag(ui->chapter_list, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(ui->chapter_list, LV_OBJ_FLAG_CLICKABLE);
-    /* Finger scrolling only: no momentum, no elastic, no scrollbar. */
-    lv_obj_remove_flag(ui->chapter_list, LV_OBJ_FLAG_SCROLL_MOMENTUM);
-    lv_obj_remove_flag(ui->chapter_list, LV_OBJ_FLAG_SCROLL_ELASTIC);
-    ra_w_no_overscroll(ui->chapter_list);    /* no drag past an end, no animated scroll back */
-    lv_obj_set_scroll_dir(ui->chapter_list, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(ui->chapter_list, LV_SCROLLBAR_MODE_OFF);
+    ra_list_init(&ui->contents, ui->chapter_list, RA_PULL_TOP);
     bubble(ui->chapter_list);
 
     int n = ui->cbs.chapter_count ? ui->cbs.chapter_count(ui->cbs.ctx) : 0;
@@ -1155,8 +1146,6 @@ static void build_drawer(ra_ui_t *ui)
         wire_button(ui, row, RA_UI_BTN_CHAPTER_BASE + i);
         ui->btn_ctx[RA_UI_BTN_CHAPTER_BASE + i].id = -1;   /* bound on first display */
     }
-    ui->chapter_scroll_y = 0;
-    lv_obj_add_event_cb(ui->chapter_list, chapter_blit_cb, LV_EVENT_SCROLL, ui);
     if(n > CHAPTER_ROWS) lv_obj_add_event_cb(ui->chapter_list, chapter_scroll_cb, LV_EVENT_SCROLL, ui);
 
     /* Figures section (built on open when the book has figures). */
@@ -1188,6 +1177,9 @@ static void setp_close(void *ctx)
     if(ui->settings_open) ui_play(ui, RA_TR_SETTINGS, RA_TR_PLAY_PUSH, sw_settings, 0);
 }
 
+#ifdef RA_TR_PROFILE
+static void rp_cb(lv_event_t *e);
+#endif
 ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
 {
     if(parent == NULL) parent = lv_screen_active();
@@ -1227,6 +1219,9 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     lv_obj_set_style_text_font(parent, FONT_UI, 0);
 
     ui->root = ra_w_box(parent, 0, 0, RA_UI_W, RA_UI_H, COL_PAPER, LV_OPA_COVER);
+#ifdef RA_TR_PROFILE
+    lv_display_add_event_cb(lv_obj_get_display(ui->root), rp_cb, LV_EVENT_ALL, ui);
+#endif
     lv_obj_set_style_text_font(ui->root, FONT_UI, 0);
     lv_obj_add_flag(ui->root, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(ui->root, LV_OBJ_FLAG_GESTURE_BUBBLE);
@@ -1262,9 +1257,13 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
 void ra_ui_destroy(ra_ui_t *ui)
 {
     if(ui == NULL) return;
+#ifdef RA_TR_PROFILE
+    if(ui->root) lv_display_remove_event_cb_with_user_data(lv_obj_get_display(ui->root), rp_cb, ui);
+#endif
     /* A drag still bound to this reader ends; a completed slide settles on. */
     if(ui->sw.tr == 1 && ra_trans_dragging()) ra_trans_abort();
     motion_stop(ui);
+    ra_list_stop(&ui->contents);
     lv_timer_t **timers[7] = { &ui->notice_timer, &ui->back_timer, &ui->resumed_timer, &ui->bm_prompt_timer,
                                &ui->sheet_timer, &ui->band_timer, &ui->fig_wait_timer };
     ra_w_clear_held();
@@ -2736,6 +2735,41 @@ static void sbar_sync(ra_ui_t *ui)
 
 static void refresh_menu(ra_ui_t *ui);
 
+
+#ifdef RA_TR_PROFILE
+/* Scroll lab (profile builds): what each refresh of a scroll episode
+ * redraws and where its time goes (layout + join vs render). */
+static struct { uint32_t t0, t1, n, px, pxmax, areas, lay_us, ren_us; int render; } s_rp;
+static void rp_cb(lv_event_t *e)
+{
+    ra_ui_t *ui = lv_event_get_user_data(e);
+    const ra_trans_env_t *env = ra_trans_env();
+    if(!ui->ep.on || env == NULL || env->now_us == NULL) return;
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_display_t *d = lv_event_get_target(e);
+    uint32_t now = env->now_us();
+    if(code == LV_EVENT_REFR_START) { s_rp.t0 = now; s_rp.render = 0; }
+    else if(code == LV_EVENT_RENDER_START) {
+        s_rp.t1 = now;
+        s_rp.render = 1;
+        s_rp.lay_us += now - s_rp.t0;
+        uint32_t px = 0;
+        for(uint32_t i = 0; i < d->inv_p; i++) {
+            if(d->inv_area_joined[i]) continue;
+            px += lv_area_get_size(&d->inv_areas[i]);
+            s_rp.areas++;
+            if(ui->ep.frames == 8 && env->trace)
+                env->trace("RASCAR", (uint32_t)d->inv_areas[i].x1 | ((uint32_t)d->inv_areas[i].y1 << 16),
+                           (uint32_t)d->inv_areas[i].x2 | ((uint32_t)d->inv_areas[i].y2 << 16));
+        }
+        s_rp.px += px;
+        if(px > s_rp.pxmax) s_rp.pxmax = px;
+        s_rp.n++;
+    }
+    else if(code == LV_EVENT_REFR_READY && s_rp.render) s_rp.ren_us += now - s_rp.t1;
+}
+#endif
+
 /* ---- Scroll episodes: frames, worst frame, lead (RASCROLL) ---------------- */
 
 static void ep_begin(ra_ui_t *ui, int kind)
@@ -2798,6 +2832,14 @@ static void ep_end(ra_ui_t *ui)
         uint32_t wf = ui->ep.worst > 0xffff ? 0xffff : ui->ep.worst;
         e->trace("RASCROLL", (ui->ep.frames & 0xffffu) | (wf << 16), (ms & 0xffffffu) | ((uint32_t)ui->ep.kind << 28));
         e->trace("RASCRLD", ui->ep.min_lead < 0 ? 0xffffffffu : (uint32_t)ui->ep.min_lead, (uint32_t)ui->ep.dist);
+#ifdef RA_TR_PROFILE
+        e->trace("RASCRP", ui->ep.moved, ui->ep.full);
+        if(s_rp.n) {
+            e->trace("RASCRT", (s_rp.lay_us / s_rp.n) | ((s_rp.ren_us / s_rp.n) << 16), s_rp.n | (s_rp.areas << 16));
+            e->trace("RASCRX", s_rp.px / s_rp.n, s_rp.pxmax);
+        }
+        lv_memzero(&s_rp, sizeof s_rp);
+#endif
     }
     char b[64];
     uint32_t fps10 = ms ? (ui->ep.frames - 1) * 10000u / ms : 0;
@@ -2808,6 +2850,30 @@ static void ep_end(ra_ui_t *ui)
 
 /* One scroll frame: move the column, bind rows that came into view, move
  * the position bar, update the percent. Returns 1 when it moved. */
+/* The bottom fading rows of a scroll frame, less the status pill's opaque
+ * middle (the stadium's straight part: the round ends, the shadow and the
+ * rows above it redraw over the moved text). */
+static void fade_inv_bottom(ra_ui_t *ui, const lv_area_t *fb)
+{
+    lv_area_t pa;
+    if(ui->pill && lv_obj_is_visible(ui->pill)) {
+        lv_obj_get_coords(ui->pill, &pa);
+        int32_t r = lv_area_get_height(&pa) / 2;
+        if(pa.y1 > fb->y1 && pa.y1 <= fb->y2 && pa.y2 >= fb->y2 && lv_area_get_width(&pa) > 2 * r + 8) {
+            lv_area_t up = *fb, lf = *fb, rt = *fb;
+            up.y2 = pa.y1 - 1;
+            lf.y1 = rt.y1 = pa.y1;
+            lf.x2 = pa.x1 + r - 1;
+            rt.x1 = pa.x2 - r + 1;
+            lv_obj_invalidate_area(ui->edges, &up);
+            lv_obj_invalidate_area(ui->edges, &lf);
+            lv_obj_invalidate_area(ui->edges, &rt);
+            return;
+        }
+    }
+    lv_obj_invalidate_area(ui->edges, fb);
+}
+
 static int scroll_set(ra_ui_t *ui, int32_t y)
 {
     if(ui->col == NULL || y == ui->scroll) return 0;
@@ -2816,28 +2882,30 @@ static int scroll_set(ra_ui_t *ui, int32_t y)
     const ra_trans_env_t *env = ra_trans_env();
     lv_area_t view;
     lv_obj_get_coords(ui->text_area, &view);
-    /* The pixel shift needs nothing stationary over the viewport: not with
-     * the sheet, the band, the pill, the veil or the hints over the text. */
-    int over = ui->sheet_open || ui->hints || ra_ui_band(ui) || ra_ui_toast(ui) ||
-               (ui->veil && !lv_obj_has_flag(ui->veil, LV_OBJ_FLAG_HIDDEN));
-    /* Only the text between the fades moves as pixels; the fades, the
-     * thumb's lane and the pill over them redraw (the strips with their
-     * blur, from the moved text). */
+    /* The gradients and the thumb stay fixed over the moving column. */
+    int over = ui->sheet_open || ui->hints;
     lv_area_t mv = view;
     mv.y1 = RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP;
     mv.y2 = RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H - RA_UI_FADE_BOTTOM - 1;
-    mv.x2 = RA_UI_SCROLLBAR_X - 3;
-    if(ui->ep.on && !ui_panel(ui) && !over && !lead_low() && env &&
-       ra_present_move(ui->col, mv, 0, -y, env->surface)) {
-        lv_area_t lane = { RA_UI_SCROLLBAR_X - 2, mv.y1, geo.text_w - 1, mv.y2 };
-        lv_obj_invalidate_area(ui->text_area, &lane);
-        lv_area_t st_top, st_bot;
-        if(ra_comp_edges_strips(ui->edges, &st_top, &st_bot)) {
-            lv_obj_invalidate_area(ui->edges, &st_top);
-            lv_obj_invalidate_area(ui->edges, &st_bot);
+    int ok = ui->ep.on && !ui_panel(ui) && !over && !lead_low() && env;
+    if(ok) {
+        ra_present_fixed(ui->sbar, &mv);
+        ra_present_fixed(ui->toast, &mv);
+        ra_present_fixed(ui->band, &mv);
+        ra_present_fixed(ui->veil, &mv);
+    }
+    if(ok && ra_present_move(ui->col, mv, 0, -y, env->surface)) {
+        ui->ep.moved++;
+        lv_area_t ft, fb;
+        if(ra_comp_edges_fades(ui->edges, &ft, &fb)) {
+            if(lv_area_intersect(&ft, &ft, &view)) lv_obj_invalidate_area(ui->edges, &ft);
+            if(lv_area_intersect(&fb, &fb, &view)) fade_inv_bottom(ui, &fb);
         }
     }
-    else lv_obj_set_y(ui->col, -y);
+    else {
+        if(ui->ep.on) ui->ep.full++;
+        lv_obj_set_y(ui->col, -y);
+    }
     col_sync(ui);
     sbar_sync(ui);
     refresh_menu(ui);
@@ -2850,7 +2918,7 @@ static int32_t clamp_scroll(const ra_ui_t *ui, int32_t y)
     return clamp_i32(y, 0, ui->scroll_max);
 }
 
-/* ---- Motion: momentum, glides, bounce (one 16 ms timer, only while moving) */
+/* ---- Motion: momentum, glides, bounce (one tick timer, only while moving) */
 
 static void mo_timer_cb(lv_timer_t *t);
 
@@ -2866,7 +2934,7 @@ static void motion_start(ra_ui_t *ui, int mode)
     ui->mo.mode = mode;
     ui->mo.t_last = lv_tick_get();
     if(ui->ep.on && ui->ep.frames) ui->ep.last = ui->mo.t_last;   /* motion frames count from here */
-    if(ui->mo.timer == NULL) ui->mo.timer = lv_timer_create(mo_timer_cb, 16, ui);
+    if(ui->mo.timer == NULL) ui->mo.timer = lv_timer_create(mo_timer_cb, RA_SCROLL_TICK_MS, ui);
 }
 
 static int spoken_sentence(const ra_ui_t *cui);
@@ -3009,33 +3077,13 @@ static void mo_timer_cb(lv_timer_t *t)
         ui->ep.last = now;
     }
     if(ui->mo.mode == MO_FLING) {
-        int32_t lo = 0, hi = ui->scroll_max;
-        ui->mo.pos_m += (int64_t)ui->mo.v * (int32_t)dt;   /* px/s * ms = milli-px */
-        ui->mo.v = (int32_t)((int64_t)ui->mo.v * (1000 - RA_UI_SCROLL_FRICTION * (int32_t)dt) / 1000);
-        int32_t y = (int32_t)(ui->mo.pos_m / 1000);
-        int over = y < lo || y > hi;
-        if(over && lead_low()) {               /* no bounce while the lead is low */
-            motion_stop(ui);
-            scroll_set(ui, clamp_i32(y, lo, hi));
-            settle(ui);
-            return;
-        }
-        if(over) {
-            /* Past the end: strong drag, then spring back. */
-            ui->mo.v = (int32_t)((int64_t)ui->mo.v * (1000 - 14 * (int32_t)dt) / 1000);
-            int32_t o = y < lo ? lo - y : y - hi;
-            if(o > RA_UI_OVERSCROLL_MAX) {
-                y = y < lo ? lo - RA_UI_OVERSCROLL_MAX : hi + RA_UI_OVERSCROLL_MAX;
-                ui->mo.v = 0;
-            }
-            scroll_set(ui, y);
-            if(ui->mo.v > -RA_UI_BOUNCE_V && ui->mo.v < RA_UI_BOUNCE_V) bounce_back(ui);
-            return;
-        }
+        int32_t y;
+        bool moving = ra_scroll_coast(&ui->sw.track, dt, ui->scroll_max, !lead_low(), &y);
         scroll_set(ui, y);
-        if(ui->mo.v > -RA_UI_SCROLL_STOP_PX_S && ui->mo.v < RA_UI_SCROLL_STOP_PX_S) {
+        if(!moving) {
             motion_stop(ui);
-            settle_rest(ui);
+            if(y < 0 || y > ui->scroll_max) bounce_back(ui);
+            else settle_rest(ui);
         }
         return;
     }
@@ -3049,9 +3097,7 @@ static void mo_timer_cb(lv_timer_t *t)
             else ep_end(ui);
             return;
         }
-        int64_t q = 1024 - (int64_t)el * 1024 / ui->mo.an_ms;     /* 1 - p */
-        int64_t e = 1024 - q * q * q / (1024 * 1024);              /* 1 - (1 - p)^3 */
-        scroll_set(ui, ui->mo.an_from + (int32_t)((ui->mo.an_to - ui->mo.an_from) * e / 1024));
+        scroll_set(ui, ra_scroll_ease(ui->mo.an_from, ui->mo.an_to, el, ui->mo.an_ms));
         return;
     }
     motion_stop(ui);
@@ -3486,19 +3532,6 @@ static void display_chapters(ra_ui_t *ui, int cur)
     int first = clamp_i32(lv_obj_get_scroll_y(ui->chapter_list) / CHAPTER_ROW_H - 1, 0, n - slots);
     ui->chapter_first = first;
     for(int i = first; i < first + slots; i++) bind_chapter_row(ui, i, cur);
-}
-
-/* Render lab: copy the Contents rows that stay on screen and draw only
- * the exposed band (ra_present_scrolled). Registered before the row
- * recycling, so rows it rebinds redraw on top of the copy. */
-static void chapter_blit_cb(lv_event_t *e)
-{
-    ra_ui_t *ui = lv_event_get_user_data(e);
-    int32_t y = lv_obj_get_scroll_y(ui->chapter_list), dy = ui->chapter_scroll_y - y;
-    ui->chapter_scroll_y = y;
-    const ra_trans_env_t *env = ra_trans_env();
-    if(!dy || !env || !ui->drawer_open || lead_low() || ra_ui_toast(ui) || ra_ui_band(ui) || ui->hints) return;
-    ra_present_scrolled(ui->chapter_list, dy, env->surface);
 }
 
 static void chapter_scroll_cb(lv_event_t *e)
@@ -4278,7 +4311,7 @@ void ra_ui_refresh(ra_ui_t *ui)
         int cur = current_chapter(ui);
         if(cur != ui->scrolled_cur) {
             ui->scrolled_cur = cur;
-            int busy = lv_obj_is_scrolling(ui->chapter_list);
+            int busy = ra_list_busy(&ui->contents);
             for(int i = 0; !busy && i < CHAPTER_ROWS && i < ui->chapter_btn_count; ++i)
                 busy = lv_obj_has_state(ui->buttons[RA_UI_BTN_CHAPTER_BASE + i], LV_STATE_PRESSED);
             if(!busy && cur >= 0 && cur < ui->chapter_btn_count) {
@@ -5366,7 +5399,7 @@ void ra_ui_set_drawer_open(ra_ui_t *ui, int open)
     }
     ui->drawer_open = open;
     ui->scrolled_cur = -1;
-    if(!open) set_bm_prompt(ui, -1);
+    if(!open) { ra_list_stop(&ui->contents); set_bm_prompt(ui, -1); }
     if(open) {
         lv_obj_remove_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_to_index(ui->drawer, -1);
@@ -5851,6 +5884,11 @@ static void root_event_cb(lv_event_t *e)
     lv_point_t p;
     lv_indev_get_point(indev, &p);
 
+    if(ui->drawer_open && ra_list_input(&ui->contents, code, p)) {
+        ui->sw.done = 1;
+        if(code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) ui->sw.down = 0;
+        return;
+    }
     switch(code) {
         case LV_EVENT_PRESSED:
             /* A press anywhere else ends a sentence's pressed tint that a
@@ -6000,61 +6038,14 @@ static void set_pressed_sentence(ra_ui_t *ui, int s)
 
 /* ---- Column drag (F12) ----------------------------------------------------- */
 
-static void vel_push(ra_ui_t *ui, int32_t y)
-{
-    if(ui->sw.vn == 4) {
-        for(int i = 0; i < 3; i++) { ui->sw.vy[i] = ui->sw.vy[i + 1]; ui->sw.vt[i] = ui->sw.vt[i + 1]; }
-        ui->sw.vn = 3;
-    }
-    ui->sw.vy[ui->sw.vn] = y;
-    ui->sw.vt[ui->sw.vn] = lv_tick_get();
-    ui->sw.vn++;
-}
-
-/* Column speed at the release in px/s (+ = toward the chapter's end):
- * over the samples of the last RA_TR_VEL_WINDOW_MS; 0 after a pause. */
-static int32_t vel_release(const ra_ui_t *ui)
-{
-    int n = ui->sw.vn;
-    if(n < 2) return 0;
-    uint32_t now = lv_tick_get();
-    if(now - ui->sw.vt[n - 1] > RA_TR_VEL_WINDOW_MS) return 0;
-    int k = n - 2;
-    while(k > 0 && ui->sw.vt[n - 1] - ui->sw.vt[k - 1] <= RA_TR_VEL_WINDOW_MS) k--;
-    uint32_t dt = ui->sw.vt[n - 1] - ui->sw.vt[k];
-    if(dt == 0) return 0;
-    int32_t v = -(ui->sw.vy[n - 1] - ui->sw.vy[k]) * 1000 / (int32_t)dt;
-    return clamp_i32(v, -RA_UI_FLING_MAX_PX_S, RA_UI_FLING_MAX_PX_S);
-}
-
-/* Rubber band past an end: half the finger's travel at first, never more
- * than RA_UI_OVERSCROLL_MAX. */
-static int32_t rubber(int32_t o)
-{
-    return (int32_t)((int64_t)o * RA_UI_OVERSCROLL_MAX / (o + 2 * RA_UI_OVERSCROLL_MAX));
-}
-
 static void drag_move(ra_ui_t *ui, int32_t y)
 {
-    int32_t raw = ui->sw.scroll0 - (y - ui->sw.anchor_y);
-    int32_t shown = raw;
-    int low = lead_low();
-    if(raw < 0) shown = low ? 0 : -rubber(-raw);
-    else if(raw > ui->scroll_max) shown = low ? ui->scroll_max : ui->scroll_max + rubber(raw - ui->scroll_max);
-    vel_push(ui, y);
-    scroll_set(ui, shown);
+    scroll_set(ui, ra_scroll_drag(&ui->sw.track, y, ui->scroll_max, !lead_low()));
 }
 
 static void drag_begin(ra_ui_t *ui, int32_t y)
 {
     ui->sw.scroll = 1;
-    ui->sw.scroll0 = ui->scroll;
-    /* Anchored where the finger went down, not where it crossed the slop:
-     * the text stays under the finger and the read that crossed it counts
-     * (its travel moves the column, and the press sample stays in the
-     * speed window, so a one-read flick still flies). */
-    ui->sw.anchor_y = ui->sw.y0;
-    if(ui->sw.vn == 0) vel_push(ui, ui->sw.y0);
     set_pressed_sentence(ui, -1);
     motion_stop(ui);
     ep_begin(ui, RA_UI_SCROLL_FINGER);
@@ -6068,21 +6059,14 @@ static void drag_begin(ra_ui_t *ui, int32_t y)
 }
 
 /* The finger lifted off a drag: fling on, bounce back, or settle. */
-static void drag_release(ra_ui_t *ui, int32_t y)
+static void drag_release(ra_ui_t *ui)
 {
-    drag_move(ui, y);
     ui->sw.scroll = 0;
-    int32_t v = vel_release(ui);
     if(ui->scroll < 0 || ui->scroll > ui->scroll_max) {
         bounce_back(ui);
         return;
     }
-    /* Flung into the end it sits on (the low-lead guard held it there): no
-     * motion at all. */
-    int into_end = (v > 0 && ui->scroll >= ui->scroll_max) || (v < 0 && ui->scroll <= 0);
-    if(!into_end && (v >= RA_UI_FLING_MIN_PX_S || v <= -RA_UI_FLING_MIN_PX_S)) {
-        ui->mo.v = v;
-        ui->mo.pos_m = (int64_t)ui->scroll * 1000;
+    if(!lead_low() && ra_scroll_release(&ui->sw.track, ui->scroll, ui->scroll_max)) {
         ui->scroll_stats.flings++;
         motion_start(ui, MO_FLING);
         return;
@@ -6278,7 +6262,6 @@ static void text_area_event_cb(lv_event_t *e)
         ui->sw.scroll = 0;
         ui->sw.axis = 0;
         ui->sw.stopped = 0;
-        ui->sw.vn = 0;
         if(ui->mo.mode == MO_FLING || (ui->mo.mode == MO_ANIM && ui->mo.an_kind == RA_UI_SCROLL_FINGER)) {
             /* A finger on a moving column stops it where it is: that press
              * is never a tap (it may still hold or drag on). */
@@ -6296,7 +6279,7 @@ static void text_area_event_cb(lv_event_t *e)
             ep_end(ui);
         }
         ui->sw.at_press = ui->scroll;
-        vel_push(ui, p.y);
+        ra_scroll_press(&ui->sw.track, ui->scroll, p.y);
         /* The tint waits for the press to settle (ra_widgets.h, delayed
          * press): a scroll that starts on a sentence never flashes it. */
         set_pressed_sentence(ui, -1);
@@ -6351,11 +6334,9 @@ static void text_area_event_cb(lv_event_t *e)
     else if(code == LV_EVENT_RELEASED) {
         set_pressed_sentence(ui, -1);
         if(ui->sw.scroll) {
-            lv_point_t p = { 0, ui->sw.y };
-            if(indev != NULL) lv_indev_get_point(indev, &p);
             ui->sw.done = 1;
             if(indev != NULL) lv_indev_reset(indev, NULL);       /* never a click after a drag */
-            drag_release(ui, p.y);
+            drag_release(ui);
             return;
         }
         if(ui->scroll < 0 || ui->scroll > ui->scroll_max) bounce_back(ui);   /* a caught bounce */

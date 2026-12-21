@@ -7,6 +7,9 @@ static lv_display_t *pending;
 static int held;
 
 void ra_present_hold(int on) { held = on ? 1 : 0; }
+static ra_present_stats_t stats;
+
+const ra_present_stats_t *ra_present_stats(void) { return &stats; }
 
 static bool rotated(lv_display_t *d)
 {
@@ -45,6 +48,27 @@ __attribute__((optimize("O3")))
 static void move_pixels(uint32_t *out, const uint32_t *in, int n)
 {
     int backward = out > in;
+#if defined(__arm__) && defined(__thumb2__)
+    /* The SDK builds with -Os and -fno-builtin. GCC materializes the C
+     * temporary on the stack twice per block. Load the complete source
+     * block before storing it so even a one-pixel overlap is safe. Use
+     * only integer registers: the audio worker shares this CPU. */
+    if(backward) { out += n; in += n; }
+    while(n >= 8) {
+        if(backward) {
+            __asm__ volatile("ldmdb %0!, {r2-r6,r8,r10,r12}\n\t"
+                             "stmdb %1!, {r2-r6,r8,r10,r12}"
+                             : "+&r"(in), "+&r"(out) : : "r2","r3","r4","r5","r6","r8","r10","r12","memory");
+        }
+        else {
+            __asm__ volatile("ldmia %0!, {r2-r6,r8,r10,r12}\n\t"
+                             "stmia %1!, {r2-r6,r8,r10,r12}"
+                             : "+&r"(in), "+&r"(out) : : "r2","r3","r4","r5","r6","r8","r10","r12","memory");
+        }
+        n -= 8;
+    }
+    if(backward) { out -= n; in -= n; }
+#else
     while(n >= 8) {
         uint32_t words[8];
         int i = backward ? n - 8 : 0;
@@ -53,6 +77,7 @@ static void move_pixels(uint32_t *out, const uint32_t *in, int n)
         if(!backward) { in += 8; out += 8; }
         n -= 8;
     }
+#endif
     for(int j = 0; j < n; j++) {
         int i = backward ? n - 1 - j : j;
         out[i] = in[i];
@@ -84,36 +109,59 @@ bool ra_present_shift(lv_draw_buf_t *b, lv_area_t a, int32_t dx, int32_t dy)
     return true;
 }
 
+/* Project the pre-move damage onto the copied pixels. A pressed row,
+ * previously exposed band or word can already be dirty when input runs.
+ * Keep the original area too: fixed overlays do not move with the rows.
+ * No allocation, and LVGL still owns joining and clipping the final set. */
+static bool shift(lv_display_t *d, lv_draw_buf_t *buf, lv_area_t a, int32_t dx, int32_t dy, lv_area_t *band)
+{
+    uint32_t n = d->inv_p;
+    for(uint32_t i = 0; i < n; i++)
+        if(lv_area_is_in(&a, &d->inv_areas[i], 0)) return false;   /* e.g. a theme change */
+    if(!ra_present_shift(buf, a, dx, dy)) return false;
+    lv_area_t moved = a;
+    *band = a;
+    if(dx > 0) { moved.x1 += dx; band->x2 = moved.x1 - 1; }
+    if(dx < 0) { moved.x2 += dx; band->x1 = moved.x2 + 1; }
+    if(dy > 0) { moved.y1 += dy; band->y2 = moved.y1 - 1; }
+    if(dy < 0) { moved.y2 += dy; band->y1 = moved.y2 + 1; }
+    ra_present_publish(d, &moved);
+    for(uint32_t i = 0; i < n && d->inv_p >= n; i++) {
+        lv_area_t dirty = d->inv_areas[i];
+        lv_area_move(&dirty, dx, dy);
+        if(lv_area_intersect(&dirty, &dirty, &moved)) lv_inv_area(d, &dirty);
+    }
+    pending = d;
+    return true;
+}
+
+void ra_present_fixed(lv_obj_t *o, const lv_area_t *view)
+{
+    if(!o || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    int32_t ext = lv_obj_get_ext_draw_size(o);
+    lv_area_increase(&a, ext, ext);
+    if(lv_area_intersect(&a, &a, view)) lv_inv_area(lv_obj_get_display(o), &a);
+}
+
 bool ra_present_move(lv_obj_t *obj, lv_area_t a, int32_t x, int32_t y, void *surface)
 {
     if(!surface || !obj) return false;
     lv_display_t *d = lv_obj_get_display(obj);
     lv_draw_buf_t *buf = ra_present_buffer(d, surface);
-    if(!buf || !lv_obj_is_visible(obj)) return false;
     int32_t dx = x - lv_obj_get_x(obj), dy = y - lv_obj_get_y(obj);
-    if(dx && dy) return false;
-    /* Never move stale content, e.g. after a highlight change. */
-    for(uint32_t i = 0; i < d->inv_p; i++) {
-        lv_area_t dirty;
-        if(lv_area_intersect(&dirty, &a, &d->inv_areas[i])) return false;
+    lv_area_t band;
+    if(!buf || !lv_obj_is_visible(obj) || (dx && dy) || !shift(d, buf, a, dx, dy, &band)) {
+        stats.refused++;
+        return false;
     }
-    if(!ra_present_shift(buf, a, dx, dy)) return false;
-    lv_area_t moved = a;
-    if(dx > 0) moved.x1 += dx;
-    if(dx < 0) moved.x2 += dx;
-    if(dy > 0) moved.y1 += dy;
-    if(dy < 0) moved.y2 += dy;
-    ra_present_publish(d, &moved);
     lv_display_enable_invalidation(d, false);
     lv_obj_set_pos(obj, x, y);
     lv_obj_update_layout(obj);
     lv_display_enable_invalidation(d, true);
-    if(dx > 0) a.x2 = a.x1 + dx - 1;
-    if(dx < 0) a.x1 = a.x2 + dx + 1;
-    if(dy > 0) a.y2 = a.y1 + dy - 1;
-    if(dy < 0) a.y1 = a.y2 + dy + 1;
-    lv_inv_area(d, &a);
-    pending = d;
+    lv_inv_area(d, &band);
+    stats.moves++;
     return true;
 }
 
@@ -149,7 +197,22 @@ static bool visible_area(lv_obj_t *obj, lv_area_t *out)
     return true;
 }
 
+static bool scroll_copy(lv_obj_t *obj, int32_t dy, void *surface, const lv_area_t *inner);
+
 bool ra_present_scrolled(lv_obj_t *obj, int32_t dy, void *surface)
+{
+    return ra_present_scrolled_area(obj, dy, surface, NULL);
+}
+
+bool ra_present_scrolled_area(lv_obj_t *obj, int32_t dy, void *surface, const lv_area_t *inner)
+{
+    if(!dy) return false;
+    bool ok = scroll_copy(obj, dy, surface, inner);
+    if(!ok) stats.refused++;
+    return ok;
+}
+
+static bool scroll_copy(lv_obj_t *obj, int32_t dy, void *surface, const lv_area_t *inner)
 {
     if(!surface || !obj || !dy || scrolled.armed) return false;
     lv_display_t *d = lv_obj_get_display(obj);
@@ -159,34 +222,26 @@ bool ra_present_scrolled(lv_obj_t *obj, int32_t dy, void *surface)
     lv_area_t scr = {0, 0, lv_display_get_horizontal_resolution(d) - 1,
                      lv_display_get_vertical_resolution(d) - 1};
     if(!lv_area_intersect(&a, &a, &scr)) return false;
-    /* Never move stale content, e.g. a pressed row or an earlier band. */
-    for(uint32_t i = 0; i < d->inv_p; i++) {
-        lv_area_t dirty;
-        if(lv_area_intersect(&dirty, &a, &d->inv_areas[i])) return false;
-    }
-    /* The container must draw nothing of its own past its content (no
-     * scrollbar, no shadow): the copy covers exactly its children. */
+    lv_area_t view = a, band;
+    if(inner && !lv_area_intersect(&a, &a, inner)) return false;
     if(lv_obj_get_scrollbar_mode(obj) != LV_SCROLLBAR_MODE_OFF ||
-       lv_obj_get_ext_draw_size(obj) != 0) return false;
-    if(!ra_present_shift(buf, a, 0, dy)) return false;
-    lv_area_t moved = a, band = a;
-    if(dy > 0) { moved.y1 += dy; band.y2 = a.y1 + dy - 1; }
-    else { moved.y2 += dy; band.y1 = a.y2 + dy + 1; }
-    ra_present_publish(d, &moved);
+       lv_obj_get_ext_draw_size(obj) != 0 || !shift(d, buf, a, 0, dy, &band)) return false;
     if(scrolled.d != d) {
         if(scrolled.d) lv_display_remove_event_cb_with_user_data(scrolled.d, scrolled_inv_cb, &scrolled);
         lv_display_add_event_cb(d, scrolled_inv_cb, LV_EVENT_INVALIDATE_AREA, &scrolled);
         scrolled.d = d;
     }
-    scrolled.view = a;
+    scrolled.view = view;
     scrolled.band = band;
     scrolled.armed = 1;
     pending = d;
+    stats.scrolled++;
     return true;
 }
 
 void ra_present_forget(lv_display_t *d)
 {
+    if(pending == d) pending = NULL;
     if(!d || scrolled.d != d) return;
     lv_display_remove_event_cb_with_user_data(d, scrolled_inv_cb, &scrolled);
     scrolled.d = NULL;
@@ -195,14 +250,16 @@ void ra_present_forget(lv_display_t *d)
 
 void ra_present_finish(void)
 {
-    /* A pointer read may follow this tick's refresh timer. Fill the exposed
-     * strip in this frame even in that order. */
-    lv_display_t *d = pending;
+    /* An input read or slide teardown may run after the refresh timer.
+     * Drain those invalidations before handing the single surface back.
+     * In particular, the last RGB565 snapshot is never a Library frame. */
+    lv_display_t *d = pending ? pending : lv_display_get_default();
     pending = NULL;
     if(scrolled.armed) {
         /* The container never asked for its redraw: paint the band now. */
         scrolled.armed = 0;
         lv_inv_area(scrolled.d, &scrolled.band);
     }
-    if(d && d->inv_p) lv_refr_now(d);
+    if(d && d->inv_p && lv_display_is_invalidation_enabled(d) &&
+       lv_display_get_render_mode(d) == LV_DISPLAY_RENDER_MODE_DIRECT) lv_refr_now(d);
 }

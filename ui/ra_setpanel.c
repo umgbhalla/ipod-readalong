@@ -3,7 +3,7 @@
 #include "ra_ui.h"
 #include "ra_widgets.h"
 #include "ra_transition.h"
-#include "ra_present.h"
+#include "ra_scroll.h"
 #include "ra_comp.h"
 
 #define HEX(c) lv_color_hex(c)
@@ -19,11 +19,8 @@ struct ra_setpanel {
     lv_obj_t *seg[RA_SETPANEL_SEGS];
     lv_obj_t *diag[2], *diag_heading;
     lv_obj_t *header, *thumb, *edges;
-    /* landscape-spec 7.2: the rows scroll under the fixed bar, by the finger
-     * only (no momentum, no elastic). body is the clip, content moves. */
     lv_obj_t *body, *content;
-    int32_t scroll, scroll_max, scroll0;
-    int scrolling;
+    ra_list_t list;
     int open;
     int sw_down, sw_done;
     int sw_moved;           /* the finger got RA_UI_TAP_SLOP or more from the press */
@@ -111,38 +108,13 @@ int ra_setpanel_closes(int x0, int y0, int dx, int dy)
 void ra_setpanel_scroll_to(ra_setpanel_t *p, int32_t y)
 {
     if(p == NULL || p->content == NULL) return;
-    if(y < 0) y = 0;
-    if(y > p->scroll_max) y = p->scroll_max;
-    if(y == p->scroll) return;
-    p->scroll = y;
-    /* A finger move: copy the rows in the surface when the voice has lead
-     * (F12, ra_present), else one LVGL move of the content. */
-    const ra_trans_env_t *env = ra_trans_env();
-    int32_t lead = (env && env->lead_ms) ? env->lead_ms() : -1;
-    lv_area_t view;
-    lv_obj_get_coords(p->body, &view);
-    /* The fades over the rows' top and bottom are stationary: shift only
-     * the rows between them, then the strips redraw (fade + blur). */
-    lv_area_t st_top, st_bot;
-    int strips = ra_comp_edges_strips(p->edges, &st_top, &st_bot);
-    lv_area_t inner = view;
-    if(strips) {
-        inner.y1 = st_top.y2 + 1;
-        inner.y2 = st_bot.y1 - 1;
-    }
-    if(env && (lead < 0 || lead >= RA_TR_MIN_LEAD_MS) && ra_present_move(p->content, inner, 0, -y, env->surface)) {
-        if(strips) {
-            lv_obj_invalidate_area(p->edges, &st_top);
-            lv_obj_invalidate_area(p->edges, &st_bot);
-        }
-    }
-    else lv_obj_set_y(p->content, -y);
-    ra_comp_header_raise(p->header, y > 0);
-    ra_comp_scroll_thumb_set(p->thumb, y, p->scroll_max, p->scroll_max + lv_obj_get_height(p->body));
+    ra_list_stop(&p->list);
+    lv_obj_update_layout(p->body);
+    lv_obj_scroll_to_y(p->body, y, LV_ANIM_OFF);
 }
 
-int32_t ra_setpanel_scroll_y(const ra_setpanel_t *p) { return p ? p->scroll : 0; }
-int32_t ra_setpanel_scroll_max(const ra_setpanel_t *p) { return p ? p->scroll_max : 0; }
+int32_t ra_setpanel_scroll_y(const ra_setpanel_t *p) { return p ? p->list.pos : 0; }
+int32_t ra_setpanel_scroll_max(const ra_setpanel_t *p) { return p ? p->list.max : 0; }
 
 /* Press/release delta on the panel (its controls bubble here). A press that
  * travelled RA_UI_TAP_SLOP or more at any point is never a tap, even when
@@ -155,6 +127,10 @@ static void root_cb(lv_event_t *e)
     if(indev == NULL) return;
     lv_point_t pt;
     lv_indev_get_point(indev, &pt);
+    if(ra_list_input(&p->list, code, pt)) {
+        if(code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) p->sw_down = 0;
+        return;
+    }
     if(code == LV_EVENT_PRESSED) {
         p->sw_down = 1;
         p->sw_done = 0;
@@ -163,8 +139,6 @@ static void root_cb(lv_event_t *e)
         p->still = 0;
         p->sw0 = pt;
         p->sw_t0 = lv_tick_get();
-        p->scrolling = 0;
-        p->scroll0 = p->scroll;
     }
     else if(code == LV_EVENT_PRESSING && p->sw_down) {
         int ax = (int)(pt.x - p->sw0.x), ay = (int)(pt.y - p->sw0.y);
@@ -173,13 +147,6 @@ static void root_cb(lv_event_t *e)
         if(ax >= RA_UI_TAP_SLOP || ay >= RA_UI_TAP_SLOP) p->sw_moved = 1;
         /* Section 13: a drag that follows a hold is not a swipe. */
         if(!p->sw_moved && lv_tick_elaps(p->sw_t0) >= RA_UI_LONG_PRESS_MS) p->still = 1;
-        /* A vertical drag that went down on the rows scrolls them, when
-         * they overflow; a drag on the bar never scrolls. */
-        if(!p->still && p->scroll_max > 0 && p->sw0.y >= RA_COMP_HEADER_H &&
-           (p->scrolling || (ay >= RA_UI_TAP_SLOP && ay > ax))) {
-            p->scrolling = 1;
-            ra_setpanel_scroll_to(p, p->scroll0 - (int32_t)(pt.y - p->sw0.y));
-        }
     }
     else if(code == LV_EVENT_RELEASED && p->sw_down) {
         p->sw_down = 0;
@@ -195,9 +162,6 @@ static void root_cb(lv_event_t *e)
         lv_indev_reset(indev, NULL);           /* no tap at the end of a drag */
         if(p->still) return;                   /* a hold, then a drag: no swipe */
         if(lv_tick_elaps(p->sw_t0) > RA_UI_SWIPE_MAX_MS) return;
-        /* A scroll that moved the rows is only a scroll. One that found
-         * them already at that end closes like before (swipe up). */
-        if(p->scrolling && p->scroll != p->scroll0) return;
         if(ra_setpanel_closes((int)p->sw0.x, (int)p->sw0.y, dx, dy) && p->cbs.close)
             p->cbs.close(p->cbs.ctx);
     }
@@ -300,11 +264,15 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
     int content_h = y + 40 - 16;               /* room for the bottom fade */
     if(content_h < H - top) content_h = H - top;
     lv_obj_set_height(p->content, content_h);
-    p->scroll_max = content_h - (H - top);
+    ra_list_init(&p->list, p->body, RA_PULL_BOTTOM);
+    p->list.max = content_h - (H - top);
     /* fades over the rows (24 px under the header, 40 px at the bottom) and
      * the scroll thumb, above the rows and below nothing else */
     p->edges = ra_comp_edges(p->root, 0, top, W, H - top, 0, 0, 40, 0);
     p->thumb = ra_comp_scroll_thumb(p->root, W - 6, top, H - top);
+    p->list.header = p->header;
+    p->list.edges = p->edges;
+    p->list.thumb = p->thumb;
     lv_obj_move_to_index(p->header, -1);
     lv_obj_add_flag(p->root, LV_OBJ_FLAG_HIDDEN);
     return p;
@@ -313,6 +281,7 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
 void ra_setpanel_destroy(ra_setpanel_t *p)
 {
     if(p == NULL) return;
+    ra_list_stop(&p->list);
     if(p->root) lv_obj_delete(p->root);
     lv_free(p);
 }
@@ -331,6 +300,7 @@ void ra_setpanel_show(ra_setpanel_t *p, int open)
     if(open) ra_setpanel_apply_theme(p);
     if(p->open == open) return;
     p->open = open;
+    ra_list_stop(&p->list);
     if(open) {
         ra_setpanel_scroll_to(p, 0);   /* opens at its top */
         if(p->diag_heading) lv_label_set_text_static(p->diag_heading, "Diagnostics \xC2\xB7 Capture screen");

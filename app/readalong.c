@@ -2028,6 +2028,17 @@ static void lab_close(void)
 static void lab_frame(void)
 {
     uint32_t end = hb_time_uptime_us(), cpu = end - draw.frame_start;
+    /* One time-stamped sample per scroll callback, including input,
+     * binding, dirty rendering, and the synchronous display flush. */
+    static ra_present_stats_t previous;
+    const ra_present_stats_t *p = ra_present_stats();
+    if(p->moves != previous.moves || p->scrolled != previous.scrolled || p->refused != previous.refused) {
+        int32_t lead = tr_lead_ms();
+        uint32_t ms = lead < 0 || lead > 2046 ? 2047u : (uint32_t)lead;
+        hb_trace_log("RASCMOVE", end, (cpu > 0xfffffu ? 0xfffffu : cpu) | (ms << 20) |
+                     (p->refused != previous.refused ? 0x80000000u : 0u));
+        previous = *p;
+    }
     uint32_t dr = lab.cb_draw, fl = lab.cb_flush;
     int drew = lab.cb_drew;
     lab.cb_drew = 0;

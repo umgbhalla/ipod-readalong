@@ -6505,20 +6505,18 @@ static void pr_library(st_t *st, const app_opts_t *base)
         for(int i = 1; i <= 6; i++) {
             ptr_step(app, 120, 380 - 30 * i, 1, 16);
             int32_t y = lv_obj_get_scroll_y(list);
-            if(y < 0 || y > max) over++;
+            if(y > max && y - max > over) over = y - max;
         }
         ptr_step(app, 120, 200, 0, 16);
-        /* LVGL's scroll-throw driver (an lv_anim on the indev) ends on
-         * the first timer tick with momentum off; nothing may animate the
-         * list itself (the scroll back from an overshoot did, 200 ms). */
-        for(int t = 0; t < 250; t += 10) {
+        /* Only the shared motion timer may spring the list back. */
+        for(int t = 0; t < RA_UI_BOUNCE_MS + 30; t += 10) {
             if(lv_anim_get(list, NULL) != NULL || (t >= 20 && lv_anim_count_running() > 0)) anims++;
             advance_ms(st, app, 10);
         }
         int32_t y = lv_obj_get_scroll_y(list);
-        st_check(st, over == 0 && anims == 0 && y == max,
+        st_check(st, over > 0 && over <= RA_UI_OVERSCROLL_MAX && anims == 0 && y == max,
                  "misfire: a fast fling past the end of the Library stops at the end with no lv_anim while playing "
-                 "(%d reads past the end, %d ticks animating, y %d of %d)",
+                 "(%d px past the end, %d ticks animating, y %d of %d)",
                  over, anims, (int)y, (int)max);
         /* And back up past the top. */
         over = anims = 0;
@@ -6526,18 +6524,16 @@ static void pr_library(st_t *st, const app_opts_t *base)
         for(int i = 1; i <= 6; i++) {
             ptr_step(app, 120, 150 + 40 * i, 1, 16);
             int32_t yy = lv_obj_get_scroll_y(list);
-            if(yy < 0 || yy > max) over++;
+            if(yy < 0 && -yy > over) over = -yy;
         }
         ptr_step(app, 120, 390, 0, 16);
-        /* LVGL's scroll-throw driver (an lv_anim on the indev) ends on
-         * the first timer tick with momentum off; nothing may animate the
-         * list itself (the scroll back from an overshoot did, 200 ms). */
-        for(int t = 0; t < 250; t += 10) {
+        /* Only the shared motion timer may spring the list back. */
+        for(int t = 0; t < RA_UI_BOUNCE_MS + 30; t += 10) {
             if(lv_anim_get(list, NULL) != NULL || (t >= 20 && lv_anim_count_running() > 0)) anims++;
             advance_ms(st, app, 10);
         }
-        st_check(st, over == 0 && anims == 0 && lv_obj_get_scroll_y(list) == 0,
-                 "a fast fling past the top stops at the top with no lv_anim (%d past, %d animating, y %d)", over, anims,
+        st_check(st, over > 0 && over <= RA_UI_OVERSCROLL_MAX && anims == 0 && lv_obj_get_scroll_y(list) == 0,
+                 "a fast fling past the top stops at the top with no lv_anim (%d px past, %d animating, y %d)", over, anims,
                  (int)lv_obj_get_scroll_y(list));
     }
     ptr_detach();
@@ -8563,7 +8559,7 @@ static void step_scroll(st_t *st, const app_opts_t *base)
         st_check(st, mock_backend_seek_count(app_backend(app)) == seeks, "a drag never seeks");
         st_shot(st, app, "95_scroll_dragged_light");
         /* the scroll thumb shows under the finger, holds 1 s, fades out by
-         * 1.2 s; the edge strips blurred the moving text (real pointer) */
+         * 1.2 s; fixed fades over the moving text (real pointer) */
         {
             lv_obj_t *th = ra_ui_scrollbar(ui);
             lv_area_t ta;
@@ -8579,10 +8575,10 @@ static void step_scroll(st_t *st, const app_opts_t *base)
             st_check(st, ra_comp_scroll_thumb_opa(th) == opa0, "scroll thumb: held for 1 s");
             advance_ms(st, app, 400);
             st_check(st, !lv_obj_is_visible(th) && ra_comp_scroll_thumb_opa(th) == 0, "scroll thumb: faded out after 1.2 s");
-            const ra_comp_blur_stats_t *bs = ra_comp_blur_stats();
-            st_out(st, "    edge blur: %u passes, %u px, last %u us, max %u us", (unsigned)bs->passes, (unsigned)bs->px,
-                   (unsigned)bs->last_us, (unsigned)bs->max_us);
-            st_check(st, bs->passes > 0 && bs->px > 0, "the edge strips blur the text under them (%u passes)", (unsigned)bs->passes);
+            lv_area_t top, bottom;
+            st_check(st, ra_comp_edges_fades(ra_ui_edges(ui), &top, &bottom) &&
+                         lv_area_get_height(&top) == RA_UI_FADE_TOP && lv_area_get_height(&bottom) == RA_UI_FADE_BOTTOM,
+                     "the fixed edge gradients cover both sides of the moving text");
         }
     }
 
@@ -9828,7 +9824,7 @@ static void step_words(st_t *st, const app_opts_t *base)
             lv_obj_update_layout(lv_screen_active());
             lv_obj_get_coords(off, &oa);
             if(oa.y2 < RA_UI_H - 40) break;
-            ptr_drag_hold(app, 200, 330, 200, 230, 20, 16, 0);
+            ptr_drag_hold(app, 200, 330, 200, 230, 20, 16, 80);
             advance_ms(st, app, 40);
         }
         lv_obj_update_layout(lv_screen_active());
@@ -9856,8 +9852,8 @@ static void step_words(st_t *st, const app_opts_t *base)
         st_check(st, strstr(buf, "words=off") != NULL, "words=off persisted in %s (%s)", cfg, buf);
         /* A swipe up from the rows now at their end closes the panel (a
          * second slow drag takes them to the end first). */
-        ptr_drag_hold(app, 200, 330, 200, 130, 20, 16, 0);
-        advance_ms(st, app, 40);
+        ptr_drag_hold(app, 200, 330, 200, 130, 20, 16, 80);
+        advance_ms(st, app, RA_UI_BOUNCE_MS + 40);
         st_check(st, ra_ui_settings_open(ui) && ra_setpanel_scroll_y(sp) == ra_setpanel_scroll_max(sp),
                  "a second drag takes the rows to their end (scroll %d of %d)", (int)ra_setpanel_scroll_y(sp),
                  (int)ra_setpanel_scroll_max(sp));
@@ -10895,6 +10891,358 @@ static void step_press(st_t *st)
                 (double)(mono_us() - t0) / 1e6);
 }
 
+/* ==========================================================================
+ *  Scroll frames on the device framebuffer (scrollfix)                       *
+ *  The nano renders DIRECT into one framebuffer and a scroll frame copies
+ *  the moving rows by dy (ra_present), then draws only what changed. Every
+ *  frame of a drag, a fling and its rest in the reader, Settings, Contents
+ *  and the Library must equal a fresh render of the screen pixel for pixel
+ *  (tolerance 0): an overlay copied with the rows, a band not redrawn or a
+ *  fade drawn from stale rows all show here. Light + dark, the reader in
+ *  portrait + landscape. Real pointer, 8 ms reads as on the device.          *
+ * ========================================================================== */
+#include "ra_present.h"
+
+typedef struct {
+    const char *tag;
+    int frames, bad, worst;
+    lv_area_t box;
+    int shots;
+    int32_t (*pos)(const void *ctx);
+    const void *ctx;
+    int32_t lo, hi;      /* the positions seen */
+} sp_run_t;
+
+static void sp_frame(st_t *st, app_t *app, sp_run_t *r)
+{
+    lv_timer_handler();
+    app_frame_done(app);
+    r->frames++;
+    if(r->pos) {
+        int32_t y = r->pos(r->ctx);
+        if(r->frames == 1 || y < r->lo) r->lo = y;
+        if(r->frames == 1 || y > r->hi) r->hi = y;
+    }
+    lv_area_t b = {0};
+    int n = app_fb_diff(app, &b);
+    if(!n && app_layout(app) == RA_LAYOUT_LANDSCAPE) n = land_panel_bad(app);
+    if(n == 0) return;
+    r->bad++;
+    if(n > r->worst) { r->worst = n; r->box = b; }
+    if(r->shots < 1 && st->o->evidence_dir) {
+        char path[1400];
+        snprintf(path, sizeof(path), "%s/zz_scroll_fb_%s.bmp", st->o->evidence_dir, r->tag);
+        app_fb_shot(app, path);
+        snprintf(path, sizeof(path), "%s/zz_scroll_fresh_%s.bmp", st->o->evidence_dir, r->tag);
+        app_screenshot(app, path);
+        r->shots++;
+        st_out(st, "    first stale frame %d of %s: %d px in %d,%d..%d,%d", r->frames, r->tag, n, (int)b.x1, (int)b.y1,
+               (int)b.x2, (int)b.y2);
+    }
+}
+
+/* Press, move in n reads ms apart, hold still hold_ms, lift, then frames
+ * every 16 ms for settle_ms (a fling, a bounce, a snap). */
+static void sp_drag(st_t *st, app_t *app, sp_run_t *r, int x0, int y0, int x1, int y1, int n, int ms, int hold_ms,
+                    int settle_ms)
+{
+    ptr_step(app, x0, y0, 1, 0);
+    sp_frame(st, app, r);
+    for(int i = 1; i <= n; i++) {
+        ptr_step(app, x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, 1, ms);
+        sp_frame(st, app, r);
+    }
+    for(int t = 0; t < hold_ms; t += 16) {
+        ptr_step(app, x1, y1, 1, 16);
+        sp_frame(st, app, r);
+    }
+    ptr_step(app, x1, y1, 0, ms);
+    sp_frame(st, app, r);
+    for(int t = 0; t < settle_ms; t += 16) {
+        ptr_step(app, x1, y1, 0, 16);
+        sp_frame(st, app, r);
+    }
+}
+
+/* One screen: a slow drag that holds before the lift, a fling, and a drag
+ * back past the start (rubber band), every frame checked. */
+static int32_t sp_pos_reader(const void *c) { return ra_ui_scroll_y((const ra_ui_t *)c); }
+static int32_t sp_pos_settings(const void *c) { return ra_setpanel_scroll_y((const ra_setpanel_t *)c); }
+static int32_t sp_pos_list(const void *c) { return lv_obj_get_scroll_y((lv_obj_t *)c); }
+
+static void sp_screen(st_t *st, app_t *app, const char *what, const char *tn, int x, int ytop, int ybot,
+                      int32_t (*pos)(const void *), const void *ctx)
+{
+    char tag[96];
+    snprintf(tag, sizeof(tag), "%s_%s", what, tn);
+    sp_run_t r;
+    memset(&r, 0, sizeof(r));
+    r.tag = tag;
+    r.pos = pos;
+    r.ctx = ctx;
+    ra_present_stats_t s0 = *ra_present_stats();
+    int mid = (ytop + ybot) / 2;
+    sp_drag(st, app, &r, x, ybot, x, mid, 16, 8, 200, 400);              /* slow drag, held: no fling */
+    sp_drag(st, app, &r, x, ybot, x, ytop, 6, 8, 0, 1600);               /* fling toward the end */
+    sp_drag(st, app, &r, x, ytop, x, ybot, 12, 8, 0, 1600);              /* back, a fling to the start */
+    sp_drag(st, app, &r, x, ytop + 20, x, ybot, 20, 8, 100, 900);        /* past the start: rubber band */
+    const ra_present_stats_t *s1 = ra_present_stats();
+    unsigned copies = (unsigned)(s1->moves - s0.moves + s1->scrolled - s0.scrolled);
+    unsigned refused = (unsigned)(s1->refused - s0.refused);
+    st_check(st, r.bad == 0, "%s: every scroll frame == a fresh render (%d of %d frames differ, worst %d px in %d,%d..%d,%d)",
+             tag, r.bad, r.frames, r.worst, (int)r.box.x1, (int)r.box.y1, (int)r.box.x2, (int)r.box.y2);
+    st_check(st, copies > 0 && refused == 0, "%s: scroll frames copy rows (%u copies, %u refused)", tag, copies, refused);
+    st_check(st, r.hi - r.lo >= 100, "%s: the gestures scroll it (positions %d..%d)", tag, (int)r.lo, (int)r.hi);
+    st_out(st, "    %s: %d frames, %u copies, %u refused, positions %d..%d", tag, r.frames, copies, refused, (int)r.lo, (int)r.hi);
+}
+
+static void sp_wait(st_t *st, app_t *app, sp_run_t *r, int ms)
+{
+    for(int t = 0; t < ms; t += 8) {
+        lv_tick_inc(8);
+        app_tick(app, 8);
+        sp_frame(st, app, r);
+    }
+}
+
+static void sp_check(st_t *st, const sp_run_t *r)
+{
+    st_check(st, r->frames && !r->bad, "%s: %d of %d frames differ, worst %d pixels at %d,%d..%d,%d",
+             r->tag, r->bad, r->frames, r->worst, (int)r->box.x1, (int)r->box.y1, (int)r->box.x2, (int)r->box.y2);
+    st_out(st, "    %s: %d frames, %d different", r->tag, r->frames, r->bad);
+}
+
+/* Switch every accent and resolve both sides of Auto in the same live
+ * trees. A fresh snapshot is rendered into different memory every tick. */
+static void sp_palette(st_t *st, app_t *app, const char *tag, int restore)
+{
+    sp_run_t r = { .tag = tag };
+    int ok = 1;
+    int modes[] = {RA_THEME_LIGHT, RA_THEME_DARK, RA_THEME_AUTO, RA_THEME_AUTO};
+    for(int accent = 0; accent < RA_ACCENT_COUNT; accent++) {
+        app_choose_setting(app, RA_UI_SET_ACCENT, accent);
+        sp_wait(st, app, &r, 32);
+        for(unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+            int h = i == 3 ? 22 : 12;
+            app_set_clock_hour(app, h);
+            app_choose_setting(app, RA_UI_SET_THEME, modes[i]);
+            sp_wait(st, app, &r, 32);
+            if(ra_theme_get() != ra_theme_resolve(modes[i], h) || ra_theme_accent() != accent) ok = 0;
+        }
+    }
+    app_set_clock_hour(app, -1);
+    app_choose_setting(app, RA_UI_SET_THEME, restore);
+    sp_wait(st, app, &r, 32);
+    app_choose_setting(app, RA_UI_SET_ACCENT, RA_ACCENT_BLUE);
+    sp_wait(st, app, &r, 32);
+    st_check(st, ok, "%s: all themes and accents actually applied", tag);
+    sp_check(st, &r);
+}
+
+static void sp_play(st_t *st, app_t *app, const char *name)
+{
+    ra_ui_t *ui = app_ui_mut(app);
+    if(!st_check(st, ui && app_backend(app), "%s: playback available", name)) return;
+    sp_run_t r = { .tag = name, .pos = sp_pos_reader, .ctx = ui };
+    mock_backend_reanchor(app_backend(app), 0);
+    if(!mock_backend_playing(app_backend(app))) ra_ui_on_play_pause(ui);
+    ra_ui_follow(ui);
+    sp_wait(st, app, &r, 400);
+    ra_ui_word_stats_t w0, w1;
+    ra_ui_word_stats(ui, &w0);
+    int x = app_layout(app) == RA_LAYOUT_LANDSCAPE ? 210 : 120;
+    int y = app_layout(app) == RA_LAYOUT_LANDSCAPE ? 145 : 250;
+    /* A slow, held drag through several word boundaries, then a reversal.
+     * Keep the spoken line in view so an implementation that hides the
+     * highlight during the drag cannot pass. */
+    ptr_step(app, x, y, 1, 8);
+    sp_frame(st, app, &r);
+    int changes = 0, before = ra_ui_word_index(ui), followed = 0;
+    for(int i = 1; i <= 240; i++) {
+        int dy = (i < 120 ? i : 240 - i) / 3;
+        ptr_step(app, x, y - dy, 1, 8);
+        sp_frame(st, app, &r);
+        if(ra_ui_scroll_dragging(ui)) {
+            if(app_state(app)->follow) followed++;
+            int w = ra_ui_word_index(ui);
+            if(w >= 0 && w != before) changes++;
+            before = w;
+        }
+    }
+    ptr_step(app, x, y, 0, 8);
+    sp_frame(st, app, &r);
+    ra_ui_word_stats(ui, &w1);
+    st_check(st, changes && !followed && w1.moves > w0.moves, "%s: %d word updates while dragging, %d follow ticks",
+             name, changes, followed);
+    sp_wait(st, app, &r, 800);
+    ra_ui_follow(ui);
+    ra_ui_scroll_stats_t a, b;
+    ra_ui_scroll_stats(ui, &a);
+    const ra_chapter_t *ch = ch_of(app);
+    int end = (int)ch->end_ms;
+    for(int t = 0; t < 40000 && app_state(app)->media_ms < end - 500; t += 16) {
+        sp_wait(st, app, &r, 16);
+        ra_ui_scroll_stats(ui, &b);
+        if(b.glides > a.glides && !ra_ui_scroll_moving(ui)) break;
+    }
+    ra_ui_scroll_stats(ui, &b);
+    st_check(st, b.glides > a.glides && r.hi > r.lo, "%s: auto-follow played a complete glide", name);
+    if(mock_backend_playing(app_backend(app))) ra_ui_on_play_pause(ui);
+    sp_wait(st, app, &r, 320);
+    sp_check(st, &r);
+}
+
+/* The direct-surface presenter and a new full draw of the transition
+ * overlay must agree through release, spring-back, teardown and relaunch. */
+static void sp_returns(st_t *st, app_t *app, const char *tag)
+{
+    sp_run_t r = { .tag = tag };
+    sp_drag(st, app, &r, 2, 198, 43, 198, 35, 8, 100, 400);
+    st_check(st, !app_library_in_library(app), "%s: short swipe sprang back", tag);
+    sp_drag(st, app, &r, 2, 218, 228, 218, 36, 8, 0, 640);
+    if(!st_check(st, app_library_in_library(app), "%s: edge swipe returned to Library", tag)) return;
+    st_check(st, app_open_library_book(app, 0) == 0, "%s: reopened", tag);
+    sp_wait(st, app, &r, 440);
+    st_check(st, app_show_library(app) == 0 && app_library_in_library(app), "%s: close returned to Library", tag);
+    sp_wait(st, app, &r, 440);
+    if(st_check(st, app_home_loaded(app), "%s: Home snapshot loaded", tag)) {
+        sp_drag(st, app, &r, 2, 177, 216, 177, 32, 8, 0, 500);
+        st_check(st, app_home_requests(app) == 1, "%s: Home was requested", tag);
+    }
+    sp_check(st, &r);
+}
+
+static void step_scroll_px(st_t *st, const app_opts_t *base)
+{
+    const char *id = "scrollpx";
+    int fb = st_step_begin(st, id, "scroll frames on the device framebuffer (DIRECT, every frame == fresh render exactly): reader portrait + landscape, Settings, Contents, Library; light + dark; real pointer");
+    char libdir[1400], statedir[1400], cmd[4000];
+    snprintf(libdir, sizeof(libdir), "%s/scrollpx-lib", st->sandbox);
+    snprintf(statedir, sizeof(statedir), "%s/scrollpx-state", st->sandbox);
+    for(int dark = 0; dark < 2; dark++) {
+        const char *tn = dark ? "dark" : "light";
+        st_rm_rf_sandbox(libdir);
+        st_rm_rf_sandbox(statedir);
+        mkdir(libdir, 0755);
+        mkdir(statedir, 0755);
+        /* Twelve books (the Library scrolls), the first with 24 chapters
+         * (Contents scrolls). */
+        snprintf(cmd, sizeof(cmd),
+                 "python3 -I -c \"import json,shutil,sys\n"
+                 "src,lib=sys.argv[1],sys.argv[2]\n"
+                 "for i in range(12):\n"
+                 "  d='%%s/book%%02d'%%(lib,i); shutil.copytree(src,d)\n"
+                 "  m=json.load(open(d+'/manifest.json'))\n"
+                 "  m['book']['id']='scroll-book-%%02d'%%i; m['book']['title']='Scroll Book %%d'%%(i+1)\n"
+                 "  if i==0:\n"
+                 "    b=m['chapters'][-1]; t=b['end_ms']+10; n=len(m['chapters'])\n"
+                 "    st=(m['audio']['files'][0]['duration_ms']-b['end_ms']-20)//(24-n)\n"
+                 "    for k in range(n+1,25):\n"
+                 "      m['chapters'].append(dict(b,id='ch%%02d'%%k,order=k,title='Chapter %%d'%%k,start_ms=t,end_ms=t+st-1,narrated_sentences=0)); t+=st\n"
+                 "  json.dump(m,open(d+'/manifest.json','w'))\n"
+                 "\" '%s' '%s'",
+                 base->package_dir, libdir);
+        if(!st_check(st, system(cmd) == 0, "stage the scroll library (%s)", tn)) continue;
+        app_opts_t ao = *base;
+        ao.package_dir = NULL;
+        ao.library_dir = libdir;
+        ao.state_dir = statedir;
+        ao.state_path = NULL;
+        ao.fresh = 1;
+        ao.start_playing = 0;
+        ao.headless = 1;
+        ao.direct = 1;
+        ao.home_snapshot = st->o->home_snapshot;
+        ao.theme = dark ? APP_THEME_DARK : APP_THEME_LIGHT;
+        char err[512] = "";
+        app_t *app = app_create(&ao, err, sizeof(err));
+        if(!st_check(st, app != NULL, "scroll app (%s): %s", tn, err)) continue;
+        ptr_attach();
+        lv_timer_handler();
+        advance_ms(st, app, 200);
+
+        int theme = dark ? RA_THEME_DARK : RA_THEME_LIGHT;
+        sp_palette(st, app, "library palette", theme);
+        /* 1. Library */
+        lv_obj_t *row0 = app_library_row(app, 0);
+        if(st_check(st, row0 != NULL, "%s: Library rows", tn)) {
+            lv_area_t la;
+            lv_obj_t *list = lv_obj_get_parent(row0);
+            lv_obj_get_coords(list, &la);
+            sp_screen(st, app, "library", tn, 120, la.y1 + 40, la.y2 - 30, sp_pos_list, list);
+            lv_obj_scroll_to_y(list, 0, LV_ANIM_OFF);
+            advance_ms(st, app, 100);
+            lv_obj_t *r0 = app_library_row(app, 0);
+            lv_area_t ra;
+            lv_obj_get_coords(r0, &ra);
+            st_out(st, "    library row 0 at %d,%d..%d,%d, list %d..%d", (int)ra.x1, (int)ra.y1, (int)ra.x2, (int)ra.y2, (int)la.y1, (int)la.y2);
+            cf_tap_obj(app, r0, -1);
+            advance_ms(st, app, 800);
+            if(app_ui_mut(app) == NULL) {
+                st_out(st, "    the row tap after the Library scroll opened nothing: opening book 0 directly");
+                app_open_library_book(app, 0);
+                advance_ms(st, app, 800);
+            }
+        }
+        ra_ui_t *ui = app_ui_mut(app);
+        if(!st_check(st, ui != NULL, "%s: the book opened", tn)) { ptr_detach(); app_destroy(app); continue; }
+
+        /* 2. Reader, portrait */
+        sp_palette(st, app, "reader palette", theme);
+        sp_screen(st, app, "reader", tn, 120, 80, 330, sp_pos_reader, ui);
+
+        sp_play(st, app, dark ? "playing_dark" : "playing_light");
+        /* 3. Settings */
+        do_cmd(st, ui, RA_UI_BTN_SETTINGS, "Settings");
+        advance_ms(st, app, 600);
+        if(st_check(st, ra_ui_settings_open(ui), "%s: Settings open", tn)) {
+            sp_palette(st, app, "settings palette", theme);
+            sp_screen(st, app, "settings", tn, 200, 90, 400, sp_pos_settings, ra_ui_settings_panel(ui));
+            sb_tap(app, ra_setpanel_back(ra_ui_settings_panel(ui)));
+            advance_ms(st, app, 600);
+        }
+
+        /* 4. Contents */
+        se_open_contents(st, app);
+        lv_obj_t *crow = ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE + 0);
+        if(st_check(st, ra_ui_drawer_open(ui) && crow != NULL, "%s: Contents open", tn)) {
+            lv_area_t ca;
+            lv_obj_get_coords(lv_obj_get_parent(crow), &ca);
+            sp_palette(st, app, "contents palette", theme);
+            sp_screen(st, app, "contents", tn, 120, ca.y1 + 40, ca.y2 - 30, sp_pos_list, lv_obj_get_parent(crow));
+            sb_tap(app, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE));
+            advance_ms(st, app, 600);
+        }
+
+        /* 5. Reader, landscape */
+        app_set_tilt(app, 270);
+        advance_ms(st, app, 700);
+        if(st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE, "%s: landscape", tn)) {
+            advance_ms(st, app, 300);
+            sp_screen(st, app, "reader_land", tn, 216, 50, 200, sp_pos_reader, ui);
+            sp_palette(st, app, "landscape palette", theme);
+            sp_play(st, app, dark ? "playing_land_dark" : "playing_land_light");
+            app_set_tilt(app, 0);
+            advance_ms(st, app, 700);
+        }
+        sp_returns(st, app, dark ? "return_dark" : "return_light");
+        ptr_detach();
+        app_destroy(app);
+        ao.fresh = 0;
+        app = app_create(&ao, err, sizeof(err));
+        if(st_check(st, app != NULL && app_library_in_library(app), "%s: relaunch opened Library", tn)) {
+            sp_run_t launch = { .tag = dark ? "relaunch_dark" : "relaunch_light" };
+            sp_wait(st, app, &launch, 320);
+            sp_check(st, &launch);
+        }
+        app_destroy(app);
+    }
+    st_rm_rf_sandbox(libdir);
+    st_rm_rf_sandbox(statedir);
+    ra_theme_set(RA_THEME_LIGHT);
+    st_step_end(st, id, fb, NULL, "scroll frames == fresh render on the device framebuffer");
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -10965,6 +11313,13 @@ int selftest_run(const selftest_opts_t *opts)
         else if(strcmp(only, "home") == 0) step_home_swipe(&st, &base);
         else step_search(&st, &base);
         st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps)", st.failures ? "FAIL" : "PASS", st.checks, st.failures, st.steps);
+        return st.failures ? 1 : 0;
+    }
+    /* RA_SELFTEST_ONLY=scrollpx runs just the scroll frame pixels step. */
+    if(only != NULL && strcmp(only, "scrollpx") == 0) {
+        step_scroll_px(&st, &base);
+        st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps, only %s)", st.failures ? "FAIL" : "PASS", st.checks,
+               st.failures, st.steps, only);
         return st.failures ? 1 : 0;
     }
     /* RA_SELFTEST_ONLY=toast runs just the toast pixels + bookmark removal step. */
@@ -11099,6 +11454,7 @@ int selftest_run(const selftest_opts_t *opts)
     step_perm(&st);
     step_press(&st);
 
+    step_scroll_px(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);

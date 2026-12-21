@@ -506,7 +506,7 @@ int ra_ui_on_column_tap_xy(ra_ui_t *ui, int x, int y);
 int ra_ui_live_rows_max(const ra_ui_t *ui);      /* most ever bound at once */
 int ra_ui_row_objects(const ra_ui_t *ui);        /* row labels created (pool) */
 lv_obj_t *ra_ui_scrollbar(const ra_ui_t *ui);
-/* The fades with their blur over the text (ra_comp_edges), the status pill. */
+/* The fades over the text (ra_comp_edges), the status pill. */
 lv_obj_t *ra_ui_edges(const ra_ui_t *ui);
 lv_obj_t *ra_ui_pill(const ra_ui_t *ui);
 lv_obj_t *ra_ui_mark_bar(const ra_ui_t *ui);

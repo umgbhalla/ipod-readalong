@@ -13,6 +13,7 @@
 #include "ra_icons.h"
 #include "ra_widgets.h"
 #include "ra_transition.h"
+#include "ra_scroll.h"
 #include "ra_depth.h"
 #include "ra_comp.h"
 
@@ -137,6 +138,7 @@ struct ra_library {
     lv_point_t pull0;           /* a pull down from the header */
     uint32_t pull_t0;
     ra_library_edge_t edge;
+    ra_list_t scroll;
     uint32_t home_requests;
     int tr_arg;                 /* F11b: the book a played open switches to */
     const ra_palette_t *pal;
@@ -698,7 +700,14 @@ static int edge_event(ra_library_t *ui, lv_event_code_t code)
 static void edge_cb(lv_event_t *e)
 {
     ra_library_t *ui = lv_event_get_user_data(e);
-    if(ui != NULL) edge_event(ui, lv_event_get_code(e));
+    if(!ui) return;
+    lv_indev_t *in = lv_indev_active();
+    if(in && lv_event_get_current_target(e) == ui->list) {
+        lv_point_t p;
+        lv_indev_get_point(in, &p);
+        if(ra_list_input(&ui->scroll, lv_event_get_code(e), p)) return;
+    }
+    edge_event(ui, lv_event_get_code(e));
 }
 
 static void row_event_cb(lv_event_t *e)
@@ -708,6 +717,14 @@ static void row_event_cb(lv_event_t *e)
     ra_library_t *ui = r->ui;
     lv_event_code_t code = lv_event_get_code(e);
     lv_indev_t *indev = lv_indev_active();
+    if(code != LV_EVENT_CLICKED && indev) {
+        lv_point_t p;
+        lv_indev_get_point(indev, &p);
+        if(ra_list_input(&ui->scroll, code, p)) {
+            r->moved = 1;
+            return;
+        }
+    }
     if(code != LV_EVENT_CLICKED && edge_event(ui, code)) {
         r->moved = 1;                            /* never a tap or a hold */
         return;
@@ -826,6 +843,7 @@ static void notice_timer_cb(lv_timer_t *t)
 static void clear_body(ra_library_t *ui)
 {
     marquee_stop(ui);
+    ra_list_stop(&ui->scroll);
     if(ui->list != NULL) lv_obj_clean(ui->list);
     lv_memset(ui->rows, 0, sizeof(ui->rows));
     ui->built_rows = 0;
@@ -890,9 +908,6 @@ static void create_row(ra_library_t *ui, int i)
     r->index = i;
 
     lv_obj_t *row = ra_w_button(ui->list, 0, ui->rows_y + i * RA_LIB_ROW_H, RA_LIB_W, RA_LIB_ROW_H);
-    /* A vertical drag that starts on a row scrolls the list (LVGL's scroll
-     * limit, 10 px, cancels the click). */
-    lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
     lv_obj_set_style_bg_color(row, COL_HEX(COL_MARK_TINT), 0);
     lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
     ra_w_press_events(row);           /* the card sinks to E1 (card_cb), no flood */
@@ -1183,17 +1198,7 @@ static void build_chrome(ra_library_t *ui)
     }
 
     ui->list = ra_w_box(ui->root, 0, RA_LIB_LIST_Y, RA_LIB_W, RA_LIB_LIST_H, COL_PAPER, LV_OPA_COVER);
-    lv_obj_add_flag(ui->list, LV_OBJ_FLAG_SCROLLABLE);
-    /* Clickable, so a drag that starts below the last row (empty paper)
-     * finds the list and scrolls it instead of hitting the root. */
-    lv_obj_add_flag(ui->list, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(ui->list, LV_OBJ_FLAG_SCROLL_MOMENTUM);
-    lv_obj_remove_flag(ui->list, LV_OBJ_FLAG_SCROLL_ELASTIC);
-    lv_obj_set_scroll_dir(ui->list, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(ui->list, LV_SCROLLBAR_MODE_OFF);
-    /* Without this a fast fling still drags past the last row and LVGL
-     * animates it back (rule 1: no lv_anim while audio plays). */
-    ra_w_no_overscroll(ui->list);
+    ra_list_init(&ui->scroll, ui->list, RA_PULL_NONE);
     /* F11c: the edge swipe to Home starts anywhere along the left edge:
      * on a row (row_event_cb), the list's paper or the top bar. */
     lv_obj_add_flag(ui->bar, LV_OBJ_FLAG_CLICKABLE);
@@ -1247,6 +1252,7 @@ ra_library_t *ra_library_create(lv_obj_t *parent, const ra_library_cbs_t *cbs)
 void ra_library_destroy(ra_library_t *ui)
 {
     if(ui == NULL) return;
+    ra_list_stop(&ui->scroll);
     if(ui->notice_timer != NULL) lv_timer_delete(ui->notice_timer);
     if(ui->marquee_timer != NULL) lv_timer_delete(ui->marquee_timer);
     ui->notice_timer = ui->marquee_timer = NULL;
@@ -1431,6 +1437,7 @@ static void show_library(ra_library_t *ui, int visible, int same_catalog)
         if(was_hidden) refresh_library(ui, same_catalog);
     }
     else {
+        ra_list_stop(&ui->scroll);
         marquee_stop(ui);
         lv_obj_add_flag(ui->root, LV_OBJ_FLAG_HIDDEN);
         ui->visible = 0;
@@ -1457,6 +1464,7 @@ void ra_library_set_covered(ra_library_t *ui, int covered)
     covered = covered ? 1 : 0;
     if(ui->covered == covered) return;
     ui->covered = covered;
+    if(covered) ra_list_stop(&ui->scroll);
     /* Rule 4: under the full-screen Settings panel the bar and the list are
      * hidden, so nothing beneath it can be hit or redrawn. */
     lv_obj_t *nodes[3] = { ui->bar, ui->list, ui->toast };

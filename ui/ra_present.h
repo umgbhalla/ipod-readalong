@@ -21,11 +21,14 @@ void ra_present_publish(lv_display_t *display, const lv_area_t *area);
 
 /* Move a top-left aligned, opaque or solid-backed LVGL column or panel.
  * Call only while idle or with at least 400 ms of queued playback.
- * Only use for a viewport free of fixed overlays. Redraw any stationary
- * decorations separately. False leaves the normal LVGL move to the caller.
+ * Mark any overlapping stationary decorations with ra_present_fixed.
+ * Queued damage is applied after the move. False leaves the normal LVGL move to the caller.
  * Call ra_present_finish after lv_timer_handler, before composition. */
 bool ra_present_move(lv_obj_t *obj, lv_area_t viewport, int32_t x, int32_t y, void *surface);
 void ra_present_finish(void);
+/* Before a shift, mark the part of a fixed overlay (including its shadow)
+ * in the moving viewport. The copy and the overlay will both be repaired. */
+void ra_present_fixed(lv_obj_t *overlay, const lv_area_t *view);
 
 /* Scroll-by-blit for an LVGL scrolling container (render lab, F12): call
  * from its LV_EVENT_SCROLL with dy, the on-screen move of its content
@@ -37,9 +40,17 @@ void ra_present_finish(void);
  * copied and LVGL redraws the container. */
 bool ra_present_scrolled(lv_obj_t *obj, int32_t dy, void *surface);
 
+/* As above with fixed strips excluded from the movable part of the list. */
+bool ra_present_scrolled_area(lv_obj_t *obj, int32_t dy, void *surface, const lv_area_t *inner);
+
 /* While on, ra_present_buffer gives NULL: every move falls back to LVGL.
  * For a stationary overlay over everything (the ra_shot "Captured" pill). */
 void ra_present_hold(int on);
+
+/* Lifetime counts: moves by pixel copy (ra_present_move), list scrolls by
+ * copy (ra_present_scrolled), and moves refused (LVGL redrew instead). */
+typedef struct { uint32_t moves, scrolled, refused; } ra_present_stats_t;
+const ra_present_stats_t *ra_present_stats(void);
 
 /* Before deleting a display that saw ra_present_scrolled. */
 void ra_present_forget(lv_display_t *display);

@@ -205,28 +205,17 @@ void ra_comp_toast_set(ra_toast_parts_t *t, int kind, const char *l1, const char
 /* Scrim (3.11): the dim under a sheet over parent (scrim role at scrim_opa). */
 lv_obj_t *ra_comp_scrim(lv_obj_t *parent, int x, int y, int w, int h);
 
-/* Edge overlay (feedback 4 and 8, rule 7): over a scrolling viewport, the
- * top 'top' px and the bottom 'bottom' px are a stationary strip in which the
- * content fades into the paper and is progressively blurred towards the
- * edge (radius 0 at the inner end, growing toward the screen edge), below a
- * solid paper band of top_solid / bottom_solid px at the very edge. The
- * fade is a pre-rendered alpha ramp (always); the blur is a separable box
- * blur in integer XRGB math over only the strip, run only when LVGL redraws
- * the strip (scroll frames, highlight changes), never at idle. The strip is
- * always redrawn whole (a display invalidation hook widens any area that
- * touches it). ra_comp_edges_set_blur(o, 0) keeps the gradient only. */
+/* Fixed edge gradients, precomputed alpha per row. top and bottom include
+ * the opaque top_solid and bottom_solid rows at the outer edge. */
 lv_obj_t *ra_comp_edges(lv_obj_t *parent, int x, int y, int w, int h, int top, int top_solid, int bottom,
                         int bottom_solid);
-void ra_comp_edges_set_blur(lv_obj_t *edges, int on);
 /* Re-place an edges object (a rotation): rect and strip heights. */
 void ra_comp_edges_place(lv_obj_t *edges, int x, int y, int w, int h, int top, int top_solid, int bottom,
                          int bottom_solid);
-/* Last blur cost (us, 0 if none ran) and the number of blur passes. */
-typedef struct { uint32_t last_us, max_us, passes, px; } ra_comp_blur_stats_t;
-const ra_comp_blur_stats_t *ra_comp_blur_stats(void);
-void ra_comp_set_clock_us(uint32_t (*clock_us)(void));
 /* The strip areas (screen coords) of an edges object; 0 when hidden. */
 int ra_comp_edges_strips(lv_obj_t *edges, lv_area_t *top, lv_area_t *bottom);
+/* The fading rows of each strip (the strip less its solid band); 0 when hidden. */
+int ra_comp_edges_fades(lv_obj_t *edges, lv_area_t *top, lv_area_t *bottom);
 
 /* Scroll thumb: a thin rounded overlay at the right edge of a viewport that
  * appears while its content scrolls and fades out after 1 s. set() places

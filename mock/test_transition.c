@@ -325,14 +325,18 @@ static void test_scrolled(lv_display_rotation_t rotation)
         assert(!memcmp(moved, fb, sizeof fb));
         if(rotation) assert(!memcmp(published, panel, sizeof panel));
     }
-    /* Stale pixels under the list: no copy, a normal redraw. */
+    /* Dirty pixels travel with the copied rows. Repair them after the shift. */
     lv_area_t row = {0, 100, w - 1, 120};
     lv_obj_invalidate_area(list, &row);
     int before = scroll_hits;
     lv_obj_scroll_by(list, 0, -5, LV_ANIM_OFF);
     ra_present_finish();
-    assert(scroll_hits == before);
+    assert(scroll_hits == before + 1);
+    memcpy(moved, fb, sizeof fb);
+    lv_obj_invalidate(scr);
     lv_refr_now(disp);
+    assert(!memcmp(moved, fb, sizeof fb));
+    before = scroll_hits;
     /* Without the surface: LVGL draws as before. */
     scroll_surface = NULL;
     lv_obj_scroll_by(list, 0, -5, LV_ANIM_OFF);

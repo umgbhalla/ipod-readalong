@@ -754,6 +754,7 @@ void ra_trans_present(void)
     if(!s.surface_display || !s.cur) return;
     if(!s.parked && !lead_ok()) {
         teardown(RA_TR_OUT_SNAP_LEAD);
+        ra_present_finish();    /* low lead can end a slide inside the post-render hook */
         return;
     }
     if(s.presented == s.offset) return;
