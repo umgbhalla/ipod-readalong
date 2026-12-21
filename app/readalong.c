@@ -1701,7 +1701,7 @@ static void cb_switch_chapter(void *ctx, int index)
     if (s_be.mock) {
         s_be.duration_ms = (int32_t)m->audio_duration_ms;
         s_be.pos_ms = start_ms;
-        s_be.playing = playing = 1;
+        playing = s_be.playing;          /* feedback 7: a switch keeps the play state */
         s_be.last_tick_ms = hb_time_uptime_ms();
         int k = 0;
         for (; m->audio_id[k] && k < (int)sizeof(s_be.audio_id)-1; k++) s_be.audio_id[k] = m->audio_id[k];

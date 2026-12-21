@@ -1228,6 +1228,43 @@ static void step_chapter_switch_unmatched(st_t *st, const app_opts_t *base)
 
     st_shot(st, app, "14_chapter_resume");
 
+    /* Feedback 7: a tap never changes the play state, also right after a
+     * chapter switch (one rule in the seek path). Paused here: a tap seeks
+     * and stays paused; then playing, across another switch, a tap seeks
+     * and keeps playing. */
+    {
+        int tgt = -1;
+        for(int k = ch->sentence_count - 1; k >= 0 && tgt < 0; k--)
+            if(ch->sentence_cue[k] >= 0 && k != (int)app_state(app)->active_sentence) tgt = k;
+        if(st_check(st, tgt >= 0 && app_state(app)->playing == 0, "a narrated sentence to tap, paused after the switch")) {
+            int32_t sk0 = mock_backend_seek_count(app_backend(app));
+            ra_ui_on_tap_sentence(ui, tgt);
+            advance_ms(st, app, 600);
+            st_check(st, mock_backend_seek_count(app_backend(app)) == sk0 + 1 && app_state(app)->playing == 0 &&
+                         app_state(app)->active_sentence == tgt,
+                     "paused + tap after a chapter switch: seeks to %d and stays paused (playing %d, active %d)", tgt,
+                     app_state(app)->playing, (int)app_state(app)->active_sentence);
+        }
+        do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "play before the next switch");
+        advance_ms(st, app, 200);
+        int other = back_to == 0 ? 1 : 0;
+        if(app_switch_chapter(app, other) == 0) {
+            advance_ms(st, app, 200);
+            ui = app_ui_mut(app);
+            ch = ch_of(app);
+            int was = app_state(app)->playing;
+            int tgt2 = -1;
+            for(int k = ch->sentence_count - 1; k >= 0 && tgt2 < 0; k--)
+                if(ch->sentence_cue[k] >= 0 && k != (int)app_state(app)->active_sentence) tgt2 = k;
+            if(st_check(st, tgt2 >= 0, "a narrated sentence in chapter %d", other)) {
+                ra_ui_on_tap_sentence(ui, tgt2);
+                advance_ms(st, app, 600);
+                st_check(st, app_state(app)->playing == was && was == 1,
+                         "playing + tap after a chapter switch: keeps playing (was %d, now %d)", was, app_state(app)->playing);
+            }
+        }
+    }
+
     st_step_end(st, id, fb, app,
                 "chapter %s -> %s: seek requested=%d actual=%d ms (start); un-narrated tap: seek delta=%d%s; back -> %s: seek requested=%d actual=%d ms (resume %d ms)",
                 old_id, meta_t->id, (int)exp_start, (int)exp_start, unmatched_seek_delta,
@@ -7011,10 +7048,13 @@ static void step_transitions(st_t *st, const app_opts_t *base)
         env.alloc = tr_fail_alloc;
         ra_trans_set_env(&env);
         uint32_t no_mem0 = ra_trans_count(RA_TR_OUT_NO_MEM);
+        uint32_t why_mem0 = ra_trans_why_count(RA_TR_WHY_NO_MEM);
         int travel = e->kind == RA_TR_LIBRARY ? 100 : 150;
         tr_press_move(app, e, travel, 8, 16);
         st_check(st, !ra_trans_active() && ra_trans_count(RA_TR_OUT_NO_MEM) == no_mem0 + 1 && ra_trans_bytes_held() == 0,
                  "%s alloc failure: no overlay, nothing held (outcome %d)", e->name, ra_trans_last()->outcome);
+        st_check(st, ra_trans_why_count(RA_TR_WHY_NO_MEM) == why_mem0 + 1, "%s alloc failure names itself once: RATRANS reason=no_mem (%u)",
+                 e->name, (unsigned)(ra_trans_why_count(RA_TR_WHY_NO_MEM) - why_mem0));
         tr_hold_release(app, e, travel, 0);
         st_check(st, tr_dest_open(app, e->kind), "%s alloc failure: the release still switches instantly", e->name);
         ra_trans_set_env(&env0);
@@ -7032,6 +7072,8 @@ static void step_transitions(st_t *st, const app_opts_t *base)
         tr_press_move(app, e, 150, 8, 16);
         st_check(st, !ra_trans_active() && ra_trans_last()->outcome == RA_TR_OUT_LOW_LEAD,
                  "low lead at the start: no overlay (outcome %d)", ra_trans_last()->outcome);
+        st_check(st, ra_trans_last_why() == RA_TR_WHY_LEAD, "low lead names itself: RATRANS reason=%s",
+                 ra_trans_why_name(ra_trans_last_why()));
         tr_hold_release(app, e, 150, 0);
         st_check(st, ra_ui_settings_open(ui), "low lead at the start: Settings opens instantly");
         /* b. drops mid-drag: snapped at once, the release decides instantly. */
