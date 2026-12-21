@@ -342,6 +342,9 @@ struct ra_ui {
     struct ra_search *search;
     int sj_pending, sj_ch, sj_line, sj_hit;
     char sj_key[32];
+    /* A chosen result, held for the played jump's switch */
+    int sx_ch, sx_line;
+    char sx_key[32];
     int bm_built_serial, bm_built_count;
     /* Figures section between the chapters and Bookmarks */
     lv_obj_t *fig_header;
@@ -609,6 +612,7 @@ static void back_timer_cb(lv_timer_t *t);
 static void resumed_timer_cb(lv_timer_t *t);
 static void bm_prompt_timer_cb(lv_timer_t *t);
 static int ui_play(ra_ui_t *ui, int kind, int push, ra_trans_switch_fn sw, int arg);
+static int sw_search_open(void *ctx);
 static void set_pressed_sentence(ra_ui_t *ui, int s);
 static int ui_open_figure_row(ra_ui_t *ui, int slot, int sentence);
 static void on_bookmark_row(ra_ui_t *ui, int k);
@@ -5708,7 +5712,12 @@ static void tr_track(ra_ui_t *ui, int dx, int dy)
     if(geo.land) { ra_trans_why(edge, RA_TR_WHY_PANEL, at); return; }   /* F13: snapshots are portrait; instant rules */
     if(ui->set.transitions != RA_TRANS_SLIDE) { ra_trans_why(edge, RA_TR_WHY_SETTING, at); return; }
     if(ui->sw.held || ui->sw.still || ui->sw.done) { ra_trans_why(edge, RA_TR_WHY_HELD, at); return; }
-    if(ui_panel(ui) || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) { ra_trans_why(edge, RA_TR_WHY_PANEL, at); return; }
+    if(ui_panel(ui) || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) {
+        /* Contents: its left edge or top pull-down closes it with a played
+         * slide at the release (RA_UI_SWIPE_CLOSE), not an instant cut. */
+        if(!ui->drawer_open) ra_trans_why(edge, RA_TR_WHY_PANEL, at);
+        return;
+    }
     if(lv_tick_elaps(ui->sw.t0) > RA_UI_SWIPE_MAX_MS) { ra_trans_why(edge, RA_TR_WHY_LATE, lv_tick_elaps(ui->sw.t0)); return; }
     int kind = RA_TR_NONE;
     if(ui->sheet_open) {
@@ -6534,7 +6543,7 @@ static void ui_command(ra_ui_t *ui, int id)
             ra_ui_on_bookmark(ui);
             break;
         case RA_UI_BTN_SEARCH:
-            ra_ui_open_search(ui);
+            if(!ui->search) ui_play(ui, RA_TR_CONTENTS, RA_TR_PLAY_BACK, sw_search_open, 0);
             break;
         default:
             if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_ACCENT_INDIGO) {
@@ -6589,14 +6598,43 @@ static const char *sx_title(void *ctx, int ch)
     return ui->cbs.chapter_title ? ui->cbs.chapter_title(ui->cbs.ctx, ch) : NULL;
 }
 
+/* Search opens, closes and jumps with the slide like Contents does (the
+ * drawer's Search row: the reader slides up off it; the left-edge swipe:
+ * the reader comes back down over it; a chosen line: in like a chapter). */
+static int sw_search_jump(void *ctx)
+{
+    ra_ui_t *ui = ctx;
+    ra_ui_search_jump(ui, ui->sx_ch, ui->sx_line, ui->sx_key);
+    return ui->search == NULL;
+}
+
 static void sx_chose(void *ctx, int ch, int line, const char *key)
 {
-    ra_ui_search_jump(ctx, ch, line, key);
+    ra_ui_t *ui = ctx;
+    ui->sx_ch = ch;
+    ui->sx_line = line;
+    lv_strlcpy(ui->sx_key, key ? key : "", sizeof(ui->sx_key));   /* the row goes with the panel */
+    ui_play(ui, RA_TR_CONTENTS, RA_TR_PLAY_PUSH, sw_search_jump, 0);
+}
+
+static int sw_search_close(void *ctx)
+{
+    ra_ui_t *ui = ctx;
+    ra_ui_close_search(ui);
+    return ui->search == NULL;
 }
 
 static void sx_close(void *ctx)
 {
-    ra_ui_close_search(ctx);
+    ra_ui_t *ui = ctx;
+    if(ui && ui->search) ui_play(ui, RA_TR_CONTENTS, RA_TR_PLAY_PUSH, sw_search_close, 0);
+}
+
+static int sw_search_open(void *ctx)
+{
+    ra_ui_t *ui = ctx;
+    ra_ui_open_search(ui);
+    return ui->search != NULL;
 }
 
 void ra_ui_open_search(ra_ui_t *ui)

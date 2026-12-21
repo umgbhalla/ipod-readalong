@@ -211,6 +211,8 @@ static int s_was_playing;
 static int32_t s_lead_rate;         /* sample rate of the open stream, for the F11 lead guard */
 static int s_reattaching;
 static void open_book_index(int i, int auto_start);
+static void tr_pool_step(void);
+static void tr_pool_arm(void);
 
 static void playback_checkpoint(void)
 {
@@ -2474,6 +2476,7 @@ static void on_frame(void)
     orient_frame();
     /* F11/F11b: no file streams while a slide's frames are being drawn. */
     if (ra_trans_active()) return;
+    tr_pool_step();
     if (s_fig_wait && s_fig && !ra_trans_bytes_held()) {
         s_fig_wait = 0;
         fig_load_first();                /* this frame's file work */
@@ -2819,7 +2822,11 @@ static void lib_set_chose(void *ctx, int what, int value)
     case RA_UI_SET_SLEEP: s.sleep_min = value; break;
     case RA_UI_SET_FIGURES: s.figures_on = value ? 1 : 0; break;
     case RA_UI_SET_FONT: s.font = value; ra_font_family_set(value); break;
-    case RA_UI_SET_TRANS: s.transitions = value; ra_trans_set_enabled(value == RA_TRANS_SLIDE); break;
+    case RA_UI_SET_TRANS:
+        s.transitions = value;
+        ra_trans_set_enabled(value == RA_TRANS_SLIDE);
+        if (value == RA_TRANS_SLIDE && s_ui) tr_pool_arm();
+        break;
     case RA_UI_SET_WORDS: s.words = value ? 1 : 0; break;
     case RA_UI_SET_ORIENT: s.orientation = value; orient_setting(value); break;
     default: return;
@@ -2946,9 +2953,60 @@ static void tr_trace(const char *tag, uint32_t a, uint32_t b)
     hb_trace_log(tag, a, b);
 }
 
+/* Per-gesture snapshots failed (no reserved pair): the Home picture gives
+ * way, the Library then slides over the wallpaper colour. */
+static int tr_reclaim(uint32_t bytes)
+{
+    (void)bytes;
+    if (!s_home_px || ra_trans_active()) return 0;
+    home_snapshot_free();
+    hb_trace_log("RAHOMESN", 0x0D000000u, hb_os_heap_largest());
+    return 1;
+}
+
+/* ---- F11: the reserved slide pair ------------------------------------------
+ * The device's OS heap reports a 2 MiB largest block at launch, the app
+ * takes most of it, and once the book's views, audio, search index and
+ * figures are in, two more 207 KB blocks per gesture are often not there:
+ * the slide fell back to an instant switch (RATRANS no_mem). So the pair is
+ * taken once per open book, after the book's own needs (first view, audio
+ * start, the second chapter view), and kept until unload. If both cannot
+ * fit with the usual margin, the Home picture gives way first. */
+#define RA_TR_POOL_DELAY_MS 1500u
+#define RA_TR_POOL_MARGIN   (128u * 1024u)
+static int s_tr_pool_try;
+static uint32_t s_tr_pool_at;
+
+static void tr_pool_arm(void)
+{
+    s_tr_pool_try = 1;
+    s_tr_pool_at = hb_time_uptime_ms() + RA_TR_POOL_DELAY_MS;
+}
+
+static int tr_pool_fits(void)
+{
+    return hb_os_heap_largest() >= RA_TR_HOME_BYTES + RA_TR_POOL_MARGIN &&
+           hb_os_heap_free() >= 2u * RA_TR_HOME_BYTES + RA_TR_POOL_MARGIN;
+}
+
+static void tr_pool_step(void)
+{
+    if (!s_tr_pool_try || (int32_t)(hb_time_uptime_ms() - s_tr_pool_at) < 0) return;
+    s_tr_pool_try = 0;
+    if (ra_trans_reserved() || !ra_trans_enabled() || !s_ui) return;
+    if (s_view && s_view == s_primary) reserve_chapter();   /* the next chapter's view first */
+    if (!tr_pool_fits() && s_home_px) {
+        home_snapshot_free();
+        hb_trace_log("RAHOMESN", 0x0D000000u, hb_os_heap_largest());
+    }
+    if (!tr_pool_fits() || !ra_trans_reserve())
+        hb_trace_log("RATRPOOL", 0u, hb_os_heap_largest());
+}
+
 static void free_app_buffers(void)
 {
     ra_shot_stop();                         /* closes a partial .raw, frees its block */
+    s_tr_pool_try = 0;
     ra_trans_unload();
     home_snapshot_free();
     fig_free_all();
@@ -2978,6 +3036,7 @@ static void transitions_env(void)
     env.lead_ms = tr_lead_ms;
     env.now_us = tr_now_us;
     env.trace = tr_trace;
+    env.reclaim = tr_reclaim;
     /* Only a synchronous direct surface may skip the SDK's alpha pass. */
     if (hb_lv_framebuffer() == lv_display_get_user_data(lv_display_get_default()))
         env.surface = hb_lv_framebuffer();
@@ -3307,6 +3366,7 @@ static void open_book_index(int i, int auto_start)
     s_was_playing = playing;
     show_reader();
     if ((s_audio_active || s_pkg.vocalizer) && !from_service && !speaking && auto_start) cb_set_playing(NULL, 1);
+    tr_pool_arm();                       /* F11: the slide pair, once the book has what it needs */
     (void)audio_id_present;
 }
 

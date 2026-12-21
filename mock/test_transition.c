@@ -414,6 +414,24 @@ int main(void)
     assert(!allocations && !ra_trans_bytes_held());
     assert(ra_trans_last()->kind == RA_TR_HOME && ra_trans_last()->outcome == RA_TR_OUT_DONE &&
            ra_trans_last()->committed && ra_trans_count(RA_TR_OUT_DONE) == done0 + 2);
+    /* The reserved pair: taken once, used by every slide (a drag, a Home
+     * slide), freed only at unload. */
+    ra_trans_abort();
+    assert(!allocations && ra_trans_reserve() && ra_trans_reserved() && allocations == 2);
+    assert(ra_trans_reserve() && allocations == 2);
+    for(int k = 0; k < 3; k++) {
+        assert(ra_trans_begin(RA_TR_LIBRARY, screen, destination, NULL));
+        assert(allocations == 2 && ra_trans_bytes_held() == 2u * (RA_TR_SNAP_BYTES + RA_TR_W * 2));
+        ra_trans_drag(130);
+        ra_trans_present();
+        assert(ra_trans_release() == 1);
+        ra_trans_abort();
+        assert(allocations == 2 && !ra_trans_bytes_held() && ra_trans_reserved());
+    }
+    assert(ra_trans_begin_home(screen) && allocations == 2);
+    ra_trans_abort();
+    ra_trans_unload();
+    assert(!allocations && !ra_trans_reserved() && !ra_trans_reserve_bytes());
     /* Only remove the LVGL objects here. On the device the resident
      * discards the entire app arena. */
     ra_trans_abort();

@@ -44,6 +44,9 @@ static struct {
 
 static ra_trans_stats_t s_last, s_st;
 static const uint8_t *s_home;     /* F11c: the owner's Home picture, borrowed */
+/* The reserved pair (ra_trans_reserve): one snapshot each, held until
+ * ra_trans_unload, so a slide allocates nothing per gesture. */
+static uint8_t *s_pool[2];
 static uint32_t s_counts[8];
 static int s_enabled = 1;
 
@@ -129,17 +132,44 @@ static void publish(void)
     if(s_st.play && s_st.bytes) trace("RATRSW", (uint32_t)s_st.kind | ((uint32_t)s_st.play << 8), s_st.switch_us);
 }
 
+static int pooled(const uint8_t *p) { return p != NULL && (p == s_pool[0] || p == s_pool[1]); }
+
 static void free_buffers(void)
 {
-    if(s.cur) s_env.free(s.cur);
-    if(s.dst && !s.dst_borrowed) s_env.free(s.dst);
+    if(s.cur && !pooled(s.cur)) s_env.free(s.cur);
+    if(s.dst && !s.dst_borrowed && !pooled(s.dst)) s_env.free(s.dst);
     s.cur = s.dst = NULL;
     s.dst_borrowed = 0;
 }
 
+static void free_pool(void)
+{
+    for(int i = 0; i < 2; i++) {
+        if(s_pool[i]) s_env.free(s_pool[i]);
+        s_pool[i] = NULL;
+    }
+}
+
+int ra_trans_reserve(void)
+{
+    if(s_pool[0] && s_pool[1]) return 1;
+    for(int i = 0; i < 2; i++)
+        if(!s_pool[i]) s_pool[i] = s_env.alloc(TR_ALLOC);
+    int ok = s_pool[0] && s_pool[1];
+    if(!ok) free_pool();            /* all or nothing: no stranded half */
+    trace("RATRPOOL", ok ? 2u * TR_ALLOC : 0u, heap_free());
+    return ok;
+}
+
+int ra_trans_reserved(void) { return s_pool[0] && s_pool[1]; }
+uint32_t ra_trans_reserve_bytes(void) { return ra_trans_reserved() ? 2u * TR_ALLOC : 0u; }
+
 void ra_trans_unload(void)
 {
-    uint32_t bytes = ra_trans_bytes_held();
+    uint32_t bytes = 0;
+    if(s.cur && !pooled(s.cur)) bytes += TR_ALLOC;
+    if(s.dst && !s.dst_borrowed && !pooled(s.dst)) bytes += TR_ALLOC;
+    bytes += ra_trans_reserve_bytes();
     /* The app can leave mid-settle (F11c: RetailOS takes Home while the
      * Library is still sliding off): publish that result once now, so the
      * trace has the slide's RATRANS, never at a later teardown. */
@@ -149,10 +179,9 @@ void ra_trans_unload(void)
         publish();
         s.published = 1;
     }
-    if(bytes) {
-        free_buffers();
-        trace("RATRFREE", bytes, heap_free());
-    }
+    free_buffers();
+    free_pool();
+    if(bytes) trace("RATRFREE", bytes, heap_free());
 }
 
 /* Overlay gone (deleted by us or with its screen): free everything once. */
@@ -795,15 +824,30 @@ static void init_kind(int kind)
     s.dist = ra_trans_distance(kind);
 }
 
-/* Both snapshots, or refuse. */
+/* Per gesture (no reserved pair): both blocks or none. */
+static int alloc_gesture(int kind)
+{
+    s.dst_borrowed = kind == RA_TR_HOME && s_home != NULL;
+    s.cur = s_env.alloc(TR_ALLOC);
+    s.dst = !s.cur ? NULL : s.dst_borrowed ? (uint8_t *)s_home : s_env.alloc(TR_ALLOC);
+    if(s.dst != NULL) return 1;
+    free_buffers();
+    return 0;
+}
+
+/* Both snapshots, or refuse. The reserved pair when there is one;
+ * otherwise per gesture, after the owner's reclaim (the Home picture)
+ * when the heap alone cannot. */
 static int alloc_snaps(int kind)
 {
     s_st.heap_before = heap_free();
-    s.cur = s_env.alloc(TR_ALLOC);
-    s.dst_borrowed = kind == RA_TR_HOME && s_home != NULL;
-    s.dst = !s.cur ? NULL : s.dst_borrowed ? (uint8_t *)s_home : s_env.alloc(TR_ALLOC);
-    if(s.dst == NULL) {
-        free_buffers();
+    if(ra_trans_reserved()) {
+        s.dst_borrowed = kind == RA_TR_HOME && s_home != NULL;
+        s.cur = s_pool[0];
+        s.dst = s.dst_borrowed ? (uint8_t *)s_home : s_pool[1];
+    }
+    else if(!alloc_gesture(kind) &&
+            !(s_env.reclaim && s_env.reclaim(2u * TR_ALLOC) && alloc_gesture(kind))) {
         s.kind = RA_TR_NONE;
         refuse(kind, RA_TR_OUT_NO_MEM);
         return 0;

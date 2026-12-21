@@ -18,6 +18,10 @@ Other agents work in this repo at the same time. Keep coordination light:
 - `make -C core test` · `python3 -m unittest discover -s host/tests -v`
 - `make -C mock && make -C mock selftest PKG="$PWD/fixture/dist/the-lantern-keeper"`
 - `NANOAPPS=/Users/zeus/hub/ipod-nano7-repos/nfzerox__NanoApps app/build_nanoapp.sh`
+- NanoEmu runs get the device heap by default: `emulator-bootstrap/patch_boot.py` takes real ballast
+  at the loader's HEAPMAX query so the largest free OS heap block is 2 MiB, as on the nano
+  (`HEAPMAX 0x00200000`; boot.log `HEAPBALLAST`). Allocations really fail as on the device.
+  `RA_DEVICE_HEAP=0` restores NanoEmu's 4 MiB; never prove a memory-sensitive feature with it.
 - Never flash firmware or write `Library/resident.hbapp`.
 
 ## No-choke gate

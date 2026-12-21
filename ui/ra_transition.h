@@ -3,8 +3,9 @@
  *
  * Like the stock iPod nano Settings swipe-back: once an edge drag is
  * recognised, the current screen and the destination are each rendered ONCE
- * into an RGB565 snapshot (two 240x432 buffers, 207,360 bytes each, held
- * only during the gesture). Every frame after that only blits:
+ * into an RGB565 snapshot (two 240x432 buffers, 207,360 bytes each: the
+ * owner's reserved pair, ra_trans_reserve, or else taken for the gesture
+ * only). Every frame after that only blits:
  *
  *   - the current screen slides with the finger;
  *   - the destination sits underneath with parallax (1/3 speed) under a
@@ -20,8 +21,8 @@
  * ease-out of at most RA_TR_SETTLE_MAX_MS; otherwise it springs back. The
  * owner performs the real screen switch at the release that completes, so
  * the state is the destination's at once and only the pixels settle. Then
- * both snapshots are freed and the overlay deleted: nothing is allocated
- * and no timer runs while idle.
+ * the overlay is deleted and per-gesture snapshots freed: no timer runs
+ * and nothing more is allocated while idle.
  *
  * Guard (north star): a transition starts only while the audio lead (env
  * lead_ms, when audio plays) is >= RA_TR_MIN_LEAD_MS; if it drops below
@@ -42,6 +43,7 @@
  *   RATRDRAG a = first drag completion us, b = last drag completion us
  *   RATRSTEP a = completion us, b = offset | settling << 16 (RA_TR_PROFILE only)
  *   RATRFREE a = bytes released at unload, b = heap free after release
+ *   RATRPOOL a = bytes reserved (0: refused), b = heap free after (ra_trans_reserve)
  *   RATRHEAP a = heap free before the snapshots, b = heap free after they
  *                were freed (env heap_free; 0 when unknown)
  *   RATRSW   a = kind | play << 8, b = us the owner's switch took between
@@ -167,6 +169,10 @@ typedef struct {
     /* Optional synchronous XRGB8888 surface. The owner calls ra_trans_present
      * after every LVGL pump, before handing this buffer to the compositor. */
     void *surface;
+    /* Optional: a per-gesture allocation failed (no reserved pair). Free
+     * what the owner can spare (the Home picture) and return nonzero to
+     * have it tried once more. */
+    int (*reclaim)(uint32_t bytes);
 } ra_trans_env_t;
 
 typedef struct {
@@ -301,8 +307,18 @@ lv_obj_t *ra_trans_overlay(void);
 const ra_trans_stats_t *ra_trans_last(void);
 /* Transitions finished since start, by outcome (index RA_TR_OUT_*). */
 uint32_t ra_trans_count(int outcome);
-/* Bytes currently held (0 when idle). */
+/* Bytes the running transition holds (0 when idle), reserved or not. */
 uint32_t ra_trans_bytes_held(void);
+
+/* The reserved pair: both snapshot buffers (2 x (RA_TR_SNAP_BYTES + one
+ * row)) taken once from env alloc and kept until ra_trans_unload, so no
+ * slide allocates per gesture (the device heap is too fragmented for that
+ * once a book, its audio and figures are in). All or nothing: 1 when held
+ * (traced RATRPOOL a = bytes or 0, b = heap free). Without it every slide
+ * allocates its pair, as before. */
+int ra_trans_reserve(void);
+int ra_trans_reserved(void);
+uint32_t ra_trans_reserve_bytes(void);
 
 #ifdef __cplusplus
 }
