@@ -288,6 +288,7 @@ struct ra_ui {
         int sub_y;          /* second line: right under a one-line title */
     } crow[CHAPTER_ROWS];
     int chapter_first;
+    int32_t chapter_scroll_y;   /* Contents list scroll at the last scroll event (blit) */
     int chapter_btn_count;
     int loading_ch;             /* chapter row whose second line reads "Loading…", -1 */
     int drawer_open;
@@ -563,6 +564,7 @@ static void set_pressed_sentence(ra_ui_t *ui, int s);
 static int ui_open_figure_row(ra_ui_t *ui, int slot, int sentence);
 static void on_bookmark_row(ra_ui_t *ui, int k);
 static void chapter_scroll_cb(lv_event_t *e);
+static void chapter_blit_cb(lv_event_t *e);
 static void motion_stop(ra_ui_t *ui);
 static int32_t follow_target(const ra_ui_t *ui, int s, int force);
 static void refresh_bookmark_rows(ra_ui_t *ui);
@@ -1073,6 +1075,8 @@ static void build_drawer(ra_ui_t *ui)
         wire_button(ui, row, RA_UI_BTN_CHAPTER_BASE + i);
         ui->btn_ctx[RA_UI_BTN_CHAPTER_BASE + i].id = -1;   /* bound on first display */
     }
+    ui->chapter_scroll_y = 0;
+    lv_obj_add_event_cb(ui->chapter_list, chapter_blit_cb, LV_EVENT_SCROLL, ui);
     if(n > CHAPTER_ROWS) lv_obj_add_event_cb(ui->chapter_list, chapter_scroll_cb, LV_EVENT_SCROLL, ui);
 
     /* Figures section (built on open when the book has figures). */
@@ -2724,6 +2728,19 @@ static void display_chapters(ra_ui_t *ui, int cur)
     int first = clamp_i32(lv_obj_get_scroll_y(ui->chapter_list) / CHAPTER_ROW_H - 1, 0, n - slots);
     ui->chapter_first = first;
     for(int i = first; i < first + slots; i++) bind_chapter_row(ui, i, cur);
+}
+
+/* Render lab: copy the Contents rows that stay on screen and draw only
+ * the exposed band (ra_present_scrolled). Registered before the row
+ * recycling, so rows it rebinds redraw on top of the copy. */
+static void chapter_blit_cb(lv_event_t *e)
+{
+    ra_ui_t *ui = lv_event_get_user_data(e);
+    int32_t y = lv_obj_get_scroll_y(ui->chapter_list), dy = ui->chapter_scroll_y - y;
+    ui->chapter_scroll_y = y;
+    const ra_trans_env_t *env = ra_trans_env();
+    if(!dy || !env || !ui->drawer_open || lead_low() || ra_ui_toast(ui) || ra_ui_band(ui) || ui->hints) return;
+    ra_present_scrolled(ui->chapter_list, dy, env->surface);
 }
 
 static void chapter_scroll_cb(lv_event_t *e)

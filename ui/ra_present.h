@@ -27,4 +27,17 @@ void ra_present_publish(lv_display_t *display, const lv_area_t *area);
 bool ra_present_move(lv_obj_t *obj, lv_area_t viewport, int32_t x, int32_t y, void *surface);
 void ra_present_finish(void);
 
+/* Scroll-by-blit for an LVGL scrolling container (render lab, F12): call
+ * from its LV_EVENT_SCROLL with dy, the on-screen move of its content
+ * since the last scroll event. Copies the visible rows by dy and narrows
+ * LVGL's whole-container invalidation to the exposed band; any other
+ * invalidation is drawn as usual on top of the copy. The container must
+ * be opaque behind its children, without scrollbar or anything stationary
+ * drawn over it. Same lead rule as ra_present_move. False: nothing was
+ * copied and LVGL redraws the container. */
+bool ra_present_scrolled(lv_obj_t *obj, int32_t dy, void *surface);
+
+/* Before deleting a display that saw ra_present_scrolled. */
+void ra_present_forget(lv_display_t *display);
+
 #endif

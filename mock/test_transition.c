@@ -244,6 +244,104 @@ static void test_column(lv_display_rotation_t rotation)
     lv_display_delete(disp);
 }
 
+/* Render lab: an LVGL scroll copies the rows still on screen and draws only
+ * the exposed band; every pixel matches a full redraw. */
+static int scroll_hits;
+static int32_t scroll_prev;
+static void *scroll_surface;
+static void scrolled_cb(lv_event_t *e)
+{
+    lv_obj_t *list = lv_event_get_target(e);
+    int32_t y = lv_obj_get_scroll_y(list), dy = scroll_prev - y;
+    scroll_prev = y;
+    if(ra_present_scrolled(list, dy, scroll_surface)) scroll_hits++;
+}
+
+static lv_area_t flushed_area;
+static void track_flush(lv_event_t *e)
+{
+    lv_area_t *a = lv_event_get_param(e);
+    if(lv_event_get_code(e) == LV_EVENT_FLUSH_START && a) {
+        if(flushed_area.x2 < flushed_area.x1) flushed_area = *a;
+        else {
+            if(a->x1 < flushed_area.x1) flushed_area.x1 = a->x1;
+            if(a->y1 < flushed_area.y1) flushed_area.y1 = a->y1;
+            if(a->x2 > flushed_area.x2) flushed_area.x2 = a->x2;
+            if(a->y2 > flushed_area.y2) flushed_area.y2 = a->y2;
+        }
+    }
+}
+
+static void test_scrolled(lv_display_rotation_t rotation)
+{
+    static uint32_t moved[W * H], published[W * H];
+    int w = rotation ? H : W, h = rotation ? W : H;
+    lv_display_t *disp = lv_display_create(W, H);
+    lv_display_set_color_format(disp, LV_COLOR_FORMAT_XRGB8888);
+    lv_display_set_buffers(disp, fb, NULL, sizeof fb, LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_display_set_flush_cb(disp, flush);
+    lv_display_set_user_data(disp, panel);
+    lv_display_set_rotation(disp, rotation);
+    lv_display_add_event_cb(disp, track_flush, LV_EVENT_FLUSH_START, NULL);
+    lv_obj_t *scr = lv_display_get_screen_active(disp);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *bar = lv_label_create(scr);
+    lv_label_set_text(bar, "Contents");
+    lv_obj_set_pos(bar, 16, 12);
+    lv_obj_t *list = lv_obj_create(scr);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_pos(list, 0, 44);
+    lv_obj_set_size(list, w, h - 44);
+    lv_obj_set_style_bg_color(list, lv_color_hex(0xf4f4f6), 0);
+    lv_obj_set_style_bg_opa(list, LV_OPA_COVER, 0);
+    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
+    for(int i = 0; i < 40; i++) {
+        lv_obj_t *row = lv_label_create(list);
+        lv_label_set_text_fmt(row, "Chapter %d  row text", i + 1);
+        lv_obj_set_pos(row, 12 + i % 5, i * 58 + 7);
+    }
+    lv_obj_add_event_cb(list, scrolled_cb, LV_EVENT_SCROLL, NULL);
+    scroll_prev = 0;
+    scroll_hits = 0;
+    scroll_surface = rotation ? panel : fb;
+    lv_refr_now(disp);
+    int steps[] = {-1, -7, -31, -58, 13, -200, 3, 90, -(h - 45), -2};
+    int hits = 0;
+    for(unsigned i = 0; i < sizeof steps / sizeof steps[0]; i++) {
+        flushed_area = (lv_area_t){0, 0, -1, -1};
+        lv_obj_scroll_by(list, 0, steps[i], LV_ANIM_OFF);
+        ra_present_finish();
+        lv_refr_now(disp);          /* a no-op after a copy: the band is drawn */
+        int dy = steps[i] < 0 ? -steps[i] : steps[i];
+        if(dy < h - 44) {
+            assert(scroll_hits == ++hits);
+            /* Only the band was drawn (plus nothing else). */
+            if(!rotation) assert(lv_area_get_height(&flushed_area) == dy);
+        }
+        memcpy(moved, fb, sizeof fb);
+        memcpy(published, panel, sizeof panel);
+        lv_obj_invalidate(scr);
+        lv_refr_now(disp);
+        assert(!memcmp(moved, fb, sizeof fb));
+        if(rotation) assert(!memcmp(published, panel, sizeof panel));
+    }
+    /* Stale pixels under the list: no copy, a normal redraw. */
+    lv_area_t row = {0, 100, w - 1, 120};
+    lv_obj_invalidate_area(list, &row);
+    int before = scroll_hits;
+    lv_obj_scroll_by(list, 0, -5, LV_ANIM_OFF);
+    ra_present_finish();
+    assert(scroll_hits == before);
+    lv_refr_now(disp);
+    /* Without the surface: LVGL draws as before. */
+    scroll_surface = NULL;
+    lv_obj_scroll_by(list, 0, -5, LV_ANIM_OFF);
+    ra_present_finish();
+    assert(scroll_hits == before);
+    ra_present_forget(disp);
+    lv_display_delete(disp);
+}
+
 int main(void)
 {
     lv_init();
@@ -252,6 +350,9 @@ int main(void)
     test_column(LV_DISPLAY_ROTATION_0);
     test_column(LV_DISPLAY_ROTATION_90);
     test_column(LV_DISPLAY_ROTATION_270);
+    test_scrolled(LV_DISPLAY_ROTATION_0);
+    test_scrolled(LV_DISPLAY_ROTATION_90);
+    test_scrolled(LV_DISPLAY_ROTATION_270);
     lv_display_t *disp = lv_display_create(W, H);
     lv_display_set_color_format(disp, LV_COLOR_FORMAT_XRGB8888);
     lv_display_set_buffers(disp, fb, NULL, sizeof fb, LV_DISPLAY_RENDER_MODE_DIRECT);
@@ -319,6 +420,6 @@ int main(void)
     ra_trans_set_env(NULL);
     lv_display_delete(disp);
     lv_deinit();
-    puts("Direct slides passed 2229 positions, drawer open/close every rise, lead drop, abort, delete and LVGL fallback");
+    puts("Contents scroll-by-blit matched full redraws at 0/90/270; direct slides passed 2229 positions, drawer open/close every rise, lead drop, abort, delete and LVGL fallback");
     return 0;
 }
