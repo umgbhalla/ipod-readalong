@@ -69,6 +69,64 @@ class DuetTimingTests(unittest.TestCase):
         self.assertFalse(audit["recovered"])
         self.assertEqual(len(rows), 2)
 
+    def interrupted(self):
+        self.duet["cues"] = [
+            dict(t=0, end=2, text="Early birds", kind="match", p=0, word=0, marks=[0, 1]),
+            dict(t=2, end=3, text="return through", kind="aside", p=0, word=7, marks=[6, 7]),
+            dict(t=3, end=5, text="the valley.", kind="match", p=0, word=5, marks=[4, 5]),
+            dict(t=5, end=6, text=self.mid, kind="match", p=0, word=6, marks=[6, 7]),
+            dict(t=6, end=8, text=self.last, kind="match", p=0, word=9, marks=[8, 9]),
+        ]
+        return dict(cue=1, tid=duet_pack.hp.make_text_id("ch01", self.first),
+                    from_tid=self.target, start_ms=2000, end_ms=3000)
+
+    def test_continuation_needs_a_listener_and_preserves_the_genuine_repeat(self):
+        item = self.interrupted()
+        audit, before = self.pack()
+        self.assertEqual(audit["continuation_candidates"], [item])
+        self.assertEqual(audit["continued"], [])
+        self.assertEqual([r[0] for r in before[:4]], [item["tid"], self.target] * 2)
+        review = dict(**audit["sources"], intervals=[], continuations=[item])
+        checked, after = self.pack(review)
+        self.assertEqual(checked["continued"], [item])
+        self.assertEqual(after, [[item["tid"], "0", "5000", "text"], *before[3:]])
+        self.assertEqual(after[1], [self.target, "5000", "6000", "text"])
+
+    def test_wrong_continuation_cannot_replace_an_existing_package(self):
+        item = self.interrupted()
+        audit, before = self.pack()
+        for bad in (None, {}, [item, item], [dict(item, cue=True)], [dict(item, extra=1)],
+                    [dict(item, tid=self.target)], [dict(item, from_tid="other")],
+                    [dict(item, start_ms=2001)], [dict(item, end_ms=3000.0)], [dict(item, cue=2)]):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                self.pack(dict(**audit["sources"], intervals=[], continuations=bad))
+        path = self.root / "package/chapters/ch01.cues"
+        self.assertEqual([r.split("\t") for r in path.read_text().splitlines()], before)
+
+    def test_continuation_cannot_cross_a_gap_unmatched_or_weak_anchor(self):
+        for index, change in ((0, dict(kind="near")), (0, dict(marks=None)),
+                              (0, dict(marks=[1, 0])), (1, dict(t=2.001)),
+                              (1, dict(end=3.01)), (1, dict(kind="audio", p=None, word=None)),
+                              (2, dict(marks=[2, 3])), (2, dict(marks=[4])),
+                              (2, dict(word=9)), (3, dict(kind="near"))):
+            self.interrupted()
+            self.duet["cues"][index].update(change)
+            with self.subTest(index=index, change=change):
+                audit, _ = self.pack()
+                self.assertEqual(audit["continuation_candidates"], [])
+
+    def test_only_a_short_unmarked_echo_at_the_right_anchor_is_eligible(self):
+        for dur, word, marks, allow in ((.04, 4, [], True), (.12, 4, [], False),
+                                       (.04, 5, [], False), (.04, 4, [4], False)):
+            item = self.interrupted()
+            cues = self.duet["cues"]
+            cues[2]["t"] = 3 + dur
+            cues.insert(2, dict(t=3, end=3+dur, kind="near", p=0, word=word,
+                                marks=marks, text="echo"))
+            with self.subTest(duration=dur, word=word, marks=marks):
+                audit, _ = self.pack()
+                self.assertEqual(audit["continuation_candidates"], [item] if allow else [])
+
     def pair(self):
         self.duet["paragraphs"][0]["text"] = f"{self.first} {self.mid} Turn left. {self.last}"
         left, right = self.duet["cues"]

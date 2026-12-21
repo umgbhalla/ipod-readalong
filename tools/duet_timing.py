@@ -62,8 +62,9 @@ class Review:
 
 
 def read_review(path, hashes):
-    """Accept only explicit millisecond intervals for these three sources."""
+    """Check both new cuts and corrections against these three sources."""
     data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys)
+    continuations = data.pop("continuations", []) if isinstance(data, dict) else []
     if not isinstance(data, dict) or set(data) != set(hashes) | {"intervals"}:
         raise ValueError("need the three source hashes and intervals")
     for name, digest in hashes.items():
@@ -89,7 +90,88 @@ def read_review(path, hashes):
         if "caption" in row and (not isinstance(caption, str) or not words(caption)):
             raise ValueError(f"empty or invalid caption for {tid}")
         result[tid] = Review(start, end, heard, caption)
-    return result
+    if not isinstance(continuations, list):
+        raise ValueError("expected a list of continuations")
+    approved = {}
+    for row in continuations:
+        if (not isinstance(row, dict) or set(row) != {"cue", "from_tid", "tid", "start_ms", "end_ms"}
+                or any(type(row[k]) is not int for k in ("cue", "start_ms", "end_ms"))
+                or any(not isinstance(row[k], str) for k in ("from_tid", "tid"))
+                or row["cue"] in approved):
+            raise ValueError("invalid or repeated continuation")
+        approved[row["cue"]] = row
+    return result, approved
+
+
+def _same_sentence(cues, i, para_info, tid):
+    """Require an interior word gap in one sentence at one paragraph location."""
+    left, right = cues[i-1], cues[i+1]
+    p = left.get("p")
+    if p not in para_info or left.get("kind") != "match":
+        return False
+    # A sub-120 ms unmarked tail may repeat the next exact anchor.
+    # It stays in place and cannot stand in for that anchor.
+    j = i + 1
+    if right.get("kind") == "near" and j + 1 < len(cues):
+        j += 1
+        marks = cues[j].get("marks")
+        if (right.get("marks") or right.get("p") != p or
+                not isinstance(marks, list) or not marks or right.get("word") != marks[0] or
+                round(1000 * (right["end"] - right["t"])) >= 120):
+            return False
+        right = cues[j]
+    if right.get("kind") != "match" or right.get("p") != p:
+        return False
+    for k in range(i-1, j):
+        a, b = cues[k], cues[k+1]
+        if not round(a["t"] * 1000) < round(a["end"] * 1000) == round(b["t"] * 1000):
+            return False
+    for c in (left, right):
+        marks = c.get("marks")
+        if (type(c.get("word")) is not int or not isinstance(marks, list) or len(marks) < 2 or
+                any(type(m) is not int or not 0 <= m < para_info[p]["words"] for m in marks) or
+                any(a >= b for a, b in zip(marks, marks[1:]))):
+            return False
+    lm, rm = left["marks"], right["marks"]
+    return any(s["tid"] == tid and s["start"] <= min(left["word"], lm[-2])
+               and left["word"] <= lm[-1] and lm[-1] + 1 < rm[0] <= right["word"]
+               and max(right["word"], rm[1]) < s["end"]
+               for s in para_info[p]["sentences"])
+
+
+def continuations(cues, para_info, chapters, approved):
+    """Report isolated out-and-back jumps. A listener decides if an aside
+    was real. Only replace a whole cue with the sentence on both sides."""
+    asides = {(round(c["t"] * 1000), round(c["end"] * 1000)): i
+              for i, c in enumerate(cues) if c.get("kind") == "aside" and 0 < i < len(cues) - 1}
+    candidates, applied = [], []
+    for ch in chapters:
+        rows = ch["rows"]
+        spoken = {r["text_id"] for r in rows if r["dkind"] == "match" and r["kind"] == "text"}
+        selected = []
+        for j in range(1, len(rows) - 1):
+            left, jump, right = rows[j-1:j+2]
+            if jump["dkind"] != "aside" or jump["text_id"] not in spoken:
+                continue
+            tid = left["text_id"]
+            start, end = jump["start"], jump["end"]
+            i = asides.get((start, end))
+            if (i is None or tid == jump["text_id"] or tid != right["text_id"]
+                    or left["end"] != start or end != right["start"]
+                    or not _same_sentence(cues, i, para_info, tid)):
+                continue
+            item = dict(cue=i, from_tid=jump["text_id"], tid=tid, start_ms=start, end_ms=end)
+            candidates.append(item)
+            if approved.get(i) == item:
+                selected.append(j)
+                applied.append(item)
+        # Discover on the same unmodified rows with or without a review.
+        for j in reversed(selected):
+            rows[j-1]["end"] = rows[j+1]["end"]
+            del rows[j:j+2]
+    if len(applied) != len(approved):
+        raise ValueError("unmatched continuation review")
+    return {"continuation_candidates": candidates, "continued": applied}
 
 
 def _one_correction(heard, caption):
