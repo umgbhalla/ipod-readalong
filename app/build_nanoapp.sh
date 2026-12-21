@@ -23,6 +23,7 @@ cp "$HERE/ra_audio.c" "$HERE/ra_audio.h" "$HERE/ra_audio_out.c" "$HERE/ra_audio_
 cp "$HERE/ra_refill.c" "$TARGET/"
 cp "$HERE/ra_background.c" "$HERE/ra_background.h" "$TARGET/"
 cp "$HERE/ra_tempo.c" "$HERE/ra_tempo.h" "$TARGET/"
+cp "$HERE/ra_lv_pool.c" "$HERE/ra_lv_pool.h" "$HERE/ra_lv_conf.h" "$TARGET/"
 cp "$HERE/minimp3_impl.c" "$REPO/third_party/minimp3.h" "$TARGET/"
 cp "$REPO/ui/ra_ui.c" "$REPO/ui/ra_ui.h" "$TARGET/"
 cp "$REPO/ui/ra_library.c" "$REPO/ui/ra_library.h" "$TARGET/" 2>/dev/null || true
@@ -52,19 +53,24 @@ git -C "$REPO" diff --quiet HEAD -- 2>/dev/null || RA_APP_SHA="$RA_APP_SHA+dirty
 make -j"${JOBS:-2}" -C "$TARGET" clean
 make -j"${JOBS:-2}" -C "$TARGET" all RA_APP_SHA="$RA_APP_SHA"
 # Launch budget. The resident loads an app only when the OS heap's largest
-# free block holds span (code + data + .bss) + alignment + 256 KB
-# (hb_reloc_file.c HB_RELOC_HEAP_MARGIN, logged HEAVYNO when it refuses).
-# The nano reports a 2 MiB largest block at launch (device traces rc1/rc2a:
-# HEAPMAX 0x00200000), so a span above 1,834,992 bytes never launches there
-# even though NanoEmu (4 MiB) runs it. Keep big buffers in the OS heap.
-python3 - "$TARGET/build/readalong.hbapp" <<'PY'
+# free block query reads at least span (code + data + .bss) + alignment +
+# 256 KB (hb_reloc_file.c HB_RELOC_HEAP_MARGIN, logged HEAVYNO when it
+# refuses). That query (0x0800cbb8) returns 1 << the highest non-empty TLSF
+# bin, so it reads powers of two only: a span over 786 KB needs a free 2 MiB
+# block, which the nano loses after some use (the icon then does nothing).
+# Keep the span in the 1 MiB class with RA_LAUNCH_MIN_SPARE (16 KB) to
+# spare: big buffers go in OS heap blocks freed at unload (ra_lv_conf.h).
+python3 - "$TARGET/build/readalong.hbapp" "${RA_LAUNCH_MIN_SPARE:-16384}" <<'PY'
 import struct, sys
 h = struct.unpack("<6I", open(sys.argv[1], "rb").read(24))
 span, align = h[3], h[5]
-limit = 2 * 1024 * 1024 - 256 * 1024 - align
-print("Launch budget: span %d of %d bytes (%d to spare)" % (span, limit, limit - span))
-if span > limit:
-    sys.exit("app span %d exceeds the device launch budget %d: the resident refuses it (HEAVYNO)" % (span, limit))
+limit = 1024 * 1024 - 256 * 1024 - align
+spare, need = limit - span, int(sys.argv[2])
+print("Launch budget: span %d of %d bytes (%d to spare, a 1 MiB free block launches it)" % (span, limit, spare))
+if spare < need:
+    sys.exit("app span %d leaves %d bytes under the 1 MiB launch class (need %d): the nano refuses a relaunch "
+             "once its heap has no free 2 MiB block (HEAVYNO). Move .bss into OS heap blocks freed at unload."
+             % (span, spare, need))
 PY
 mkdir -p "$REPO/dist"
 ( cd "$NANOAPPS" && python3 ./start package readalong --output "$REPO/dist/ReadAlong.zip" )

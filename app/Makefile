@@ -1,8 +1,11 @@
 APP_NAME := readalong
 SRCS     := readalong.c ra_manifest.c ra_chapter.c ra_ui.c ra_library.c ra_theme.c ra_figure.c ra_inline.c ra_inline_map.c ra_rich_map.c ra_rich.c ra_fonts.c ra_font_body16.c ra_font_ui14.c ra_font_head20.c ra_font_vibes14.c ra_font_vibes20b.c ra_font_ui14sb.c ra_font_row16sb.c ra_font_cap12.c ra_font_over11.c ra_font_family.c ra_icons.c ra_widgets.c ra_setpanel.c ra_transition.c readalong_core.c ra_audio.c ra_audio_out.c ra_refill.c minimp3_impl.c
 LV_SURFACE := 1
+SRCS += ra_lv_pool.c
 SRCS += ra_shot.c ra_tempo.c ra_background.c ra_present.c ra_scroll.c ra_depth.c ra_depth_assets.c ra_comp.c ra_search.c ra_search_idx.c ra_orient.c ra_rotate.c
 EXTRA_CFLAGS += -DRA_REFILL_WORKER
+# Large scratch out of .bss (span under the 1 MiB launch class, ra_lv_conf.h).
+EXTRA_CFLAGS += -DRA_MP3_HEAP_SCRATCH -DRA_UI_EXTERNAL_SCRATCH
 # Recorded in each screen capture's sidecar (build_nanoapp.sh passes it).
 ifneq ($(RA_APP_SHA),)
 EXTRA_CFLAGS += -DRA_APP_SHA='"$(RA_APP_SHA)"'
@@ -37,6 +40,13 @@ EXTRA_CFLAGS += -DRA_ARM_VFP
 CHECK_NO_THUMB_FP := 1
 endif
 include ../../sdk/hb_app.mk
+
+# LVGL's heap comes from OS heap blocks, not the app's .bss (ra_lv_conf.h):
+# the span must fit the resident's launch gate at a 1 MiB largest block.
+CFLAGS := $(filter-out -DLV_CONF_PATH=%,$(CFLAGS)) \
+    -DLV_CONF_PATH=\"$(CURDIR)/ra_lv_conf.h\" \
+    -DRA_SDK_LV_CONF=\"$(SDK_DIR)/lv_conf.h\" \
+    -DRA_LV_POOL_INC=\"$(CURDIR)/ra_lv_pool.h\"
 
 build/mp3_vfp.o: minimp3_impl.c minimp3.h | build
 	$(CC) $(CFLAGS) -O3 -DRA_MP3_BLOCKS -marm -mfloat-abi=softfp -mfpu=vfpv3-d16 -ffp-contract=off \

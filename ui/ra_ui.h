@@ -425,6 +425,10 @@ int ra_ui_note_marker_point(const ra_ui_t *ui, int sentence, int k, lv_point_t *
  * a font or text change. Returns 1 for more, 0 on success, negative on error. */
 int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
                         const uint8_t *para_start, ra_pagination_t *scratch);
+/* The one-shot paginate calls' scratch: a static, or with
+ * RA_UI_EXTERNAL_SCRATCH a block the app sets (NULL: they return -1). */
+uint32_t ra_ui_scratch_bytes(void);
+void ra_ui_set_scratch(void *buf);
 
 /* First / last sentence with text on a page. A sentence split over pages
  * (F10) is on both. Returns -1 for an invalid page. */

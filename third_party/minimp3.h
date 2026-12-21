@@ -1715,7 +1715,15 @@ int mp3dec_decode_frame(mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, mp3d_s
     int i = 0, igr, frame_size = 0, success = 1;
     const uint8_t *hdr;
     bs_t bs_frame[1];
+#ifdef RA_MP3_HEAP_SCRATCH
+    /* ReadAlong device build: one OS heap block shared by both decoder
+     * builds (the refill gate serializes them) instead of two in .bss. */
+    extern void *ra_mp3_scratch;
+    if (!ra_mp3_scratch) return 0;
+#define scratch (*(mp3dec_scratch_t *)ra_mp3_scratch)
+#else
     static mp3dec_scratch_t scratch;   /* ReadAlong: static to keep stack small */
+#endif
 
     if (mp3_bytes > 4 && dec->header[0] == 0xff && hdr_compare(dec->header, mp3))
     {
@@ -1804,6 +1812,9 @@ int mp3dec_decode_frame(mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, mp3d_s
     }
     return success*hdr_frame_samples(dec->header);
 }
+#ifdef RA_MP3_HEAP_SCRATCH
+#undef scratch
+#endif
 
 #ifdef MINIMP3_FLOAT_OUTPUT
 void mp3dec_f32_to_s16(const float *in, int16_t *out, int num_samples)

@@ -1770,15 +1770,38 @@ int ra_ui_paginate_ex(ra_chapter_t *ch, const char *const *texts,
     return ra_ui_paginate_rich(ch, texts, para_start, figure_slot, inline_map, NULL, out_max_used_px);
 }
 
+/* About 33 KB: off the caller's stack and the LVGL heap. One layout at a
+ * time (chapter open or font change on the UI thread). The device app keeps
+ * it in an OS heap block (RA_UI_EXTERNAL_SCRATCH, ra_ui_set_scratch) so its
+ * image stays under the launch gate; elsewhere it is a static. */
+#ifdef RA_UI_EXTERNAL_SCRATCH
+static ra_pagination_t *s_pag_scratch;
+#else
+static ra_pagination_t s_pag_static;
+static ra_pagination_t *s_pag_scratch = &s_pag_static;
+#endif
+
+uint32_t ra_ui_scratch_bytes(void)
+{
+    return (uint32_t)sizeof(ra_pagination_t);
+}
+
+void ra_ui_set_scratch(void *buf)
+{
+#ifdef RA_UI_EXTERNAL_SCRATCH
+    s_pag_scratch = buf;
+#else
+    (void)buf;
+#endif
+}
+
 int ra_ui_paginate_rich(ra_chapter_t *ch, const char *const *texts,
                         const uint8_t *para_start, const uint8_t *figure_slot,
                         const struct ra_inline_map *inline_map, const struct ra_rich_map *rich,
                         int *out_max_used_px)
 {
-    /* About 8 KB: off the caller's stack and the LVGL heap. One layout at a
-     * time (chapter open or font change on the UI thread). */
-    static ra_pagination_t scratch;
-    ra_pagination_t *p = &scratch;
+    ra_pagination_t *p = s_pag_scratch;
+    if(!p) return -1;
     lv_memzero(p, sizeof *p);
     p->figure_slot = figure_slot;
     p->inline_map = inline_map;

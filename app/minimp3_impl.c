@@ -39,3 +39,10 @@ static inline void *mp3_set(void *dst, int c, size_t n)
 #define MINIMP3_ONLY_MP3
 #define MINIMP3_NO_SIMD
 #include "minimp3.h"
+
+#if defined(RA_MP3_HEAP_SCRATCH) && !defined(RA_MP3_BLOCKS)
+/* The decoders' shared scratch (minimp3.h): an OS heap block the app takes
+ * at launch and frees at unload. Defined once, in the soft-float build. */
+void *ra_mp3_scratch;
+unsigned ra_mp3_scratch_bytes(void) { return (unsigned)sizeof(mp3dec_scratch_t); }
+#endif

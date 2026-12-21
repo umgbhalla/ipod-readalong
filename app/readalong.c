@@ -66,6 +66,7 @@ static inline int hb_speech_book(hb_speech_book_t *m) { (void)m; return 0; }
 #include "ra_orient.h"
 #include "ra_rotate.h"
 #include "ra_shot.h"
+#include "ra_lv_pool.h"
 #include "hb_heap.h"
 #if defined(__has_include)
 #if __has_include("hb_home.h")
@@ -92,11 +93,15 @@ static inline int hb_speech_book(hb_speech_book_t *m) { (void)m; return 0; }
  * s_primary is taken at the first book open and freed at unload. */
 static chapter_view_t *s_primary;
 static chapter_view_t *s_view, *s_extra;
-static chapter_load_t s_loading;
+/* The big app state lives in OS heap blocks taken at launch and freed at
+ * unload (big_alloc / big_free), not in .bss: see app/ra_lv_conf.h. */
+static chapter_load_t *s_loading_p;
+#define s_loading (*s_loading_p)
 static int s_preparing = -1;
 static int s_failed_follow = -1;
 static uint32_t s_stage_max_us;
-static package_t s_pkg;
+static package_t *s_pkg_p;
+#define s_pkg (*s_pkg_p)
 static int s_chapter_index = -1;
 /* Voice books: the sentence of s_chapter_index the iPod voice is on, or was
  * on when it stopped. Saved as the book's position (no media clock). */
@@ -201,7 +206,7 @@ typedef struct {
     lv_image_dsc_t cover_dsc;
 } book_entry_t;
 
-static book_entry_t s_books[MAX_BOOKS];
+static book_entry_t *s_books;          /* MAX_BOOKS, big_alloc */
 static int s_book_count;
 static int s_current_book = -1;
 static int s_lib_narrating;        /* Library shown while the current book narrates */
@@ -220,7 +225,8 @@ static void playback_checkpoint(void)
     if (s_reattaching || ra_playback_background()) ra_refill_service_checkpoint();
     else ra_refill_checkpoint();
 }
-static uint8_t s_hero_px[120 * 168 * 2];
+#define RA_HERO_BYTES (120u * 168u * 2u)
+static uint8_t *s_hero_px;             /* RA_HERO_BYTES, big_alloc */
 static lv_image_dsc_t s_hero_dsc;
 static int s_hero_loaded_idx = -1;
 
@@ -730,7 +736,8 @@ typedef struct {
     char caption[64];
     fig_meta_t meta;
 } book_fig_t;
-static book_fig_t s_bfig[RA_UI_MAX_FIGURES];
+static book_fig_t *s_bfig;             /* RA_UI_MAX_FIGURES, big_alloc */
+static fig_meta_t *s_bfig_rows;        /* RA_FIG_MAX, big_alloc */
 static int s_bfig_count;
 static int s_bfig_next = -1;        /* next chapter to look at, -1 when done */
 
@@ -760,7 +767,7 @@ static void bfig_scan_chapter(int ci)
     const chapter_meta_t *m = &s_pkg.chapters[ci];
     chapter_view_t *spare = s_view == s_primary ? s_extra : s_primary;
     /* The .figs rows of this chapter, parsed by the loader's own rules. */
-    static fig_meta_t rows[RA_FIG_MAX];
+    fig_meta_t *rows = s_bfig_rows;
     int nrows = 0;
     char *fbuf = s_loading.cues;           /* idle: s_preparing < 0 */
     if (read_pkg_file(m->figs, fbuf, sizeof s_loading.cues) <= 0) return;
@@ -2462,7 +2469,20 @@ static int rot_reclaim(uint32_t bytes)
 }
 static void *rot_alloc(uint32_t n) { return hb_os_alloc(n); }
 static void rot_free(void *p) { hb_os_free(p); }
-static uint32_t rot_largest(void) { return hb_os_heap_largest(); }
+/* The OS query rounds down to a power of two, so a 1 MB block can read 512 KB
+ * and refuse a canvas that fits. When it reads short, ask the nothrow
+ * allocator for the real size, with room left in total for the OS. */
+#define RA_ROT_FREE_AFTER (384u * 1024u)
+static uint32_t rot_largest(void)
+{
+    uint32_t largest = hb_os_heap_largest();
+    const uint32_t need = RA_ROTATE_CANVAS + RA_ROTATE_MARGIN;
+    if (largest >= need || hb_os_heap_free() < RA_ROTATE_CANVAS + RA_ROT_FREE_AFTER) return largest;
+    void *probe = hb_os_alloc(need);
+    if (!probe) return largest;
+    hb_os_free(probe);
+    return need;
+}
 static uint32_t rot_now_us(void) { return hb_time_uptime_us(); }
 
 /* Before any turn: the SDK must draw DIRECT into the panel (the display's
@@ -2766,7 +2786,7 @@ static const lv_image_dsc_t *lib_book_cover(void *ctx, int i, int hero)
         if (m > 0 && be->rel_dir[0] && m < (int)sizeof(path) - 1) path[m++] = '/';
         for (const char *q = be->cover_hero; *q && m < (int)sizeof(path) - 1; q++) path[m++] = *q;
         path[m] = 0;
-        uint32_t need = (uint32_t)sizeof(s_hero_px);
+        uint32_t need = RA_HERO_BYTES;
         if (hb_fs_read(path, s_hero_px, need) != need) return NULL;
         memset(&s_hero_dsc, 0, sizeof(s_hero_dsc));
         s_hero_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
@@ -3150,8 +3170,92 @@ static void tr_pool_step(void)
         hb_trace_log("RATRPOOL", 0u, hb_os_heap_largest());
 }
 
+/* ---- the app's OS heap at launch, open and unload ------------------------
+ * The resident refuses a launch when the largest free block reads under
+ * span + 256 KB (HEAVYNO), and the query reads powers of two only. RAHEAP*
+ * records a = largest, b = total free: L at the first app allocation,
+ * O after a book opens, U before the unload frees, F after them (only the
+ * image arena is left, the resident frees it next). The same readings go to
+ * STATE_DIR/heap.log (last ~1 KB) so a refused relaunch on the device leaves
+ * the runs before it on disk. */
+#define RA_HEAP_LOG STATE_DIR "/heap.log"
+#define RA_HEAP_LOG_CAP 1024
+static int s_released;
+
+static void heap_log(const char *a, uint32_t al, uint32_t af, const char *b, uint32_t bl, uint32_t bf)
+{
+    char buf[RA_HEAP_LOG_CAP + 192];
+    uint32_t n = hb_fs_exists(RA_HEAP_LOG) ? hb_fs_read(RA_HEAP_LOG, buf, RA_HEAP_LOG_CAP) : 0;
+    if (n > RA_HEAP_LOG_CAP) n = 0;
+    char line[192];
+    int k = lv_snprintf(line, sizeof line, "%s %lu largest=%lu free=%lu sha=%s\n", a,
+                        (unsigned long)hb_time_uptime_ms(), (unsigned long)al, (unsigned long)af, RA_APP_SHA);
+    if (b && k > 0 && k < (int)sizeof line)
+        k += lv_snprintf(line + k, sizeof line - (uint32_t)k, "%s %lu largest=%lu free=%lu\n", b,
+                         (unsigned long)hb_time_uptime_ms(), (unsigned long)bl, (unsigned long)bf);
+    if (k <= 0 || k >= (int)sizeof line) return;
+    uint32_t skip = 0;                      /* drop whole old lines to stay under the cap */
+    while (n - skip + (uint32_t)k > RA_HEAP_LOG_CAP && skip < n) {
+        while (skip < n && buf[skip] != '\n') skip++;
+        if (skip < n) skip++;
+    }
+    if (skip) memmove(buf, buf + skip, n - skip);
+    n -= skip;
+    memcpy(buf + n, line, (uint32_t)k);
+    hb_fs_write(RA_HEAP_LOG, buf, n + (uint32_t)k);
+}
+
+/* The big state blocks (s_pkg, s_loading, s_books, s_hero_px, s_bfig and
+ * its rows): separate blocks, so a fragmented heap can still hold them. */
+extern void *ra_mp3_scratch;              /* minimp3_impl.c, RA_MP3_HEAP_SCRATCH */
+unsigned ra_mp3_scratch_bytes(void);
+static void *s_pag_scratch;               /* ra_ui_set_scratch */
+
+static void big_free(void)
+{
+    ra_ui_set_scratch(NULL);
+    void **p[] = {(void **)&s_pkg_p, (void **)&s_loading_p, (void **)&s_books, (void **)&s_hero_px,
+                  (void **)&s_bfig, (void **)&s_bfig_rows, &ra_mp3_scratch, &s_pag_scratch};
+    for (unsigned i = 0; i < sizeof p / sizeof p[0]; ++i) {
+        if (*p[i]) hb_os_free(*p[i]);
+        *p[i] = NULL;
+    }
+}
+
+static int big_alloc(void)
+{
+    s_pkg_p = hb_os_alloc(sizeof *s_pkg_p);
+    s_loading_p = hb_os_alloc(sizeof *s_loading_p);
+    s_books = hb_os_alloc(MAX_BOOKS * sizeof *s_books);
+    s_hero_px = hb_os_alloc(RA_HERO_BYTES);
+    s_bfig = hb_os_alloc(RA_UI_MAX_FIGURES * sizeof *s_bfig);
+    s_bfig_rows = hb_os_alloc(RA_FIG_MAX * sizeof *s_bfig_rows);
+    ra_mp3_scratch = hb_os_alloc(ra_mp3_scratch_bytes());
+    s_pag_scratch = hb_os_alloc(ra_ui_scratch_bytes());
+    if (!s_pkg_p || !s_loading_p || !s_books || !s_hero_px || !s_bfig || !s_bfig_rows ||
+        !ra_mp3_scratch || !s_pag_scratch) {
+        big_free();
+        return 0;
+    }
+    memset(s_pkg_p, 0, sizeof *s_pkg_p);    /* as .bss was */
+    memset(s_loading_p, 0, sizeof *s_loading_p);
+    memset(s_books, 0, MAX_BOOKS * sizeof *s_books);
+    memset(s_hero_px, 0, RA_HERO_BYTES);
+    memset(s_bfig, 0, RA_UI_MAX_FIGURES * sizeof *s_bfig);
+    memset(s_bfig_rows, 0, RA_FIG_MAX * sizeof *s_bfig_rows);
+    ra_ui_set_scratch(s_pag_scratch);
+    return 1;
+}
+
+/* Every OS heap block the app holds, on every way out (Home while playing,
+ * paused, mid-slide, in landscape, from a panel or a figure, sleep, another
+ * app's launch): the resident calls this through prepare_unload once the
+ * unload is certain, and may call it again before a cached relaunch. */
 static void free_app_buffers(void)
 {
+    if (s_released) return;                 /* a second call: all of it is gone */
+    uint32_t ul = hb_os_heap_largest(), uf = hb_os_heap_free();
+    hb_trace_log("RAHEAPU", ul, uf);
     ra_shot_stop();                         /* closes a partial .raw, frees its block */
     s_tr_pool_try = 0;
     ra_trans_unload();
@@ -3159,9 +3263,16 @@ static void free_app_buffers(void)
     fig_free_all();
     flush_slide_save();
     flush_export();                         /* Home or unload: the reader goes */
-    if (s_pkg.vocalizer && s_current_book >= 0) save_position_file("home");
-    release_primary();                      /* last: the save above reads s_view */
+    if (s_pkg_p && s_pkg.vocalizer && s_current_book >= 0) save_position_file("home");
+    release_primary();                      /* the save above reads s_view */
+    cb_search_release(NULL);                /* Search open at Home: its index and text */
     ra_rotate_release();                    /* the panel back to portrait, canvas freed */
+    big_free();
+    ra_lv_pool_free();                      /* last: no LVGL call after this */
+    s_released = 1;
+    uint32_t fl = hb_os_heap_largest(), ff = hb_os_heap_free();
+    hb_trace_log("RAHEAPF", fl, ff);
+    heap_log("U", ul, uf, "F", fl, ff);
 }
 
 /* Queued lead in ms while our own voice plays, else -1 (nothing to guard). */
@@ -3522,6 +3633,7 @@ static void open_book_index(int i, int auto_start)
     show_reader();
     if ((s_audio_active || s_pkg.vocalizer) && !from_service && !speaking && auto_start) cb_set_playing(NULL, 1);
     tr_pool_arm();                       /* F11: the slide pair, once the book has what it needs */
+    hb_trace_log("RAHEAPO", hb_os_heap_largest(), hb_os_heap_free());
     (void)audio_id_present;
 }
 
@@ -3532,12 +3644,31 @@ HB_APP_ENTRY(payload_entry)
      * or listening, which also stops the frame callback that drives audio. */
     hb_wake_lock(true);
     hb_trace_init();
+    /* The unload hook first: from here on every block taken is given back
+     * however the app leaves, even before the Library exists. */
+    ra_out_init();
+    ra_out_set_app_unload(free_app_buffers);
+    uint32_t ll, lf;
+    ra_lv_pool_launch_heap(&ll, &lf);
+    hb_trace_log("RAHEAPL", ll, lf);
+    uint32_t lv_bytes = ra_lv_pool_grow();
+    int big = big_alloc();
+    hb_trace_log("RALVPOOL", lv_bytes, big ? hb_os_heap_largest() : 0u);
     /* F11c: before anything can draw, while the LCD still shows Home. */
-    home_snapshot_take();
+    if (big) home_snapshot_take();
     hb_fs_mkdir("/Data");
     hb_fs_mkdir(PKG_ROOT);
     hb_fs_mkdir(BOOKS_DIR);
     hb_fs_mkdir(STATE_DIR);
+    heap_log("L", ll, lf, NULL, 0, 0);
+    if (!big || lv_bytes < RA_LV_POOL_TOTAL / 2u) {
+        /* Not enough OS heap for the reader: say so and hold nothing more. */
+        lv_obj_t *msg = lv_label_create(lv_screen_active());
+        lv_label_set_text(msg, "Not enough memory.\nPress Home and open ReadAlong again.");
+        lv_obj_center(msg);
+        hb_trace_log("RANOMEM", lv_bytes, (uint32_t)big);
+        return;
+    }
 
     load_theme_setting();
     trace_fonts();
