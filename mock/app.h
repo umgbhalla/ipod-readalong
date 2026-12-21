@@ -104,6 +104,8 @@ int app_fb_shot(app_t *app, const char *path);
  * the screen. Returns the count of differing pixels (0: no stale pixel),
  * -1 when not direct; *box gets their bounding box. */
 int app_fb_stale(app_t *app, lv_area_t *box);
+/* The same with a tolerance per channel (0: exact, the scroll frames). */
+int app_fb_diff(app_t *app, lv_area_t *box, int tol);
 /* opts.direct: the framebuffer's XRGB8888 pixels after a refresh (NULL when
  * not direct); *w, *h its logical size, *stride in pixels. */
 const uint32_t *app_fb_pixels(app_t *app, int *w, int *h, int *stride);

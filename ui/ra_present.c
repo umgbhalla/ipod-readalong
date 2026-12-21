@@ -10,8 +10,10 @@ static int held;
 
 void ra_present_hold(int on) { held = on ? 1 : 0; }
 static int last_why;
+static ra_present_stats_t stats;
 
 int ra_present_why(void) { return last_why; }
+const ra_present_stats_t *ra_present_stats(void) { return &stats; }
 
 static bool rotated(lv_display_t *d)
 {
@@ -89,7 +91,17 @@ bool ra_present_shift(lv_draw_buf_t *b, lv_area_t a, int32_t dx, int32_t dy)
     return true;
 }
 
+static bool move(lv_obj_t *obj, lv_area_t a, int32_t x, int32_t y, void *surface);
+
 bool ra_present_move(lv_obj_t *obj, lv_area_t a, int32_t x, int32_t y, void *surface)
+{
+    bool ok = move(obj, a, x, y, surface);
+    if(ok) stats.moves++;
+    else stats.refused++;
+    return ok;
+}
+
+static bool move(lv_obj_t *obj, lv_area_t a, int32_t x, int32_t y, void *surface)
 {
     last_why = 1;
     if(!surface || !obj) return false;
@@ -172,7 +184,17 @@ static bool visible_area(lv_obj_t *obj, lv_area_t *out)
     return true;
 }
 
+static bool scroll_copy(lv_obj_t *obj, int32_t dy, void *surface);
+
 bool ra_present_scrolled(lv_obj_t *obj, int32_t dy, void *surface)
+{
+    if(!dy) return false;
+    bool ok = scroll_copy(obj, dy, surface);
+    if(!ok) stats.refused++;
+    return ok;
+}
+
+static bool scroll_copy(lv_obj_t *obj, int32_t dy, void *surface)
 {
     if(!surface || !obj || !dy || scrolled.armed) return false;
     lv_display_t *d = lv_obj_get_display(obj);
@@ -205,6 +227,7 @@ bool ra_present_scrolled(lv_obj_t *obj, int32_t dy, void *surface)
     scrolled.band = band;
     scrolled.armed = 1;
     pending = d;
+    stats.scrolled++;
     return true;
 }
 

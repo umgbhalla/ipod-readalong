@@ -45,6 +45,11 @@ bool ra_present_scrolled(lv_obj_t *obj, int32_t dy, void *surface);
  * For a stationary overlay over everything (the ra_shot "Captured" pill). */
 void ra_present_hold(int on);
 
+/* Lifetime counts: moves by pixel copy (ra_present_move), list scrolls by
+ * copy (ra_present_scrolled), and moves refused (LVGL redrew instead). */
+typedef struct { uint32_t moves, scrolled, refused; } ra_present_stats_t;
+const ra_present_stats_t *ra_present_stats(void);
+
 /* Before deleting a display that saw ra_present_scrolled. */
 void ra_present_forget(lv_display_t *display);
 

@@ -2492,7 +2492,9 @@ const uint32_t *app_fb_pixels(app_t *app, int *w, int *h, int *stride)
     return (const uint32_t *)b->data;
 }
 
-int app_fb_stale(app_t *app, lv_area_t *box)
+int app_fb_stale(app_t *app, lv_area_t *box) { return app_fb_diff(app, box, 24); }
+
+int app_fb_diff(app_t *app, lv_area_t *box, int tol)
 {
     if(app == NULL || !app->opts.direct || app->disp == NULL) return -1;
     lv_refr_now(app->disp);
@@ -2519,7 +2521,7 @@ int app_fb_stale(app_t *app, lv_area_t *box)
             int dr = (int)((u >> 16) & 255) - (int)((v >> 16) & 255);
             int dg = (int)((u >> 8) & 255) - (int)((v >> 8) & 255);
             int db = (int)(u & 255) - (int)(v & 255);
-            if(dr < -24 || dr > 24 || dg < -24 || dg > 24 || db < -24 || db > 24) {
+            if(dr < -tol || dr > tol || dg < -tol || dg > tol || db < -tol || db > tol) {
                 n++;
                 if(x < bb.x1) bb.x1 = x;
                 if(y < bb.y1) bb.y1 = y;
