@@ -112,6 +112,7 @@ static void start_pages(chapter_load_t *job)
     memset(&job->pagination, 0, sizeof job->pagination);
     job->pagination.figure_slot = job->view->fig_slot;
     job->pagination.inline_map = job->view->inl.count ? &job->view->inl : 0;
+    job->pagination.rich = job->view->rich.rows ? &job->view->rich : 0;
     job->phase = CH_PAGES;
 }
 
@@ -165,6 +166,20 @@ int chapter_step(chapter_load_t *job, chapter_read_fn read, chapter_pages_fn pag
         if (m->inline_count && ra_inline_path_for_text(m->text, rel, (int)sizeof rel) &&
             read(rel, job->cues, sizeof job->cues) > 0)
             ra_inline_map_parse(&v->inl, job->cues);
+        job->phase = CH_RICH;
+        return 0;
+    }
+    case CH_RICH: {
+        /* Optional (F5): chapters/chNN.rich and .notes next to the text. */
+        char rel[96];
+        int n;
+        ra_rich_map_reset(&v->rich);
+        if (m->rich_count && ra_rich_path_for_text(m->text, ".rich", rel, (int)sizeof rel) &&
+            (n = read(rel, job->cues, sizeof job->cues)) > 0)
+            ra_rich_map_load(&v->rich, job->cues, n);
+        if (v->rich.rows && m->note_count && ra_rich_path_for_text(m->text, ".notes", rel, (int)sizeof rel) &&
+            (n = read(rel, job->cues, sizeof job->cues)) > 0)
+            ra_rich_map_load_notes(&v->rich, job->cues, n);
         job->phase = CH_TEXT;
         return 0;
     }
@@ -186,6 +201,7 @@ int chapter_step(chapter_load_t *job, chapter_read_fn read, chapter_pages_fn pag
             if (i < 0) goto fail;
             if (fig >= 0) { v->fig_slot[i] = (uint8_t)(fig + 1); v->figs[fig].sentence = (int16_t)i; }
             else ra_inline_map_bind(&v->inl, ra_inline_map_find(&v->inl, m->id, line), i);
+            ra_rich_map_bind(&v->rich, m->id, line, i);
             v->lines[i] = line;
             v->para[i] = (uint8_t)job->paragraph;
             job->paragraph = 0;

@@ -69,6 +69,7 @@ static int read_text(const char *name, char *buf, int cap)
 
 #include "ra_manifest.h"
 #include "ra_ui.h"
+#include "ra_rich.h"
 #include "ra_fonts.h"
 #include "ra_icons.h"
 
@@ -124,7 +125,8 @@ static void show_chapter(ra_ui_t *ui, chapter_view_t *view, int pos)
     ra_ui_open_opts_t opts = {
         .book_title = book.title, .chapter_id = ch->id, .audio_id = ch->audio_id,
         .media_ms = pos, .playing = 1, .start_following = 1, .figure_slot = view->fig_slot,
-        .inline_map = view->inl.count ? &view->inl : NULL   /* as the app: rows the pages were laid out with */
+        .inline_map = view->inl.count ? &view->inl : NULL,  /* as the app: rows the pages were laid out with */
+        .rich = view->rich.rows ? &view->rich : NULL
     };
     ra_ui_open_chapter(ui, &view->chapter, view->lines, view->para, &opts);
 }
@@ -155,7 +157,7 @@ static void refill_sleep(uint32_t delay)
  * check every row comes into view bound to a label with its whole text
  * (figure rows "Figure N", image rows no words), the bound labels never
  * overflow, and the row pool stays within RA_UI_MAX_LIVE_ROWS. */
-static int max_live;
+static int max_live, rich_rows;
 
 static int check_column(ra_ui_t *ui, chapter_view_t *v)
 {
@@ -190,7 +192,16 @@ static int check_column(ra_ui_t *ui, chapter_view_t *v)
             }
             else {
                 REQUIRE(ra_ui_figure_slot(ui, i) == -1);
-                if (ra_ui_inline_slot(ui, i) < 0) REQUIRE(!strcmp(lv_label_get_text(label), v->lines[i]));
+                if (ra_ui_inline_slot(ui, i) < 0) {
+                    /* F5: a styled row shows its composed text (same characters, styled codepoints). */
+                    static char comp[RA_RICH_COMPOSE_CAP];
+                    const char *want = v->lines[i];
+                    if (ra_rich_has(&v->rich, i) &&
+                        ra_rich_compose(&v->rich, i, v->lines[i], comp, (int)sizeof comp, NULL, NULL, NULL, 0) >= 0)
+                        want = comp;
+                    REQUIRE(!strcmp(lv_label_get_text(label), want));
+                    if (ra_rich_has(&v->rich, i)) ++rich_rows;
+                }
             }
             seen[i] = 1;
         }
@@ -209,7 +220,7 @@ static void visit_book(const ra_ui_callbacks_t *callbacks)
 {
     chapter_view_t *views[] = {&primary, hb_os_alloc(sizeof primary)};
     REQUIRE(views[1]);
-    puts("font,figures,chapters,rows,max_live_rows");
+    puts("font,figures,chapters,rows,max_live_rows,rich_rows_seen");
     for (int font = RA_FONT_VIBES; font <= RA_FONT_INTER; ++font) {
         ra_font_family_set(font);
         for (int figures = 0; figures <= 1; ++figures) {
@@ -218,6 +229,7 @@ static void visit_book(const ra_ui_callbacks_t *callbacks)
             REQUIRE(ui);
             int rows = 0;
             max_live = 0;
+            rich_rows = 0;
             for (; current < book.chapter_count; ++current) {
                 chapter_view_t *v = views[current % 2];
                 chapter_begin(&load, v, &book.chapters[current]);
@@ -225,7 +237,7 @@ static void visit_book(const ra_ui_callbacks_t *callbacks)
                 while (load.phase != CH_READY) REQUIRE(step() >= 0);
                 rows += check_column(ui, v);
             }
-            printf("%d,%d,%d,%d,%d\n", font, figures, book.chapter_count, rows, max_live);
+            printf("%d,%d,%d,%d,%d,%d\n", font, figures, book.chapter_count, rows, max_live, rich_rows);
             ra_ui_destroy(ui);
         }
     }

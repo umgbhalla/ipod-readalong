@@ -49,6 +49,7 @@ import cover_prep  # noqa: E402
 
 import duet_timing  # noqa: E402
 import epub_images  # noqa: E402
+import epub_rich  # noqa: E402
 
 TOKEN = duet_timing.TOKEN
 MAX_CHAPTERS = 128  # RA_MAX_CHAPTERS in core/readalong.h
@@ -110,6 +111,8 @@ def main(argv=None):
                     help="do not extract the EPUB cover image for Library covers")
     ap.add_argument("--no-figures", dest="figures", action="store_false", default=True,
                     help="do not extract figures (leaf-duet paragraph 'figure' links) from --epub")
+    ap.add_argument("--no-rich", dest="rich", action="store_false", default=True,
+                    help="do not write chapters/*.rich / *.notes (emphasis, headings, lists, footnotes)")
     ap.add_argument("--max-chapters", type=int, default=MAX_CHAPTERS,
                     help="limit the number of packed chapters (default and device limit: %(default)s)")
     args = ap.parse_args(argv)
@@ -182,7 +185,7 @@ def main(argv=None):
             print(f"warning: figures left out: cannot read --epub as a zip ({exc})", file=sys.stderr)
     if fig_zip is not None:
         try:
-            scanned, images = epub_images.scan(args.epub)
+            scanned, images = epub_images.scan(args.epub, rich=args.rich)
             same = epub_images.check_paragraphs(scanned, paragraphs)
             scan_ok = same == len(paragraphs) == len(scanned)
             if not scan_ok:
@@ -201,6 +204,16 @@ def main(argv=None):
         elif not any(p.get("figure") for p in paragraphs):
             fig_zip = None
     inline_cache = {}
+    rich_state = {"lists": set(), "rows": 0, "notes": 0, "missed": 0}
+
+    def rich_rows(p, pieces, kept):
+        """F5: chapters/chNN.rich rows for the kept sentences of paragraph p."""
+        if not (scan_ok and args.rich) or p >= len(scanned) or scanned[p]["text"] != paragraphs[p]["text"]:
+            return []
+        rows = epub_rich.paragraph_rows(paragraphs[p]["text"], scanned[p].get("rich"), [s for s, *_ in pieces],
+                                        kept, rich_state["lists"], hp.is_figure_label)
+        rich_state["missed"] += sum(1 for s, *_ in pieces if s not in paragraphs[p]["text"])
+        return rows
 
     def image_line(rec, cid, reserved, chapter_figs, chapter_inline, unique_sentences):
         """Prepare one scanned image; return its text line or None (skipped)."""
@@ -250,6 +263,7 @@ def main(argv=None):
         out_paras = []
         chapter_figs = []
         chapter_inline = []
+        chapter_rich = []
         for p, pieces in enumerate(pieces_by_p, p_start):
             par = paragraphs[p]
             for rec in img_at.get((p, "before"), []):
@@ -302,6 +316,7 @@ def main(argv=None):
                 line = image_line(rec, cid, reserved, chapter_figs, chapter_inline, unique_sentences)
                 if line:
                     out_sent.append(line)
+            chapter_rich.extend(rich_rows(p, pieces, set(out_sent)))
             para_info[p] = {"ci": order, "cid": cid, "sentences": info_sentences,
                             "words": len(TOKEN.findall(par["text"]))}
             if out_sent:
@@ -315,7 +330,7 @@ def main(argv=None):
             "order": order + 1, "section": si, "cid": cid, "title": sections[si]["name"],
             "source": sections[si].get("src", ""), "t": float(sections[si]["t"]),
             "sentences": unique_sentences, "rows": [], "kind_counts": {},
-            "figures": chapter_figs, "inline": chapter_inline,
+            "figures": chapter_figs, "inline": chapter_inline, "rich": chapter_rich,
         })
 
     # Build ordered highlight rows by walking leaf-duet cues.
@@ -441,6 +456,10 @@ def main(argv=None):
             (out / f"chapters/{cid}.figs").write_text(hp.format_figs(frows), encoding="utf-8")
             mc["figures"] = f"chapters/{cid}.figs"
             mc["figure_count"] = len(frows)
+        if ch.get("rich"):
+            nr, nn = epub_rich.write_chapter(str(out), cid, mc["text"], ch["rich"], hp.make_text_id, mc)
+            rich_state["rows"] += nr
+            rich_state["notes"] += nn
         if ch.get("inline"):
             inl_total += hp.write_chapter_inline(str(out), cid, mc["text"], ch["inline"], inl_state, mc, inl_report)
         manifest_chapters.append(mc)
@@ -472,6 +491,8 @@ def main(argv=None):
             print(f"warning: cover not prepared: {exc}", file=sys.stderr)
     if fig_total:
         book_entry["figures"] = hp.figures_book_block(fig_total)
+    if rich_state["rows"]:
+        book_entry["rich"] = {"format": "ra-rich-1", "rows": rich_state["rows"], "notes": rich_state["notes"]}
     if inl_total:
         book_entry["inline_images"] = hp.inline_book_block(inl_total, len(inl_state.get("files", {})))
     for sk in fig_state["skipped"]:
@@ -531,6 +552,7 @@ def main(argv=None):
         "duplicate_sentences_skipped": duplicate_skipped,
         "glyphs": glyphs,
         "figures": {"count": fig_total, "figures": fig_report, "skipped": fig_state["skipped"]},
+        "rich": {"rows": rich_state["rows"], "notes": rich_state["notes"], "unmapped_sentences": rich_state["missed"]},
         "inline_images": {"count": inl_total, "files": len(inl_state.get("files", {})),
                           "bytes": inl_state.get("bytes", 0), "images": inl_report},
     }
@@ -539,6 +561,8 @@ def main(argv=None):
     print(f"  {len(final_chapters)} chapters, {report['summary']['narrated_sentences']}/{report['summary']['sentences']} sentences narrated, "
           f"{len(cues)} leaf-duet cues -> {len(all_rows)} rows ({report['summary']['text_rows']} text, {report['summary']['unmatched_rows']} unmatched)")
     print("  lane counts:", kind_counts)
+    print(f"  rich: {rich_state['rows']} styled lines, {rich_state['notes']} footnotes, "
+          f"{rich_state['missed']} sentences not found in their paragraph")
     print(f"  images: {fig_total} figures, {inl_total} inline images "
           f"({len(inl_state.get('files', {}))} files, {inl_state.get('bytes', 0)} bytes), "
           f"{len(fig_state['skipped'])} skipped")

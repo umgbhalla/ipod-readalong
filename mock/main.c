@@ -61,6 +61,7 @@ static void usage(FILE *f)
         "  --sandbox DIR       With --selftest: directory for the scripted state files\n"
         "  --figures-package DIR  With --selftest: illustrated fixture for the F2 step (default: <package>-figures)\n"
         "  --inline-package DIR   With --selftest: inline images fixture (default: <package>-inline)\n"
+        "  --rich-package DIR     With --selftest: F5 rich text fixture (default: <package>-rich)\n"
         "\n"
         "Environment:\n"
         "  SDL_VIDEODRIVER=dummy SDLRENDER=software ./mock/build/readalong-mock ...  (build with make SDLRENDER=software)\n"
@@ -83,6 +84,7 @@ typedef struct {
     const char *sandbox_dir;
     const char *figures_package_dir;
     const char *inline_package_dir;
+    const char *rich_package_dir;
     int fresh;
     int paused;
     int wrong_audio;
@@ -134,6 +136,10 @@ static int parse_cli(int argc, char **argv, cli_opts_t *o)
         else if(strcmp(a, "--figures-package") == 0) {
             if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
             o->figures_package_dir = argv[i];
+        }
+        else if(strcmp(a, "--rich-package") == 0) {
+            if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
+            o->rich_package_dir = argv[i];
         }
         else if(strcmp(a, "--inline-package") == 0) {
             if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
@@ -280,6 +286,14 @@ int main(int argc, char **argv)
             if(n > 0 && o.package_dir[n - 1] == '/') n--;
             snprintf(isib, sizeof(isib), "%.*s-inline", (int)n, o.package_dir);
             so.inline_package_dir = isib;
+        }
+        so.rich_package_dir = o.rich_package_dir;
+        if(so.rich_package_dir == NULL && o.package_dir != NULL) {
+            static char rsib[1200];
+            size_t n = strlen(o.package_dir);
+            if(n > 0 && o.package_dir[n - 1] == '/') n--;
+            snprintf(rsib, sizeof(rsib), "%.*s-rich", (int)n, o.package_dir);
+            so.rich_package_dir = rsib;
         }
         so.use_window = o.window ? 1 : 0;
         so.verbose = o.quiet ? 0 : 1;

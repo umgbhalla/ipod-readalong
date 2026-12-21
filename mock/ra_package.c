@@ -788,6 +788,27 @@ static void load_words(const char *package_dir, const ra_chapter_meta_t *meta, r
     }
 }
 
+/* F5: chapters/chNN.rich and .notes beside the text; missing means plain. */
+static void load_rich(const char *package_dir, const ra_chapter_meta_t *meta, ra_loaded_chapter_t *out)
+{
+    ra_rich_map_reset(&out->rich);
+    static char buf[RA_RICH_BUF_CAP + 1];
+    const char *ext[2] = { ".rich", ".notes" };
+    for(int k = 0; k < 2; k++) {
+        char rel[RA_PKG_PATH_CAP + 8];
+        if(!ra_rich_path_for_text(meta->text, ext[k], rel, (int)sizeof(rel))) return;
+        char path[RA_PKG_PATH_CAP + 512];
+        snprintf(path, sizeof(path), "%s/%s", package_dir, rel);
+        FILE *f = fopen(path, "rb");
+        if(f == NULL) return;
+        size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        buf[n] = '\0';
+        if(k == 0 && ra_rich_map_load(&out->rich, buf, (int)n) == 0) return;
+        if(k == 1) ra_rich_map_load_notes(&out->rich, buf, (int)n);
+    }
+}
+
 int ra_chapter_load(const char *package_dir, const ra_chapter_meta_t *meta,
                     ra_loaded_chapter_t *out, char *err, size_t err_cap)
 {
@@ -802,6 +823,7 @@ int ra_chapter_load_ex(const char *package_dir, const ra_chapter_meta_t *meta,
     static char fig_ids[RA_PKG_MAX_FIGURES][RA_TEXT_ID_CAP];
     load_figs(package_dir, meta, out, fig_ids);
     load_inline(package_dir, meta, out);
+    load_rich(package_dir, meta, out);
 
     int rc = ra_chapter_init(&out->ch, meta->id, meta->title, meta->audio_id,
                              meta->audio_duration_ms, meta->start_ms, meta->end_ms);
@@ -870,6 +892,7 @@ int ra_chapter_load_ex(const char *package_dir, const ra_chapter_meta_t *meta,
             int ik = ra_inline_map_find(&out->inl, meta->id, t);
             if(ik >= 0) ra_inline_map_bind(&out->inl, ik, idx);
         }
+        ra_rich_map_bind(&out->rich, meta->id, t, idx);
         next_para = 0;
     }
     if(!want_figures) out->fig_count = 0;

@@ -351,6 +351,8 @@ static int parse_chapter(jcur_t *c)
         else if (!strcmp(key, "audio_id")) { if (!chapter_field(c, &m.audio_id, RA_AUDIO_ID_CAP)) return 0; }
         else if (!strcmp(key, "start_ms")) { if (!j_int(c, &v) || v < 0) return 0; m.start_ms = (uint32_t)v; }
         else if (!strcmp(key, "end_ms")) { if (!j_int(c, &v) || v < 0) return 0; m.end_ms = (uint32_t)v; }
+        else if (!strcmp(key, "rich_count")) { if (!j_int(c, &v) || v < 0) return 0; m.rich_count = (uint16_t)(v > 0xffff ? 0xffff : v); }
+        else if (!strcmp(key, "note_count")) { if (!j_int(c, &v) || v < 0) return 0; m.note_count = (uint16_t)(v > 0xffff ? 0xffff : v); }
         else if (!strcmp(key, "inline_image_count")) { if (!j_int(c, &v) || v < 0) return 0; m.inline_count = (uint16_t)(v > 0xffff ? 0xffff : v); }
         else if (!j_skip(c)) return 0;
         if (j_take(c, '}')) break;

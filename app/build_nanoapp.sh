@@ -29,6 +29,7 @@ cp "$REPO/ui/ra_library.c" "$REPO/ui/ra_library.h" "$TARGET/" 2>/dev/null || tru
 cp "$REPO/ui/ra_theme.c" "$REPO/ui/ra_theme.h" "$TARGET/"
 cp "$REPO/ui/ra_figure.c" "$REPO/ui/ra_figure.h" "$TARGET/"
 cp "$REPO/ui/ra_inline.c" "$REPO/ui/ra_inline.h" "$REPO/ui/ra_inline_map.c" "$REPO/ui/ra_inline_map.h" "$TARGET/"
+cp "$REPO/ui/ra_rich.c" "$REPO/ui/ra_rich.h" "$REPO/ui/ra_rich_map.c" "$REPO/ui/ra_rich_map.h" "$TARGET/"
 cp "$REPO"/ui/fonts/*.c "$REPO/ui/fonts/ra_fonts.h" "$TARGET/"
 cp "$REPO/ui/ra_widgets.c" "$REPO/ui/ra_widgets.h" "$TARGET/"
 cp "$REPO/ui/ra_setpanel.c" "$REPO/ui/ra_setpanel.h" "$TARGET/"

@@ -3,6 +3,7 @@
 
 #include "readalong.h"
 #include "ra_inline_map.h"
+#include "ra_rich_map.h"
 
 /* Strings belong to the open package and stay valid across staged views. */
 typedef struct {
@@ -11,6 +12,8 @@ typedef struct {
     const char *figs;            /* F2: chapters/chNN.figs, "" when none */
     uint16_t inline_count;       /* inline images: chapters/chNN.imgs beside the text when > 0 */
     const char *words;           /* word timings: chapters/chNN.words, NULL or "" when none (last: positional initializers) */
+    uint16_t rich_count;         /* F5: chapters/chNN.rich beside the text when > 0 */
+    uint16_t note_count;         /* F5: chapters/chNN.notes beside the text when > 0 */
 } chapter_meta_t;
 
 /* F2: one row of chapters/chNN.figs, "text_id\tfile\tw\th[\tfile2x\tw2\th2]". */
@@ -40,10 +43,12 @@ typedef struct {
     uint8_t fig_slot[RA_MAX_SENTENCES];
     /* Inline images ("[Image K]" lines, chapters/chNN.imgs next to the text). */
     ra_inline_map_t inl;
+    /* F5 styles, blocks and footnotes (chapters/chNN.rich / .notes). */
+    ra_rich_map_t rich;
 } chapter_view_t;
 
 typedef enum {
-    CH_FIGS, CH_IMGS, CH_TEXT, CH_SENTENCES, CH_CUES, CH_ROWS, CH_FINISH, CH_WORDS, CH_WORD_ROWS,
+    CH_FIGS, CH_IMGS, CH_RICH, CH_TEXT, CH_SENTENCES, CH_CUES, CH_ROWS, CH_FINISH, CH_WORDS, CH_WORD_ROWS,
     CH_PAGES, CH_READY, CH_FAILED
 } chapter_phase_t;
 

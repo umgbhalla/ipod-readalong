@@ -2241,6 +2241,7 @@ static void open_ui_for_chapter(int index, int32_t pos_ms, int playing, int foll
     o.start_following = following ? 1 : 0;
     o.figure_slot = s_view->fig_count ? s_view->fig_slot : NULL;
     o.inline_map = s_view->inl.count ? &s_view->inl : NULL;
+    o.rich = s_view->rich.rows ? &s_view->rich : NULL;
     ra_ui_open_chapter(s_ui, &s_view->chapter, s_view->lines, s_view->para, &o);
 }
 

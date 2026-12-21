@@ -26,6 +26,8 @@
 #include "ra_fonts.h"
 #include "ra_figure.h"
 #include "ra_inline.h"
+#include "ra_rich.h"
+#include "ra_depth.h"
 #include "ra_transition.h"
 #include "ra_search.h"
 #include "src/misc/lv_text_private.h"   /* lv_text_encoded_get_char_id (word underline) */
@@ -2892,6 +2894,7 @@ static void step_figures(st_t *st, const app_opts_t *base)
  *  Phase K: swipes, the status strip and the Settings panel                 *
  * ======================================================================== */
 
+/* (step_rich_text follows the pointer helpers below) */
 /* A real LVGL pointer device driven by the test (one finger, like
  * hb_lv_surface on the device), so swipes go through LVGL's own press,
  * gesture and release processing instead of synthetic events. */
@@ -2970,6 +2973,199 @@ static void ptr_tap(app_t *app, int x, int y)
     ptr_step(app, x, y, 1, 30);
     ptr_step(app, x, y, 0, 30);
     lv_timer_handler();
+}
+
+
+/* F5 rich text: emphasis, small caps, superscripts, headings, lists, block
+ * quotes and table cells from chapters/chNN.rich draw with synthetic styles
+ * of the regular face (no new font data); a footnote marker opens the note
+ * sheet on a real pointer tap without moving the page or seeking, and any
+ * tap closes it. Fixture: fixture/make_rich_fixture.py. */
+static int rich_find(const ra_loaded_chapter_t *lc, const char *prefix)
+{
+    for(int s = 0; lc && s < lc->ch.sentence_count; s++)
+        if(lc->texts[s] && strncmp(lc->texts[s], prefix, strlen(prefix)) == 0) return s;
+    return -1;
+}
+
+static uint32_t rich_first_cp(const char *t)
+{
+    const unsigned char *u = (const unsigned char *)t;
+    if((u[0] & 0xF8) == 0xF0) return (uint32_t)(u[0] & 7) << 18 | (uint32_t)(u[1] & 0x3F) << 12 | (uint32_t)(u[2] & 0x3F) << 6 | (u[3] & 0x3F);
+    return u[0];
+}
+
+static void step_rich_text(st_t *st, const app_opts_t *base)
+{
+    const char *id = "29";
+    int fb = st_step_begin(st, id, "F5 rich text (italic/bold/small caps/sup, heading, list, quote, table, footnote sheet on tap, light/dark)");
+    if(st->o->rich_package_dir == NULL || access(st->o->rich_package_dir, F_OK) != 0) {
+        st_check(st, 0, "rich fixture missing (%s): run fixture/make_rich_fixture.py",
+                 st->o->rich_package_dir ? st->o->rich_package_dir : "(none)");
+        return;
+    }
+    char root[1400], books[1500], statedir[1500], cmd[3400];
+    snprintf(root, sizeof(root), "%s/rich-lib", st->sandbox);
+    snprintf(books, sizeof(books), "%s/books", root);
+    snprintf(statedir, sizeof(statedir), "%s/state", root);
+    st_rm_rf_sandbox(root);
+    mkdir(root, 0755);
+    mkdir(books, 0755);
+    mkdir(statedir, 0755);
+    snprintf(cmd, sizeof(cmd), "cp -RL '%s' '%s/'", st->o->rich_package_dir, books);
+    st_check(st, system(cmd) == 0, "could not stage the rich package under %s", books);
+    ra_theme_set(RA_THEME_LIGHT);
+
+    app_opts_t ao = *base;
+    ao.package_dir = NULL;
+    ao.library_dir = books;
+    ao.state_dir = statedir;
+    ao.state_path = NULL;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.theme = APP_THEME_FILE;
+    ao.headless = st->o->use_window ? 0 : 1;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "rich library app failed: %s", err)) return;
+    ptr_attach();
+    lv_timer_handler();
+    do_click(st, app_library_row(app, 0), "open the rich book");
+    lv_timer_handler();
+    ra_ui_t *ui = ui_of(app);
+    ra_loaded_chapter_t *lc = app_loaded(app);
+    if(!st_check(st, ui != NULL && lc != NULL, "reader open")) { ptr_detach(); app_destroy(app); return; }
+    st_check(st, lc->rich.rows == 12 && lc->rich.notes == 1, "ch01 has 12 rich rows and 1 note (got %d, %d)",
+             lc->rich.rows, lc->rich.notes);
+    int s_em = rich_find(lc, "Every evening"), s_sc = rich_find(lc, "She carried"), s_fn = rich_find(lc, "Its warm golden");
+    int s_h = rich_find(lc, "The Keeper"), s_li = rich_find(lc, "Trim the wick"), s_q = rich_find(lc, "A light that");
+    int s_sup = rich_find(lc, "The stair had"), s_td = rich_find(lc, "Light the lamp");
+    int plain = rich_find(lc, "At the top of the tower");
+    st_check(st, s_em >= 0 && s_sc >= 0 && s_fn >= 0 && s_h >= 0 && s_li >= 0 && s_q >= 0 && s_sup >= 0 && s_td >= 0 && plain >= 0,
+             "fixture lines found");
+    st_check(st, ra_rich_has(&lc->rich, s_em) && !ra_rich_has(&lc->rich, plain), "styled and plain lines told apart");
+
+    /* 1. Synthetic faces: same metrics source, no new glyph data. */
+    const lv_font_t *wf = ra_rich_font(ra_font_body);
+    lv_font_glyph_dsc_t gp, gi, gb, gs, gc;
+    int ok = lv_font_get_glyph_dsc(ra_font_body, &gp, 'E', 0) &&
+             lv_font_get_glyph_dsc(wf, &gi, ra_rich_encode('E', RA_RICH_ITALIC), 0) &&
+             lv_font_get_glyph_dsc(wf, &gb, ra_rich_encode('E', RA_RICH_BOLD), 0) &&
+             lv_font_get_glyph_dsc(wf, &gs, ra_rich_encode('2', RA_RICH_SUP), 0) &&
+             lv_font_get_glyph_dsc(wf, &gc, ra_rich_encode('e', RA_RICH_SMALLCAPS), 0);
+    st_check(st, ok && gi.resolved_font == wf, "styled glyphs resolve in the wrapper face");
+    st_check(st, ok && gi.box_w > gp.box_w && gi.adv_w == gp.adv_w, "italic leans (box %d > %d) on the same advance", gi.box_w, gp.box_w);
+    st_check(st, ok && gb.box_w == gp.box_w + 1 && gb.adv_w == gp.adv_w + 1, "bold is one pixel heavier");
+    st_check(st, ok && gs.box_h < gp.box_h && gs.ofs_y > gp.ofs_y, "superscript smaller and raised");
+    st_check(st, ok && gc.box_h < gp.box_h && gc.box_h > gp.box_h / 2, "small cap below cap height (%d < %d)", gc.box_h, gp.box_h);
+    st_check(st, lv_font_get_line_height(wf) == lv_font_get_line_height(ra_font_body), "wrapper keeps the body line height");
+    st_check(st, ra_rich_encode(' ', RA_RICH_ITALIC) == ' ' && ra_rich_encode(',', RA_RICH_BOLD) == ',',
+             "break characters stay plain (lines wrap like plain text)");
+
+    /* 2. Rows: composed text, font, inset, rule; heights measured as drawn. */
+    lv_obj_t *w = fg_show_sentence(st, app, s_em);
+    st_check(st, w && lv_obj_get_style_text_font(w, LV_PART_MAIN) == wf, "italic line uses the wrapper face");
+    st_check(st, w && rich_first_cp(lv_label_get_text(w)) >= 0xF0000, "'Every evening' drawn italic (private codepoints)");
+    w = fg_show_sentence(st, app, plain);
+    st_check(st, w && lv_obj_get_style_text_font(w, LV_PART_MAIN) == ra_font_body && lv_label_get_text(w) == lc->texts[plain],
+             "plain line keeps the body face and the borrowed text");
+    st_shot(st, app, "90_rich_reader_light");
+    w = fg_show_sentence(st, app, s_li);
+    st_check(st, w && strncmp(lv_label_get_text(w), "\xe2\x80\xa2 ", 4) == 0, "list item starts with its bullet");
+    st_check(st, w && lv_obj_get_style_pad_left(w, LV_PART_MAIN) == RA_UI_SENT_PAD_H + RA_RICH_INDENT_LIST, "list item inset");
+    w = fg_show_sentence(st, app, s_q);
+    st_check(st, w && lv_obj_get_style_pad_left(w, LV_PART_MAIN) == RA_UI_SENT_PAD_H + RA_RICH_INDENT_QUOTE &&
+             lv_obj_get_style_border_side(w, LV_PART_MAIN) == LV_BORDER_SIDE_LEFT &&
+             lv_obj_get_style_border_width(w, LV_PART_MAIN) == RA_RICH_RULE_W, "block quote inset with a left rule");
+    w = fg_show_sentence(st, app, s_td);
+    st_check(st, w && lv_obj_get_style_pad_left(w, LV_PART_MAIN) > RA_UI_SENT_PAD_H + RA_RICH_INDENT_QUOTE,
+             "second table column indented past the first");
+    w = fg_show_sentence(st, app, s_h);
+    st_check(st, w && rich_first_cp(lv_label_get_text(w)) == ra_rich_encode('T', RA_RICH_BOLD), "bold-only paragraph is a bold heading");
+    int fits = 1;
+    for(int s = 0; s < lc->ch.sentence_count; s++) {
+        lv_obj_t *r = fg_show_sentence(st, app, s);
+        if(r == NULL || ra_ui_inline_slot(ui, s) >= 0) continue;
+        lv_obj_update_layout(r);
+        int32_t th = lv_obj_get_self_height(r), ch_h = lv_obj_get_content_height(r);
+        if(th > ch_h) { fits = 0; st_out(st, "rich: row %d text %d px > content %d px", s, (int)th, (int)ch_h); }
+    }
+    st_check(st, fits, "every row's drawn text fits its measured height");
+    st_check(st, ra_ui_layout_overflow_px(ui) == 0, "no overflow (%d)", ra_ui_layout_overflow_px(ui));
+    fg_show_sentence(st, app, s_q);
+    st_shot(st, app, "90_rich_blocks_light");
+
+    /* 3. Footnote: a real pointer tap on the marker opens the sheet. */
+    lv_obj_t *fw = fg_show_sentence(st, app, s_fn);
+    advance_ms(st, app, 50);
+    lv_point_t mp = { 0, 0 };
+    int note = 0;
+    int have = fw && ra_ui_note_marker_point(ui, s_fn, 0, &mp, &note);
+    st_check(st, have && note == 1, "footnote marker on screen (%d,%d) for note %d", (int)mp.x, (int)mp.y, note);
+    int32_t ms0 = ra_ui_state(ui)->media_ms;
+    int32_t y0 = ra_ui_scroll_y(ui);
+    uint32_t opens0 = ra_ui_note_opens(ui);
+    if(have) ptr_tap(app, mp.x, mp.y);
+    advance_ms(st, app, 100);
+    st_check(st, ra_ui_note_open(ui) == 1 && ra_ui_note_opens(ui) == opens0 + 1, "tap on the marker opens note 1");
+    st_check(st, ra_ui_state(ui)->media_ms == ms0 && ra_ui_scroll_y(ui) == y0, "no seek and no scroll (stays on the page)");
+    const char *nl = NULL, *nt = NULL;
+    st_check(st, ra_rich_note(&lc->rich, 1, &nl, &nt) && strstr(nt, "twelve boats") != NULL, "note text from notes.xhtml");
+    st_shot(st, app, "91_rich_note_light");
+    advance_ms(st, app, 2000);
+    st_check(st, ra_ui_note_open(ui) == 1, "the sheet stays (no timer closes it)");
+    ra_theme_set(RA_THEME_DARK);
+    ra_ui_apply_theme(ui);
+    advance_ms(st, app, 50);
+    {
+        lv_obj_t *nsh = ra_ui_note_sheet(ui);
+        lv_area_t na;
+        if(nsh) lv_obj_get_coords(nsh, &na);
+        st_check(st, nsh && (mp.y < na.y1 || mp.y > na.y2), "the sheet leaves the marker's line visible (marker y %d, sheet %d..%d)",
+                 (int)mp.y, nsh ? (int)na.y1 : -1, nsh ? (int)na.y2 : -1);
+        st_check(st, ra_depth_set() == 1, "dark: the sheet draws the dark depth assets");
+    }
+    st_shot(st, app, "91_rich_note_dark");
+    ptr_tap(app, 120, 120);
+    advance_ms(st, app, 50);
+    st_check(st, ra_ui_note_open(ui) == 0, "a tap on the dimmed page closes the sheet");
+    st_check(st, ra_ui_state(ui)->media_ms == ms0, "closing tap does not seek");
+    fg_show_sentence(st, app, s_em);
+    st_shot(st, app, "90_rich_reader_dark");
+    fg_show_sentence(st, app, s_q);
+    st_shot(st, app, "90_rich_blocks_dark");
+    ra_theme_set(RA_THEME_LIGHT);
+    ra_ui_apply_theme(ui);
+    advance_ms(st, app, 50);
+
+    /* 4. Elsewhere on the same sentence a tap still seeks to it. */
+    fw = fg_show_sentence(st, app, s_fn);
+    if(fw) {
+        lv_area_t a;
+        lv_obj_get_coords(fw, &a);
+        ptr_tap(app, 40, (a.y1 + a.y2) / 2);
+        advance_ms(st, app, 100);
+    }
+    st_check(st, ra_ui_note_open(ui) == 0 && ra_ui_state(ui)->active_sentence == s_fn,
+             "a tap away from the marker seeks the sentence (active %d)", (int)ra_ui_state(ui)->active_sentence);
+
+    /* 5. ch02: italic CSS class, numbered list. */
+    app_switch_chapter(app, 1);
+    advance_ms(st, app, 100);
+    lc = app_loaded(app);
+    int s_it = rich_find(lc, "The gulls"), s_n1 = rich_find(lc, "First the bell"), s_n2 = rich_find(lc, "Then the lamp");
+    lv_obj_t *a1 = s_n1 >= 0 ? fg_show_sentence(st, app, s_n1) : NULL;
+    st_check(st, a1 && strncmp(lv_label_get_text(a1), "1. ", 3) == 0, "numbered list '1. '");
+    lv_obj_t *a2 = s_n2 >= 0 ? fg_show_sentence(st, app, s_n2) : NULL;
+    st_check(st, a2 && strncmp(lv_label_get_text(a2), "2. ", 3) == 0, "numbered list '2. '");
+    lv_obj_t *ai = s_it >= 0 ? fg_show_sentence(st, app, s_it) : NULL;
+    st_check(st, ai && rich_first_cp(lv_label_get_text(ai)) == ra_rich_encode('T', RA_RICH_ITALIC), "CSS italic class");
+    st_check(st, ra_ui_note_open(ui) == 0, "chapter change leaves no sheet");
+    st_step_end(st, id, fb, app, "styles, blocks, footnote sheet opens on marker tap, closes on tap");
+    ptr_detach();
+    app_destroy(app);
+    ra_theme_set(RA_THEME_LIGHT);
 }
 
 static int sw_gap(lv_obj_t *a, lv_obj_t *b)
@@ -8270,6 +8466,12 @@ int selftest_run(const selftest_opts_t *opts)
                app_loaded(app)->max_page_used_px, RA_UI_PAGE_BUDGET);
     }
 
+    if(getenv("RA_SELFTEST_ONLY") && strcmp(getenv("RA_SELFTEST_ONLY"), "rich") == 0) {
+        step_rich_text(&st, &base);
+        int ok1 = st.failures == 0;
+        st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps)", ok1 ? "PASS" : "FAIL", st.checks, st.failures, st.steps);
+        return ok1 ? 0 : 1;
+    }
     st_shot(&st, app, "00_initial_paused");
     step_start_narration(&st, app);
     step_page_boundary(&st, app);
@@ -8333,6 +8535,8 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* ---------------- Phase P: inline images ---------------- */
     step_inline_images(&st, &base);
+    /* ---------------- Phase P2: F5 rich text ---------------- */
+    step_rich_text(&st, &base);
     /* ---------------- Phase Q: F11 interactive transitions ---------------- */
     step_transitions(&st, &base);
 

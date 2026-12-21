@@ -36,6 +36,7 @@
 #include "ra_setpanel.h"
 #include "ra_search.h"
 #include "ra_inline.h"
+#include "ra_rich.h"
 #include "ra_transition.h"
 #include "ra_present.h"
 #include "ra_depth.h"
@@ -77,6 +78,13 @@ typedef struct {
     int figure;      /* F2 marker row: never highlighted, opens the viewer */
     int h;           /* height set on the label (the row's measured height) */
     int img;         /* inline image row (an empty label holds the image) */
+    /* F5 rich rows: the label's font, inset and rule as bound, and the
+     * character index of each footnote marker in its composed text. */
+    const lv_font_t *font;
+    int indent, rule;
+    int nmarks;
+    uint32_t mark[RA_RICH_MAX_REFS];
+    uint16_t mark_note[RA_RICH_MAX_REFS];
 } page_label_t;
 
 /* Motion modes of the column (one timer, only while something moves). */
@@ -268,6 +276,11 @@ struct ra_ui {
     const uint8_t *para_start;
     const uint8_t *figure_slot;
     const ra_inline_map_t *inline_map;   /* "[Image K]" rows (ui/ra_inline.h) */
+    const ra_rich_map_t *rich;           /* F5 styles, blocks and footnotes (ui/ra_rich.h) */
+    lv_obj_t *note_scrim, *note_sheet, *note_title, *note_body;   /* F5 footnote sheet, made on first use */
+    int note_open;                       /* 1-based note shown, 0 = closed */
+    int note_top, note_from_y;           /* sheet at the top; y of the marker tapped */
+    uint32_t stat_note_opens;
     ra_inline_view_t *inl;
     int chapter_serial;
     int built_serial;
@@ -1116,6 +1129,12 @@ int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
     attrs.line_space = RA_UI_TEXT_LINE_SPACE;
     attrs.max_width = RA_UI_SENT_TEXT_W;
     int pitch = lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE;
+    /* F5: a styled row is measured as it is drawn: its composed text, its
+     * font and its inset (one composed row at a time, kept across slices). */
+    static char comp[RA_RICH_COMPOSE_CAP];
+    static int comp_s = -1;
+    static const ra_pagination_t *comp_p;
+    static int comp_ok;
 
     for(int line = 0; line < LINES_PER_SLICE && p->sentence < ch->sentence_count; line++) {
         int i = p->sentence;
@@ -1128,10 +1147,28 @@ int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
         else if(p->figure_slot && p->figure_slot[i]) h = RA_UI_FIG_ROW_H;
         else {
             const char *shown = texts[i];
+            const lv_font_t *font = ra_font_body;
+            attrs.max_width = RA_UI_SENT_TEXT_W;
+            if(ra_rich_has(p->rich, i)) {
+                ra_rich_row_t rr;
+                ra_rich_row(p->rich, i, &rr);
+                font = rr.font;
+                /* The left rule is LVGL border space: it narrows the content too. */
+                attrs.max_width = RA_UI_SENT_TEXT_W - rr.indent - (rr.rule ? RA_RICH_RULE_W : 0);
+                if(rr.styled) {
+                    if(p->byte_offset == 0 || comp_s != i || comp_p != p) {
+                        comp_ok = ra_rich_compose(p->rich, i, shown, comp, (int)sizeof comp, NULL, NULL, NULL, 0) >= 0;
+                        comp_s = i;
+                        comp_p = p;
+                    }
+                    if(comp_ok) shown = comp;
+                }
+            }
+            pitch = lv_font_get_line_height(font) + RA_UI_TEXT_LINE_SPACE;
             const char *text = shown ? shown + p->byte_offset : "";
             p->rows++;
             if(*text) {
-                uint32_t n = lv_text_get_next_line(text, LV_TEXT_LEN_MAX, ra_font_body, NULL, &attrs);
+                uint32_t n = lv_text_get_next_line(text, LV_TEXT_LEN_MAX, font, NULL, &attrs);
                 if(!n) return RA_ERR_ARG;
                 p->byte_offset += n;
                 if(text[n]) continue;                      /* more lines of this item */
@@ -1174,6 +1211,14 @@ int ra_ui_paginate_ex(ra_chapter_t *ch, const char *const *texts,
                       const uint8_t *para_start, const uint8_t *figure_slot,
                       const struct ra_inline_map *inline_map, int *out_max_used_px)
 {
+    return ra_ui_paginate_rich(ch, texts, para_start, figure_slot, inline_map, NULL, out_max_used_px);
+}
+
+int ra_ui_paginate_rich(ra_chapter_t *ch, const char *const *texts,
+                        const uint8_t *para_start, const uint8_t *figure_slot,
+                        const struct ra_inline_map *inline_map, const struct ra_rich_map *rich,
+                        int *out_max_used_px)
+{
     /* About 8 KB: off the caller's stack and the LVGL heap. One layout at a
      * time (chapter open or font change on the UI thread). */
     static ra_pagination_t scratch;
@@ -1181,6 +1226,7 @@ int ra_ui_paginate_ex(ra_chapter_t *ch, const char *const *texts,
     lv_memzero(p, sizeof *p);
     p->figure_slot = figure_slot;
     p->inline_map = inline_map;
+    p->rich = rich;
     int rc;
     while((rc = ra_ui_paginate_step(ch, texts, para_start, p)) > 0) ra_w_yield();
     if(out_max_used_px) *out_max_used_px = rc == 0 ? p->max_px : 0;
@@ -1454,6 +1500,39 @@ static void set_marker(ra_ui_t *ui, page_label_t *pl, int fig)
     }
 }
 
+/* F5: font, inset and left rule of a text row (s < 0: a figure or image
+ * row, which keeps the body font and its own border). Writes only on a
+ * change, so rebinding a plain row costs nothing. */
+static void row_style(ra_ui_t *ui, page_label_t *pl, int s)
+{
+    ra_rich_row_t rr;
+    ra_rich_row(s >= 0 ? ui->rich : NULL, s, &rr);
+    lv_obj_t *l = pl->obj;
+    pl->nmarks = 0;
+    if(pl->font != rr.font) {
+        lv_obj_set_style_text_font(l, rr.font, 0);
+        pl->font = rr.font;
+        ui->stat_lv_sets++;
+    }
+    if(s < 0) {
+        if(pl->rule) lv_obj_set_style_border_side(l, LV_BORDER_SIDE_FULL, 0);
+        pl->rule = 0;
+        pl->indent = 0;
+        return;
+    }
+    if(pl->indent != rr.indent) {
+        lv_obj_set_style_pad_left(l, RA_UI_SENT_PAD_H + rr.indent, 0);
+        pl->indent = rr.indent;
+    }
+    if(pl->rule != rr.rule) {
+        lv_obj_set_style_border_side(l, rr.rule ? LV_BORDER_SIDE_LEFT : LV_BORDER_SIDE_FULL, 0);
+        lv_obj_set_style_border_width(l, rr.rule ? RA_RICH_RULE_W : 0, 0);
+        lv_obj_set_style_border_color(l, HEX(COL_LINE), 0);
+        lv_obj_set_style_border_post(l, false, 0);
+        pl->rule = rr.rule;
+    }
+}
+
 /* Top padding of an item: a figure row centres its one line in 44 px. */
 static int item_pad_top(int para, int fig)
 {
@@ -1480,6 +1559,7 @@ static void bind_row(ra_ui_t *ui, page_label_t *pl, int s)
     }
     lv_obj_set_y(l, row_top(ui, s));
     int img = !fig && ra_inline_row_h(ui->inline_map, s) > 0;
+    row_style(ui, pl, fig || img ? -1 : s);
     if(img || pl->img) ui->img_dirty = 1;
     pl->img = img;
     if(fig) {
@@ -1488,6 +1568,15 @@ static void bind_row(ra_ui_t *ui, page_label_t *pl, int s)
                       marker_text((const char *const *)ui->texts, ui->chapter->sentence_count, s, mb, (int)sizeof(mb)),
                       ra_font_body, FIG_TEXT_W, 1);
         lv_label_set_text(l, fit);
+    }
+    else if(!img && ra_rich_has(ui->rich, s)) {
+        /* F5: one composed copy per bind (the label owns it). */
+        static char comp[RA_RICH_COMPOSE_CAP];
+        int nm = 0;
+        if(ra_rich_compose(ui->rich, s, ui->texts[s], comp, (int)sizeof comp, pl->mark, pl->mark_note, &nm, RA_RICH_MAX_REFS) >= 0)
+            lv_label_set_text(l, comp);
+        else lv_label_set_text_static(l, ui->texts[s] ? ui->texts[s] : "");
+        pl->nmarks = nm;
     }
     else lv_label_set_text_static(l, img ? "" : (ui->texts[s] ? ui->texts[s] : ""));
     ui->stat_lv_sets++;
@@ -1906,7 +1995,7 @@ static void col_layout(ra_ui_t *ui)
     for(int s = 0; s < ch->sentence_count && !missing; s++) missing = ch->sentence_h[s] == 0;
     if(missing) {
         int16_t page = ui->st.page;
-        ra_ui_paginate_ex(ch, ui->texts, ui->para_start, ui->figure_slot, ui->inline_map, NULL);
+        ra_ui_paginate_rich(ch, ui->texts, ui->para_start, ui->figure_slot, ui->inline_map, ui->rich, NULL);
         ui->st.page = page;
     }
     int32_t y = 0;
@@ -2107,7 +2196,7 @@ int ra_ui_apply_fonts(ra_ui_t *ui)
         int anchor = row_count(ui) > 0 ? row_at(ui, ui->scroll) : -1;
         int32_t rel = anchor >= 0 ? row_top(ui, anchor) - ui->scroll : 0;
         motion_stop(ui);
-        if(ra_ui_paginate_ex(ch, ui->texts, ui->para_start, ui->figure_slot, ui->inline_map, NULL) == 0) {
+        if(ra_ui_paginate_rich(ch, ui->texts, ui->para_start, ui->figure_slot, ui->inline_map, ui->rich, NULL) == 0) {
             ui->st.follow = (uint8_t)follow;
         }
         col_layout(ui);
@@ -3056,6 +3145,8 @@ void ra_ui_open_chapter(ra_ui_t *ui, ra_chapter_t *ch,
     ui->para_start = para_start;
     ui->figure_slot = opts->figure_slot;
     ui->inline_map = opts->inline_map;
+    ui->rich = opts->rich;
+    ra_ui_close_note(ui);
     ra_inline_view_bind(ui->inl, ui->inline_map);
     ui->chapter_serial++;
     ui->built_serial = -1;
@@ -4446,6 +4537,179 @@ static void drag_release(ra_ui_t *ui, int32_t y)
 
 /* The text column: tap by y (7.3), the pressed tint, the 600 ms hold, and
  * (F12) the vertical drag that scrolls the column. */
+/* ---- F5 footnote sheet -----------------------------------------------------
+ * A tap on a footnote marker raises a small sheet over the bottom of the
+ * page with the note text; the page stays where it is (no navigation). Any
+ * tap (on the sheet or the dimmed page) or Back closes it. Made on first
+ * use and then only hidden, so a closed sheet costs nothing; it is static
+ * while open (no timer, no animation). */
+#define NOTE_PAD        16
+#define NOTE_TITLE_H    22
+#define NOTE_MAX_H      (RA_UI_H - 120)
+#define NOTE_RADIUS     12
+
+static void note_event_cb(lv_event_t *e)
+{
+    ra_ui_t *ui = lv_event_get_user_data(e);
+    if(ui != NULL && lv_event_get_code(e) == LV_EVENT_CLICKED) ra_ui_close_note(ui);
+}
+
+/* An L3 sheet (depth-system.md): the lit edge on the side facing the page,
+ * the baked sheet body. Drawn only when LVGL redraws it (opening). */
+static void note_draw_cb(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_current_target(e);
+    ra_ui_t *ui = lv_event_get_user_data(e);
+    int top = ui != NULL && ui->note_top;
+    if(lv_event_get_code(e) == LV_EVENT_REFR_EXT_DRAW_SIZE) {
+        lv_event_set_ext_draw_size(e, 10);
+        return;
+    }
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    if(top) {
+        lv_area_t p = { a.x1, a.y2 + 1, a.x2, a.y2 + 10 };
+        ra_depth_edge(layer, &p, RA_DE_L3_DOWN);
+    }
+    else {
+        lv_area_t p = { a.x1, a.y1 - 10, a.x2, a.y1 - 1 };
+        ra_depth_edge(layer, &p, RA_DE_L3_UP);
+    }
+    ra_depth_body(layer, &a, RA_DK_SHEET);
+}
+
+static void note_build(ra_ui_t *ui)
+{
+    if(ui->note_scrim != NULL) return;
+    lv_obj_t *s = lv_obj_create(ui->root);
+    lv_obj_remove_style_all(s);
+    lv_obj_set_pos(s, 0, 0);
+    lv_obj_set_size(s, RA_UI_W, RA_UI_H);
+    lv_obj_set_style_bg_color(s, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(s, RA_DEPTH_DIM_OPA, 0);
+    lv_obj_add_flag(s, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s, note_event_cb, LV_EVENT_CLICKED, ui);
+    lv_obj_t *sh = lv_obj_create(s);
+    lv_obj_remove_style_all(sh);
+    lv_obj_set_width(sh, RA_UI_W);
+    lv_obj_add_event_cb(sh, note_draw_cb, LV_EVENT_DRAW_MAIN_BEGIN, ui);
+    lv_obj_add_event_cb(sh, note_draw_cb, LV_EVENT_REFR_EXT_DRAW_SIZE, ui);
+    lv_obj_remove_flag(sh, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(sh, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(sh, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_t *t = lv_label_create(sh);
+    lv_obj_remove_style_all(t);
+    lv_obj_set_pos(t, NOTE_PAD, 12);
+    lv_obj_set_style_text_font(t, ra_font_ui, 0);
+    lv_obj_set_style_text_color(t, HEX(COL_ACCENT), 0);
+    lv_obj_t *b = lv_label_create(sh);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_pos(b, NOTE_PAD, 12 + NOTE_TITLE_H);
+    lv_obj_set_width(b, RA_UI_W - 2 * NOTE_PAD);
+    lv_label_set_long_mode(b, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_text_font(b, ra_font_body, 0);
+    lv_obj_set_style_text_line_space(b, RA_UI_TEXT_LINE_SPACE, 0);
+    lv_obj_set_style_text_color(b, HEX(COL_INK_BODY), 0);
+    ui->note_scrim = s;
+    ui->note_sheet = sh;
+    ui->note_title = t;
+    ui->note_body = b;
+}
+
+int ra_ui_open_note(ra_ui_t *ui, int note)
+{
+    const char *label, *text;
+    if(ui == NULL || !ra_rich_note(ui->rich, note, &label, &text)) return 0;
+    note_build(ui);
+    char title[32];
+    int ll = 0;
+    while(label[ll] && label[ll] != '\t' && ll < 8) ll++;
+    lv_snprintf(title, sizeof title, "Note %.*s", ll, label);
+    lv_label_set_text(ui->note_title, title);
+    lv_label_set_text(ui->note_body, text);
+    lv_obj_set_style_text_font(ui->note_body, ra_font_body, 0);
+    lv_point_t sz;
+    lv_text_get_size(&sz, text, ra_font_body, 0, RA_UI_TEXT_LINE_SPACE, RA_UI_W - 2 * NOTE_PAD, LV_TEXT_FLAG_NONE);
+    int body_h = sz.y;
+    int h = 12 + NOTE_TITLE_H + body_h + NOTE_PAD + 8;
+    if(h > NOTE_MAX_H) {
+        h = NOTE_MAX_H;
+        body_h = h - (12 + NOTE_TITLE_H + NOTE_PAD + 8);
+    }
+    lv_obj_set_height(ui->note_body, body_h);
+    /* Bottom by default; from the top when it would cover the marker that
+     * opened it, so the note never hides the line it belongs to. */
+    ui->note_top = ui->note_from_y > RA_UI_H - h - 12;
+    lv_obj_set_height(ui->note_sheet, h);
+    lv_obj_set_pos(ui->note_sheet, 0, ui->note_top ? 0 : RA_UI_H - h);
+    lv_obj_refresh_ext_draw_size(ui->note_sheet);
+    lv_obj_move_foreground(ui->note_scrim);
+    lv_obj_remove_flag(ui->note_scrim, LV_OBJ_FLAG_HIDDEN);
+    ui->note_open = note;
+    ui->stat_note_opens++;
+    ui_status(ui, "footnote opened");
+    return 1;
+}
+
+void ra_ui_close_note(ra_ui_t *ui)
+{
+    if(ui == NULL || !ui->note_open) return;
+    ui->note_open = 0;
+    if(ui->note_scrim) lv_obj_add_flag(ui->note_scrim, LV_OBJ_FLAG_HIDDEN);
+    ui_status(ui, "footnote closed");
+}
+
+int ra_ui_note_open(const ra_ui_t *ui) { return ui ? ui->note_open : 0; }
+lv_obj_t *ra_ui_note_sheet(const ra_ui_t *ui) { return ui ? ui->note_sheet : NULL; }
+uint32_t ra_ui_note_opens(const ra_ui_t *ui) { return ui ? ui->stat_note_opens : 0; }
+
+/* Screen point of footnote marker k of a bound sentence (its glyph centre). */
+int ra_ui_note_marker_point(const ra_ui_t *ui, int sentence, int k, lv_point_t *out, int *note)
+{
+    if(ui == NULL || out == NULL) return 0;
+    for(int i = 0; i < ui->label_capacity; i++) {
+        const page_label_t *pl = &ui->page_labels[i];
+        if(pl->sentence != sentence || k < 0 || k >= pl->nmarks) continue;
+        lv_point_t pt;
+        lv_area_t cc;
+        lv_obj_update_layout(pl->obj);
+        lv_label_get_letter_pos(pl->obj, pl->mark[k], &pt);
+        lv_obj_get_content_coords(pl->obj, &cc);
+        const lv_font_t *f = lv_obj_get_style_text_font(pl->obj, LV_PART_MAIN);
+        out->x = cc.x1 + pt.x + 3;
+        out->y = cc.y1 + pt.y + lv_font_get_line_height(f) / 3;
+        if(note) *note = pl->mark_note[k];
+        return 1;
+    }
+    return 0;
+}
+
+/* A tap within reach of a footnote marker opens its note (the hit box is
+ * 32 x (line + 16) px around the small raised label). */
+static int note_hit(ra_ui_t *ui, int x, int y)
+{
+    if(ui->rich == NULL || ui->rich->notes == 0) return 0;
+    int s = ra_ui_column_hit(ui, y);
+    if(s < 0 || !ra_rich_has(ui->rich, s)) return 0;
+    for(int k = 0; k < RA_RICH_MAX_REFS; k++) {
+        lv_point_t p;
+        int note = 0;
+        if(!ra_ui_note_marker_point(ui, s, k, &p, &note)) break;
+        int dx = x - p.x, dy = y - p.y;
+        if(dx < 0) dx = -dx;
+        if(dy < 0) dy = -dy;
+        if(dx <= 16 && dy <= 18) {
+            ui->note_from_y = p.y;
+            int ok = ra_ui_open_note(ui, note);
+            ui->note_from_y = 0;
+            return ok;
+        }
+    }
+    return 0;
+}
+
 static void text_area_event_cb(lv_event_t *e)
 {
     ra_ui_t *ui = lv_event_get_user_data(e);
@@ -4579,6 +4843,7 @@ static void text_area_event_cb(lv_event_t *e)
             ui_status(ui, "tap dropped: the text moved under the finger");
             return;
         }
+        if(note_hit(ui, (int)ui->sw.x0, y)) return;
         ra_ui_on_column_tap(ui, y);
     }
 }

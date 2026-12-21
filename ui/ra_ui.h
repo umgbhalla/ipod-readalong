@@ -320,6 +320,11 @@ typedef struct {
      * "[Image K]" lines listed there render as image rows of their own
      * height; they are not sentences (no highlight, taps ignored). */
     const struct ra_inline_map *inline_map;
+    /* Optional, borrowed (F5): the chapter's rich sidecar (ui/ra_rich_map.h).
+     * Styled lines draw with synthetic italic/bold/small caps/sup, headings
+     * in the heading face, quotes/lists/cells inset with a rule; footnote
+     * markers open a note sheet on tap. NULL = every line plain. */
+    const struct ra_rich_map *rich;
 } ra_ui_open_opts_t;
 
 typedef struct ra_ui ra_ui_t;
@@ -345,6 +350,20 @@ int ra_ui_paginate_with_figures(ra_chapter_t *ch, const char *const *texts,
 int ra_ui_paginate_ex(ra_chapter_t *ch, const char *const *texts,
                       const uint8_t *para_start, const uint8_t *figure_slot,
                       const struct ra_inline_map *inline_map, int *out_max_used_px);
+/* Same, with the F5 rich sidecar (NULL = plain). */
+int ra_ui_paginate_rich(ra_chapter_t *ch, const char *const *texts,
+                        const uint8_t *para_start, const uint8_t *figure_slot,
+                        const struct ra_inline_map *inline_map, const struct ra_rich_map *rich,
+                        int *out_max_used_px);
+/* F5 footnotes: open note k (1-based) of the bound chapter in the note sheet,
+ * close it, query it. A host calls ra_ui_close_note on Back. */
+int ra_ui_open_note(ra_ui_t *ui, int note);
+void ra_ui_close_note(ra_ui_t *ui);
+int ra_ui_note_open(const ra_ui_t *ui);
+uint32_t ra_ui_note_opens(const ra_ui_t *ui);
+lv_obj_t *ra_ui_note_sheet(const ra_ui_t *ui);   /* NULL until first opened */
+/* Screen point of footnote marker k of a sentence on screen; 0 if none. */
+int ra_ui_note_marker_point(const ra_ui_t *ui, int sentence, int k, lv_point_t *out, int *note);
 /* Same page map, one slice per call. Zero scratch at the start and after
  * a font or text change. Returns 1 for more, 0 on success, negative on error. */
 int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,

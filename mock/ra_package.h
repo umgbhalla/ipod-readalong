@@ -14,6 +14,7 @@
 
 #include "readalong.h"
 #include "ra_inline_map.h"
+#include "ra_rich_map.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -97,6 +98,8 @@ typedef struct {
     /* Inline images: chapters/chNN.imgs next to the text ("[Image K]" lines). */
     ra_inline_map_t inl;
     int word_rows, word_rows_bad;  /* .words rows attached / skipped */
+    /* F5: chapters/chNN.rich / .notes next to the text (styles, footnotes). */
+    ra_rich_map_t rich;
 } ra_loaded_chapter_t;
 
 /* F2: one figure of the book (Contents Figures section): its chapter, the N

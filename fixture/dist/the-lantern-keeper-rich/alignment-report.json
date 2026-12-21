@@ -1,0 +1,156 @@
+{
+  "version": 1,
+  "book_id": "the-lantern-keeper-rich",
+  "mode": "smil",
+  "audio_file": "audio/narration.mp3",
+  "audio_copied": false,
+  "duration_ms": 48624,
+  "summary": {
+    "chapters_packed": 2,
+    "chapters_skipped": 0,
+    "sentences": 22,
+    "figure_markers": 0,
+    "inline_images": 0,
+    "narrated_sentences": 9,
+    "unmatched_epub_sentences": 13,
+    "unmatched_narration_spans": 0,
+    "cue_rows": 9
+  },
+  "skipped_chapters": [],
+  "chapters_without_cues": [],
+  "duplicate_sentences_skipped": [],
+  "chapters": [
+    {
+      "id": "ch01",
+      "order": 1,
+      "source": "OEBPS/ch01.xhtml",
+      "title": "The Light on the Point",
+      "sentences": 14,
+      "figure_markers": 0,
+      "inline_images": 0,
+      "narrated_sentences": 5,
+      "unmatched_epub": [
+        "The Keeper’s Rules",
+        "Trim the wick at dusk.",
+        "Polish the glass at noon and wind the clockwork.",
+        "A light that is kept is a promise that is kept.",
+        "The stair had 102 steps, and every one of them was worn.",
+        "Dusk",
+        "Light the lamp.",
+        "Dawn",
+        "Put it out."
+      ],
+      "narration_unmatched": [],
+      "start_ms": 0,
+      "end_ms": 25362
+    },
+    {
+      "id": "ch02",
+      "order": 2,
+      "source": "OEBPS/ch02.xhtml",
+      "title": "A Storm on the Water",
+      "sentences": 8,
+      "figure_markers": 0,
+      "inline_images": 0,
+      "narrated_sentences": 4,
+      "unmatched_epub": [
+        "She whispered a quiet promise to the dark and restless water.",
+        "The gulls were the only ones who never thanked her.",
+        "First the bell.",
+        "Then the lamp."
+      ],
+      "narration_unmatched": [],
+      "start_ms": 28475,
+      "end_ms": 48124
+    }
+  ],
+  "unmatched_epub": [
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "The Keeper’s Rules"
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Trim the wick at dusk."
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Polish the glass at noon and wind the clockwork."
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "A light that is kept is a promise that is kept."
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "The stair had 102 steps, and every one of them was worn."
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Dusk"
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Light the lamp."
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Dawn"
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "Put it out."
+    },
+    {
+      "chapter": "ch02",
+      "source": "OEBPS/ch02.xhtml",
+      "text": "She whispered a quiet promise to the dark and restless water."
+    },
+    {
+      "chapter": "ch02",
+      "source": "OEBPS/ch02.xhtml",
+      "text": "The gulls were the only ones who never thanked her."
+    },
+    {
+      "chapter": "ch02",
+      "source": "OEBPS/ch02.xhtml",
+      "text": "First the bell."
+    },
+    {
+      "chapter": "ch02",
+      "source": "OEBPS/ch02.xhtml",
+      "text": "Then the lamp."
+    }
+  ],
+  "unmatched_narration": [],
+  "glyphs": {
+    "non_ascii": {
+      "U+2019": 1
+    },
+    "uncovered": {},
+    "fonts": "ra_fonts.json"
+  },
+  "figures": {
+    "count": 0,
+    "figures": [],
+    "skipped": []
+  },
+  "inline_images": {
+    "count": 0,
+    "files": 0,
+    "bytes": 0,
+    "images": []
+  },
+  "warnings": [
+    "audio was not copied (pass --copy-audio); manifest declares 'audio/narration.mp3' - place the DRM-free audio there before validate"
+  ]
+}

@@ -93,6 +93,7 @@ typedef struct {
     uint32_t text_len;           /* current sentence's bytes, 0 until a split needs it */
     const uint8_t *figure_slot;  /* borrowed for this pass, NULL for plain text */
     const struct ra_inline_map *inline_map;  /* image rows (ui/ra_inline.h), NULL for none */
+    const struct ra_rich_map *rich;          /* F5 styled rows (ui/ra_rich_map.h), NULL for none */
     uint16_t starts[RA_MAX_SENTENCES];
     uint32_t heights[RA_MAX_SENTENCES];   /* F12 column row heights */
     uint32_t offsets[RA_MAX_PAGES];

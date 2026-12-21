@@ -410,6 +410,7 @@ class _XhtmlExtractor(HTMLParser):
         self.block_caption = []   # parallel to blocks: flushed inside a caption element
         self.block_cont = []      # parallel to blocks: text after an image inside the same block
         self.img_split = False    # an image just split a text block
+        self.ref_stack = []       # open footnote references: [tag, nested same tags]
 
     def _in_caption(self) -> bool:
         return any(len(rec) > 3 and rec[3] for rec in self.stack)
@@ -467,6 +468,14 @@ class _XhtmlExtractor(HTMLParser):
             self.skip_depth += 1
             return
         if self.skip_depth > 0:
+            if self.ref_stack and tag == self.ref_stack[-1][0]:
+                self.ref_stack[-1][1] += 1
+            return
+        if attr.get("class") == "en-ref" or attr.get("href", "").startswith("#fn"):
+            # A footnote reference (leaf-duet's rule, tools/epub_images.py):
+            # its label is not part of the sentence; F5 draws it as a marker.
+            self.skip_depth += 1
+            self.ref_stack.append([tag, 0])
             return
         if tag == "br":
             self.buf.append(" ")
@@ -537,6 +546,13 @@ class _XhtmlExtractor(HTMLParser):
 
     def handle_endtag(self, tag):
         tag = tag.lower()
+        if self.ref_stack and tag == self.ref_stack[-1][0]:
+            if self.ref_stack[-1][1]:
+                self.ref_stack[-1][1] -= 1
+            else:
+                self.ref_stack.pop()
+                self.skip_depth = max(0, self.skip_depth - 1)
+            return
         if tag == "title":
             self.in_title = False
             return
@@ -3345,6 +3361,20 @@ def cmd_pack(args, *, stream=None) -> int:
     fig_total = 0
     fig_report = []
     inl_total, inl_state, inl_report = 0, {}, []
+    rich_by_file, rich_total, notes_total = None, 0, 0
+    if getattr(args, "rich", True):
+        # F5: emphasis, block kinds and footnotes (tools/epub_rich.py). Optional:
+        # any failure packs the book plain.
+        try:
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+            import epub_images as _ei  # noqa: E402
+            import epub_rich as _er  # noqa: E402
+            rich_by_file = {}
+            for p in _ei.scan(epub_path, rich=True)[0]:
+                rich_by_file.setdefault(p["file"], []).append(p)
+        except Exception as exc:  # noqa: BLE001
+            warnings.append("rich text left out: %s" % exc)
+            rich_by_file = None
     for c in pkg_chapters:
         text_rel = "chapters/%s.txt" % c["id"]
         cues_rel = "chapters/%s.cues" % c["id"]
@@ -3377,6 +3407,12 @@ def cmd_pack(args, *, stream=None) -> int:
             mc["figure_count"] = len(rows_f)
         if c.get("inline"):
             inl_total += write_chapter_inline(out_dir, c["id"], text_rel, c["inline"], inl_state, mc, inl_report)
+        if rich_by_file and rich_by_file.get(c["source"]):
+            lines = [[clean_text(s) for s in para if clean_text(s)] for para in c["paragraphs"]]
+            rows = _er.chapter_rows(rich_by_file[c["source"]], lines, is_figure_label)
+            nr, nn = _er.write_chapter(out_dir, c["id"], text_rel, rows, make_text_id, mc)
+            rich_total += nr
+            notes_total += nn
         manifest_chapters.append(mc)
     epub_zip.close()
 
@@ -3392,6 +3428,8 @@ def cmd_pack(args, *, stream=None) -> int:
         "chapters": manifest_chapters,
         "source": {"epub_sha256": epub_sha, "audio_sha256": audio_sha, "alignment": align_source},
     }
+    if rich_total:
+        manifest["book"]["rich"] = {"format": "ra-rich-1", "rows": rich_total, "notes": notes_total}
     if stream is not None:
         file = manifest["audio"]["files"][0]
         file["stream"] = stream
@@ -3801,6 +3839,103 @@ def _validate_chapter_inline(pkg_dir: str, ch: dict, cctx: str, cid: str, sent_l
     return n
 
 
+RICH_BLOCK_RE = re.compile(r"(h=[1-3]|q|li=[1-3]:[^;\t]{0,7}|td=[0-9]+:[0-9]+)")
+RICH_RUN_RE = re.compile(r"([0-9]+)-([0-9]+):([ibcpu]+)")
+RICH_REF_RE = re.compile(r"([0-9]+):([0-9]+)")
+RICH_MAX_ROWS = 640      # RA_RICH_MAX_ROWS (ui/ra_rich_map.h)
+RICH_MAX_NOTES = 96      # RA_RICH_MAX_NOTES
+RICH_MAX_BYTES = 8192    # RA_RICH_BUF_CAP: larger files lose their last rows on the device
+NOTES_MAX_BYTES = 4096   # RA_RICH_NOTES_CAP
+
+
+def _read_sidecar(pkg_dir, rel, cctx, what):
+    parts = check_safe_rel_path(rel, cctx + " " + what)
+    try:
+        with open(os.path.join(pkg_dir, *parts), "rb") as f:
+            text = f.read().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PackError("%s: cannot read %s file %r: %s" % (cctx, what, rel, exc))
+    if "\r" in text:
+        raise PackError("%s: %s file %r contains CR characters" % (cctx, what, rel))
+    return text
+
+
+def _validate_chapter_rich(pkg_dir: str, ch: dict, cctx: str, cid: str, sent_lines: dict) -> dict:
+    """F5 rich text of one chapter: chapters/chNN.rich rows name lines of the
+    chapter and give block kinds, style runs on UTF-8 boundaries of the line
+    and footnote refs into chapters/chNN.notes (docs/package-format.md)."""
+    out = {"rows": 0, "notes": 0, "warnings": []}
+    base = str(ch.get("text", "")).rsplit(".", 1)[0]
+    for key, cnt in (("rich", "rich_count"), ("notes", "note_count")):
+        if (key in ch) != (cnt in ch):
+            raise PackError("%s: %r and %r must be given together" % (cctx, key, cnt))
+    if "notes" in ch and "rich" not in ch:
+        raise PackError("%s: 'notes' needs 'rich'" % cctx)
+    if "rich" not in ch:
+        return out
+    for key, ext in (("rich", ".rich"), ("notes", ".notes")):
+        if key in ch and ch[key] != base + ext:
+            raise PackError("%s: %r must be %r (readers find it next to the text file)" % (cctx, key, base + ext))
+    note_count = _require_int(ch.get("note_count", 0), cctx + " note_count", 0)
+    if "notes" in ch:
+        ntext = _read_sidecar(pkg_dir, ch["notes"], cctx, "notes")
+        rows = [l for l in ntext.split("\n") if l]
+        for k, line in enumerate(rows, 1):
+            cols = line.split("\t")
+            if len(cols) != 3 or cols[0] != str(k) or not cols[2]:
+                raise PackError("%s: notes file %r line %d must be 'k<TAB>label<TAB>text' with k = %d" % (cctx, ch["notes"], k, k))
+        if len(rows) != note_count:
+            raise PackError("%s: note_count is %d but %r has %d rows" % (cctx, note_count, ch["notes"], len(rows)))
+        if len(rows) > RICH_MAX_NOTES or len(ntext.encode("utf-8")) > NOTES_MAX_BYTES:
+            out["warnings"].append("%s: %r exceeds the device note table (%d notes, %d bytes)" % (cctx, ch["notes"], RICH_MAX_NOTES, NOTES_MAX_BYTES))
+    rtext = _read_sidecar(pkg_dir, ch["rich"], cctx, "rich")
+    seen = set()
+    n = 0
+    for ln, line in enumerate(rtext.split("\n"), 1):
+        if not line:
+            continue
+        rctx = "%s: rich file %r line %d" % (cctx, ch["rich"], ln)
+        cols = line.split("\t")
+        if len(cols) != 4:
+            raise PackError("%s: expected 4 tab-separated fields (text_id, block, runs, notes), got %d" % (rctx, len(cols)))
+        tid, block, runs, refs = cols
+        if tid not in sent_lines:
+            raise PackError("%s: unknown text ID %r (not a line of chapter %r)" % (rctx, tid, cid))
+        if tid in seen:
+            raise PackError("%s: duplicate row for %r" % (rctx, tid))
+        seen.add(tid)
+        data = sent_lines[tid].strip().encode("utf-8")
+        if block and not all(RICH_BLOCK_RE.fullmatch(b) for b in block.split(";")):
+            raise PackError("%s: bad block %r" % (rctx, block))
+
+        def boundary(k):
+            return k == len(data) or (k < len(data) and (data[k] & 0xC0) != 0x80)
+        last = 0
+        for r in runs.split(",") if runs else []:
+            m = RICH_RUN_RE.fullmatch(r)
+            if not m:
+                raise PackError("%s: bad run %r (expected a-b:flags)" % (rctx, r))
+            a, b = int(m.group(1)), int(m.group(2))
+            if not (last <= a < b <= len(data)) or not boundary(a) or not boundary(b):
+                raise PackError("%s: run %r outside the line, overlapping or not on a character boundary" % (rctx, r))
+            last = b
+        for r in refs.split(",") if refs else []:
+            m = RICH_REF_RE.fullmatch(r)
+            if not m:
+                raise PackError("%s: bad footnote ref %r (expected byte:k)" % (rctx, r))
+            at, k = int(m.group(1)), int(m.group(2))
+            if not boundary(at) or not 1 <= k <= note_count:
+                raise PackError("%s: footnote ref %r outside the line or the notes file" % (rctx, r))
+        n += 1
+    if n != _require_int(ch["rich_count"], cctx + " rich_count", 0):
+        raise PackError("%s: rich_count is %s but %r has %d rows" % (cctx, ch["rich_count"], ch["rich"], n))
+    if n > RICH_MAX_ROWS or len(rtext.encode("utf-8")) > RICH_MAX_BYTES:
+        out["warnings"].append("%s: %r exceeds the device table (%d rows, %d bytes): later rows draw plain"
+                               % (cctx, ch["rich"], RICH_MAX_ROWS, RICH_MAX_BYTES))
+    out["rows"], out["notes"] = n, note_count
+    return out
+
+
 def validate_package(pkg_dir: str) -> dict:
     """Validate a package against every rule in docs/package-format.md.
     Raises PackError with a clear message on the first violation. Returns a
@@ -3932,6 +4067,7 @@ def validate_package(pkg_dir: str) -> dict:
     total_figures = 0
     total_inline = 0
     total_word_cues = 0
+    total_rich, total_notes, rich_warnings = 0, 0, []
     for k, ch in enumerate(chapters):
         cctx = "manifest.json: chapters[%d]" % k
         if not isinstance(ch, dict):
@@ -4107,6 +4243,10 @@ def validate_package(pkg_dir: str) -> dict:
         total_inline += n_inl
         total_word_cues += _validate_chapter_words(pkg_dir, ch, cctx, cid, sent_lines,
                                                    [(t, s, e) for t, s, e, k in rows if k == "text"])
+        rich = _validate_chapter_rich(pkg_dir, ch, cctx, cid, sent_lines)
+        total_rich += rich["rows"]
+        total_notes += rich["notes"]
+        rich_warnings.extend(rich["warnings"])
         # 'sentences' counts every text line, figure marker lines included.
         if sentences_decl != len(sent_ids):
             raise PackError("%s: manifest 'sentences' is %d but text file has %d sentences" % (cctx, sentences_decl, len(sent_ids)))
@@ -4196,6 +4336,7 @@ def validate_package(pkg_dir: str) -> dict:
         "figures": total_figures,
         "inline_images": total_inline,
         "search": validate_search_index(pkg_dir, manifest),
+        "rich": {"rows": total_rich, "notes": total_notes, "warnings": rich_warnings},
         "epub_sha256": source["epub_sha256"],
         "glyphs": package_glyphs(pkg_dir, manifest),
     }
@@ -4728,6 +4869,7 @@ def build_parser() -> argparse.ArgumentParser:
     pk.add_argument("--duration-ms", type=int, default=None, help="audio duration in ms (required if ffprobe is unavailable)")
     pk.add_argument("--alignment-source", choices=list(ALIGNMENT_SOURCES), default="manual", help="manifest source.alignment value for --alignment mode (default: manual)")
     pk.add_argument("--no-figures", dest="figures", action="store_false", default=True, help="do not extract EPUB figures (no markers, no images/)")
+    pk.add_argument("--no-rich", dest="rich", action="store_false", default=True, help="do not write chapters/*.rich / *.notes (F5 emphasis, headings, lists, footnotes)")
     pk.add_argument("--dedupe-sentences", action="store_true", default=False, help="skip later sentences whose normalized text repeats within a chapter (recorded in the report)")
     pk.set_defaults(func=cmd_pack)
 

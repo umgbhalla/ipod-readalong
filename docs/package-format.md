@@ -251,6 +251,55 @@ only after the page is built, one at a time through the paced figure reader,
 freeing them when the page changes. `--no-figures` leaves inline images out
 too.
 
+## Rich text (optional, `chapters/chXX.rich`, `chapters/chXX.notes`)
+
+Additive to v1 (F5): `chapters/chXX.txt`, text IDs and cues are byte for
+byte what a plain pack gives, so old readers ignore the files. Footnote
+reference labels (`class="en-ref"`, `href="#fn…"`) are left out of the
+sentences, as leaf-duet does. The packers (`tools/duet_pack.py` for the real
+books, `host/readalong_pack.py pack`) read the styles from the EPUB itself
+(`tools/epub_rich.py`): `<em>/<i>/<cite>`, `<strong>/<b>`, `<sup>/<sub>` and
+CSS classes with `font-style: italic`, `font-weight: bold|600+` or
+`font-variant: small-caps`. `--no-rich` leaves the files out.
+
+**Rows.** `chapters/chXX.rich`, UTF-8 TSV, LF, no header, one row per styled
+or structured sentence, in text order:
+
+```
+text_id<TAB>block<TAB>runs<TAB>notes
+```
+
+- `block`: `;`-joined tokens, empty for plain prose. `h=1..3` heading
+  (h1–h6, or a short all-bold paragraph not ending in . , ;), `q` block quote
+  (`<blockquote>` or a class indented at least 1.5em, not inside a list),
+  `li=depth:marker` list item (marker `•` or `n.`, on its first sentence
+  only), `td=row:col` table cell (each cell a line of its own, inset by
+  column).
+- `runs`: `a-b:flags` comma-separated, UTF-8 byte offsets into the
+  sentence, `a < b`, on character boundaries; flags from `i` italic, `b`
+  bold, `c` small caps, `p` superscript, `u` subscript.
+- `notes`: `byte:k` comma-separated: footnote `k` is referenced at that
+  byte offset (0..len) of the sentence.
+
+**Notes.** `chapters/chXX.notes`, `k<TAB>label<TAB>text` (k from 1 per
+chapter, text at most 1000 bytes, plain).
+
+Device limits (validated as warnings): 640 rows and 8 KB of `.rich`, 96
+notes and 4 KB of `.notes` per chapter. Manifest additions:
+
+```json
+"chapters": [ { ..., "rich": "chapters/ch01.rich", "rich_count": 12,
+                     "notes": "chapters/ch01.notes", "note_count": 1 } ],
+"book": { ..., "rich": { "format": "ra-rich-1", "rows": 15, "notes": 1 } }
+```
+
+The reader draws a styled sentence in the same one-label row with synthetic
+faces (docs/fonts.md), insets quotes and cells with a 2 px left rule and
+lists by 14 px a level, and puts a superscript marker after a note reference.
+A tap on a marker opens the note on a small L3 sheet (from the bottom, or
+from the top when the marker is low) without seeking or scrolling; any tap
+closes it.
+
 ## Cue table (`chapters/chXX.cues`)
 
 UTF-8 TSV with LF line endings. No header. Rows are sorted by `start_ms` and

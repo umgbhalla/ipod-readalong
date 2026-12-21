@@ -36,6 +36,7 @@ from urllib.parse import unquote
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "host"))
 import readalong_pack as hp  # noqa: E402
+import epub_rich  # noqa: E402
 
 TOKEN = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)*")
 BLOCKS = ("p", "h1", "h2", "h3", "h4", "h5", "h6", "figcaption", "li", "dt", "dd", "td", "th")
@@ -69,15 +70,33 @@ def _text_before(node, target):
     return "".join(out)
 
 
-def scan(epub_path):
+def _own_mask(rbook, el, mask):
+    """Style bits an ancestor element applies to everything inside it."""
+    tag = el.tag.split("}")[-1]
+    mask |= epub_rich._TAG_STYLE.get(tag, 0)
+    d = rbook.node_decl(el)
+    if d.get("italic") is not None:
+        mask = (mask | epub_rich.ITALIC) if d["italic"] else (mask & ~epub_rich.ITALIC)
+    if d.get("bold") is not None:
+        mask = (mask | epub_rich.BOLD) if d["bold"] else (mask & ~epub_rich.BOLD)
+    if d.get("sc"):
+        mask |= epub_rich.SMALLCAPS
+    return mask
+
+
+def scan(epub_path, rich=False):
     """Return (paragraphs, images) in leaf-duet's order.
 
     paragraphs: [{"text", "section", "src"}] exactly as leaf-duet builds them.
+    With rich=True each paragraph also gets "rich" (tools/epub_rich.py):
+    {"masks", "block", "notes": [(pos, label, text)]}, or None when the
+    styled walk does not reproduce the paragraph text exactly.
     images: [{"src", "para", "where", "word", "section"}] in reading order;
     src is the resolved zip member."""
     paragraphs, images = [], []
     n_sections = 0
     with zipfile.ZipFile(epub_path) as book:
+        rbook = epub_rich.Book(book) if rich else None
         root = ET.fromstring(book.read("META-INF/container.xml")).find(".//{*}rootfile").get("full-path")
         opf = ET.fromstring(book.read(root))
         manifest = {item.get("id"): item.get("href") for item in opf.findall(".//{*}item")}
@@ -118,6 +137,19 @@ def scan(epub_path):
                     continue
                 if tag in ("li", "td", "th", "dd", "figcaption") and node.find(".//{*}p") is not None:
                     continue
+                styled = None
+                if rbook is not None:
+                    try:
+                        q, inherited = parent.get(node), []
+                        while q is not None:
+                            inherited.append(q)
+                            q = parent.get(q)
+                        mask = 0
+                        for anc in reversed(inherited):
+                            mask = _own_mask(rbook, anc, mask)
+                        styled = epub_rich.clean_styled(*epub_rich.styled(rbook, node, mask))
+                    except Exception:  # noqa: BLE001 - styles are optional
+                        styled = None
                 for ref in node.iter():
                     if ref.get("class") == "en-ref" or ref.get("href", "").startswith("#fn"):
                         ref.text = ""
@@ -126,8 +158,16 @@ def scan(epub_path):
                 if not _words(text):
                     continue
                 node_para[node] = len(paragraphs)
-                paragraphs.append({"text": text, "section": n_sections, "src": href,
+                paragraphs.append({"text": text, "section": n_sections, "src": href, "file": name,
                                    "caption_class": (node.get("class") or "").lower().startswith("caption")})
+                if rbook is not None:
+                    info = None
+                    if styled is not None and styled[0] == text:
+                        stext, masks, refs = styled
+                        info = {"masks": masks,
+                                "block": epub_rich.block_info(rbook, node, parent, tag, text, masks),
+                                "notes": [(p, lab, rbook.note_text(name, h)) for p, lab, h in refs]}
+                    paragraphs[-1]["rich"] = info
                 for rec in pending:
                     rec["para"] = len(paragraphs) - 1
                 pending = []

@@ -1340,10 +1340,11 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
         ra_chapter_unload(tmp); free(tmp);
         return -1;
     }
-    int rc = ra_ui_paginate_ex(&a->loaded->ch, (const char *const *)a->loaded->texts,
-                               a->loaded->para_start, a->loaded->figure_slot,
-                               a->loaded->inl.count ? &a->loaded->inl : NULL,
-                               &a->loaded->max_page_used_px);
+    int rc = ra_ui_paginate_rich(&a->loaded->ch, (const char *const *)a->loaded->texts,
+                                 a->loaded->para_start, a->loaded->figure_slot,
+                                 a->loaded->inl.count ? &a->loaded->inl : NULL,
+                                 a->loaded->rich.rows ? &a->loaded->rich : NULL,
+                                 &a->loaded->max_page_used_px);
     if(rc != 0) {
         set_err(err, err_cap, "chapter %s: pagination failed (%d pages?)", cm->id, rc);
         return -1;
@@ -1414,6 +1415,7 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
     uo.start_following = 1;
     uo.figure_slot = a->loaded->fig_count > 0 ? a->loaded->figure_slot : NULL;
     uo.inline_map = a->loaded->inl.count ? &a->loaded->inl : NULL;
+    uo.rich = a->loaded->rich.rows ? &a->loaded->rich : NULL;
     ra_ui_open_chapter(a->ui, &a->loaded->ch, (const char *const *)a->loaded->texts,
                        a->loaded->para_start, &uo);
 
@@ -1837,10 +1839,11 @@ int app_switch_chapter(app_t *app, int index)
     int ok = 0;
     if(next != NULL) {
         if(ra_chapter_load_ex(app->current_package_dir, cm, app->figures_on, next, e, sizeof(e)) == 0) {
-            int rc = ra_ui_paginate_ex(&next->ch, (const char *const *)next->texts,
-                                       next->para_start, next->figure_slot,
-                                       next->inl.count ? &next->inl : NULL,
-                                       &next->max_page_used_px);
+            int rc = ra_ui_paginate_rich(&next->ch, (const char *const *)next->texts,
+                                         next->para_start, next->figure_slot,
+                                         next->inl.count ? &next->inl : NULL,
+                                         next->rich.rows ? &next->rich : NULL,
+                                         &next->max_page_used_px);
             if(rc == 0) ok = 1;
             else snprintf(e, sizeof(e), "pagination failed (%d)", rc);
         }
@@ -1893,6 +1896,7 @@ int app_switch_chapter(app_t *app, int index)
     uo.start_following = 1;
     uo.figure_slot = next->fig_count > 0 ? next->figure_slot : NULL;
     uo.inline_map = next->inl.count ? &next->inl : NULL;
+    uo.rich = next->rich.rows ? &next->rich : NULL;
     ra_ui_open_chapter(app->ui, &next->ch, (const char *const *)next->texts,
                        next->para_start, &uo);
     app->chapter_pos[index] = m.position_ms;

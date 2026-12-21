@@ -1,5 +1,5 @@
 APP_NAME := readalong
-SRCS     := readalong.c ra_manifest.c ra_chapter.c ra_ui.c ra_library.c ra_theme.c ra_figure.c ra_inline.c ra_inline_map.c ra_fonts.c ra_font_body16.c ra_font_ui14.c ra_font_head20.c ra_font_vibes14.c ra_font_vibes20b.c ra_font_family.c ra_icons.c ra_widgets.c ra_setpanel.c ra_transition.c readalong_core.c ra_audio.c ra_audio_out.c ra_refill.c minimp3_impl.c
+SRCS     := readalong.c ra_manifest.c ra_chapter.c ra_ui.c ra_library.c ra_theme.c ra_figure.c ra_inline.c ra_inline_map.c ra_rich_map.c ra_rich.c ra_fonts.c ra_font_body16.c ra_font_ui14.c ra_font_head20.c ra_font_vibes14.c ra_font_vibes20b.c ra_font_family.c ra_icons.c ra_widgets.c ra_setpanel.c ra_transition.c readalong_core.c ra_audio.c ra_audio_out.c ra_refill.c minimp3_impl.c
 LV_SURFACE := 1
 SRCS += ra_tempo.c ra_background.c ra_present.c ra_depth.c ra_depth_assets.c ra_search.c ra_search_idx.c
 EXTRA_CFLAGS += -DRA_REFILL_WORKER

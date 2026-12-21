@@ -1,0 +1,62 @@
+{
+  "format": "ipod-readalong",
+  "version": 1,
+  "book": {
+    "id": "the-lantern-keeper-rich",
+    "title": "The Lantern Keeper (Rich)",
+    "author": "ReadAlong Fixture Authors",
+    "language": "en",
+    "rich": {
+      "format": "ra-rich-1",
+      "rows": 15,
+      "notes": 1
+    }
+  },
+  "audio": {
+    "files": [
+      {
+        "id": "main",
+        "file": "audio/narration.mp3",
+        "sha256": "9afca93c5425a920dc8715fc0b3a77fde8e20016f7bf60809dbec94c881044ca",
+        "duration_ms": 48624
+      }
+    ]
+  },
+  "chapters": [
+    {
+      "id": "ch01",
+      "order": 1,
+      "title": "The Light on the Point",
+      "text": "chapters/ch01.txt",
+      "cues": "chapters/ch01.cues",
+      "audio_id": "main",
+      "start_ms": 0,
+      "end_ms": 25362,
+      "sentences": 14,
+      "narrated_sentences": 5,
+      "rich": "chapters/ch01.rich",
+      "rich_count": 12,
+      "notes": "chapters/ch01.notes",
+      "note_count": 1
+    },
+    {
+      "id": "ch02",
+      "order": 2,
+      "title": "A Storm on the Water",
+      "text": "chapters/ch02.txt",
+      "cues": "chapters/ch02.cues",
+      "audio_id": "main",
+      "start_ms": 28475,
+      "end_ms": 48124,
+      "sentences": 8,
+      "narrated_sentences": 4,
+      "rich": "chapters/ch02.rich",
+      "rich_count": 3
+    }
+  ],
+  "source": {
+    "epub_sha256": "64e9296bf66b945af52b7eb0e418249a1cc6ea4160cf4ef83bb68486a3675f17",
+    "audio_sha256": "9afca93c5425a920dc8715fc0b3a77fde8e20016f7bf60809dbec94c881044ca",
+    "alignment": "media-overlay"
+  }
+}

@@ -85,9 +85,37 @@ The data and the layout are not:
 
 That is a packer plus reader feature of its own, so F1 ships the regular body
 font and a SemiBold heading font; docs/goals.md scopes F1 that way and
-moves emphasis to F5 (rich EPUB rendering). When emphasis is added, generate
-`Inter-Italic` 16 / `Inter-SemiBold` 16 with the same glyph set (add them
-to FONTS in font_prep.py) and render only styled sentences as span groups.
+moves emphasis to F5 (rich EPUB rendering).
+
+## F5: synthetic styles, no new glyph data
+
+F5 carries the styles in a sidecar (`chapters/chNN.rich`, see
+package-format.md) and draws them from the fonts already shipped, so it adds
+**0 bytes of glyph data** (an Inter-Italic plus a SemiBold body face would
+have been about 14 KB per family, 28 KB for Inter and Vibes Mono).
+`ui/ra_rich.c` wraps each body font in an `lv_font_t` with a
+`get_glyph_dsc`/`get_glyph_bitmap` pair (6 static wrappers, one per body
+font, no allocation):
+
+- A styled character is stored in the row's composed label text as a private
+  codepoint `0xF0000 + (style-1) * 0x3000 + cp` (styles 1..7: the i/b/c mixes,
+  8 superscript, 9 subscript). Word-break characters (space , . ; : - _ ) ] })
+  stay plain, so the label wraps exactly as LVGL wraps the plain text.
+- The wrapper returns false for every plain codepoint, so LVGL's fallback (the
+  base font itself) draws those unchanged.
+- Transforms on the base glyph's A8 bitmap: **italic** shears 1:5 (top right),
+  splitting each row's sub-pixel offset between two pixels; **bold** smears
+  one pixel right (advance + 1); **small caps** draw the capital at 4/5 size;
+  **sup/sub** draw at 5/8 size raised lh/3 or lowered lh/7.
+- One lv_label per sentence remains. Only a styled row gets composed text (on
+  bind, into the label's own buffer); pagination measures the same composed
+  text with the row's font and width, so a styled sentence measures exactly
+  like its label. Headings h1/h2 use `ra_font_head`.
+
+Cost on the device build: about 3.5 KB of code (ra_rich.c + ra_rich_map.c),
+17.9 KB of static map per loaded chapter view and two 4 KB compose buffers in
+bss. Nothing is allocated at idle; a glyph is transformed only when LVGL
+draws it.
 
 ## Vibes Mono (F8)
 
