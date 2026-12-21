@@ -1691,7 +1691,8 @@ static void on_frame_work(void)
     /* An automatic write can use most of a refresh. Bound the deferral
      * even when the finger stays down. Explicit saves still take priority. */
     uint32_t age = now - s_last_autosave_ms;
-    if (a.playing && age >= 5000u && (!ra_trans_active() || age >= 6000u)) {
+    if (a.playing && age >= 5000u && (age >= 6000u ||
+        (!ra_trans_active() && !ra_ui_scroll_dragging(s_ui) && !ra_ui_scroll_moving(s_ui)))) {
         s_last_autosave_ms = now;
         save_position_file("auto");
     }
