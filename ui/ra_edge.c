@@ -46,7 +46,8 @@ struct ra_edge {
     int key_y[RA_EDGE_KEYS];
     lv_obj_t *tile;
     lv_obj_t *tile_label;  /* the tile's 16 px icon */
-    lv_obj_t *tab;
+    lv_obj_t *tab, *tab_icon;
+    int tab_want;              /* paused; shown only when no press is running */
     lv_timer_t *timer;
     const ra_palette_t *pal;
 
@@ -86,8 +87,21 @@ const char *ra_edge_glyph_text(int glyph)
     return id < 0 ? "" : ra_icon_name(id);
 }
 
+/* The dent is drawn in the tile's slate (accent_fill), not ink: an ink
+ * crescent over the paper read as a rendering tear. */
 static uint32_t bezel_of(const ra_palette_t *p) { return p->bezel; }
 static uint32_t tile_of(const ra_palette_t *p) { return p->accent_fill; }
+
+/* The paused tab steps aside while a press shows its dent and tile. */
+static int tab_sync(ra_edge_t *e)
+{
+    int on = e->tab_want && e->key < 0;
+    int vis = !lv_obj_has_flag(e->tab, LV_OBJ_FLAG_HIDDEN);
+    if(vis == on) return 0;
+    if(on) lv_obj_remove_flag(e->tab, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(e->tab, LV_OBJ_FLAG_HIDDEN);
+    return 1;
+}
 
 /* ---- Curve (docs/ux/edge-press/edge.js), once at create ------------------- */
 /* The frames depend on the preset only; a key position just moves them. */
@@ -201,8 +215,16 @@ ra_edge_t *ra_edge_create(lv_obj_t *parent, const int key_y[RA_EDGE_KEYS])
     plain(e->tab);
     lv_obj_set_style_bg_color(e->tab, lv_color_hex(tile_of(e->pal)), 0);
     lv_obj_set_style_bg_opa(e->tab, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(e->tab, 2, 0);
-    lv_obj_set_size(e->tab, RA_EDGE_TAB_W + 2, RA_EDGE_TAB_H);   /* 2 px left of the glass */
+    lv_obj_set_style_radius(e->tab, 4, 0);
+    lv_obj_set_size(e->tab, RA_EDGE_TAB_W + 4, RA_EDGE_TAB_H);   /* 4 px left of the glass */
+    e->tab_icon = lv_image_create(e->tab);
+    lv_obj_remove_style_all(e->tab_icon);
+    lv_obj_remove_flag(e->tab_icon, LV_OBJ_FLAG_CLICKABLE);
+    lv_image_set_src(e->tab_icon, ra_icon(RA_ICON_PLAY, 16));
+    lv_obj_set_style_image_recolor(e->tab_icon, lv_color_hex(e->pal->on_accent), 0);
+    lv_obj_set_style_image_recolor_opa(e->tab_icon, LV_OPA_COVER, 0);
+    lv_obj_set_size(e->tab_icon, 16, 16);
+    lv_obj_set_pos(e->tab_icon, 4 + (RA_EDGE_TAB_W - 16) / 2, (RA_EDGE_TAB_H - 16) / 2);
 
     for(int k = 0; k < RA_EDGE_KEYS; k++) {
         e->key_y[k] = s_default_y[k];
@@ -266,7 +288,7 @@ int ra_edge_set_key_y(ra_edge_t *e, const int key_y[RA_EDGE_KEYS])
         lv_obj_set_pos(e->dent[k], 0, y - RA_EDGE_REGION_H / 2);
         moved = 1;
     }
-    lv_obj_set_pos(e->tab, -2, e->key_y[RA_EDGE_KEY_PLAY] - RA_EDGE_TAB_H / 2);
+    lv_obj_set_pos(e->tab, -4, e->key_y[RA_EDGE_KEY_PLAY] - RA_EDGE_TAB_H / 2);
     if(e->key >= 0) place_tile(e, e->key);
     return moved;
 }
@@ -346,6 +368,7 @@ static void run_step(ra_edge_t *e)
     if(!e->raw_held) {
         e->key = -1;
         e->st.active_key = -1;
+        tab_sync(e);
     }
 }
 
@@ -390,6 +413,7 @@ static void begin(ra_edge_t *e, int key, int glyph, const step_t *seq, int n, in
     e->key = key;
     e->glyph = glyph;
     e->st.active_key = key;
+    tab_sync(e);
     run_step(e);
 }
 
@@ -458,11 +482,8 @@ void ra_edge_key_up(ra_edge_t *e, int key)
 int ra_edge_set_tab(ra_edge_t *e, int on)
 {
     if(e == NULL) return 0;
-    int vis = !lv_obj_has_flag(e->tab, LV_OBJ_FLAG_HIDDEN);
-    if(vis == (on ? 1 : 0)) return 0;
-    if(on) lv_obj_remove_flag(e->tab, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(e->tab, LV_OBJ_FLAG_HIDDEN);
-    return 1;
+    e->tab_want = on ? 1 : 0;
+    return tab_sync(e);
 }
 
 int ra_edge_tab_visible(const ra_edge_t *e)
@@ -477,6 +498,7 @@ int ra_edge_apply_theme(ra_edge_t *e)
     lv_color_t ink = lv_color_hex(bezel_of(e->pal));
     for(int k = 0; k < RA_EDGE_KEYS; k++) lv_obj_set_style_image_recolor(e->dent[k], ink, 0);
     lv_obj_set_style_bg_color(e->tab, lv_color_hex(tile_of(e->pal)), 0);
+    lv_obj_set_style_image_recolor(e->tab_icon, lv_color_hex(e->pal->on_accent), 0);
     lv_obj_set_style_bg_color(e->tile, lv_color_hex(tile_of(e->pal)), 0);
     lv_obj_set_style_image_recolor(e->tile_label, lv_color_hex(e->pal->on_accent), 0);
     return RA_EDGE_KEYS + 3;

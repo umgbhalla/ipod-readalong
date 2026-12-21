@@ -287,7 +287,10 @@ static void check_continuations(int family)
     assert(preview && lv_obj_is_visible(preview));
     assert(lv_label_get_long_mode(preview) == LV_LABEL_LONG_MODE_WRAP);
     const char *prefix = lv_label_get_text(preview);
-    assert(*prefix && strlen(prefix) < strlen(tall) && !strncmp(prefix, tall, strlen(prefix)));
+    /* A cut preview ends in "..." (whole words before it). */
+    size_t plen = strlen(prefix);
+    assert(plen > 3 && !strcmp(prefix + plen - 3, "..."));
+    assert(plen - 3 < strlen(tall) && !strncmp(prefix, tall, plen - 3));
     lv_point_t size;
     lv_text_get_size(&size, prefix, ra_font_body, 0, RA_UI_TEXT_LINE_SPACE,
                      RA_UI_SENT_TEXT_W, LV_TEXT_FLAG_NONE);

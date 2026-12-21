@@ -3,7 +3,7 @@
 
   figure_prep.py IMAGE OUT_PREFIX     -> OUT_PREFIX.bin (+ OUT_PREFIX-2x.bin)
 
-1x: fitted inside 240x352 (the viewer body), never upscaled, RGB565 LE.
+1x: fitted inside 240x340 (the viewer body), never upscaled, RGB565 LE.
 2x: a sharper zoom copy only when the source has the detail, <= 256 KiB.
 The packers (host/readalong_pack.py pack, tools/duet_pack.py) call the same
 host/readalong_pack.prepare_figure_image(). Needs Pillow.

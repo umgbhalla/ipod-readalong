@@ -1372,7 +1372,7 @@ int app_open_library_book(app_t *app, int index)
     if(app == NULL || !app->library_mode || index < 0 || index >= app->book_count) return -1;
     mock_book_t *b = &app->books[index];
     if(b->broken) {
-        if(app->lib) ra_library_set_notice(app->lib, "Can't open this book");
+        if(app->lib) ra_library_set_notice(app->lib, "Can't open this book\nCopy it to the iPod again");
         return -1;
     }
     if(app->lib_narrating && app->ui != NULL && index == app->current_book) {
@@ -1395,7 +1395,7 @@ int app_open_library_book(app_t *app, int index)
         app_log(app, "open book %s failed: %s", b->title, err[0] ? err : "unknown");
         if(app->lib) {
             ra_library_show(app->lib, 1);
-            ra_library_set_notice(app->lib, "Can't open this book");
+            ra_library_set_notice(app->lib, "Can't open this book\nCopy it to the iPod again");
         }
         app->in_library = 1;
         return -1;

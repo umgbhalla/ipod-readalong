@@ -111,6 +111,7 @@ struct ra_library {
 
     lv_obj_t *toast;
     lv_obj_t *toast_label;
+    lv_obj_t *toast_icon;
     lv_timer_t *notice_timer;
     char notice[96];
 
@@ -439,7 +440,7 @@ static void library_open_book(ra_library_t *ui, int i)
     if(read_state(ui, i) == RA_LIB_STATE_BROKEN) {
         const char *raw = read_raw_meta(ui, i);
         library_status(ui, "open refused: broken book");
-        ra_library_set_notice(ui, (raw != NULL && raw[0] != '\0') ? raw : "Can't open this book");
+        ra_library_set_notice(ui, (raw != NULL && raw[0] != '\0') ? raw : "Can't open this book\nCopy it to the iPod again");
         return;
     }
     if(ui->cbs.open_book != NULL) {
@@ -527,15 +528,23 @@ static void clear_body(ra_library_t *ui)
 
 static void build_empty(ra_library_t *ui)
 {
+    /* An empty cover outline (the shape of a Library row's cover), a
+     * heading, and where the books go, in words. */
     int lh = lv_font_get_line_height(FONT_UI);
-    ra_w_label(ui->list, 0, 196 - RA_LIB_LIST_Y - lh / 2, RA_LIB_W, lh, "No books", FONT_UI, COL_INK,
-               LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
-    lv_obj_t *l = ra_w_label(ui->list, 16, 196 - RA_LIB_LIST_Y + lh, RA_LIB_W - 32, 2 * lh + 4,
-                             "Copy books to ReadAlong/books", FONT_UI, COL_INK_SOFT,
-                             LV_LABEL_LONG_MODE_WRAP, LV_TEXT_ALIGN_CENTER);
-    lv_obj_set_style_max_width(l, 150, 0);
-    lv_obj_set_x(l, (RA_LIB_W - 150) / 2);
-    lv_obj_set_width(l, 150);
+    int hh = lv_font_get_line_height(ra_font_head);
+    int y = 112 - RA_LIB_LIST_Y;
+    lv_obj_t *cv = ra_w_box(ui->list, (RA_LIB_W - RA_LIB_COVER_W) / 2, y, RA_LIB_COVER_W, RA_LIB_COVER_H, COL_SURFACE,
+                            LV_OPA_COVER);
+    lv_obj_set_style_radius(cv, 2, 0);
+    lv_obj_set_style_border_width(cv, 1, 0);
+    lv_obj_set_style_border_color(cv, COL_HEX(PAL->line_strong), 0);
+    lv_obj_set_style_border_opa(cv, LV_OPA_COVER, 0);
+    y += RA_LIB_COVER_H + 16;
+    ra_w_label(ui->list, 0, y, RA_LIB_W, hh, "No books yet", ra_font_head, COL_INK, LV_LABEL_LONG_MODE_CLIP,
+               LV_TEXT_ALIGN_CENTER);
+    y += hh + 8;
+    ra_w_label(ui->list, 24, y, RA_LIB_W - 48, 5 * lh, "Connect the iPod to your computer and copy each book folder into ReadAlong/books on the iPod.",
+               FONT_UI, COL_INK_SOFT, LV_LABEL_LONG_MODE_WRAP, LV_TEXT_ALIGN_CENTER);
     ui->empty = 1;
 }
 
@@ -608,6 +617,10 @@ static void create_row(ra_library_t *ui, int i)
     ra_w_text_states(r->third, COL_INK_SOFT, COL_ON_ACCENT);
     r->track = ra_w_box(row, RA_LIB_TEXT_X, RA_LIB_BAR_Y, RA_LIB_BAR_W, 2, COL_TRACK, LV_OPA_COVER);
     r->fill = ra_w_box(r->track, 0, 0, 0, 2, COL_ACCENT, LV_OPA_COVER);
+    /* Pressed row (accent_fill): the track darkens and the fill turns
+     * on_accent, so the progress still reads while the finger is down. */
+    lv_obj_set_style_bg_color(r->track, COL_HEX(PAL->accent_down), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(r->fill, COL_HEX(COL_ON_ACCENT), LV_STATE_PRESSED);
     r->chev = ra_w_icon(row, 216, 36, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
     ra_w_icon_states(r->chev, COL_INK_SOFT, COL_ON_ACCENT);
     ra_w_rule(row, 16, RA_LIB_ROW_H - 1, RA_LIB_W - 16);
@@ -631,7 +644,16 @@ static void update_row(ra_library_t *ui, int i)
 {
     ra_library_row_t *r = &ui->rows[i];
     if(r->row == NULL) return;
-    if(lv_obj_get_y(r->row) != ui->rows_y + i * RA_LIB_ROW_H) lv_obj_set_y(r->row, ui->rows_y + i * RA_LIB_ROW_H);
+    /* The book in the Now reading row is not listed again below it: one
+     * row per book, the rows after it move up one slot. */
+    int now = ui->now_row != NULL ? ui->now_index : -1;
+    int hide = (i == now);
+    if(hide != lv_obj_has_flag(r->row, LV_OBJ_FLAG_HIDDEN)) {
+        if(hide) lv_obj_add_flag(r->row, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(r->row, LV_OBJ_FLAG_HIDDEN);
+    }
+    int slot = (now >= 0 && i > now) ? i - 1 : i;
+    if(lv_obj_get_y(r->row) != ui->rows_y + slot * RA_LIB_ROW_H) lv_obj_set_y(r->row, ui->rows_y + slot * RA_LIB_ROW_H);
 
     int state = read_state(ui, i);
     int prog = read_progress(ui, i);
@@ -746,14 +768,16 @@ static void build_chrome(ra_library_t *ui)
     ui->toast = ra_w_box(ui->root, RA_LIB_TOAST_X, RA_LIB_TOAST_Y, RA_LIB_TOAST_W, RA_LIB_TOAST_H, COL_TOAST_BG,
                          LV_OPA_COVER);
     lv_obj_set_style_radius(ui->toast, 8, 0);
-    if(ra_theme_get() == RA_THEME_DARK) {
-        lv_obj_set_style_border_width(ui->toast, 1, 0);
-        lv_obj_set_style_border_color(ui->toast, COL_HEX(PAL->line_strong), 0);
-        lv_obj_set_style_border_opa(ui->toast, LV_OPA_COVER, 0);
-    }
+    /* Same weight in both themes: a raised panel with a line_strong border,
+     * a warning icon and up to two lines (what happened, what to do). */
+    lv_obj_set_style_border_width(ui->toast, 1, 0);
+    lv_obj_set_style_border_color(ui->toast, COL_HEX(PAL->line_strong), 0);
+    lv_obj_set_style_border_opa(ui->toast, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(ui->toast, 0, 0);
+    ui->toast_icon = ra_w_icon(ui->toast, 8, (RA_LIB_TOAST_H - 2 - 20) / 2, RA_ICON_WARNING, 20, COL_WARN);
     int th = lv_font_get_line_height(FONT_UI);
-    ui->toast_label = ra_w_label(ui->toast, 8, (RA_LIB_TOAST_H - th) / 2, RA_LIB_TOAST_W - 16, th, "", FONT_UI,
-                                 COL_TOAST_INK, LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_CENTER);
+    ui->toast_label = ra_w_label(ui->toast, 34, (RA_LIB_TOAST_H - 2 - 2 * th) / 2, RA_LIB_TOAST_W - 2 - 40, 2 * th, "",
+                                 FONT_UI, COL_TOAST_INK, LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
     lv_obj_add_flag(ui->toast, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -823,7 +847,8 @@ int ra_library_apply_theme(ra_library_t *ui)
     int dark = ra_theme_get() == RA_THEME_DARK;
     lv_obj_set_style_bg_color(ui->toast, COL_HEX(COL_TOAST_BG), 0);
     lv_obj_set_style_text_color(ui->toast_label, COL_HEX(COL_TOAST_INK), 0);
-    lv_obj_set_style_border_width(ui->toast, dark, 0);
+    lv_obj_set_style_image_recolor(ui->toast_icon, COL_HEX(COL_WARN), 0);
+    lv_obj_set_style_border_width(ui->toast, 1, 0);
     lv_obj_set_style_border_color(ui->toast, COL_HEX(PAL->line_strong), 0);
     lv_obj_set_style_border_opa(ui->toast, LV_OPA_COVER, 0);
     for(int i = 0; i < ui->built_rows; i++) {
@@ -986,13 +1011,10 @@ void ra_library_show(ra_library_t *ui, int visible)
         lv_obj_remove_flag(ui->root, LV_OBJ_FLAG_HIDDEN);
         ui->visible = 1;
         if(was_hidden && ui->list != NULL) lv_obj_scroll_to_y(ui->list, 0, LV_ANIM_OFF);
-        /* One-shot marquee on the last-read row title, on entry only, never
-         * while narration plays (rule 1). */
-        if(was_hidden) {
-            ra_library_refresh(ui);
-            int last = ui->cbs.book_last_read ? ui->cbs.book_last_read(ui->cbs.ctx) : -1;
-            if(last >= 0 && last < ui->built_rows) marquee_start(ui, ui->rows[last].title);
-        }
+        /* No marquee on entry: titles end in dots and stay still (rule 1;
+         * a moving title also made the goldens differ by timing). A
+         * long-press on a row still runs the one-shot marquee on request. */
+        if(was_hidden) ra_library_refresh(ui);
     }
     else {
         marquee_stop(ui);

@@ -5,6 +5,7 @@
  * No libc headers: lv_malloc_zeroed / lv_free / lv_strlcpy only.
  */
 #include "ra_figure.h"
+#include "src/core/lv_obj_event_private.h"   /* lv_hit_test_info_t (body touch area) */
 #include "ra_theme.h"
 #include "ra_fonts.h"
 #include "ra_icons.h"
@@ -28,6 +29,8 @@ struct ra_figure {
     lv_obj_t *msg;
     lv_obj_t *out_btn, *out_label;
     lv_obj_t *in_btn, *in_label;
+    lv_obj_t *note, *note_label;      /* bottom-bar notice (RA_FIG_NOTE_MS)    */
+    lv_timer_t *note_timer;
     const lv_image_dsc_t *dsc;     /* source pixels (base or detail copy)   */
     char msg_text[64];
 
@@ -114,23 +117,41 @@ static lv_obj_t *mk_box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t b
 
 /* Icon control state: accent and clickable, or ink_faint and not clickable
  * (a disabled control has no pressed state). */
+/* Disabled controls are ink_faint at half strength, so "cannot zoom
+ * further" never looks like an accent control. The Fit control is a label. */
 static void set_enabled(lv_obj_t *btn, lv_obj_t *icon, int on)
 {
     const ra_palette_t *p = ra_theme();
     lv_color_t c = HEX(on ? p->accent : p->ink_faint);
+    int is_label = lv_obj_check_type(icon, &lv_label_class);
+    lv_style_prop_t prop = is_label ? LV_STYLE_TEXT_COLOR : LV_STYLE_IMAGE_RECOLOR;
     lv_style_value_t v;
-    if(!(lv_obj_get_local_style_prop(icon, LV_STYLE_IMAGE_RECOLOR, &v, 0) == LV_STYLE_RES_FOUND &&
-         lv_color_eq(v.color, c)))
-        lv_obj_set_style_image_recolor(icon, c, 0);
+    if(!(lv_obj_get_local_style_prop(icon, prop, &v, 0) == LV_STYLE_RES_FOUND && lv_color_eq(v.color, c))) {
+        if(is_label) lv_obj_set_style_text_color(icon, c, 0);
+        else lv_obj_set_style_image_recolor(icon, c, 0);
+    }
+    lv_opa_t opa = on ? LV_OPA_COVER : LV_OPA_50;
+    if(lv_obj_get_style_opa(icon, LV_PART_MAIN) != opa) lv_obj_set_style_opa(icon, opa, 0);
     if(on) lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
     else lv_obj_remove_flag(btn, LV_OBJ_FLAG_CLICKABLE);
 }
 
+static void set_shown(lv_obj_t *o, int on)
+{
+    if(on == lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) {
+        if(on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 static void update_controls(ra_figure_t *f)
 {
-    const ra_palette_t *p = ra_theme();
     int have = f->dsc != NULL;
-    (void)p;
+    /* No figure (loading, or it does not fit in memory): nothing to zoom,
+     * so the zoom and Fit controls are not shown at all. */
+    set_shown(f->fit_btn, have);
+    set_shown(f->out_btn, have);
+    set_shown(f->in_btn, have);
     set_enabled(f->fit_btn, f->fit_label, have && f->zoom > f->fit);
     set_enabled(f->out_btn, f->out_label, have && f->zoom > f->fit);
     set_enabled(f->in_btn, f->in_label, have && f->zoom < f->max && !f->view_refused);
@@ -169,8 +190,18 @@ static int show(ra_figure_t *f)
 {
     if(f->img == NULL || f->dsc == NULL) return 0;
     int vw = view_w(f), vh = view_h(f);
-    if(f->disp_w == (int)f->dsc->header.w && f->disp_h == (int)f->dsc->header.h &&
-       f->disp_w <= RA_FIG_BODY_W && f->disp_h <= RA_FIG_BODY_H) {
+    int native = f->disp_w == (int)f->dsc->header.w && f->disp_h == (int)f->dsc->header.h;
+    int fits = f->disp_w <= RA_FIG_BODY_W && f->disp_h <= RA_FIG_BODY_H;
+    if(f->view_px == NULL && !fits && native) {
+        /* A copy a little larger than the body at 1:1: sampled view when the
+         * buffer is there, else the source itself, cropped by the body. */
+        if(f->cbs.view_alloc != NULL && !f->view_refused) {
+            f->view_px = f->cbs.view_alloc(f->cbs.ctx, RA_FIG_VIEW_BYTES);
+            if(f->view_px == NULL) f->view_refused = 1;
+        }
+        if(f->view_px == NULL) fits = 1;
+    }
+    if(native && fits) {
         if(lv_image_get_src(f->img) != f->dsc) lv_image_set_src(f->img, f->dsc);
     }
     else {
@@ -312,6 +343,25 @@ static void body_input_cb(lv_event_t *e)
     }
 }
 
+/* The body's touch area keeps 8 px from Back/Fit and the zoom buttons
+ * (rule 2); a press in those bands lands on the root and does nothing. */
+static void body_hit_cb(lv_event_t *e)
+{
+    lv_hit_test_info_t *info = lv_event_get_param(e);
+    if(info == NULL || info->point == NULL) return;
+    int y = (int)info->point->y;
+    if(y < RA_FIG_BODY_Y + RA_FIG_HIT_GAP || y >= RA_FIG_BOTTOM_Y - RA_FIG_HIT_GAP) info->res = false;
+}
+
+static void note_timer_cb(lv_timer_t *t)
+{
+    ra_figure_t *f = lv_timer_get_user_data(t);
+    lv_timer_pause(t);
+    if(f == NULL) return;
+    if(f->note) lv_obj_add_flag(f->note, LV_OBJ_FLAG_HIDDEN);
+    if(f->dsc != NULL) f->msg_text[0] = 0;
+}
+
 /* ---- API ------------------------------------------------------------------- */
 
 ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int base_w, int base_h)
@@ -327,7 +377,9 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     int fw = RA_FIG_BODY_W * 256 / base_w;
     int fh = RA_FIG_BODY_H * 256 / base_h;
     f->fit = fw < fh ? fw : fh;
-    if(f->fit < 256) f->fit = 256;          /* packed to fit: never below 1:1 */
+    /* Packed to fit 240 x 340, so fit >= 256; an older 240 x 352 copy fits
+     * just below 1:1 through the sampled view (1:1, cropped, without it). */
+    if(f->fit < 192) f->fit = 192;
     if(f->fit > 512) f->fit = 512;          /* tiny figures: at most 2x at Fit */
     f->max = f->fit * RA_FIG_MAX_MUL;
     f->zoom = f->fit;
@@ -344,6 +396,8 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     lv_obj_add_event_cb(f->body, body_input_cb, LV_EVENT_PRESSING, f);
     lv_obj_add_event_cb(f->body, body_input_cb, LV_EVENT_RELEASED, f);
     lv_obj_add_event_cb(f->body, body_input_cb, LV_EVENT_PRESS_LOST, f);
+    lv_obj_add_flag(f->body, LV_OBJ_FLAG_ADV_HITTEST);
+    lv_obj_add_event_cb(f->body, body_hit_cb, LV_EVENT_HIT_TEST, f);
 
     f->msg_icon = ra_w_icon(f->body, (RA_FIG_BODY_W - 20) / 2, 0, RA_ICON_WARNING, 20, p->warn);
     lv_obj_add_flag(f->msg_icon, LV_OBJ_FLAG_HIDDEN);
@@ -361,8 +415,8 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     lv_obj_set_style_pad_ver(f->msg, 4, 0);
     lv_obj_add_flag(f->msg, LV_OBJ_FLAG_EVENT_BUBBLE);
 
-    /* Bottom bar 388..432 (surface, rule): Zoom out 0..116, Zoom in 124..240,
-     * 24 px icons; ink_faint and not clickable at Fit / at 4x. */
+    /* Bottom bar 384..432 (surface, rule y 384): Zoom out 0..116, Zoom in
+     * 124..240, 24 px icons; ink_faint and not clickable at Fit / at 4x. */
     lv_obj_t *bottom = mk_box(f->root, 0, RA_FIG_BOTTOM_Y, RA_FIG_W, RA_FIG_H - RA_FIG_BOTTOM_Y, p->surface);
     ra_w_rule(bottom, 0, 0, RA_FIG_W);
     int bh = RA_FIG_H - RA_FIG_BOTTOM_Y;
@@ -370,11 +424,21 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     f->in_btn = ra_w_icon_button(bottom, 124, 0, 116, bh, RA_ICON_ZOOM_IN, 24, p->accent, &f->in_label);
     lv_obj_add_event_cb(f->out_btn, zoom_out_cb, LV_EVENT_CLICKED, f);
     lv_obj_add_event_cb(f->in_btn, zoom_in_cb, LV_EVENT_CLICKED, f);
+    /* A strip-style notice over the bottom bar (not a target: taps reach
+     * the zoom buttons under it), shown for RA_FIG_NOTE_MS. */
+    f->note = mk_box(bottom, 0, 1, RA_FIG_W, bh - 1, p->surface);
+    lv_obj_t *ni = ra_w_icon(f->note, 16, (bh - 1 - 20) / 2, RA_ICON_WARNING, 20, p->warn);
+    (void)ni;
+    int nlh = lv_font_get_line_height(RA_W_FONT_UI);
+    f->note_label = ra_w_label(f->note, 44, (bh - 1 - 2 * nlh) / 2, RA_FIG_W - 60, 2 * nlh, "", RA_W_FONT_UI, p->warn,
+                               LV_LABEL_LONG_MODE_WRAP, LV_TEXT_ALIGN_LEFT);
+    lv_obj_add_flag(f->note, LV_OBJ_FLAG_HIDDEN);
+    f->note_timer = lv_timer_create(note_timer_cb, RA_FIG_NOTE_MS, f);
+    if(f->note_timer) lv_timer_pause(f->note_timer);
 
-    /* Top bar: drawn 0..36 (the body keeps the packed 240 x 352 size), the
-     * Back (0..80) and Fit (196..240) hitboxes are 44 tall and sit above the
-     * body's top 8 px. Title "Figure N" centred in 88..188, with now_reading
-     * while narration plays. */
+    /* Top bar 0..44 (surface, rule y 43): Back 0..80 and Fit 196..240, both
+     * 44 tall. Title "Figure N" centred in 88..188, with now_reading while
+     * narration plays. */
     lv_obj_t *bar = mk_box(f->root, 0, 0, RA_FIG_W, RA_FIG_BAR_H, p->surface);
     ra_w_rule(bar, 0, RA_FIG_BAR_H - 1, RA_FIG_W);
     int lh = lv_font_get_line_height(RA_W_FONT_UI);
@@ -387,8 +451,12 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     lv_obj_t *bi = lv_obj_get_child(f->back_btn, 0);
     lv_obj_set_y(bi, (RA_FIG_BAR_H - 20) / 2);
     lv_obj_set_y(f->back_label, (RA_FIG_BAR_H - lh) / 2);
-    f->fit_btn = ra_w_icon_button(f->root, 196, 0, 44, RA_W_BAR_H, RA_ICON_FIT, 24, p->accent, &f->fit_label);
-    lv_obj_set_y(f->fit_label, (RA_FIG_BAR_H - 24) / 2);
+    /* "Fit" as a word: an icon alone did not say what it does. */
+    f->fit_btn = ra_w_button(f->root, 196, 0, 44, RA_W_BAR_H);
+    ra_w_pressable(f->fit_btn, p->accent_fill);
+    f->fit_label = ra_w_label(f->fit_btn, 0, (RA_FIG_BAR_H - lh) / 2, 44, lh, "Fit", RA_W_FONT_UI, p->accent,
+                              LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
+    ra_w_text_states(f->fit_label, p->accent, p->on_accent);
     lv_obj_add_event_cb(f->back_btn, back_cb, LV_EVENT_CLICKED, f);
     lv_obj_add_event_cb(f->fit_btn, fit_cb, LV_EVENT_CLICKED, f);
 
@@ -400,6 +468,8 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
 void ra_figure_destroy(ra_figure_t *f)
 {
     if(f == NULL) return;
+    if(f->note_timer) lv_timer_delete(f->note_timer);
+    f->note_timer = NULL;
     if(f->root) lv_obj_delete(f->root);       /* the image goes before its pixels */
     if(f->view_px != NULL && f->cbs.view_free != NULL) f->cbs.view_free(f->cbs.ctx, f->view_px);
     f->view_px = NULL;
@@ -410,6 +480,21 @@ void ra_figure_set_message(ra_figure_t *f, const char *msg)
 {
     if(f == NULL) return;
     lv_strlcpy(f->msg_text, msg ? msg : "", sizeof(f->msg_text));
+    if(f->dsc != NULL && f->msg_text[0]) {
+        /* Over a shown figure: a notice in the bottom bar for 2500 ms, never
+         * on the figure itself. */
+        lv_label_set_text(f->note_label, f->msg_text);
+        lv_obj_remove_flag(f->note, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(f->msg, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(f->msg_icon, LV_OBJ_FLAG_HIDDEN);
+        if(f->note_timer) {
+            lv_timer_reset(f->note_timer);
+            lv_timer_resume(f->note_timer);
+        }
+        return;
+    }
+    if(f->note && !lv_obj_has_flag(f->note, LV_OBJ_FLAG_HIDDEN)) lv_obj_add_flag(f->note, LV_OBJ_FLAG_HIDDEN);
+    if(f->note_timer) lv_timer_pause(f->note_timer);
     lv_label_set_text(f->msg, f->msg_text);
     /* Centred in the empty body; over a shown figure the note sits at the
      * foot of the body on paper. The label is LV_SIZE_CONTENT high, so a

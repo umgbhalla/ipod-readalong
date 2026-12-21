@@ -3,11 +3,11 @@
  * physical keys on the LEFT edge of the nano 7 (docs/ux/edge-press).
  *
  * A press pushes the glass edge in next to the key (the dent, 14 x 96, up
- * to 12 px deep, in the bezel colour = ink), a 20 x 32 tile in accent_fill
+ * to 12 px deep, in accent_fill, the slate of the tile), a 20 x 32 tile in accent_fill
  * with a 16 px icon in on_accent (play, pause, next_sentence, prev_sentence,
  * unavailable) sits in the dent for RA_EDGE_TILE_MS, then the edge springs
- * back. A static 6 x 40 accent_fill tab marks Play/Pause while narration is
- * paused (polish spec 12).
+ * back. A static 18 x 32 accent_fill tab with a 16 px play icon (on_accent)
+ * marks the Play/Pause key while narration is paused (polish spec 12).
  *
  * Budget (north star: the iPod never chokes):
  *   - the curve is precomputed into A8 frames once at create; a step
@@ -17,7 +17,7 @@
  *     steps that show / hide it);
  *   - no timer runs and nothing is invalidated while idle;
  *   - Key echo "Less", or a low audio lead, replaces the animation with a
- *     static 3 px tick (bezel) and the tile (2 steps).
+ *     static 3 px tick (accent_fill) and the tile (2 steps).
  *
  * Portability: shared by the macOS mock and the freestanding NanoApps build.
  * Only lvgl.h + stdint.h, no libc.
@@ -57,8 +57,8 @@ extern "C" {
 #define RA_EDGE_TILE_MS     600
 #define RA_EDGE_TICK_W      3
 #define RA_EDGE_TILE_W      20     /* visible width from the screen edge; 32 tall */
-#define RA_EDGE_TAB_W       6      /* paused tab 6 x 40 in accent_fill */
-#define RA_EDGE_TAB_H       40
+#define RA_EDGE_TAB_W       18     /* paused tab 18 x 32 in accent_fill with a play icon */
+#define RA_EDGE_TAB_H       32
 
 /* Presets from docs/ux/edge-press/presets.json, scaled for 240 px. */
 typedef struct {

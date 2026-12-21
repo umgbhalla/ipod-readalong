@@ -170,7 +170,9 @@ cue (it is not narrated) and its text must be unique in the chapter.
 
 **Images.** `images/fig-NNN.bin` is raw RGB565, little-endian, row-major,
 `w*h*2` bytes, no header; transparency is flattened onto white. The base copy
-is contain-fitted into 240 × 352 (the viewer body) without upscaling. When the
+is contain-fitted into 240 × 340 (the viewer body) without upscaling (packages
+made before the viewer grew its 44 px top bar used 240 × 352; they stay valid
+and the viewer fits them slightly below 1:1). When the
 base was downscaled, `images/fig-NNN-2x.bin` holds a sharper copy of up to
 twice the size (at most 480 × 704 and 256 KiB) for zooming; small figures
 have none. Book-wide numbering `NNN` starts at 001.

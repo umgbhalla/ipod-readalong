@@ -8,9 +8,10 @@
   "summary": {
     "chapters_packed": 2,
     "chapters_skipped": 0,
-    "sentences": 13,
+    "sentences": 11,
+    "figure_markers": 2,
     "narrated_sentences": 9,
-    "unmatched_epub_sentences": 4,
+    "unmatched_epub_sentences": 2,
     "unmatched_narration_spans": 0,
     "cue_rows": 9
   },
@@ -23,10 +24,10 @@
       "order": 1,
       "source": "OEBPS/ch01.xhtml",
       "title": "The Light on the Point",
-      "sentences": 7,
+      "sentences": 6,
+      "figure_markers": 1,
       "narrated_sentences": 5,
       "unmatched_epub": [
-        "[Figure 1] The lighthouse on the point, with its…",
         "Figure 1. The lighthouse on the point, with its lamp room and beam."
       ],
       "narration_unmatched": [],
@@ -38,10 +39,10 @@
       "order": 2,
       "source": "OEBPS/ch02.xhtml",
       "title": "A Storm on the Water",
-      "sentences": 6,
+      "sentences": 5,
+      "figure_markers": 1,
       "narrated_sentences": 4,
       "unmatched_epub": [
-        "[Figure 2] Wave height through the storm night",
         "She whispered a quiet promise to the dark and restless water."
       ],
       "narration_unmatched": [],
@@ -53,17 +54,7 @@
     {
       "chapter": "ch01",
       "source": "OEBPS/ch01.xhtml",
-      "text": "[Figure 1] The lighthouse on the point, with its…"
-    },
-    {
-      "chapter": "ch01",
-      "source": "OEBPS/ch01.xhtml",
       "text": "Figure 1. The lighthouse on the point, with its lamp room and beam."
-    },
-    {
-      "chapter": "ch02",
-      "source": "OEBPS/ch02.xhtml",
-      "text": "[Figure 2] Wave height through the storm night"
     },
     {
       "chapter": "ch02",

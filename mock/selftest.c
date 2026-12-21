@@ -1592,7 +1592,7 @@ static const th_pair_t th_pairs[] = {
     { "warn on paper", PO(warn), PO(paper), 4.5 },
     { "warn on surface", PO(warn), PO(surface), 4.5 },
     { "toast_ink on toast_bg", PO(toast_ink), PO(toast_bg), 7.0 },
-    { "bezel on paper", PO(bezel), PO(paper), 7.0 },
+    { "bezel on paper", PO(bezel), PO(paper), 2.0 },
     { "check_ink on cream", PO(check_ink), PO(cream), 3.0 },
 };
 #undef PO
@@ -1614,7 +1614,7 @@ static void th_palette_checks(st_t *st)
                      th_pairs[k].min, r);
         }
         st_out(st, "%s", line);
-        st_check(st, p->bezel == p->ink, "%s: bezel = ink", nm);
+        st_check(st, p->bezel == p->accent_fill, "%s: bezel = accent_fill (the dent matches the tile)", nm);
         /* The reader recolour maps fields by value: they must be unique. */
         const uint32_t *f = (const uint32_t *)p;
         int dup = 0;
@@ -2138,6 +2138,7 @@ static ra_setpanel_t *fg_lib_settings(st_t *st, app_t *app)
 }
 
 static void pol_hit_scan(st_t *st, lv_obj_t *panel, const char *what);
+static void pol_targets(st_t *st, lv_obj_t *root, const char *what);
 
 static void step_figures(st_t *st, const app_opts_t *base)
 {
@@ -2271,6 +2272,7 @@ static void step_figures(st_t *st, const app_opts_t *base)
     st_check(st, ra_ui_lv_set_count(ui) == 0 && ra_figure_apply_count(fig) == applies0,
              "idle polls with the viewer open must do 0 LVGL sets (got %u)", (unsigned)ra_ui_lv_set_count(ui));
     pol_hit_scan(st, ra_figure_root(fig), "figure viewer");
+    pol_targets(st, ra_figure_root(fig), "figure viewer at Fit");
     st_shot(st, app, "34_figures_viewer_fit");
 
     /* 4. Zoom in: the viewer samples the base into its view buffer at once
@@ -2299,7 +2301,7 @@ static void step_figures(st_t *st, const app_opts_t *base)
     lv_obj_t *img = ra_figure_image(fig);
     st_check(st, ra_figure_display_w(fig) == 360 && ra_figure_display_h(fig) == 480, "displayed size follows zoom (got %dx%d)",
              ra_figure_display_w(fig), ra_figure_display_h(fig));
-    st_check(st, img && lv_obj_get_width(img) == 240 && lv_obj_get_height(img) == 352,
+    st_check(st, img && lv_obj_get_width(img) == RA_FIG_BODY_W && lv_obj_get_height(img) == RA_FIG_BODY_H,
              "zoomed view fills the body (sampled by the viewer, not LVGL scale)");
     {
         /* The view really holds figure pixels: not all one colour. */
@@ -2311,6 +2313,7 @@ static void step_figures(st_t *st, const app_opts_t *base)
         }
         st_check(st, varied, "zoomed view buffer must contain the figure");
     }
+    pol_targets(st, ra_figure_root(fig), "figure viewer zoomed");
     st_shot(st, app, "35_figures_viewer_zoom");
 
     /* 5. Pinch (two contacts spreading around the lamp room), rate-limited. */
@@ -2996,7 +2999,13 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     st_check(st, !sw_file_has(cfg, "figures=") && app_figures_on(app) == 1, "figures on is the default");
     do_click(st, ra_ui_button(ui, RA_UI_BTN_SET_DARK), "Dark");
     st_check(st, ra_theme_get() == RA_THEME_DARK && sw_file_has(cfg, "theme=dark\n"), "Dark applies and persists");
-    st_check(st, th_bg_is(ra_ui_root(ui), ra_theme_palette(RA_THEME_DARK)->paper), "reader restyled dark at once");
+    st_check(st, th_bg_is(lv_obj_get_parent(lv_obj_get_parent(ra_ui_button(ui, RA_UI_BTN_SETTINGS_DONE))),
+                          ra_theme_palette(RA_THEME_DARK)->paper),
+             "Settings panel restyled dark at once");
+    ra_ui_set_settings_open(ui, 0);
+    st_check(st, th_bg_is(ra_ui_root(ui), ra_theme_palette(RA_THEME_DARK)->paper),
+             "reader restyled dark when the panel closes (deferred under the opaque panel)");
+    ra_ui_set_settings_open(ui, 1);
     st_shot(st, app, "44_settings_dark");
     do_click(st, ra_ui_button(ui, RA_UI_BTN_SETTINGS_DONE), "Settings Back");
     st_shot(st, app, "45_reader_dark_after_settings");
@@ -3048,6 +3057,99 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     if(ui != NULL) {
         SWIPE_SLOW(app, 8, 220, 76, 222);
         st_check(st, app_library_in_library(app) == 1, "slow swipe right from the left edge returns to the Library (fallback)");
+    }
+
+    /* 11. Edge swipes at real finger speeds: LVGL fires its gesture on the
+     * read that crosses 50 px, so the Library decision must use that read's
+     * point (and wait for the release when the travel is still short), never
+     * the previous one. Every speed and travel >= 60 px opens the Library. */
+    {
+        static const int steps[] = { 12, 13, 15, 17, 20, 30 };
+        static const int travel[] = { 70, 140 };
+        int misfires = 0, runs = 0;
+        for(unsigned a = 0; a < sizeof(steps) / sizeof(steps[0]); a++) {
+            for(unsigned b = 0; b < sizeof(travel) / sizeof(travel[0]); b++) {
+                sw_open_book(st, app);
+                ui = ui_of(app);
+                if(ui == NULL || app_library_in_library(app)) continue;
+                int n = (travel[b] + steps[a] - 1) / steps[a];
+                ptr_swipe(app, 4, 220, 4 + travel[b], 220, n, 16);
+                advance_ms(st, app, 40);
+                runs++;
+                if(!app_library_in_library(app)) {
+                    misfires++;
+                    st_check(st, 0, "edge swipe 4 -> %d at %d px per read must open the Library", 4 + travel[b], steps[a]);
+                }
+            }
+        }
+        st_check(st, runs > 0 && misfires == 0, "edge swipes at 12..30 px per read: %d of %d opened the Library", runs - misfires, runs);
+        st_out(st, "    edge swipes at 12..30 px per read: %d of %d opened the Library", runs - misfires, runs);
+
+        /* The same for closing Contents: 100 px right from the edge at 15 px
+         * per read. */
+        sw_open_book(st, app);
+        ui = ui_of(app);
+        if(ui != NULL) {
+            ra_ui_set_drawer_open(ui, 1);
+            lv_timer_handler();
+            ptr_swipe(app, 4, 240, 104, 240, 7, 16);
+            advance_ms(st, app, 40);
+            st_check(st, !ra_ui_drawer_open(ui), "a 100 px right swipe from the edge at 15 px per read closes Contents");
+            ra_ui_set_drawer_open(ui, 0);
+
+            /* A horizontal swipe that starts on the top bar turns the page. */
+            for(int k = 0; k < 6; k++) ra_ui_browse(ui, -1);
+            advance_ms(st, app, 40);
+            int p0 = ra_ui_built_page(ui);
+            SWIPE_FAST(app, 200, 30, 80, 30);
+            advance_ms(st, app, 40);
+            st_check(st, ra_ui_built_page(ui) == p0 + 1, "a left swipe starting on the top bar turns the page (%d -> %d)",
+                     p0, ra_ui_built_page(ui));
+            SWIPE_SLOW(app, 80, 30, 200, 30);
+            advance_ms(st, app, 40);
+            st_check(st, ra_ui_built_page(ui) == p0, "a slow right swipe on the top bar turns back (%d)", ra_ui_built_page(ui));
+
+            /* Browsing while narration crosses a gap between cues: the
+             * strip keeps "Now reading" (no flicker to Playing and back). */
+            const ra_chapter_t *bch = ch_of(app);
+            ra_ui_follow(ui);
+            if(app_state(app)->playing == 0) ra_ui_on_play_pause(ui);
+            app_simulate_wake(app, bch ? (int32_t)bch->start_ms : 0);
+            advance_ms(st, app, 200);
+            ra_ui_browse(ui, +1);
+            advance_ms(st, app, 40);
+            int flicker = 0, gaps = 0, last_sp = -1;
+            for(int k = 0; k < 400 && bch != NULL; k++) {
+                advance_ms(st, app, 50);
+                int act = app_state(app)->active_sentence;
+                if(act >= 0) last_sp = ra_chapter_page_for_sentence(bch, act);
+                if(last_sp == ra_ui_built_page(ui)) break;      /* narration reached the shown page */
+                if(act < 0) gaps++;
+                if(last_sp >= 0 && ra_ui_strip_state(ui) != RA_UI_STRIP_BROWSING) flicker++;
+            }
+            st_check(st, flicker == 0, "browsing cue holds through %d gap samples (%d samples left browsing)", gaps, flicker);
+            st_out(st, "    browsing cue: %d gap samples, %d left browsing", gaps, flicker);
+
+            /* A sentence tap that seeks offers "Back to where I was". */
+            ra_ui_follow(ui);
+            advance_ms(st, app, 100);
+            int s0 = app_state(app)->active_sentence;
+            int32_t ms0 = mock_backend_position(app_backend(app));
+            int target = -1;
+            for(int s = 0; bch && s < bch->sentence_count; s++)
+                if(s != s0 && ra_ui_sentence_widget(ui, s) && !lv_obj_has_flag(ra_ui_sentence_widget(ui, s), LV_OBJ_FLAG_HIDDEN) &&
+                   ra_ui_figure_slot(ui, s) < 0) { target = s; break; }
+            if(target >= 0 && s0 >= 0) {
+                ra_ui_on_tap_sentence(ui, target);
+                advance_ms(st, app, 100);
+                st_check(st, ra_ui_strip_state(ui) == RA_UI_STRIP_BACK_TO,
+                         "a sentence tap that seeks shows Back to where I was (strip %d)", ra_ui_strip_state(ui));
+                ptr_tap(app, 150, RA_UI_STRIP_Y + 24);
+                advance_ms(st, app, 100);
+                int32_t ms1 = mock_backend_position(app_backend(app));
+                st_check(st, ms1 >= ms0 - 300 && ms1 <= ms0 + 1500, "Back to where I was returns near %d ms (at %d)", (int)ms0, (int)ms1);
+            }
+        }
     }
 
     st_step_end(st, id, fb, NULL, "seek: none from swipes | gesture + delta paths for next/prev, Contents, Settings, Library; strip corners toggle; targets >= 44 px, gaps >= 8 px; settings persisted; speed 2x/0.5x reach the clock; sleep timer pauses");
@@ -3171,7 +3273,7 @@ static int ep_press_frames(st_t *st, app_t *app, int code, int low_lead, const c
         st_check(st, ep_near(ep_pixel(b, 0, ky), p->bezel, 8), "%s: contact dent at the key in the bezel colour (%06x vs %06x)",
                  prefix, (unsigned)ep_pixel(b, 0, ky), (unsigned)p->bezel);
         st_check(st, ep_near(ep_pixel(b, 4, ky), p->bezel, 24) && ep_near(ep_pixel(b, 7, ky), p->paper, 8),
-                 "%s: contact dent is 6 px deep", prefix);
+                 "%s: contact dent is 6 px deep (x4 %06x x7 %06x)", prefix, (unsigned)ep_pixel(b, 4, ky), (unsigned)ep_pixel(b, 7, ky));
         int s0 = s_inv.left_areas;
         advance_ms(st, app, ra_edge_preset(RA_EDGE_KEY_PLAY)->attack_ms / 2);
         ticks += s_inv.left_areas > s0;
@@ -3284,7 +3386,7 @@ static void step_edge_press(st_t *st, const app_opts_t *base)
         st_check(st, pv->depth == 12 && pv->span == 96 && pv->flat == 32 && pv->attack_ms == 75,
                  "volume preset is 12/96/32 with the side-key timing");
         st_check(st, RA_EDGE_REGION_W == 14 && RA_EDGE_REGION_H == 96 && RA_EDGE_TILE_W == 20 && RA_EDGE_TICK_W == 3 &&
-                     RA_EDGE_TAB_W == 6 && RA_EDGE_TAB_H == 40, "edge sizes: region 14 x 96, tile 20 x 32, tick 3, tab 6 x 40");
+                     RA_EDGE_TAB_W == 18 && RA_EDGE_TAB_H == 32, "edge sizes: region 14 x 96, tile 20 x 32, tick 3, tab 18 x 32");
         st_check(st, RA_EDGE_Y_VOLUP == 40 && RA_EDGE_Y_PLAY == 115 && RA_EDGE_Y_VOLDOWN == 189, "default key centres 40/115/189");
     }
 
@@ -3758,15 +3860,50 @@ static void pol_hit_scan(st_t *st, lv_obj_t *panel, const char *what)
 /* 16.3: tappables (objects with an event handler) >= 44 x 44 and >= 8 px
  * apart, except rows (>= 180 px wide) and the two page margins. */
 #define POL_MAX_T 64
+/* A list row: a child of a scrolling list (rule 2 exception a). */
+static int pol_is_row(lv_obj_t *o)
+{
+    lv_obj_t *p = lv_obj_get_parent(o);
+    return p != NULL && lv_obj_has_flag(p, LV_OBJ_FLAG_SCROLLABLE) && lv_obj_get_width(o) >= 200;
+}
+
+/* Every clickable object, with or without a handler, at any width, except
+ * full-screen panel roots (they swallow taps, rule 4), scrolling list
+ * containers (their rows are the targets) and the 24 px page margins
+ * (rule 2 exception b). */
 static int pol_collect(lv_obj_t *o, lv_obj_t **out, int n)
 {
     if(lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return n;
-    if(lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) && lv_obj_get_event_count(o) > 0 && n < POL_MAX_T) {
-        int w = lv_obj_get_width(o);
-        if(w < 180 && w != RA_UI_MARGIN_W) out[n++] = o;
+    if(lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) && n < POL_MAX_T) {
+        int w = lv_obj_get_width(o), h = lv_obj_get_height(o);
+        int panel = w >= 240 && h >= 432;
+        int list = lv_obj_has_flag(o, LV_OBJ_FLAG_SCROLLABLE) && lv_obj_get_child_count(o) > 0 && h > 300;
+        if(!panel && !list && w != RA_UI_MARGIN_W) out[n++] = o;
     }
     for(uint32_t i = 0; i < lv_obj_get_child_count(o); i++) n = pol_collect(lv_obj_get_child(o, (int32_t)i), out, n);
     return n;
+}
+
+/* The area that really takes touches: an ADV_HITTEST object (the figure
+ * body) is probed through lv_obj_hit_test on a 1 px grid of its rows. */
+static void pol_hit_area(lv_obj_t *o, lv_area_t *a)
+{
+    lv_obj_get_coords(o, a);
+    if(!lv_obj_has_flag(o, LV_OBJ_FLAG_ADV_HITTEST)) return;
+    lv_area_t c = *a;
+    int32_t y1 = -1, y2 = -1;
+    for(int32_t y = c.y1; y <= c.y2; y++) {
+        lv_point_t pt = { (c.x1 + c.x2) / 2, y };
+        if(lv_obj_hit_test(o, &pt)) { if(y1 < 0) y1 = y; y2 = y; }
+    }
+    if(y1 >= 0) { a->y1 = y1; a->y2 = y2; }
+}
+
+static int pol_gap(const lv_area_t *A, const lv_area_t *B)
+{
+    int gx = LV_MAX(A->x1 - B->x2, B->x1 - A->x2) - 1;
+    int gy = LV_MAX(A->y1 - B->y2, B->y1 - A->y2) - 1;
+    return LV_MAX(gx, gy);
 }
 
 static void pol_targets(st_t *st, lv_obj_t *root, const char *what)
@@ -3776,20 +3913,40 @@ static void pol_targets(st_t *st, lv_obj_t *root, const char *what)
     int n = pol_collect(root, t, 0);
     int bad = 0;
     for(int i = 0; i < n; i++) {
-        int w = lv_obj_get_width(t[i]), h = lv_obj_get_height(t[i]);
         lv_area_t a;
-        lv_obj_get_coords(t[i], &a);
+        pol_hit_area(t[i], &a);
+        int w = lv_area_get_width(&a), h = lv_area_get_height(&a);
         if(!st_check(st, w >= 44 && h >= 44, "%s: target at %d,%d is %dx%d (< 44x44)", what, (int)a.x1, (int)a.y1, w, h)) bad++;
         for(int j = 0; j < i; j++) {
             if(pol_is_in(t[i], t[j]) || pol_is_in(t[j], t[i])) continue;
-            int g = sw_gap(t[i], t[j]);
             lv_area_t b;
-            lv_obj_get_coords(t[j], &b);
+            pol_hit_area(t[j], &b);
+            /* Rows stack with no gap, and the first row meets its panel's
+             * top bar (rule 2 exception a). */
+            int ri = pol_is_row(t[i]), rj = pol_is_row(t[j]);
+            if((ri && rj) || (ri && b.y2 < RA_UI_HEADER_H) || (rj && a.y2 < RA_UI_HEADER_H)) continue;
+            int g = pol_gap(&a, &b);
             if(!st_check(st, g >= RA_UI_TARGET_GAP, "%s: targets at %d,%d and %d,%d are %d px apart (< %d)", what,
                          (int)a.x1, (int)a.y1, (int)b.x1, (int)b.y1, g, RA_UI_TARGET_GAP)) bad++;
         }
     }
     st_out(st, "    %s: %d targets checked, %d problems", what, n, bad);
+}
+
+/* 7.3: every row of the text column does something (a sentence, the
+ * preview, or next page); the next-page zone is reachable when there is room. */
+static void pol_column_scan(st_t *st, ra_ui_t *ui, const char *what)
+{
+    int dead = 0, first_dead = -1, next = 0, first_next = -1;
+    for(int y = RA_UI_TEXT_COL_Y; y < RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H; y++) {
+        int r = ra_ui_column_hit(ui, y);
+        if(r == -1) { dead++; if(first_dead < 0) first_dead = y; }
+        if(r == -2) { next++; if(first_next < 0) first_next = y; }
+    }
+    st_check(st, dead == 0, "%s: 7.3 column has %d dead rows (first at y %d)", what, dead, first_dead);
+    st_check(st, next == 0 || first_next + next == RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H,
+             "%s: next-page zone is %d px from y %d and must run to the column end", what, next, first_next);
+    st_out(st, "    %s: next-page zone %d px", what, next);
 }
 
 /* 16.4: no placeholder glyph through the fallback chain in any label. */
@@ -3845,7 +4002,10 @@ static int pol_fits(st_t *st, lv_obj_t *o, const char *what)
             lv_text_get_size(&sz, txt, f, lv_obj_get_style_text_letter_space(o, LV_PART_MAIN), 0, LV_COORD_MAX,
                              LV_TEXT_FLAG_NONE);
             int cw = lv_obj_get_content_width(o);
-            if(lv_obj_get_style_width(o, LV_PART_MAIN) != LV_SIZE_CONTENT && sz.x > cw) {
+            /* A two-line DOTS box (Contents chapter titles) is book text that
+             * wraps, not a single-line chrome slot. */
+            int multi = lv_obj_get_height(o) >= 2 * lv_font_get_line_height(f);
+            if(!multi && lv_obj_get_style_width(o, LV_PART_MAIN) != LV_SIZE_CONTENT && sz.x > cw) {
                 bad++;
                 st_check(st, 0, "%s: '%s' is %d px in a %d px slot", what, txt, (int)sz.x, cw);
             }
@@ -3920,7 +4080,7 @@ static void pol_reader_matrix(st_t *st, app_t *app, const char *tn, const char *
     advance_ms(st, app, 40);
     POL_SHOT("76_reader", "notice");
     advance_ms(st, app, 3000);
-    ra_ui_set_error(ui, "Wrong audio", "Re-pack this book");
+    ra_ui_set_error(ui, "Wrong audio", "Copy the book again");
     advance_ms(st, app, 40);
     POL_SHOT("76_reader", "error");
     ra_ui_set_error(ui, NULL, NULL);
@@ -4014,6 +4174,18 @@ static void pol_library_matrix(st_t *st, const app_opts_t *base)
             char nm[96];
             snprintf(nm, sizeof(nm), "79_library_rows%s_%s", fam ? "_inter" : "", tn);
             st_shot(st, app, nm);
+            if(fam == 0) {
+                char w2[64];
+                snprintf(w2, sizeof(w2), "Library %s", tn);
+                pol_targets(st, ra_library_root((ra_library_t *)app_library(app)), w2);
+                ra_setpanel_t *sp2 = fg_lib_settings(st, app);
+                if(sp2 != NULL) {
+                    snprintf(w2, sizeof(w2), "Library Settings %s", tn);
+                    pol_targets(st, ra_setpanel_root(sp2), w2);
+                    do_click(st, ra_setpanel_back(sp2), "Settings Back");
+                    advance_ms(st, app, 100);
+                }
+            }
             lv_obj_t *row = app_library_row(app, 0);
             if(row != NULL && fam == 0) {
                 lv_area_t a;
@@ -4022,7 +4194,7 @@ static void pol_library_matrix(st_t *st, const app_opts_t *base)
                 pol_pressed_shot(st, app, 120, (a.y1 + a.y2) / 2, nm);
             }
         }
-        ra_library_set_notice((ra_library_t *)app_library(app), "Can't open this book");
+        ra_library_set_notice((ra_library_t *)app_library(app), "Can't open this book\nCopy it to the iPod again");
         advance_ms(st, app, 100);
         char nm[96];
         snprintf(nm, sizeof(nm), "79_library_toast_%s", tn);
@@ -4040,6 +4212,11 @@ static void pol_library_matrix(st_t *st, const app_opts_t *base)
                      !lv_obj_has_flag(ra_library_now_row(app_library(app)), LV_OBJ_FLAG_HIDDEN),
                  "the Now reading row shows over the narrating book (%s)", tn);
         st_shot(st, app, nm);
+        {
+            char w2[64];
+            snprintf(w2, sizeof(w2), "Library now reading %s", tn);
+            pol_targets(st, ra_library_root((ra_library_t *)app_library(app)), w2);
+        }
         lv_obj_t *now = ra_library_now_row(app_library(app));
         if(now != NULL) do_click(st, now, "Now reading row");
         advance_ms(st, app, 100);
@@ -4237,10 +4414,25 @@ static void step_polish(st_t *st, const app_opts_t *base)
         char what[64];
         snprintf(what, sizeof(what), "reader %s", tn);
         pol_targets(st, ra_ui_root(ui), what);
+        {
+            const ra_chapter_t *cc = ch_of(app);
+            int np = cc ? cc->page_count : 0;
+            for(int k = 0; k < 8; k++) ra_ui_browse(ui, -1);
+            for(int pg = 0; pg < np; pg++) {
+                advance_ms(st, app, 20);
+                char cw[64];
+                snprintf(cw, sizeof(cw), "column %s p%d", tn, pg + 1);
+                pol_column_scan(st, ui, cw);
+                ra_ui_browse(ui, +1);
+            }
+            ra_ui_follow(ui);
+            advance_ms(st, app, 40);
+        }
         ra_ui_set_drawer_open(ui, 1);
         lv_timer_handler();
         snprintf(what, sizeof(what), "Contents %s", tn);
         pol_hit_scan(st, pol_panel_of(ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), ra_ui_root(ui)), what);
+        pol_targets(st, pol_panel_of(ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), ra_ui_root(ui)), what);
         ra_ui_set_drawer_open(ui, 0);
         ra_ui_set_settings_open(ui, 1);
         lv_timer_handler();
@@ -4257,7 +4449,7 @@ static void step_polish(st_t *st, const app_opts_t *base)
             ra_ui_follow(ui);
             advance_ms(st, app, 40);
             if(k == 0) ra_ui_set_error(ui, "Audio unavailable", "Check the book files");
-            if(k == 1) ra_ui_set_notice(ui, "Bookmark removed");
+            if(k == 1) ra_ui_set_notice(ui, "Bookmark added");
             if(k == 2) { ra_ui_browse(ui, +1); advance_ms(st, app, 40); }
             if(k == 3) { ra_ui_browse(ui, +1); advance_ms(st, app, 40); ra_ui_follow(ui); }
             if(k == 4) ra_ui_show_resumed(ui);
@@ -4267,13 +4459,14 @@ static void step_polish(st_t *st, const app_opts_t *base)
             pol_fits(st, ra_ui_root(ui), what);
             int areas = pol_idle_areas(st, app, 1000);
             st_check(st, areas == 0, "16.7 idle: %s invalidates %d areas over 1 s paused", what, areas);
+            char shot[80];
+            snprintf(shot, sizeof(shot), "75_strip_%d_%s_%s", s, sn[s >= 0 && s < 8 ? s : 0], tn);
+            st_shot(st, app, shot);       /* before the error is cleared */
             if(k == 0) {
                 ra_ui_clear_notice(ui);
                 ra_ui_set_error(ui, NULL, NULL);
+                advance_ms(st, app, 40);
             }
-            char shot[80];
-            snprintf(shot, sizeof(shot), "75_strip_%d_%s_%s", s, sn[s >= 0 && s < 8 ? s : 0], tn);
-            st_shot(st, app, shot);
             if(k == 1 || k == 4) advance_ms(st, app, 3000);
         }
 

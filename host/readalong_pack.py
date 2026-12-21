@@ -2358,7 +2358,8 @@ def load_chapter_map(path: str) -> dict:
 # decoders, so everything is pre-rendered here. See docs/package-format.md.
 
 FIGURE_BOX_W = 240              # viewer body: full panel width ...
-FIGURE_BOX_H = 352              # ... between the 36 px top bar and 44 px bottom bar
+FIGURE_BOX_H = 352              # largest accepted base copy (older packs fitted 240 x 352)
+FIGURE_FIT_H = 340              # viewer body between the 44 px top bar and 48 px bottom bar
 FIGURE_ZOOM_MAX_BYTES = 262144  # optional sharper zoom source (fig-NNN-2x.bin)
 FIGURE_ZOOM_MAX_W = 2 * FIGURE_BOX_W
 FIGURE_ZOOM_MAX_H = 2 * FIGURE_BOX_H
@@ -2384,7 +2385,7 @@ def _rgb565le(im) -> bytes:
     return bytes(out)
 
 
-def prepare_figure_image(data: bytes, box_w: int = FIGURE_BOX_W, box_h: int = FIGURE_BOX_H) -> dict:
+def prepare_figure_image(data: bytes, box_w: int = FIGURE_BOX_W, box_h: int = FIGURE_FIT_H) -> dict:
     """Decode an EPUB image and render the device copies.
 
     1x: fitted inside box_w x box_h keeping the aspect ratio, never upscaled.

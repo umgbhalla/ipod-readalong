@@ -70,17 +70,19 @@ def lighthouse_png() -> bytes:
     d.polygon([(210, 104), (270, 104), (240, 74)], fill=(60, 60, 64))
     d.polygon([(264, 118), (480, 60), (480, 190)], fill=(255, 236, 150))                  # beam
     d.polygon([(216, 118), (0, 70), (0, 160)], fill=(255, 236, 150))
-    f = font(22)
-    fs = font(18)
+    # Sizes for the 1x copy (half size): labels 14 px, title 15 px, readable
+    # at Fit on the 202 ppi panel.
+    f = font(30)
+    fs = font(28)
     def label(x, y, text, tx, ty):
         d.line([(x, y), (tx, ty)], fill=(20, 24, 30), width=2)
-        d.rectangle([tx - 4, ty - 14, tx + 8 + d.textlength(text, font=fs), ty + 12], fill=(255, 255, 255))
-        d.text((tx + 2, ty - 11), text, fill=(20, 24, 30), font=fs)
-    label(264, 128, "lamp room", 330, 250)
-    label(272, 160, "gallery", 330, 300)
-    label(262, 360, "tower", 330, 360)
-    label(150, 470, "the point", 40, 600)
-    d.text((24, 20), "The Light on the Point", fill=(255, 255, 255), font=f)
+        d.rectangle([tx - 4, ty - 20, tx + 12 + d.textlength(text, font=fs), ty + 18], fill=(255, 255, 255))
+        d.text((tx + 4, ty - 17), text, fill=(20, 24, 30), font=fs)
+    label(264, 128, "lamp room", 318, 246)
+    label(272, 160, "gallery", 318, 300)
+    label(262, 360, "tower", 318, 362)
+    label(150, 470, "the point", 30, 596)
+    d.text((24, 16), "The Light on the Point", fill=(255, 255, 255), font=f)
     return _png(im)
 
 
@@ -89,18 +91,20 @@ def storm_png() -> bytes:
     w, h = 960, 480
     im = Image.new("RGB", (w, h), (255, 255, 255))
     d = ImageDraw.Draw(im)
-    f = font(30)
-    fs = font(24)
-    x0, y0, x1, y1 = 90, 60, 920, 400
+    # The 1x copy is a quarter size: 44 px labels and a 48 px title land at
+    # 11 and 12 px, readable at Fit.
+    f = font(48)
+    fs = font(44)
+    x0, y0, x1, y1 = 130, 84, 920, 390
     d.rectangle([x0, y0, x1, y1], outline=(40, 40, 40), width=3)
     for i in range(1, 5):
         y = y1 - (y1 - y0) * i // 5
         d.line([(x0, y), (x1, y)], fill=(210, 214, 220), width=2)
-        d.text((20, y - 14), "%d m" % (i * 2), fill=(40, 40, 40), font=fs)
+        d.text((12, y - 24), "%d m" % (i * 2), fill=(40, 40, 40), font=fs)
     hours = ["8pm", "10pm", "12am", "2am", "4am", "6am"]
     for i, lab in enumerate(hours):
         x = x0 + (x1 - x0) * i // (len(hours) - 1)
-        d.text((x - 24, y1 + 14), lab, fill=(40, 40, 40), font=fs)
+        d.text((x - 44, y1 + 12), lab, fill=(40, 40, 40), font=fs)
     heights = [1.0, 2.4, 5.1, 8.2, 9.1, 6.0, 3.2, 1.6]
     pts = []
     for i, v in enumerate(heights):
@@ -110,7 +114,7 @@ def storm_png() -> bytes:
     d.line(pts, fill=(52, 84, 140), width=6)
     for (x, y) in pts:
         d.ellipse([x - 9, y - 9, x + 9, y + 9], fill=(178, 52, 42))
-    d.text((x0 + 10, 14), "Wave height through the storm night", fill=(20, 20, 20), font=f)
+    d.text((20, 12), "Wave height through the storm night", fill=(20, 20, 20), font=f)
     return _png(im)
 
 

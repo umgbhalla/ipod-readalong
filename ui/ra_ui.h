@@ -68,6 +68,7 @@ extern "C" {
 #define RA_UI_LONG_PRESS_MS     600
 #define RA_UI_KEY_GUARD_MS      300   /* left-margin taps ignored after a key event */
 #define RA_UI_HIT_BAND          8     /* a tap within 8 px of a sentence picks it */
+#define RA_UI_NEXT_MIN_PX       24    /* the tap-below next-page zone is at least this tall */
 #define RA_UI_NOTICE_MS         2500
 #define RA_UI_BACK_TO_MS        5000
 #define RA_UI_RESUMED_MS        3000
@@ -85,7 +86,8 @@ extern "C" {
 #define RA_UI_MAX_BOOKMARKS     16
 /* Contents chapter rows: pitch 58 (57 + rule); the title label is child 3
  * (after the current bar, the number and the now_reading icon). */
-#define RA_UI_CONTENTS_ROW_H        58
+#define RA_UI_CONTENTS_ROW_H        72    /* two-line chapter titles */
+#define RA_UI_BOOKMARK_ROW_H        58
 #define RA_UI_CONTENTS_TITLE_CHILD  3
 
 #define RA_UI_MAX_CHAPTER_BUTTONS RA_MAX_CHAPTERS

@@ -123,22 +123,24 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
 
     const lv_font_t *ui = RA_W_FONT_UI;
     int lh = lv_font_get_line_height(ui);
-    /* Row label: x 16, max 72, vertically centred on its 44 px segments. */
+    /* Row label: x 16, max 72, vertically centred on its 44 px segments;
+     * a longer label sits on its own line above full-width segments. Every
+     * segment is plain text in the UI face (no lone icons, no mixed faces). */
     static const struct { const char *label; int y, first, n, x0, w; } rows[] = {
         { "Theme",    52,  0, 2, 96, 64 },
         { "Font",     108, 13, 2, 96, 64 },
         { "Speed",    164, 2, 3, 84, 44 },
-        { "Sleep timer", 244, 5, 4, 16, 48 },
+        { "Sleep timer (minutes)", 244, 5, 4, 16, 48 },
         { "Figures",  300, 9, 2, 96, 64 },
-        { "Key echo", 356, 11, 2, 96, 64 },
+        { "Side-button feedback", 376, 11, 2, 16, 104 },
     };
     static const char *const names[RA_SETPANEL_SEGS] = {
         "Light", "Dark", "\xC2\xBD\xC3\x97", "1\xC3\x97", "2\xC3\x97", "Off", "15", "30", "60",
-        "On", "Off", "Full", "Less", "Vibes", "Inter",
+        "On", "Off", "Animated", "Simple", "Vibes", "Inter",
     };
     for(unsigned r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
-        if(rows[r].x0 == 16)   /* the sleep timer: its label on its own line */
-            ra_w_label(p->root, 16, 220, 216, 20, rows[r].label, ui, c->ink_soft,
+        if(rows[r].x0 == 16)   /* label on its own line, 24 px above the segments */
+            ra_w_label(p->root, 16, rows[r].y - 24, 216, 20, rows[r].label, ui, c->ink_soft,
                        LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
         else
             ra_w_label(p->root, 16, rows[r].y + (44 - lh) / 2, rows[r].x0 - 16 - 8, lh, rows[r].label, ui,
@@ -148,9 +150,6 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
             int x = rows[r].x0 + i * (rows[r].w + 8);
             const lv_font_t *f = ui;
             int icon = -1;
-            if(k == 13) f = &ra_font_vibes14;                 /* "Vibes" in Vibes Mono */
-            if(k == 0) icon = RA_ICON_THEME_LIGHT;
-            if(k == 1) icon = RA_ICON_THEME_DARK;
             p->seg[k] = ra_w_segment(p->root, x, rows[r].y, rows[r].w, names[k], f, icon, NULL, NULL);
             bubble(p->seg[k]);
             lv_obj_add_event_cb(p->seg[k], seg_cb, LV_EVENT_CLICKED, p);

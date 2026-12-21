@@ -5,17 +5,19 @@
  * no libc. The host owns the pixels (an RGB565 lv_image_dsc_t it loaded on
  * demand) and frees them after ra_figure_destroy(). Layout, all visible:
  *
- *   y   0..36   top bar     "‹ Back" (left) | "Fit" (right, dimmed at fit)
- *   y  36..388  body        the figure; drag pans, double tap toggles
+ *   y   0..44   top bar     "‹ Back" (left) | "Fit" (right, dimmed at fit)
+ *   y  44..384  body        the figure; drag pans, double tap toggles
  *                           Fit / 2x, pinch zooms (host feeds ra_figure_pinch
- *                           from its multi-touch source)
- *   y 388..432  bottom bar  "Zoom out" (left) | "Zoom in" (right)
+ *                           from its multi-touch source). Its touch area is
+ *                           52..376 (8 px from the bars' targets, rule 2).
+ *   y 384..432  bottom bar  "Zoom out" (left) | "Zoom in" (right)
  *
  * Colours come from ra_theme() when the viewer is created (the theme can only
  * change in the Library, so a viewer never lives across a switch).
  *
  * Zoom is q8 relative to the base (1x) figure size: 256 = base pixels. The
- * base copy is packed to fit the body, so fit >= 256. The host may swap in a
+ * base copy is packed to fit the body (240 x 340), so fit >= 256; a copy
+ * packed for the older 240 x 352 body fits slightly below 1:1 (sampled). The host may swap in a
  * sharper "detail" copy (the packer's -2x file) with ra_figure_set_image(); the
  * displayed size does not change, only the source the view samples from.
  *
@@ -41,11 +43,13 @@ extern "C" {
 
 #define RA_FIG_W          240
 #define RA_FIG_H          432
-#define RA_FIG_BAR_H      36
-#define RA_FIG_BODY_Y     36
+#define RA_FIG_BAR_H      44
+#define RA_FIG_BODY_Y     44
 #define RA_FIG_BODY_W     240
-#define RA_FIG_BODY_H     352
-#define RA_FIG_BOTTOM_Y   388
+#define RA_FIG_BODY_H     340
+#define RA_FIG_BOTTOM_Y   384
+#define RA_FIG_HIT_GAP    8        /* body touch area 52..376: 8 px from the bars */
+#define RA_FIG_NOTE_MS    2500     /* "Not enough memory to enlarge" in the bottom bar */
 #define RA_FIG_MAX_MUL    4        /* max zoom = 4 x fit                      */
 #define RA_FIG_STEP_Q8    384      /* one Zoom in/out step = x1.5             */
 #define RA_FIG_PINCH_MS   66       /* apply pinch zoom at most ~15 Hz          */

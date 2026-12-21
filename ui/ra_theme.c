@@ -10,7 +10,7 @@
  *   mark_bar vs paper / tint (>= 3)              5.88 / 5.20   8.22 / 5.92
  *   ink_soft on paper / surface (>= 4.5)         5.12 / 4.63   6.65 / 6.00
  *   accent on paper / surface (>= 4.5)           5.89 / 5.34   8.21 / 7.42
- *   on_accent on accent_fill (>= 4.5)            6.44    6.07
+ *   on_accent on accent_fill (>= 4.5)            6.44    6.97
  *   line_strong, ink_faint on paper (>= 3)       3.57, 3.76    3.65, 3.61
  *   warn on paper (>= 4.5)                       5.49    7.88
  * The highlight is a light tint behind the sentence plus a 4 px bar in the
@@ -38,11 +38,11 @@ static const ra_palette_t s_light = {
     .mark_bar    = 0x4A5E74u,
     .track       = 0xDDD0B8u,
     .warn        = 0x9A4A1Eu,
-    .toast_bg    = 0x2B2621u,
-    .toast_ink   = 0xFFF9EEu,
+    .toast_bg    = 0xE5DBC8u,   /* raised panel + line_strong border */
+    .toast_ink   = 0x26211Cu,
     .cream       = 0xFFF9EEu,
     .check_ink   = 0x394A5Cu,
-    .bezel       = 0x2A2520u,   /* = ink */
+    .bezel       = 0x4A5E72u,   /* = accent_fill: the dent is the tile's slate */
 };
 
 static const ra_palette_t s_dark = {
@@ -55,19 +55,19 @@ static const ra_palette_t s_dark = {
     .ink_soft    = 0xA99E8Cu,
     .ink_faint   = 0x7A7062u,
     .accent      = 0x9DB4CCu,
-    .accent_fill = 0x7F96AEu,
-    .accent_down = 0x6A8199u,
-    .on_accent   = 0x15130Fu,
+    .accent_fill = 0x3D5166u,   /* deep slate + light text: never reads disabled */
+    .accent_down = 0x2C3B4Bu,
+    .on_accent   = 0xF4ECDEu,
     .mark_tint   = 0x2A3440u,
     .mark_ink    = 0xF6EFE2u,
     .mark_bar    = 0x9DB4CDu,
     .track       = 0x3A342Cu,
     .warn        = 0xE0A070u,
-    .toast_bg    = 0x2E2A24u,
+    .toast_bg    = 0x36312Au,
     .toast_ink   = 0xF3EBDCu,
     .cream       = 0xFFF9EEu,
     .check_ink   = 0x394A5Cu,   /* cream disc stays light: keep the dark ink */
-    .bezel       = 0xF2EADBu,   /* = ink */
+    .bezel       = 0x3D5166u,   /* = accent_fill */
 };
 
 static int s_theme = RA_THEME_LIGHT;

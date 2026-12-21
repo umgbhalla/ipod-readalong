@@ -87,7 +87,7 @@ class ImageTests(unittest.TestCase):
         self.assertEqual((big["w2"], big["h2"]), (480, 240))
         self.assertEqual(len(big["px2"]), 480 * 240 * 2)
         tall = rp.prepare_figure_image(png(480, 1200))
-        self.assertEqual(tall["h"], 352)
+        self.assertEqual(tall["h"], 340)
         self.assertLessEqual(tall["w2"] * tall["h2"] * 2, rp.FIGURE_ZOOM_MAX_BYTES)
         small = rp.prepare_figure_image(png(100, 60))
         self.assertEqual((small["w"], small["h"], small["px2"]), (100, 60, None))

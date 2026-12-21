@@ -1752,7 +1752,7 @@ static void open_book_index(int i)
     book_entry_t *be = &s_books[i];
     if (be->broken) {
         if (s_lib) ra_library_set_notice(s_lib, be->broken == 2 ?
-                                         "Too many chapters" : "Can't open this book");
+                                         "Too many chapters" : "Can't open this book\nCopy it to the iPod again");
         return;
     }
     if (s_lib_narrating && s_audio_active && i == s_current_book && s_ui) {
@@ -1786,7 +1786,7 @@ static void open_book_index(int i)
     s_root[n] = 0;
     if (!load_manifest()) {
         if (s_lib) ra_library_set_notice(s_lib, s_pkg.too_many_chapters ?
-                                         "Too many chapters" : "Can't open this book");
+                                         "Too many chapters" : "Can't open this book\nCopy it to the iPod again");
         return;
     }
     char saved_ch[RA_CHAPTER_ID_CAP];
