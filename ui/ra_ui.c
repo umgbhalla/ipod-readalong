@@ -641,6 +641,7 @@ static void build_drawer(ra_ui_t *ui)
     /* Finger scrolling only: no momentum, no elastic, no scrollbar. */
     lv_obj_remove_flag(ui->chapter_list, LV_OBJ_FLAG_SCROLL_MOMENTUM);
     lv_obj_remove_flag(ui->chapter_list, LV_OBJ_FLAG_SCROLL_ELASTIC);
+    ra_w_no_overscroll(ui->chapter_list);    /* no drag past an end, no animated scroll back */
     lv_obj_set_scroll_dir(ui->chapter_list, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(ui->chapter_list, LV_SCROLLBAR_MODE_OFF);
     bubble(ui->chapter_list);
@@ -2705,6 +2706,20 @@ void ra_ui_swipe_stats(const ra_ui_t *ui, ra_ui_swipe_stats_t *out)
  *    dominant axis, from LVGL's gesture event or, for slow swipes LVGL does
  *    not recognise, from the release delta. Both use the real dx, dy. */
 static void set_pressed_sentence(ra_ui_t *ui, int s);
+static int press_page_changed(const ra_ui_t *ui);
+
+/* A page-turn swipe whose page turned under the finger (narration auto-
+ * turned it after the press) is dropped (section 13): turning from the new
+ * page would skip one. Swipes that open or close a screen are not about
+ * the page and still act. */
+static int swipe_page_turned(ra_ui_t *ui, int dx, int dy)
+{
+    if(ui->drawer_open || ui->settings_open || !press_page_changed(ui)) return 0;
+    int act = ra_ui_swipe_classify(ui->sw.x0, ui->sw.y0, dx, dy);
+    if(act != RA_UI_SWIPE_PAGE_NEXT && act != RA_UI_SWIPE_PAGE_PREV) return 0;
+    ui_status(ui, "swipe dropped: the page turned under the finger");
+    return 1;
+}
 
 /* A Contents bookmark row held still RA_UI_LONG_PRESS_MS asks to remove it
  * (once per press). */
@@ -2795,6 +2810,7 @@ static void root_event_cb(lv_event_t *e)
             if(dx > 0 && ax >= ay && ui->sw.x0 < RA_UI_EDGE_PX && ax < RA_UI_EDGE_TRAVEL) break;
             ui->sw.done = 1;
             lv_indev_wait_release(indev);
+            if(swipe_page_turned(ui, dx, dy)) break;
             ra_ui_on_swipe(ui, ui->sw.x0, ui->sw.y0, dx, dy, RA_UI_SWIPE_PATH_GESTURE);
             break;
         }
@@ -2826,6 +2842,7 @@ static void root_event_cb(lv_event_t *e)
             if(ui->sw.held || ui->sw.still) break;          /* a hold: no swipe after it */
             if(lv_tick_elaps(ui->sw.t0) > RA_UI_SWIPE_MAX_MS) break;
             if(ax < RA_UI_SWIPE_MIN_PX && ay < RA_UI_SWIPE_MIN_PX) break;   /* dead band */
+            if(swipe_page_turned(ui, dx, dy)) break;
             ra_ui_on_swipe(ui, ui->sw.x0, ui->sw.y0, dx, dy, RA_UI_SWIPE_PATH_DELTA);
             break;
         }
@@ -2869,7 +2886,10 @@ static void text_area_event_cb(lv_event_t *e)
         lv_point_t p;
         lv_indev_get_point(indev, &p);
         int s = ra_ui_column_hit(ui, (int)p.y);
-        set_pressed_sentence(ui, s >= 0 && s != ui->highlighted ? s : -1);
+        /* The current sentence too: its pressed fill is the line colour
+         * with the bar kept (apply_highlight), so a press never looks like
+         * the highlight moved and never shows nothing (section 14). */
+        set_pressed_sentence(ui, s);
     }
     else if(code == LV_EVENT_PRESSING) {
         /* The column gets PRESSING before it bubbles to the root tracker,
@@ -2941,6 +2961,16 @@ static void text_area_event_cb(lv_event_t *e)
     }
 }
 
+/* A margin tap whose page turned under the finger (auto-turn while it was
+ * down) is dropped on release (section 13), as a column tap is. A click
+ * sent without a pointer (the tests' synthetic clicks) has no press. */
+static int margin_page_turned(ra_ui_t *ui)
+{
+    if(lv_indev_active() == NULL || !press_page_changed(ui)) return 0;
+    ui_status(ui, "page tap dropped: the page turned under the finger");
+    return 1;
+}
+
 static void btn_event_cb(lv_event_t *e)
 {
     btn_ctx_t *bc = lv_event_get_user_data(e);
@@ -2982,6 +3012,7 @@ static void btn_event_cb(lv_event_t *e)
             if(ui->cbs.exit_to_library) ui->cbs.exit_to_library(ui->cbs.ctx);
             break;
         case RA_UI_BTN_PAGE_PREV:
+            if(margin_page_turned(ui)) break;
             /* A thumb resting on the keys lands here: ignore it right after
              * a hardware key event. */
             if(ui->key_seen && lv_tick_elaps(ui->key_tick) < RA_UI_KEY_GUARD_MS) {
@@ -2991,6 +3022,7 @@ static void btn_event_cb(lv_event_t *e)
             ra_ui_browse(ui, -1);
             break;
         case RA_UI_BTN_PAGE_NEXT:
+            if(margin_page_turned(ui)) break;
             ra_ui_browse(ui, +1);
             break;
         case RA_UI_BTN_STRIP_A:

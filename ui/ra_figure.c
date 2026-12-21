@@ -72,6 +72,13 @@ struct ra_figure {
     /* double tap */
     uint32_t tap_tick;
     int tap_x, tap_y, tap_armed;
+
+    /* Section 13 on the bar buttons: a hold or a drift is no tap. */
+    ra_w_tap_t back_tap, fit_tap, in_tap, out_tap;
+    /* Edge swipe on the body (right from x < 16, travel >= 60, at Fit: Back). */
+    int sw_down, sw_still, sw_moved;
+    lv_point_t sw0;
+    uint32_t sw_t0;
 };
 
 /* ---- helpers --------------------------------------------------------------- */
@@ -309,26 +316,75 @@ static void point_at(const ra_figure_t *f, int bx, int by, int *fx, int *fy)
 
 /* ---- events ---------------------------------------------------------------- */
 
+/* Every bar button: a press held RA_W_HOLD_MS or that travelled
+ * RA_W_TAP_SLOP at any point is not a tap (section 13). */
+static int fig_tap_ok(ra_figure_t *f, ra_w_tap_t *t)
+{
+    if(ra_w_tap_ok(t)) return 1;
+    fig_status(f, "figure button press ignored: a hold or a drift");
+    return 0;
+}
+
 static void back_cb(lv_event_t *e)
 {
     ra_figure_t *f = lv_event_get_user_data(e);
+    if(!fig_tap_ok(f, &f->back_tap)) return;
     fig_status(f, "figure back");
     if(f->cbs.close) f->cbs.close(f->cbs.ctx);
 }
 
 static void fit_cb(lv_event_t *e)
 {
-    ra_figure_fit(lv_event_get_user_data(e));
+    ra_figure_t *f = lv_event_get_user_data(e);
+    if(!fig_tap_ok(f, &f->fit_tap)) return;
+    ra_figure_fit(f);
 }
 
 static void zoom_in_cb(lv_event_t *e)
 {
-    ra_figure_zoom_step(lv_event_get_user_data(e), +1);
+    ra_figure_t *f = lv_event_get_user_data(e);
+    if(!fig_tap_ok(f, &f->in_tap)) return;
+    ra_figure_zoom_step(f, +1);
 }
 
 static void zoom_out_cb(lv_event_t *e)
 {
-    ra_figure_zoom_step(lv_event_get_user_data(e), -1);
+    ra_figure_t *f = lv_event_get_user_data(e);
+    if(!fig_tap_ok(f, &f->out_tap)) return;
+    ra_figure_zoom_step(f, -1);
+}
+
+int ra_figure_edge_swipe_closes(int x0, int dx, int dy, int at_fit)
+{
+    int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    return at_fit && dx > 0 && ax >= ay && x0 < RA_FIG_EDGE_PX && ax >= RA_FIG_EDGE_TRAVEL;
+}
+
+/* The body's own swipe: right from the left edge at Fit goes back (section
+ * 13). Zoomed in, the same drag pans; a hold (still RA_W_HOLD_MS) followed
+ * by a drag, or a press longer than RA_FIG_SWIPE_MAX_MS, is no swipe. */
+static int body_edge_swipe(ra_figure_t *f, lv_event_code_t code, lv_point_t pt)
+{
+    if(code == LV_EVENT_PRESSED) {
+        f->sw_down = 1;
+        f->sw_still = 0;
+        f->sw_moved = 0;
+        f->sw0 = pt;
+        f->sw_t0 = lv_tick_get();
+        return 0;
+    }
+    if(!f->sw_down) return 0;
+    int dx = (int)(pt.x - f->sw0.x), dy = (int)(pt.y - f->sw0.y);
+    if(code == LV_EVENT_PRESSING) {
+        if(dx >= RA_W_TAP_SLOP || dx <= -RA_W_TAP_SLOP || dy >= RA_W_TAP_SLOP || dy <= -RA_W_TAP_SLOP)
+            f->sw_moved = 1;
+        if(!f->sw_moved && lv_tick_elaps(f->sw_t0) >= RA_W_HOLD_MS) f->sw_still = 1;
+        return 0;
+    }
+    f->sw_down = 0;
+    if(code != LV_EVENT_RELEASED || f->sw_still || f->pinch) return 0;
+    if(lv_tick_elaps(f->sw_t0) > RA_FIG_SWIPE_MAX_MS) return 0;
+    return ra_figure_edge_swipe_closes((int)f->sw0.x, dx, dy, f->zoom <= f->fit);
 }
 
 static void body_input_cb(lv_event_t *e)
@@ -338,11 +394,25 @@ static void body_input_cb(lv_event_t *e)
     lv_indev_t *indev = lv_indev_active();
     lv_point_t pt = { RA_FIG_BODY_W / 2, RA_FIG_BODY_Y + RA_FIG_BODY_H / 2 };
     if(indev) lv_indev_get_point(indev, &pt);
-    if(code == LV_EVENT_PRESSED) ra_figure_drag(f, RA_FIG_DRAG_BEGIN, (int)pt.x, (int)pt.y);
-    else if(code == LV_EVENT_PRESSING) ra_figure_drag(f, RA_FIG_DRAG_MOVE, (int)pt.x, (int)pt.y);
+    if(code == LV_EVENT_PRESSED) {
+        body_edge_swipe(f, code, pt);
+        ra_figure_drag(f, RA_FIG_DRAG_BEGIN, (int)pt.x, (int)pt.y);
+    }
+    else if(code == LV_EVENT_PRESSING) {
+        body_edge_swipe(f, code, pt);
+        ra_figure_drag(f, RA_FIG_DRAG_MOVE, (int)pt.x, (int)pt.y);
+    }
     else if(code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         int moved = f->drag_moved;
+        int back = body_edge_swipe(f, code, pt);
         ra_figure_drag(f, RA_FIG_DRAG_END, (int)pt.x, (int)pt.y);
+        if(back) {
+            /* The host destroys the viewer after close returns: touch
+             * nothing of f after it. */
+            fig_status(f, "figure back: swipe from the edge");
+            if(f->cbs.close) f->cbs.close(f->cbs.ctx);
+            return;
+        }
         if(!moved && code == LV_EVENT_RELEASED) ra_figure_tap(f, (int)pt.x, (int)pt.y);
     }
 }
@@ -436,6 +506,8 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     int bh = RA_FIG_H - RA_FIG_BOTTOM_Y;
     f->out_btn = ra_w_icon_button(bottom, 0, 0, 116, bh, RA_ICON_ZOOM_OUT, 24, p->accent, &f->out_label);
     f->in_btn = ra_w_icon_button(bottom, 124, 0, 116, bh, RA_ICON_ZOOM_IN, 24, p->accent, &f->in_label);
+    ra_w_tap_track(f->out_btn, &f->out_tap);
+    ra_w_tap_track(f->in_btn, &f->in_tap);
     lv_obj_add_event_cb(f->out_btn, zoom_out_cb, LV_EVENT_CLICKED, f);
     lv_obj_add_event_cb(f->in_btn, zoom_in_cb, LV_EVENT_CLICKED, f);
     /* A strip-style notice over the bottom bar (not a target: taps reach
@@ -470,6 +542,8 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     f->fit_label = ra_w_label(f->fit_btn, 0, (RA_FIG_BAR_H - lh) / 2, 44, lh, "Fit", RA_W_FONT_UI, p->accent,
                               LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
     ra_w_text_states(f->fit_label, p->accent, p->on_accent);
+    ra_w_tap_track(f->back_btn, &f->back_tap);
+    ra_w_tap_track(f->fit_btn, &f->fit_tap);
     lv_obj_add_event_cb(f->back_btn, back_cb, LV_EVENT_CLICKED, f);
     lv_obj_add_event_cb(f->fit_btn, fit_cb, LV_EVENT_CLICKED, f);
 

@@ -121,6 +121,7 @@ struct ra_library {
     lv_obj_t *bar;
     lv_obj_t *title_label;
     lv_obj_t *gear_btn;
+    ra_w_tap_t gear_tap;        /* section 13: a hold or a drift on the gear is no tap */
     lv_obj_t *list;
     lv_obj_t *now_row;          /* the Now reading book's own row (top slot) */
     int now_index;
@@ -567,6 +568,10 @@ static void gear_cb(lv_event_t *e)
 {
     ra_library_t *ui = lv_event_get_user_data(e);
     if(ui == NULL || ui->cbs.open_settings == NULL) return;
+    if(!ra_w_tap_ok(&ui->gear_tap)) {       /* held 600 ms or travelled 10 px: not a tap */
+        library_status(ui, "gear press ignored: a hold or a drift");
+        return;
+    }
     library_status(ui, "settings");
     ui->cbs.open_settings(ui->cbs.ctx);
 }
@@ -903,6 +908,7 @@ static void build_chrome(ra_library_t *ui)
     ui->gear_btn = NULL;
     if(ui->cbs.open_settings != NULL) {
         ui->gear_btn = ra_w_icon_button(ui->bar, 196, 0, 44, RA_LIB_HEADER_H, RA_ICON_SETTINGS, 20, COL_ACCENT, NULL);
+        ra_w_tap_track(ui->gear_btn, &ui->gear_tap);
         lv_obj_add_event_cb(ui->gear_btn, gear_cb, LV_EVENT_CLICKED, ui);
     }
 
@@ -915,6 +921,9 @@ static void build_chrome(ra_library_t *ui)
     lv_obj_remove_flag(ui->list, LV_OBJ_FLAG_SCROLL_ELASTIC);
     lv_obj_set_scroll_dir(ui->list, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(ui->list, LV_SCROLLBAR_MODE_OFF);
+    /* Without this a fast fling still drags past the last row and LVGL
+     * animates it back (rule 1: no lv_anim while audio plays). */
+    ra_w_no_overscroll(ui->list);
 
     ui->toast = ra_w_box(ui->root, RA_LIB_TOAST_X, RA_LIB_TOAST_Y, RA_LIB_TOAST_W, RA_LIB_TOAST_H, COL_TOAST_BG,
                          LV_OPA_COVER);

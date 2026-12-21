@@ -54,6 +54,29 @@ extern "C" {
 void ra_w_set_yield(void (*callback)(void));
 void ra_w_yield(void);
 
+/* Section 13 for a control that has no press tracker of its own (the
+ * Library gear, the figure viewer's buttons): a press that travelled
+ * RA_W_TAP_SLOP px or more at any point (out and back too) or was held
+ * RA_W_HOLD_MS is not a tap. ra_w_tap_track() follows the control's own
+ * PRESSED/PRESSING; its CLICKED handler asks ra_w_tap_ok() first (a click
+ * sent without a pointer, as the tests do, is a tap). Same values as
+ * RA_UI_TAP_SLOP and RA_UI_LONG_PRESS_MS. */
+#define RA_W_TAP_SLOP  10
+#define RA_W_HOLD_MS   600
+typedef struct {
+    lv_point_t p0;
+    uint32_t t0;
+    uint8_t down, moved;
+} ra_w_tap_t;
+void ra_w_tap_track(lv_obj_t *btn, ra_w_tap_t *t);
+int ra_w_tap_ok(ra_w_tap_t *t);
+
+/* A scrolling list that never goes past its ends: LVGL 9's non-elastic
+ * drag clamps only one direction, and the scroll back from an overshoot is
+ * an lv_anim (rule 1). Each LV_EVENT_SCROLL that lands outside the content
+ * is put back at the end at once, without animation. */
+void ra_w_no_overscroll(lv_obj_t *list);
+
 /* Plain coloured container (not clickable, not scrollable). */
 lv_obj_t *ra_w_box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t bg, lv_opa_t opa);
 /* Plain label with explicit geometry. */

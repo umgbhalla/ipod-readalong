@@ -4311,6 +4311,31 @@ static void pol_reader_matrix(st_t *st, app_t *app, const char *tn, const char *
     if(w != NULL) {
         lv_area_t a;
         lv_obj_get_coords(w, &a);
+        {
+            /* GAP (section 14): a press on the current sentence shows the
+             * line fill with ink_body text while the finger is down (the
+             * highlight stays on it), then mark_tint again on release. */
+            const ra_palette_t *P = ra_theme_palette(ra_theme_get());
+            int cy = (a.y1 + a.y2) / 2;
+            int hi0 = ra_ui_highlighted_sentence(ui);
+            int before = th_bg_is(w, P->mark_tint);
+            ptr_step(app, 120, cy, 1, 0);
+            ptr_step(app, 120, cy, 1, 30);
+            lv_timer_handler();
+            lv_color_t c = lv_obj_get_style_bg_color(w, LV_PART_MAIN);
+            st_check(st, hi0 == 0 && before && th_bg_is(w, P->line) && th_text_is(w, P->ink_body) &&
+                             ra_ui_highlighted_sentence(ui) == 0,
+                     "gap: pressing the current sentence shows the line fill (%s %s: hi %d, bg %06x, want %06x)", tn, fn,
+                     hi0, (unsigned)lv_color_to_u32(c) & 0xFFFFFFu, (unsigned)P->line);
+            ptr_step(app, 120, cy, 0, 30);          /* a tap: seeks to the sentence it is on */
+            lv_timer_handler();
+            st_check(st, th_bg_is(w, P->mark_tint) && ra_ui_highlighted_sentence(ui) == 0,
+                     "the current sentence is mark_tint again after the press (%s %s)", tn, fn);
+            mock_backend_reanchor(app_backend(app), 0);
+            app_poll_now(app);
+            ra_ui_follow(ui);
+            advance_ms(st, app, 40);
+        }
         snprintf(nm, sizeof(nm), "76_reader_pressed_sentence%s%s_%s", fn[0] ? "_" : "", fn, tn);
         pol_pressed_shot(st, app, 120, (a.y1 + a.y2) / 2, nm);
     }
@@ -5377,6 +5402,413 @@ static void step_polish(st_t *st, const app_opts_t *base)
     pol_library_matrix(st, base);
 }
 
+
+/* ========================================================================
+ * Step 25: section 13/14 press rules that the review found broken: margin
+ * taps and swipes across an auto-turn, holds and drifts on the Library gear
+ * and the figure viewer's buttons, the viewer's edge swipe, and no animated
+ * scroll back from a Library fling while narration plays.
+ * ======================================================================== */
+
+/* One finger, LVGL timers running between reads as on the device. With a
+ * reader, returns 1 when its page changed while the finger was down. */
+static int pr_drag_ui(app_t *app, ra_ui_t *ui, const int (*pts)[2], int n, int ms)
+{
+    int p0 = ui ? ra_ui_built_page(ui) : 0;
+    for(int i = 0; i < n; i++) {
+        ptr_step(app, pts[i][0], pts[i][1], 1, i ? ms : 0);
+        lv_timer_handler();
+    }
+    int turned = ui ? ra_ui_built_page(ui) != p0 : 0;
+    ptr_step(app, pts[n - 1][0], pts[n - 1][1], 0, ms);
+    lv_timer_handler();
+    return turned;
+}
+
+static void pr_drag(app_t *app, const int (*pts)[2], int n, int ms)
+{
+    pr_drag_ui(app, NULL, pts, n, ms);
+}
+
+static void pr_hold(app_t *app, int x, int y, int ms)
+{
+    ptr_step(app, x, y, 1, 0);
+    lv_timer_handler();
+    for(int t = 0; t < ms; t += 35) {
+        ptr_step(app, x, y, 1, 35);
+        lv_timer_handler();
+    }
+    ptr_step(app, x, y, 0, 10);
+    lv_timer_handler();
+}
+
+/* Press at (x, y), go dx px out over three reads, come back 2 px from the
+ * press, release: travel 30 px, released inside the slop. */
+static void pr_drift(app_t *app, int x, int y, int dx, int dy)
+{
+    const int pts[5][2] = { { x, y }, { x + dx / 2, y + dy / 2 }, { x + dx, y + dy }, { x + dx / 2, y + dy / 2 }, { x + 2, y } };
+    pr_drag(app, pts, 5, 20);
+}
+
+static int pr_turn_ms(const ra_chapter_t *ch)
+{
+    for(int s = 0; ch && s < ch->sentence_count; s++) {
+        if(ch->sentence_page[s] != 1) continue;
+        int cue = ch->sentence_cue[s];
+        if(cue >= 0) return (int)ch->cues[cue].start_ms;
+    }
+    return -1;
+}
+
+static void pr_auto_turn(st_t *st, const app_opts_t *base)
+{
+    char root[1400], cmd[3200];
+    snprintf(root, sizeof(root), "%s/press-rules", st->sandbox);
+    st_rm_rf_sandbox(root);
+    mkdir(root, 0755);
+    app_opts_t ao = *base;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    snprintf(cmd, sizeof(cmd), "%s/state.pos", root);
+    ao.state_path = cmd;
+    ao.headless = st->o->use_window ? 0 : 1;
+    ao.theme = APP_THEME_LIGHT;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "press-rules app failed: %s", err)) return;
+    lv_timer_handler();
+    ptr_attach();
+    ra_ui_t *ui = ui_of(app);
+    const ra_chapter_t *ch = ch_of(app);
+    int turn = -1;
+    if(ui != NULL && ch != NULL) {
+        /* Where narration turns page 1 to page 2, measured: play from the
+         * start, 10 ms at a time. */
+        ra_ui_on_play_pause(ui);
+        advance_ms(st, app, 40);
+        int guess = pr_turn_ms(ch);
+        mock_backend_reanchor(app_backend(app), guess > 1000 ? guess - 1000 : 0);
+        app_poll_now(app);
+        ra_ui_follow(ui);
+        lv_timer_handler();
+        for(int t = guess > 1000 ? guess - 1000 : 0; t < guess + 30000 && turn < 0; t += 10) {
+            mock_backend_reanchor(app_backend(app), 0);
+            app_poll_now(app);
+            ra_ui_follow(ui);
+            lv_timer_handler();
+            mock_backend_reanchor(app_backend(app), t);
+            app_poll_now(app);
+            lv_timer_handler();
+            if(ra_ui_built_page(ui) != 0) turn = t;
+        }
+    }
+    if(st_check(st, turn > 200, "narration turns page 1 to page 2 in the fixture (at %d ms)", turn)) {
+        /* MISFIRES: the auto-turn lands while the finger is down; the press
+         * is dropped on release (section 13), so the page shown is the
+         * spoken page and follow stays on. */
+        static const struct { const char *what; int pts[8][2]; int n, ms; } g[] = {
+            { "a 100 ms tap on the right margin", { { 230, 200 }, { 230, 200 }, { 230, 200 }, { 230, 200 } }, 4, 33 },
+            { "a 300 ms tap on the left margin", { { 8, 200 }, { 8, 200 }, { 8, 200 }, { 8, 200 } }, 4, 100 },
+            { "a 400 ms swipe left", { { 200, 200 }, { 186, 200 }, { 171, 200 }, { 157, 200 }, { 143, 200 }, { 129, 200 },
+                                        { 114, 200 }, { 100, 200 } }, 8, 57 },
+        };
+        static const int offs[] = { 20, 50, 80 };
+        int under = 0;
+        for(int k = 0; k < (int)(sizeof(g) / sizeof(g[0])); k++) {
+            for(int o = 0; o < (int)(sizeof(offs) / sizeof(offs[0])); o++) {
+                int lead = offs[o];
+                /* Narrating page 1 first, so a gap before the turn keeps it. */
+                mock_backend_reanchor(app_backend(app), 0);
+                app_poll_now(app);
+                ra_ui_follow(ui);
+                lv_timer_handler();
+                mock_backend_reanchor(app_backend(app), turn - lead);
+                app_poll_now(app);
+                lv_timer_handler();
+                int p0 = ra_ui_built_page(ui);
+                int f0 = app_state(app)->follow;
+                int turned = pr_drag_ui(app, ui, g[k].pts, g[k].n, g[k].ms);
+                advance_ms(st, app, 20);
+                const ra_state_t *s = app_state(app);
+                int spoken = s->active_sentence >= 0 ? (int)ch->sentence_page[s->active_sentence] : -1;
+                if(!turned) continue;          /* the turn came after the release: the press acted first */
+                under++;
+                st_check(st, p0 == 0 && f0 == 1 && spoken == 1 && ra_ui_built_page(ui) == 1 && s->follow == 1,
+                         "misfire: %s %d ms before the auto-turn is dropped (page %d -> %d, spoken %d, follow %d -> %d)",
+                         g[k].what, lead, p0 + 1, ra_ui_built_page(ui) + 1, spoken + 1, f0, (int)s->follow);
+            }
+        }
+        st_check(st, under >= 6, "the auto-turn landed under the finger in %d of 9 presses (want >= 6)", under);
+        /* The same gestures with no turn under the finger still act. */
+        mock_backend_reanchor(app_backend(app), turn - 3000 > 0 ? turn - 3000 : 0);
+        app_poll_now(app);
+        ra_ui_follow(ui);
+        lv_timer_handler();
+        int p0 = ra_ui_built_page(ui);
+        ptr_tap(app, 230, 200);
+        advance_ms(st, app, 20);
+        st_check(st, p0 == 0 && ra_ui_built_page(ui) == 1, "a right-margin tap with no auto-turn still turns the page (%d -> %d)",
+                 p0 + 1, ra_ui_built_page(ui) + 1);
+        ra_ui_follow(ui);
+        lv_timer_handler();
+        SWIPE_FAST(app, 200, 200, 100, 200);
+        advance_ms(st, app, 20);
+        st_check(st, ra_ui_built_page(ui) == 1, "a left swipe with no auto-turn still turns the page (page %d)",
+                 ra_ui_built_page(ui) + 1);
+        ra_ui_on_play_pause(ui);
+        advance_ms(st, app, 40);
+    }
+    ptr_detach();
+    app_destroy(app);
+}
+
+static void pr_figure(st_t *st, const app_opts_t *base)
+{
+    if(st->o->figures_package_dir == NULL || access(st->o->figures_package_dir, F_OK) != 0) {
+        st_check(st, 0, "figures fixture missing for the viewer press rules");
+        return;
+    }
+    char root[1400], books[1500], statedir[1500], cmd[3400];
+    snprintf(root, sizeof(root), "%s/press-fig", st->sandbox);
+    snprintf(books, sizeof(books), "%s/books", root);
+    snprintf(statedir, sizeof(statedir), "%s/state", root);
+    st_rm_rf_sandbox(root);
+    mkdir(root, 0755);
+    mkdir(books, 0755);
+    mkdir(statedir, 0755);
+    snprintf(cmd, sizeof(cmd), "cp -RL '%s' '%s/'", st->o->figures_package_dir, books);
+    st_check(st, system(cmd) == 0, "could not stage the figures package under %s", books);
+    app_opts_t ao = *base;
+    ao.package_dir = NULL;
+    ao.library_dir = books;
+    ao.state_dir = statedir;
+    ao.state_path = NULL;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.theme = APP_THEME_LIGHT;
+    ao.headless = st->o->use_window ? 0 : 1;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "figures press app failed: %s", err)) return;
+    lv_timer_handler();
+    ptr_attach();
+    do_click(st, app_library_row(app, 0), "open illustrated book");
+    lv_timer_handler();
+    ra_figure_t *fig = NULL;
+#define PR_OPEN(what) do { \
+        fg_open_marker(st, app, what); \
+        fg_wait_loaded(st, app, 2000); \
+        advance_ms(st, app, 40); \
+        fig = app_figure(app); \
+    } while(0)
+    PR_OPEN("figure for the press rules");
+    if(st_check(st, fig != NULL && ra_figure_dsc(fig) != NULL, "the viewer opens with its figure")) {
+        int fit = ra_figure_fit_zoom(fig);
+        /* Back: a hold and a drift are not taps. */
+        pr_hold(app, 40, 22, 700);
+        advance_ms(st, app, 40);
+        st_check(st, app_figure(app) == fig, "misfire: a 700 ms hold on the viewer's Back closes nothing");
+        if(app_figure(app) != fig) PR_OPEN("figure, after a hold on Back");
+        pr_drift(app, 40, 22, 30, 0);
+        advance_ms(st, app, 40);
+        st_check(st, app_figure(app) == fig, "misfire: a 30 px out-and-back drift on Back closes nothing");
+        if(app_figure(app) != fig) PR_OPEN("figure, after a drift on Back");
+    }
+    if(fig != NULL && ra_figure_dsc(fig) != NULL) {
+        int fit = ra_figure_fit_zoom(fig);
+        /* Zoom in: hold and drift do nothing; a tap zooms. */
+        pr_hold(app, 182, 408, 700);
+        advance_ms(st, app, 40);
+        st_check(st, ra_figure_zoom(fig) == fit, "misfire: a 700 ms hold on Zoom in zooms nothing (%d -> %d)", fit,
+                 ra_figure_zoom(fig));
+        ptr_tap(app, 182, 408);
+        advance_ms(st, app, 40);
+        int z1 = ra_figure_zoom(fig);
+        st_check(st, z1 > fit, "a tap on Zoom in zooms (%d -> %d)", fit, z1);
+        pr_drift(app, 182, 408, 30, 0);
+        advance_ms(st, app, 40);
+        st_check(st, ra_figure_zoom(fig) == z1, "misfire: a 30 px drift on Zoom in zooms nothing (%d -> %d)", z1,
+                 ra_figure_zoom(fig));
+        /* Zoom out and Fit (shown while zoomed in). */
+        pr_hold(app, 58, 408, 700);
+        advance_ms(st, app, 40);
+        st_check(st, ra_figure_zoom(fig) == z1, "misfire: a 700 ms hold on Zoom out zooms nothing (%d -> %d)", z1,
+                 ra_figure_zoom(fig));
+        pr_hold(app, 218, 22, 700);
+        advance_ms(st, app, 40);
+        st_check(st, ra_figure_zoom(fig) == z1, "misfire: a 700 ms hold on Fit resets nothing (%d -> %d)", z1,
+                 ra_figure_zoom(fig));
+        pr_drift(app, 218, 22, -30, 0);
+        advance_ms(st, app, 40);
+        st_check(st, ra_figure_zoom(fig) == z1, "misfire: a 30 px drift on Fit resets nothing (%d -> %d)", z1,
+                 ra_figure_zoom(fig));
+        /* Zoomed in, the edge drag pans: it never closes. */
+        SWIPE_FAST(app, 4, 200, 104, 200);
+        advance_ms(st, app, 40);
+        st_check(st, app_figure(app) == fig, "zoomed in, a swipe right from the edge pans and closes nothing");
+        ptr_tap(app, 218, 22);
+        advance_ms(st, app, 40);
+        st_check(st, ra_figure_zoom(fig) == fit, "a tap on Fit returns to Fit (%d)", ra_figure_zoom(fig));
+        /* At Fit, a hold then a drag from the edge is no swipe. */
+        {
+            ptr_step(app, 4, 200, 1, 0);
+            for(int t = 0; t < 700; t += 35) ptr_step(app, 4, 200, 1, 35);
+            for(int i = 1; i <= 5; i++) ptr_step(app, 4 + 20 * i, 200, 1, 16);
+            ptr_step(app, 104, 200, 0, 16);
+            lv_timer_handler();
+            advance_ms(st, app, 40);
+            st_check(st, app_figure(app) == fig, "a hold at the edge then a drag closes nothing");
+        }
+        /* GAP: at Fit, right from x < 16 with travel >= 60 goes back. */
+        st_check(st, ra_figure_edge_swipe_closes(4, 100, 0, 1) && !ra_figure_edge_swipe_closes(4, 59, 0, 1) &&
+                         !ra_figure_edge_swipe_closes(16, 100, 0, 1) && !ra_figure_edge_swipe_closes(4, 100, 0, 0) &&
+                         !ra_figure_edge_swipe_closes(4, 60, 70, 1),
+                 "viewer edge-swipe rule: x < 16, right, travel >= 60, dominant axis, at Fit only");
+        SWIPE_FAST(app, 4, 200, 104, 200);
+        advance_ms(st, app, 40);
+        st_check(st, app_figure(app) == NULL, "gap: a fast swipe right from the edge at Fit closes the viewer (paused)");
+    }
+    PR_OPEN("figure, slow edge swipe");
+    if(fig != NULL) {
+        ptr_swipe(app, 4, 200, 104, 200, 40, 10);
+        advance_ms(st, app, 40);
+        st_check(st, app_figure(app) == NULL, "gap: a slow swipe right from the edge at Fit closes the viewer");
+    }
+    ra_ui_on_play_pause(ui_of(app));
+    advance_ms(st, app, 100);
+    PR_OPEN("figure while playing");
+    if(fig != NULL) {
+        SWIPE_FAST(app, 4, 200, 104, 200);
+        advance_ms(st, app, 40);
+        st_check(st, app_figure(app) == NULL && app_state(app)->playing,
+                 "gap: the edge swipe closes the viewer while playing, narration continues");
+    }
+#undef PR_OPEN
+    ptr_detach();
+    app_destroy(app);
+}
+
+static void pr_library(st_t *st, const app_opts_t *base)
+{
+    char root[1400], books[1500], statedir[1500], cmd[3400], tmp[1800];
+    snprintf(root, sizeof(root), "%s/press-lib", st->sandbox);
+    snprintf(books, sizeof(books), "%s/books", root);
+    snprintf(statedir, sizeof(statedir), "%s/state", root);
+    st_rm_rf_sandbox(root);
+    mkdir(root, 0755);
+    mkdir(books, 0755);
+    mkdir(statedir, 0755);
+    static const char *ids[4] = { "the-lantern-keeper", "book-two", "book-three", "book-four" };
+    static const char *titles[4] = { "\"The Lantern Keeper\"", "\"Book Two\"", "\"Book Three\"", "\"Book Four\"" };
+    int ok = 1;
+    for(int i = 0; i < 4; i++) {
+        snprintf(cmd, sizeof(cmd), "cp -R '%s' '%s/%s'", st->o->package_dir, books, ids[i]);
+        ok = ok && system(cmd) == 0;
+        if(i == 0) continue;
+        snprintf(tmp, sizeof(tmp), "%s/%s/manifest.json", books, ids[i]);
+        ok = ok && st_replace_in_file(tmp, "the-lantern-keeper", ids[i]) == 0;
+        ok = ok && st_replace_in_file(tmp, "\"The Lantern Keeper\"", titles[i]) == 0;
+    }
+    if(!st_check(st, ok, "could not stage the 4-book Library")) return;
+    app_opts_t ao = *base;
+    ao.package_dir = NULL;
+    ao.library_dir = books;
+    ao.state_dir = statedir;
+    ao.state_path = NULL;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.headless = st->o->use_window ? 0 : 1;
+    ao.theme = APP_THEME_LIGHT;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "4-book Library failed: %s", err)) return;
+    lv_timer_handler();
+    ptr_attach();
+    ra_library_t *lib = (ra_library_t *)app_library(app);
+    /* Gear: a hold and a drift open nothing; a tap opens Settings. */
+    pr_hold(app, 218, 22, 700);
+    advance_ms(st, app, 40);
+    st_check(st, app_library_in_library(app) && !ra_library_covered(lib), "misfire: a 700 ms hold on the Library gear opens nothing");
+    pr_drift(app, 218, 22, -30, 0);
+    advance_ms(st, app, 40);
+    st_check(st, !ra_library_covered(lib), "misfire: a 30 px out-and-back drift on the Library gear opens nothing");
+    ptr_tap(app, 218, 22);
+    advance_ms(st, app, 40);
+    ra_setpanel_t *sp = app_library_setpanel(app);
+    st_check(st, ra_library_covered(lib) && sp != NULL, "a tap on the Library gear opens Settings");
+    if(sp != NULL && ra_library_covered(lib)) do_click(st, ra_setpanel_back(sp), "Settings Back");
+    advance_ms(st, app, 40);
+    /* Narration playing, then the Library: a fast fling past the end. */
+    app_open_library_book(app, 0);
+    advance_ms(st, app, 100);
+    ra_ui_on_play_pause(ui_of(app));
+    advance_ms(st, app, 300);
+    app_show_library(app);
+    advance_ms(st, app, 200);
+    lv_obj_t *r0 = app_library_row(app, 0);
+    lv_obj_t *list = r0 ? lv_obj_get_parent(r0) : NULL;
+    if(st_check(st, list != NULL && app_state(app)->playing, "Library open over playing narration")) {
+        lv_obj_update_layout(list);
+        int32_t max = lv_obj_get_scroll_y(list) + lv_obj_get_scroll_bottom(list);
+        st_check(st, lv_obj_get_scroll_y(list) == 0 && max > 0, "the 4-book list scrolls (y %d, max %d)",
+                 (int)lv_obj_get_scroll_y(list), (int)max);
+        int over = 0, anims = 0;
+        ptr_step(app, 120, 380, 1, 0);
+        for(int i = 1; i <= 6; i++) {
+            ptr_step(app, 120, 380 - 30 * i, 1, 16);
+            int32_t y = lv_obj_get_scroll_y(list);
+            if(y < 0 || y > max) over++;
+        }
+        ptr_step(app, 120, 200, 0, 16);
+        /* LVGL's scroll-throw driver (an lv_anim on the indev) ends on
+         * the first timer tick with momentum off; nothing may animate the
+         * list itself (the scroll back from an overshoot did, 200 ms). */
+        for(int t = 0; t < 250; t += 10) {
+            if(lv_anim_get(list, NULL) != NULL || (t >= 20 && lv_anim_count_running() > 0)) anims++;
+            advance_ms(st, app, 10);
+        }
+        int32_t y = lv_obj_get_scroll_y(list);
+        st_check(st, over == 0 && anims == 0 && y == max,
+                 "misfire: a fast fling past the end of the Library stops at the end with no lv_anim while playing "
+                 "(%d reads past the end, %d ticks animating, y %d of %d)",
+                 over, anims, (int)y, (int)max);
+        /* And back up past the top. */
+        over = anims = 0;
+        ptr_step(app, 120, 150, 1, 0);
+        for(int i = 1; i <= 6; i++) {
+            ptr_step(app, 120, 150 + 40 * i, 1, 16);
+            int32_t yy = lv_obj_get_scroll_y(list);
+            if(yy < 0 || yy > max) over++;
+        }
+        ptr_step(app, 120, 390, 0, 16);
+        /* LVGL's scroll-throw driver (an lv_anim on the indev) ends on
+         * the first timer tick with momentum off; nothing may animate the
+         * list itself (the scroll back from an overshoot did, 200 ms). */
+        for(int t = 0; t < 250; t += 10) {
+            if(lv_anim_get(list, NULL) != NULL || (t >= 20 && lv_anim_count_running() > 0)) anims++;
+            advance_ms(st, app, 10);
+        }
+        st_check(st, over == 0 && anims == 0 && lv_obj_get_scroll_y(list) == 0,
+                 "a fast fling past the top stops at the top with no lv_anim (%d past, %d animating, y %d)", over, anims,
+                 (int)lv_obj_get_scroll_y(list));
+    }
+    ptr_detach();
+    app_destroy(app);
+}
+
+static void step_press_rules(st_t *st, const app_opts_t *base)
+{
+    const char *id = "25";
+    int fb = st_step_begin(st, id, "press rules: auto-turn under the finger, gear and viewer holds/drifts, viewer edge swipe, no fling animation");
+    pr_auto_turn(st, base);
+    pr_library(st, base);
+    pr_figure(st, base);
+    st_step_end(st, id, fb, NULL, "seek: none");
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -5498,6 +5930,9 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* ---------------- Phase N: polish spec 16 ---------------- */
     step_polish(&st, &base);
+
+    /* ---------------- Phase O: press rules (section 13) ---------------- */
+    step_press_rules(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);

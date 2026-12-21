@@ -313,3 +313,66 @@ int ra_w_text_w(const char *text, const lv_font_t *font)
     lv_text_get_size(&sz, text ? text : "", font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     return (int)sz.x;
 }
+
+/* ---- Section 13 press guard and scroll clamp ------------------------------ */
+
+static void tap_track_cb(lv_event_t *e)
+{
+    ra_w_tap_t *t = lv_event_get_user_data(e);
+    lv_indev_t *indev = lv_indev_active();
+    if(t == NULL || indev == NULL) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    if(lv_event_get_code(e) == LV_EVENT_PRESSED) {
+        t->p0 = p;
+        t->t0 = lv_tick_get();
+        t->down = 1;
+        t->moved = 0;
+        return;
+    }
+    if(!t->down) return;
+    int32_t dx = p.x - t->p0.x, dy = p.y - t->p0.y;
+    if(dx < 0) dx = -dx;
+    if(dy < 0) dy = -dy;
+    if(dx >= RA_W_TAP_SLOP || dy >= RA_W_TAP_SLOP) t->moved = 1;
+}
+
+void ra_w_tap_track(lv_obj_t *btn, ra_w_tap_t *t)
+{
+    if(btn == NULL || t == NULL) return;
+    lv_obj_add_event_cb(btn, tap_track_cb, LV_EVENT_PRESSED, t);
+    lv_obj_add_event_cb(btn, tap_track_cb, LV_EVENT_PRESSING, t);
+    lv_obj_add_event_cb(btn, tap_track_cb, LV_EVENT_RELEASED, t);
+}
+
+int ra_w_tap_ok(ra_w_tap_t *t)
+{
+    if(t == NULL || lv_indev_active() == NULL) return 1;   /* no pointer: a synthetic click */
+    int down = t->down;
+    t->down = 0;
+    if(!down) return 1;
+    if(t->moved) return 0;
+    return lv_tick_elaps(t->t0) < RA_W_HOLD_MS;
+}
+
+static void no_overscroll_cb(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_current_target(e);
+    if(o == NULL) return;
+    int32_t st = lv_obj_get_scroll_top(o);
+    int32_t sb = lv_obj_get_scroll_bottom(o);
+    if(st < 0) {
+        lv_obj_scroll_by(o, 0, st, LV_ANIM_OFF);
+        return;
+    }
+    if(sb < 0) {
+        int32_t d = -sb;
+        if(d > st) d = st;          /* content shorter than the list: stop at the top */
+        if(d > 0) lv_obj_scroll_by(o, 0, d, LV_ANIM_OFF);
+    }
+}
+
+void ra_w_no_overscroll(lv_obj_t *list)
+{
+    if(list != NULL) lv_obj_add_event_cb(list, no_overscroll_cb, LV_EVENT_SCROLL, NULL);
+}

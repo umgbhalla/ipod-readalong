@@ -58,6 +58,9 @@ extern "C" {
 #define RA_FIG_DTAP_MS    300
 #define RA_FIG_DTAP_PX    24
 #define RA_FIG_DRAG_SLOP  6        /* px before a press becomes a pan         */
+#define RA_FIG_EDGE_PX    16       /* swipe right from x < 16 ...             */
+#define RA_FIG_EDGE_TRAVEL 60      /* ... travelling 60 px, at Fit: Back      */
+#define RA_FIG_SWIPE_MAX_MS 1000   /* a swipe ends within 1 s of the press    */
 #define RA_FIG_VIEW_BYTES (RA_FIG_BODY_W * RA_FIG_BODY_H * 2)
 
 #define RA_FIG_DRAG_BEGIN 0
@@ -118,6 +121,10 @@ void ra_figure_pan(ra_figure_t *f, int dx, int dy);
  * applied at most every RA_FIG_PINCH_MS (first move and release at once).
  * Ignored while a pinch is active. */
 void ra_figure_drag(ra_figure_t *f, int phase, int x, int y);
+/* Section 13: a body swipe that starts at x0 < RA_FIG_EDGE_PX and moves
+ * right (dominant axis) by RA_FIG_EDGE_TRAVEL or more goes back, at Fit only
+ * (zoomed in, the same drag pans). */
+int ra_figure_edge_swipe_closes(int x0, int dx, int dy, int at_fit);
 /* Two-finger input in screen pixels. BEGIN locks the pair, stops any drag
  * and records the start distance; MOVE scales by the distance
  * ratio around the moving midpoint (rate-limited to RA_FIG_PINCH_MS); END
