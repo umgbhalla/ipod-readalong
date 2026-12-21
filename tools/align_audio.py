@@ -29,6 +29,9 @@ SMALL = ("zero one two three four five six seven eight nine ten eleven twelve "
          "thirteen fourteen fifteen sixteen seventeen eighteen nineteen").split()
 TENS = "zero ten twenty thirty forty fifty sixty seventy eighty ninety".split()
 NUMBERS = frozenset(SMALL + TENS + ["hundred", "thousand", "million", "billion", "percent"])
+DENOMINATORS = dict(zip(
+    "half third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth".split(), SMALL[2:13]))
+DENOMINATORS["quarter"] = "four"
 CALLOUT = re.compile(
     r"\b(?:fig(?:ure)?s?\.?|tables?)\s+\d+(?:[.\-–]\d+)*[a-z]?"
     r"(?:\s*(?:and|&|to|[-–])\s*\d+(?:[.\-–]\d+)*[a-z]?)*\b", re.I)
@@ -100,6 +103,10 @@ def quantities_agree(printed, heard, english):
         result = []
         previous = None
         for t in tokens:
+            if english and previous == "one" and t in DENOMINATORS:
+                result.extend(("over", DENOMINATORS[t]))
+                previous = t
+                continue
             operator = previous in NUMBERS and t in ("point", "plus", "minus", "over", "times", "divided")
             if t.isdigit() or (english and (t in NUMBERS or operator)):
                 result.append(t)
