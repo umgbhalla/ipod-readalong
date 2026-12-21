@@ -8,11 +8,11 @@
   "summary": {
     "chapters_packed": 2,
     "chapters_skipped": 0,
-    "sentences": 35,
+    "sentences": 37,
     "figure_markers": 1,
     "inline_images": 0,
     "narrated_sentences": 9,
-    "unmatched_epub_sentences": 26,
+    "unmatched_epub_sentences": 28,
     "unmatched_narration_spans": 0,
     "cue_rows": 9
   },
@@ -25,12 +25,13 @@
       "order": 1,
       "source": "OEBPS/ch01.xhtml",
       "title": "The Light on the Point",
-      "sentences": 26,
+      "sentences": 27,
       "figure_markers": 1,
       "inline_images": 0,
       "narrated_sentences": 5,
       "unmatched_epub": [
-        "Chapter 1The Light on the Point",
+        "Chapter 1",
+        "The Light on the Point",
         "The Keeper’s Rules",
         "Trim the wick at dusk.",
         "Polish the glass at noon and wind the clockwork.",
@@ -61,12 +62,13 @@
       "order": 2,
       "source": "OEBPS/ch02.xhtml",
       "title": "A Storm on the Water",
-      "sentences": 9,
+      "sentences": 10,
       "figure_markers": 0,
       "inline_images": 0,
       "narrated_sentences": 4,
       "unmatched_epub": [
-        "Chapter 2A Storm on the Water",
+        "Chapter 2",
+        "A Storm on the Water",
         "She whispered a quiet promise to the dark and restless water.",
         "The gulls were the only ones who never thanked her.",
         "First the bell.",
@@ -81,7 +83,12 @@
     {
       "chapter": "ch01",
       "source": "OEBPS/ch01.xhtml",
-      "text": "Chapter 1The Light on the Point"
+      "text": "Chapter 1"
+    },
+    {
+      "chapter": "ch01",
+      "source": "OEBPS/ch01.xhtml",
+      "text": "The Light on the Point"
     },
     {
       "chapter": "ch01",
@@ -186,7 +193,12 @@
     {
       "chapter": "ch02",
       "source": "OEBPS/ch02.xhtml",
-      "text": "Chapter 2A Storm on the Water"
+      "text": "Chapter 2"
+    },
+    {
+      "chapter": "ch02",
+      "source": "OEBPS/ch02.xhtml",
+      "text": "A Storm on the Water"
     },
     {
       "chapter": "ch02",
