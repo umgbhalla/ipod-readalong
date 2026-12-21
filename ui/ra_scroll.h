@@ -43,5 +43,8 @@ void ra_list_init(ra_list_t *list, lv_obj_t *view, int pull);
 void ra_list_stop(ra_list_t *list);
 bool ra_list_input(ra_list_t *list, lv_event_code_t code, lv_point_t p);
 bool ra_list_busy(const ra_list_t *list);
+/* Index the retained row slots from one row above the visible section.
+ * The offset is measured from the top of the entire list. */
+int ra_list_first(const ra_list_t *list, int top, int row_height, int count, int slots);
 
 #endif

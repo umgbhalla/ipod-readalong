@@ -169,6 +169,12 @@ void ra_list_stop(ra_list_t *l)
 
 bool ra_list_busy(const ra_list_t *l) { return l->down || l->timer; }
 
+int ra_list_first(const ra_list_t *l, int top, int row_height, int count, int slots)
+{
+    if(count <= slots || l->pos <= top) return 0;
+    return clamp((l->pos - top) / row_height - 1, 0, count - slots);
+}
+
 static void tick(lv_timer_t *tm);
 
 static void release(ra_list_t *l, bool coast)

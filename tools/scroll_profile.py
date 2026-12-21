@@ -64,6 +64,20 @@ def samples(entries):
             yield a, b & 0xfffff, None if lead == 2047 else lead, b >> 31
 
 
+def lead_samples(entries):
+    """Include low points between gestures, such as opening a long list."""
+    for tag, a, b in entries:
+        if tag == "RAPERF":
+            yield b & 0xffff
+        elif tag == "RASCRLD" and a != 0xffffffff:
+            yield a
+        elif tag == "RASCMOVE" and (b >> 20 & 2047) != 2047:
+            yield b >> 20 & 2047
+        elif b != 0xffffffff and (tag == "RALABN" or (tag == "RATRANS" and a >> 24 != 0xee)):
+            # RATRANS with RA_TR_WHY_MARK carries diagnostic coordinates.
+            yield b
+
+
 def bursts(name, frames):
     # Only no-touch windows include long pauses for stationary reading.
     # Verify their number against RASCROLL in both kinds of build.
@@ -140,7 +154,9 @@ def report(folder, release=False):
     rows = measure(None if release else moves, json.loads((folder / "motion.json").read_text()),
                    json.loads((folder / "windows.json").read_text()))
     failures = list(grade["failures"])
-    if grade["status"] != "pass" or grade["underruns"] or grade["starves"]:
+    lead_ms = min(lead_samples(entries), default=None)
+    if (grade["status"] != "pass" or grade["underruns"] or grade["starves"]
+            or lead_ms is None or lead_ms < 400):
         failures.append("audio gate failed")
     episodes = scroll_check.episodes(entries, allow_paused=True)
     for name, kind, playing in [("follow", 2, True), ("playing", 1, True), ("paused", 1, False)]:
@@ -159,15 +175,15 @@ def report(folder, release=False):
         if not release:
             if r["refused"] or r["worst_work_ms"] > 25:
                 failures.append(f"{name}: copy or frame work")
-            if ((r["lead_ms"] is not None and r["lead_ms"] < 400) or
-                    (name in ("follow", "playing") and r["lead_ms"] is None)):
+            if (name in ("follow", "playing") or name.endswith("_play")) and r["lead_ms"] is None:
                 failures.append(f"{name}: audio lead")
         if r["median_fps"] < 55:
             failures.append(f"{name}: median FPS below 55")
         if r["lcd_gap_ms"] > 25:
             failures.append(f"{name}: visible gap above 25 ms")
     return dict(rows=rows, full=full, underruns=grade["underruns"], starves=grade["starves"],
-                min_perf_lead_ms=(grade.get("raperf") or {}).get("worst_min_lead_ms"), failures=failures)
+                min_lead_ms=lead_ms, min_perf_lead_ms=(grade.get("raperf") or {}).get("worst_min_lead_ms"),
+                failures=failures)
 
 
 def main():

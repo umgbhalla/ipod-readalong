@@ -11241,6 +11241,32 @@ static void step_scroll_book(st_t *st, const app_opts_t *base)
             if(mock_backend_playing(app_backend(app))) ra_ui_on_play_pause(ui);
             sp_wait(st, app, &r, 320);
             sp_drag(st, app, &r, x, hi, x, lo, 15, 16, 0, 2100);
+            if(!land) {
+                /* Sweep the real captions in both directions. A short
+                 * gesture at the current chapter might never reach them. */
+                ra_ui_set_drawer_open(ui, 1);
+                sp_wait(st, app, &r, 160);
+                int count = ra_ui_figure_row_count(ui);
+                lv_obj_t *row = ra_ui_button(ui, RA_UI_BTN_FIGURE_ROW0);
+                if(count && st_check(st, row != NULL, "%s: first figure bound", tag)) {
+                    lv_obj_t *list = lv_obj_get_parent(row);
+                    int top = lv_obj_get_y(row), pitch = RA_UI_BOOKMARK_ROW_H;
+                    lv_obj_scroll_to_y(list, top - pitch, LV_ANIM_OFF);
+                    sp_wait(st, app, &r, 32);
+                    ra_present_stats_t before = *ra_present_stats();
+                    int shown = 0;
+                    for(int j = 0; j < 2 * count; j++) {
+                        int i = j < count ? j : 2 * count - 1 - j;
+                        lv_obj_scroll_to_y(list, top + (i - 1) * pitch, LV_ANIM_OFF);
+                        sp_wait(st, app, &r, 16);
+                        row = ra_ui_button(ui, RA_UI_BTN_FIGURE_ROW0 + i);
+                        if(row && lv_obj_is_visible(row) && lv_obj_get_y(row) == top + i * pitch) shown++;
+                    }
+                    st_check(st, shown == 2 * count && ra_present_stats()->refused == before.refused,
+                             "%s: %d of %d figure visits visible without fallback", tag, shown, 2 * count);
+                }
+                st_out(st, "    %s: %d book figures", tag, count);
+            }
         }
         else st_check(st, 0, "%s: reader and clock", tag);
         sp_check(st, &r);

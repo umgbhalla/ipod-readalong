@@ -90,6 +90,65 @@ static void check_book(int n)
     ra_ui_destroy(ui);
 }
 
+static int figure_total;
+static int figure_count(void *ctx) { (void)ctx; return figure_total; }
+static int figure_info(void *ctx, int k, ra_ui_figure_info_t *out)
+{
+    (void)ctx;
+    assert(k >= 0 && k < figure_total);
+    if(k == 5 || k == 17) return -1;  /* host omitted these entries */
+    out->chapter = 0;
+    out->number = k + 1;
+    snprintf(out->caption, sizeof(out->caption), "Plate %d", k);
+    return 0;
+}
+
+static void check_figure_window(void)
+{
+    count = 1;  /* Figures can overflow even when chapters do not. */
+    current = 0;
+    figure_total = RA_UI_MAX_FIGURES;
+    ra_ui_callbacks_t cb = {
+        .chapter_count = chapter_count, .current_chapter = current_chapter, .chapter_title = title,
+        .figure_count = figure_count, .figure_info = figure_info, .open_book_figure = choose
+    };
+    ra_ui_open_opts_t opts = { .book_title = "Atlas", .chapter_id = "ch1", .audio_id = "main" };
+    ra_ui_t *ui = ra_ui_create(lv_screen_active(), &cb);
+    ra_ui_open_chapter(ui, &chapter, lines, NULL, &opts);
+    ra_ui_set_drawer_open(ui, 1);
+    int n = ra_ui_figure_row_count(ui);
+    assert(n == figure_total - 2);
+    lv_obj_t *first = ra_ui_button(ui, RA_UI_BTN_FIGURE_ROW0);
+    lv_obj_t *list = lv_obj_get_parent(first);
+    lv_obj_update_layout(list);
+    int top = lv_obj_get_y(first);
+    unsigned children = lv_obj_get_child_count(list);
+    assert(children <= 14 && !ra_ui_button(ui, RA_UI_BTN_FIGURE_ROW0 + n - 1));
+    for(int step = 0; step < n; step++) {
+        int i = step % 2 ? step / 2 : n - 1 - step / 2;
+        int k = i + (i >= 5) + (i >= 16);
+        int y = top + i * RA_UI_BOOKMARK_ROW_H;
+        lv_obj_scroll_to_y(list, y, LV_ANIM_OFF);
+        lv_obj_update_layout(list);
+        lv_obj_t *row = ra_ui_button(ui, RA_UI_BTN_FIGURE_ROW0 + i);
+        assert(lv_obj_get_child_count(list) == children);
+        assert(row && lv_obj_is_visible(row) && lv_obj_get_y(row) == y);
+        char caption[32];
+        snprintf(caption, sizeof caption, "Plate %d", k);
+        assert(!strcmp(lv_label_get_text(lv_obj_get_child(row, 1)), caption));
+        selected = -1;
+        lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
+        assert(selected == k);
+    }
+    figure_total = 2;
+    ra_ui_figures_changed(ui);
+    lv_obj_update_layout(list);
+    assert(ra_ui_figure_row_count(ui) == 2);
+    assert(lv_obj_get_scroll_y(list) == 0 && lv_obj_get_scroll_bottom(list) <= 0);
+    assert(!ra_ui_button(ui, RA_UI_BTN_FIGURE_ROW0 + 2));
+    ra_ui_destroy(ui);
+}
+
 static int taps, tapped_ms, figures;
 static void seek(void *ctx, int32_t ms) { (void)ctx; taps++; tapped_ms = ms; }
 static void open_figure(void *ctx, int slot, int sentence)
@@ -848,6 +907,7 @@ int main(void)
     check_book(12);
     check_book(128);
     check_book(2);
+    check_figure_window();
     check_rows();
     check_readable_end();
     check_library_playback(display);

@@ -136,10 +136,10 @@ typedef struct {
 #define BAR_DOT_BROWSE 4
 #define BAR_X0         16      /* track 16..224 */
 #define BAR_W          208
-/* Contents rows: pitch 58 (57 + a 1 px rule), recycled window of slots. */
+/* Each scrolling section retains a viewport of rows plus overscan. */
 #define CHAPTER_ROW_H  RA_UI_CONTENTS_ROW_H
 #define BM_ROW_H       RA_UI_BOOKMARK_ROW_H
-#define CHAPTER_ROWS   11
+#define CONTENTS_SLOTS 11
 #define CROW_SUB_Y     50
 #define BM_HEADER_H    36
 #define BM_CHIP_W      88     /* bookmark row: note chip target at the right */
@@ -330,7 +330,7 @@ struct ra_ui {
     struct {
         lv_obj_t *num, *now, *title, *sub, *check, *chev, *bar;
         int sub_y;          /* second line: right under a one-line title */
-    } crow[CHAPTER_ROWS];
+    } crow[CONTENTS_SLOTS];
     int chapter_first;
     ra_list_t contents;
     int chapter_btn_count;
@@ -351,8 +351,9 @@ struct ra_ui {
     char sx_key[32];
     int bm_built_serial, bm_built_count;
     /* Figures section between the chapters and Bookmarks */
-    lv_obj_t *fig_header;
-    int fig_built_count;        /* rows built (RA_UI_BTN_FIGURE_ROW0 + k) */
+    lv_obj_t *fig_header, *fig_tail;
+    int fig_count, fig_first;
+    uint8_t fig_index[RA_UI_MAX_FIGURES];  /* visible row to host index, skipping invalid entries */
     int fig_known;              /* host figure_count when the section was built, -1 dirty */
     int fig_section_h;          /* header + rows, 0 when hidden */
 
@@ -465,8 +466,8 @@ struct ra_ui {
     uint32_t stat_theme_applies;
     uint32_t stat_theme_writes;
 
-    btn_ctx_t btn_ctx[RA_UI_BTN_CHAPTER_BASE + CHAPTER_ROWS];
-    lv_obj_t *buttons[RA_UI_BTN_CHAPTER_BASE + CHAPTER_ROWS];
+    btn_ctx_t btn_ctx[RA_UI_BTN_CHAPTER_BASE + CONTENTS_SLOTS];
+    lv_obj_t *buttons[RA_UI_BTN_CHAPTER_BASE + CONTENTS_SLOTS];
 };
 
 /* ---- Small helpers ------------------------------------------------------- */
@@ -593,8 +594,14 @@ static lv_obj_t *find_button(ra_ui_t *ui, int id)
 {
     if(id < 0 || id >= RA_UI_BTN_COUNT) return NULL;
     if(id >= RA_UI_BTN_CHAPTER_BASE) {
-        int slot = RA_UI_BTN_CHAPTER_BASE + (id - RA_UI_BTN_CHAPTER_BASE) % CHAPTER_ROWS;
+        int slot = RA_UI_BTN_CHAPTER_BASE + (id - RA_UI_BTN_CHAPTER_BASE) % CONTENTS_SLOTS;
         return ui->btn_ctx[slot].id == id ? ui->buttons[slot] : NULL;
+    }
+    if(id >= RA_UI_BTN_FIGURE_ROW0) {
+        int i = id - RA_UI_BTN_FIGURE_ROW0;
+        int slot = RA_UI_BTN_FIGURE_ROW0 + i % CONTENTS_SLOTS;
+        if(i >= ui->fig_count || ui->btn_ctx[slot].id != RA_UI_BTN_FIGURE_ROW0 + ui->fig_index[i]) return NULL;
+        return ui->buttons[slot];
     }
     if(id >= RA_UI_BTN_SET_LIGHT && id <= RA_UI_BTN_SET_ACCENT_INDIGO)
         return ra_setpanel_segment(ui->setp, id - RA_UI_BTN_SET_LIGHT);
@@ -1152,17 +1159,17 @@ static void build_drawer(ra_ui_t *ui)
     if(n > RA_UI_MAX_CHAPTER_BUTTONS) n = RA_UI_MAX_CHAPTER_BUTTONS;
     ui->chapter_btn_count = n;
     /* Keep the scroll extent constant as the visible rows move. */
-    if(n > CHAPTER_ROWS) ra_w_box(ui->chapter_list, 0, n * CHAPTER_ROW_H - 1, 1, 1, COL_PAPER, LV_OPA_TRANSP);
-    for(int i = 0; i < n && i < CHAPTER_ROWS; i++) {
+    if(n > CONTENTS_SLOTS) ra_w_box(ui->chapter_list, 0, n * CHAPTER_ROW_H - 1, 1, 1, COL_PAPER, LV_OPA_TRANSP);
+    for(int i = 0; i < n && i < CONTENTS_SLOTS; i++) {
         lv_obj_t *row = build_chapter_row(ui, i);
         wire_button(ui, row, RA_UI_BTN_CHAPTER_BASE + i);
         ui->btn_ctx[RA_UI_BTN_CHAPTER_BASE + i].id = -1;   /* bound on first display */
     }
-    if(n > CHAPTER_ROWS) lv_obj_add_event_cb(ui->chapter_list, chapter_scroll_cb, LV_EVENT_SCROLL, ui);
+    lv_obj_add_event_cb(ui->chapter_list, chapter_scroll_cb, LV_EVENT_SCROLL, ui);
 
     /* Figures section (built on open when the book has figures). */
     ui->fig_header = NULL;
-    ui->fig_built_count = 0;
+    ui->fig_count = 0;
     ui->fig_known = -1;
     ui->fig_section_h = 0;
     /* Bookmarks section (built when the list has bookmarks). */
@@ -3523,7 +3530,7 @@ static int32_t chapter_ms(const ra_ui_t *ui, int i)
  * title, second line ("18:02", "12:40 left · 22%", check + "18:02"). */
 static void bind_chapter_row(ra_ui_t *ui, int i, int cur)
 {
-    int slot = i % CHAPTER_ROWS;
+    int slot = i % CONTENTS_SLOTS;
     lv_obj_t *row = ui->buttons[RA_UI_BTN_CHAPTER_BASE + slot];
     btn_ctx_t *ctx = &ui->btn_ctx[RA_UI_BTN_CHAPTER_BASE + slot];
     int id = RA_UI_BTN_CHAPTER_BASE + i;
@@ -3590,18 +3597,50 @@ static void bind_chapter_row(ra_ui_t *ui, int i, int cur)
 static void display_chapters(ra_ui_t *ui, int cur)
 {
     int n = ui->chapter_btn_count;
-    int slots = n < CHAPTER_ROWS ? n : CHAPTER_ROWS;
-    int first = clamp_i32(lv_obj_get_scroll_y(ui->chapter_list) / CHAPTER_ROW_H - 1, 0, n - slots);
+    int slots = n < CONTENTS_SLOTS ? n : CONTENTS_SLOTS;
+    int first = ra_list_first(&ui->contents, 0, CHAPTER_ROW_H, n, slots);
     ui->chapter_first = first;
     for(int i = first; i < first + slots; i++) bind_chapter_row(ui, i, cur);
+}
+
+static void display_figures(ra_ui_t *ui)
+{
+    int n = ui->fig_count;
+    int top = ui->chapter_btn_count * CHAPTER_ROW_H + BM_HEADER_H;
+    int first = ra_list_first(&ui->contents, top, BM_ROW_H, n, CONTENTS_SLOTS);
+    if(!n || first == ui->fig_first) return;
+    ui->fig_first = first;
+    for(int i = first; i < first + CONTENTS_SLOTS && i < n; i++) {
+        int slot = RA_UI_BTN_FIGURE_ROW0 + i % CONTENTS_SLOTS;
+        int k = ui->fig_index[i];
+        btn_ctx_t *ctx = &ui->btn_ctx[slot];
+        if(ctx->id == RA_UI_BTN_FIGURE_ROW0 + k) continue;
+        lv_obj_t *row = ui->buttons[slot];
+        ra_ui_figure_info_t fi = {0};
+        if(ui->cbs.figure_info(ui->cbs.ctx, k, &fi) != 0) {
+            ctx->id = -1;
+            ui_set_hidden(ui, row, 1);
+            continue;
+        }
+        ctx->id = RA_UI_BTN_FIGURE_ROW0 + k;
+        ui_set_hidden(ui, row, 0);
+        lv_obj_set_y(row, top + i * BM_ROW_H);
+        fi.caption[sizeof(fi.caption) - 1] = 0;
+        char title[40], fit[96];
+        if(fi.number > 0) lv_snprintf(title, sizeof(title), "Figure %d \xC2\xB7 Ch %d", fi.number, fi.chapter + 1);
+        else lv_snprintf(title, sizeof(title), "Figure \xC2\xB7 Ch %d", fi.chapter + 1);
+        ra_w_fit_text(fit, (int)sizeof(fit), fi.caption, FONT_UI, 188, 1);
+        ui_set_text(ui, lv_obj_get_child(row, 0), title);
+        ui_set_text(ui, lv_obj_get_child(row, 1), fit);
+    }
 }
 
 static void chapter_scroll_cb(lv_event_t *e)
 {
     ra_ui_t *ui = lv_event_get_user_data(e);
-    int first = clamp_i32(lv_obj_get_scroll_y(ui->chapter_list) / CHAPTER_ROW_H - 1, 0,
-                          ui->chapter_btn_count - CHAPTER_ROWS);
+    int first = ra_list_first(&ui->contents, 0, CHAPTER_ROW_H, ui->chapter_btn_count, CONTENTS_SLOTS);
     if(first != ui->chapter_first) display_chapters(ui, current_chapter(ui));
+    display_figures(ui);
 }
 
 static int bookmark_index(const ra_ui_t *ui, int chapter, int sentence)
@@ -3614,8 +3653,8 @@ static int bookmark_index(const ra_ui_t *ui, int chapter, int sentence)
 /* Figures section after the chapters, above Bookmarks: a 36 px header
  * ("Figures", figure icon) and one 58 px row per figure of the book
  * ("Figure 3 · Ch 2" over a one-line caption, chevron). Hidden when the
- * book has none. Rebuilt only when the host's count changes (or it says
- * the list changed), never per poll; Bookmarks move below it. */
+ * book has none. As for chapters, retain just one window of widgets.
+ * Bookmarks follow the full logical extent, including off-screen rows. */
 static void refresh_figure_rows(ra_ui_t *ui)
 {
     int n = ui->cbs.figure_count ? ui->cbs.figure_count(ui->cbs.ctx) : 0;
@@ -3623,12 +3662,18 @@ static void refresh_figure_rows(ra_ui_t *ui)
     if(n > RA_UI_MAX_FIGURES) n = RA_UI_MAX_FIGURES;
     if(ui->fig_known == n) return;
     ui->fig_known = n;
-    for(int k = 0; k < ui->fig_built_count; k++) {
+    int old = ui->fig_count;
+    ui->fig_count = 0;
+    ui->fig_first = -1;
+    for(int k = 0; k < old && k < CONTENTS_SLOTS; k++) {
         lv_obj_t *b = ui->buttons[RA_UI_BTN_FIGURE_ROW0 + k];
         if(b) lv_obj_delete(b);
         ui->buttons[RA_UI_BTN_FIGURE_ROW0 + k] = NULL;
     }
-    ui->fig_built_count = 0;
+    if(ui->fig_tail) {
+        lv_obj_delete(ui->fig_tail);
+        ui->fig_tail = NULL;
+    }
     if(ui->fig_header) {
         lv_obj_delete(ui->fig_header);
         ui->fig_header = NULL;
@@ -3636,6 +3681,12 @@ static void refresh_figure_rows(ra_ui_t *ui)
     ui->fig_section_h = 0;
     ui->bm_built_serial = -1;              /* Bookmarks follow at the new y */
     if(n == 0 || !ui->cbs.figure_info) return;
+    int rows = 0;
+    for(int k = 0; k < n; k++) {
+        ra_ui_figure_info_t fi = {0};
+        if(ui->cbs.figure_info(ui->cbs.ctx, k, &fi) == 0) ui->fig_index[rows++] = (uint8_t)k;
+    }
+    if(!rows) return;
     int y = ui->chapter_btn_count * CHAPTER_ROW_H;
     int lh = lv_font_get_line_height(FONT_UI);
     ui->fig_header = ra_w_box(ui->chapter_list, 0, y, RA_UI_W, BM_HEADER_H, COL_SURFACE, LV_OPA_COVER);
@@ -3643,38 +3694,29 @@ static void refresh_figure_rows(ra_ui_t *ui)
     ra_w_label(ui->fig_header, 38, (BM_HEADER_H - lh) / 2, 160, lh, "Figures", FONT_UI, COL_INK_SOFT,
                LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
     y += BM_HEADER_H;
-    int rows = 0;
-    for(int k = 0; k < n; k++) {
-        ra_ui_figure_info_t fi;
-        lv_memzero(&fi, sizeof(fi));
-        if(ui->cbs.figure_info(ui->cbs.ctx, k, &fi) != 0) continue;
-        fi.caption[sizeof(fi.caption) - 1] = 0;
-        lv_obj_t *row = ra_w_button(ui->chapter_list, 0, y + rows * BM_ROW_H, RA_UI_W, BM_ROW_H);
+    if(rows > CONTENTS_SLOTS)
+        ui->fig_tail = ra_w_box(ui->chapter_list, 0, y + rows * BM_ROW_H - 1, 1, 1, COL_PAPER, LV_OPA_TRANSP);
+    for(int i = 0; i < rows && i < CONTENTS_SLOTS; i++) {
+        lv_obj_t *row = ra_w_button(ui->chapter_list, 0, y + i * BM_ROW_H, RA_UI_W, BM_ROW_H);
         lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
         lv_obj_set_style_bg_color(row, HEX(COL_PAPER), 0);
         ra_w_pressable(row, COL_ACCENT_FILL);
         bubble(row);
-        char t[40];
-        if(fi.number > 0) lv_snprintf(t, sizeof(t), "Figure %d \xC2\xB7 Ch %d", fi.number, fi.chapter + 1);
-        else lv_snprintf(t, sizeof(t), "Figure \xC2\xB7 Ch %d", fi.chapter + 1);
-        lv_obj_t *title = ra_w_label(row, 16, 9, 188, 20, t, FONT_ROW, COL_INK, LV_LABEL_LONG_MODE_DOTS,
+        lv_obj_t *title = ra_w_label(row, 16, 9, 188, 20, "", FONT_ROW, COL_INK, LV_LABEL_LONG_MODE_DOTS,
                                      LV_TEXT_ALIGN_LEFT);
         ra_w_text_states(title, COL_INK, COL_ON_ACCENT);
-        char fit[96];
-        ra_w_fit_text(fit, (int)sizeof(fit), fi.caption, FONT_UI, 188, 1);
-        lv_obj_t *sub = ra_w_label(row, 16, 31, 188, lh, fit, FONT_UI, COL_INK_SOFT,
+        lv_obj_t *sub = ra_w_label(row, 16, 31, 188, lh, "", FONT_UI, COL_INK_SOFT,
                                    LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
         ra_w_text_states(sub, COL_INK_SOFT, COL_ON_ACCENT);
         lv_obj_t *chev = ra_w_icon(row, 216, 21, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
         ra_w_icon_states(chev, COL_INK_SOFT, COL_ON_ACCENT);
         ra_w_rule(row, 16, BM_ROW_H - 1, RA_UI_W - 16);
-        /* Row k opens figure k of the host's list, whichever rows it skipped. */
-        wire_button(ui, row, RA_UI_BTN_FIGURE_ROW0 + rows);
-        ui->btn_ctx[RA_UI_BTN_FIGURE_ROW0 + rows].id = RA_UI_BTN_FIGURE_ROW0 + k;
-        rows++;
+        wire_button(ui, row, RA_UI_BTN_FIGURE_ROW0 + i);
+        ui->btn_ctx[RA_UI_BTN_FIGURE_ROW0 + i].id = -1;
     }
-    ui->fig_built_count = rows;
+    ui->fig_count = rows;
     ui->fig_section_h = BM_HEADER_H + rows * BM_ROW_H;
+    display_figures(ui);
 }
 
 void ra_ui_figures_changed(ra_ui_t *ui)
@@ -3686,7 +3728,7 @@ void ra_ui_figures_changed(ra_ui_t *ui)
 
 int ra_ui_figure_row_count(const ra_ui_t *ui)
 {
-    return ui ? ui->fig_built_count : 0;
+    return ui ? ui->fig_count : 0;
 }
 
 /* A bookmark row's note chip: the right 88 px of the row (a full-height
@@ -4374,7 +4416,7 @@ void ra_ui_refresh(ra_ui_t *ui)
         if(cur != ui->scrolled_cur) {
             ui->scrolled_cur = cur;
             int busy = ra_list_busy(&ui->contents);
-            for(int i = 0; !busy && i < CHAPTER_ROWS && i < ui->chapter_btn_count; ++i)
+            for(int i = 0; !busy && i < CONTENTS_SLOTS && i < ui->chapter_btn_count; ++i)
                 busy = lv_obj_has_state(ui->buttons[RA_UI_BTN_CHAPTER_BASE + i], LV_STATE_PRESSED);
             if(!busy && cur >= 0 && cur < ui->chapter_btn_count) {
                 lv_obj_update_layout(ui->chapter_list);

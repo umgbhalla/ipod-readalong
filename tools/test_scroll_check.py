@@ -95,6 +95,13 @@ class ScrollTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             sc.episodes([frame, ("RASCRLD", 399, 100)], allow_paused=True)
 
+    def test_low_lead_opening_a_list_counts_between_drags(self):
+        entries = [("RAPERF", 0, 89 << 16 | 645), ("RATRANS", 0xee000500, 2),
+                   ("RATRANS", 0x00eb0112, 380), ("RALABN", 0, 0xffffffff),
+                   ("RASCMOVE", 0, 2047 << 20), ("RASCMOVE", 0, 1 << 31 | 502 << 20),
+                   ("RASCRLD", 404, 12)]
+        self.assertEqual(list(profile.lead_samples(entries)), [645, 380, 502, 404])
+
     def test_tint_change_alone_is_not_motion(self):
         def tinted(low, high, shift):
             rows = {}

@@ -657,7 +657,7 @@ void ra_ui_swipe_stats(const ra_ui_t *ui, ra_ui_swipe_stats_t *out);
 /* Contents Figures section: the host's list changed (more figures known).
  * Rebuilds the section on the next refresh of an open Contents. */
 void ra_ui_figures_changed(ra_ui_t *ui);
-/* Rows built in the Figures section (0 when hidden). */
+/* Logical figure rows. As with chapters, only the active window has buttons. */
 int ra_ui_figure_row_count(const ra_ui_t *ui);
 
 /* Bottom status strip (section 7.5). A (0..48) is always play/pause; B
