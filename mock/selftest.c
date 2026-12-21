@@ -648,7 +648,9 @@ static void step_browse_ahead(st_t *st, app_t *app)
     int total_before = ch->sentence_count;
 
     int32_t y_before = ra_ui_scroll_y(ui);
-    if(dir > 0 && y_before >= ra_ui_scroll_max(ui)) dir = -1;
+    /* Browse toward the far end: a short trip that leaves the spoken
+     * sentence in the follow zone is no browsing away (follow rejoins). */
+    if(dir > 0 && 2 * y_before >= ra_ui_scroll_max(ui)) dir = -1;
     ra_ui_browse(ui, dir);   /* a screen of scroll (step 29 drives the real pointer) */
     lv_timer_handler();
 
@@ -3205,11 +3207,13 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
         st_check(st, wn && lv_obj_get_style_pad_left(wn, LV_PART_MAIN) > RA_UI_SENT_PAD_H + RA_RICH_INDENT_QUOTE,
                  "stacked cell inset by its column");
         st_check(st, s_season > 0 && ra_ui_figure_slot(ui, s_season - 1) >= 0, "a figure row of the whole table before it");
+        /* Scrolled to first: the column ends with the pill's field, so the
+         * heading need not share a view with the stacked table. */
+        ra_ui_scroll_to_sentence(ui, s_log);
+        advance_ms(st, app, 50);
         st_check(st, s_log >= 0 && ra_ui_sentence_widget(ui, s_log) != NULL &&
                  lv_obj_get_style_text_font(ra_ui_sentence_widget(ui, s_log), LV_PART_MAIN) == ra_font_head,
                  "<h2> from the host packer drawn as a heading");
-        ra_ui_scroll_to_sentence(ui, s_log);
-        advance_ms(st, app, 50);
         st_shot(st, app, "92_rich_wide_table_light");
     }
     w = fg_show_sentence(st, app, s_h);
@@ -7533,8 +7537,10 @@ static void sb_check_slide(st_t *st, const sb_shot_t *s, int ymax, const char *w
             }
             /* The same 16-bit floor under an L2 shadow corner of the page
              * beneath (a Settings segment's drop shadow, F6 moved the Theme
-             * segments): only ever darker, by at most 18 per channel. */
-            if(!mov && !ep_near(got, want, 14)) {
+             * segments), and on a glyph's antialiased edge in the moving
+             * snapshot (F12 scrolls the column to any offset, so text can
+             * land on a sample): only ever darker, by at most 18 per channel. */
+            if(!ep_near(got, want, 14)) {
                 int floor_ok = 1;
                 for(int k = 0; k < 3; k++) {
                     int g8 = (int)((got >> (8 * k)) & 255), w8 = (int)((want >> (8 * k)) & 255);
@@ -8773,6 +8779,33 @@ static void step_scroll(st_t *st, const app_opts_t *base)
             }
         }
         st_check(st, cut_bad == 0, "follow and browse leave no line cut at the top or half shown at the foot (%d)", cut_bad);
+
+        /* c2. A drag let go with no speed and its top line cut by the edge
+         *     eases onto a whole line (depth-system rule 7); the press that
+         *     catches a moving column (3. above) stays where it is. */
+        {
+            ra_ui_scroll_to(ui, 0);
+            ra_ui_browse(ui, +1);
+            ui_settle(st, app);
+            ra_ui_scroll_stats(ui, &s0);
+            int snap_bad = 0;
+            static const int offs[] = { 11, 23, 37 };
+            for(int k = 0; k < 3; k++) {
+                /* Toward the chapter's start: the browse above may sit at
+                 * the end, where a drag the other way only bounces. */
+                ptr_drag_hold(app, 120, 200, 120, 200 + offs[k], 6, 16, 200);
+                ui_settle(st, app);
+                st_out(st, "    drag %d px: rests at y %d of %d", offs[k], (int)ra_ui_scroll_y(ui), (int)ra_ui_scroll_max(ui));
+                if(ra_ui_scroll_moving(ui) || ra_ui_view_cut_px(ui, 0)) {
+                    if(snap_bad++ < 3) st_out(st, "    drag %d px: y %d, top cut %d", offs[k], (int)ra_ui_scroll_y(ui),
+                                              ra_ui_view_cut_px(ui, 0));
+                }
+            }
+            ra_ui_scroll_stats(ui, &s1);
+            st_check(st, snap_bad == 0 && s1.snaps > s0.snaps,
+                     "a drag let go mid-line comes to rest on a whole top line (%d cut, snaps %u -> %u)", snap_bad,
+                     (unsigned)s0.snaps, (unsigned)s1.snaps);
+        }
 
         /* d. The notice pill: the veil clears the text out of its field
          *    (no text under the pill or around its shadow). */

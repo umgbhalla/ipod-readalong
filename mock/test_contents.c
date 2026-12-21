@@ -434,7 +434,10 @@ static void check_column(int family, int theme)
     assert(ra_ui_row_height(ui, 20) == RA_UI_FIG_ROW_H);
     for(int s = 1; s < N; s++)
         assert(ra_ui_row_top(ui, s) == ra_ui_row_top(ui, s - 1) + ra_ui_row_height(ui, s - 1) + RA_UI_SENT_GAP);
-    assert(ra_ui_column_h(ui) == ra_ui_row_top(ui, N - 1) + ra_ui_row_height(ui, N - 1) + RA_UI_COL_PAD_V + RA_UI_COL_TAIL);
+    {
+        int32_t body = ra_ui_row_top(ui, N - 1) + ra_ui_row_height(ui, N - 1) + RA_UI_COL_PAD_V;
+        assert(ra_ui_column_h(ui) == body + (body > RA_UI_TEXT_COL_H ? RA_UI_COL_TAIL : 0));
+    }
     static int seen[N];
     memset(seen, 0, sizeof seen);
     int steps = 0, last_pct = -1;

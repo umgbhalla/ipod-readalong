@@ -114,9 +114,10 @@ extern "C" {
 #define RA_UI_BACK_TO_MS        5000
 #define RA_UI_RESUMED_MS        3000
 #define RA_UI_COL_PAD_V         2
-/* The pill's field in the column view (text stops above it while a pill
- * shows) and the paper the column ends with, so its last sentence can sit
- * above the pill (a resumed or followed end is never under it). */
+/* The pill's field in the portrait column view (text stops above it while a
+ * pill shows) and the paper a scrolling column ends with, so its last
+ * sentence can sit above the pill (a resumed or followed end is never under
+ * it). ra_ui.c works both out from the current geometry (landscape too). */
 #define RA_UI_PILL_FIELD        (RA_UI_TOAST_Y - RA_UI_TEXT_COL_Y - 6)
 #define RA_UI_COL_TAIL          (RA_UI_TEXT_COL_H - RA_UI_PILL_FIELD)
 /* The core's page map groups whole items into chunks of this height (F12:

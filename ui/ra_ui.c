@@ -1386,8 +1386,9 @@ int ra_ui_last_sentence_on_page(const ra_chapter_t *ch, int page)
 #define VIEW_H RA_UI_TEXT_COL_H
 /* The pill's field in the view: text stops above it while a pill shows. The
  * column ends with that much paper so its last sentence can sit above it. */
-#define PILL_FIELD RA_UI_PILL_FIELD
-#define COL_TAIL   RA_UI_COL_TAIL
+#define PILL_Y     (geo.land ? RA_UI_LAND_H - 40 : RA_UI_TOAST_Y)   /* where the pill shows */
+#define PILL_FIELD (PILL_Y - RA_UI_TEXT_COL_Y - 6)
+#define COL_TAIL   (VIEW_H - PILL_FIELD)
 
 static int32_t row_top(const ra_ui_t *ui, int s) { return RA_UI_COL_PAD_V + ui->row_y[s]; }
 static int row_h(const ra_ui_t *ui, int s) { return ui->chapter->sentence_h[s]; }
@@ -2137,10 +2138,21 @@ static void glide_to(ra_ui_t *ui, int32_t y, uint32_t ms, int kind);
 
 static void settle(ra_ui_t *ui)
 {
-    /* Whole lines at rest (depth-system rule 7): a column that stops with
-     * its top line cut by the screen edge eases onto a whole line first
-     * (it settles again when that lands; a jump settles at once). */
-    if(row_count(ui) > 0 && ui->mo.mode == MO_NONE && !ui->sw.scroll) {
+    int was_on = ui->ep.on;
+    ep_end(ui);
+    follow_rejoin(ui);
+    if(was_on) ra_ui_refresh(ui);
+}
+
+/* Whole lines at rest (depth-system rule 7): a column that comes to rest on
+ * its own (a drag let go, a fling run out) with its top line cut by the
+ * screen edge eases onto a whole line first, then settles when that lands.
+ * A catch (a press on the moving column, the bars, an edge drag) or a host
+ * placement stays exactly where it is: those call settle() directly. */
+static void settle_rest(ra_ui_t *ui)
+{
+    if(row_count(ui) > 0 && ui->mo.mode == MO_NONE && !ui->sw.scroll &&
+       !ui_panel(ui) && !lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) {
         int32_t to = clamp_scroll(ui, line_snap(ui, ui->scroll));
         if(to != ui->scroll && ui->scroll >= 0 && ui->scroll <= ui->scroll_max) {
             ui->scroll_stats.snaps++;
@@ -2148,10 +2160,7 @@ static void settle(ra_ui_t *ui)
             return;
         }
     }
-    int was_on = ui->ep.on;
-    ep_end(ui);
-    follow_rejoin(ui);
-    if(was_on) ra_ui_refresh(ui);
+    settle(ui);
 }
 
 /* Ease-out (cubic) from where the column is to y over ms. A low audio
@@ -2260,7 +2269,7 @@ static void mo_timer_cb(lv_timer_t *t)
         scroll_set(ui, y);
         if(ui->mo.v > -RA_UI_SCROLL_STOP_PX_S && ui->mo.v < RA_UI_SCROLL_STOP_PX_S) {
             motion_stop(ui);
-            settle(ui);
+            settle_rest(ui);
         }
         return;
     }
@@ -2404,7 +2413,11 @@ static void col_layout(ra_ui_t *ui)
         s = e;
     }
     ui->row_y[ch->sentence_count] = y;
-    ui->col_h = y - RA_UI_SENT_GAP + 2 * RA_UI_COL_PAD_V + COL_TAIL;
+    ui->col_h = y - RA_UI_SENT_GAP + 2 * RA_UI_COL_PAD_V;
+    /* A column that scrolls ends with the pill's field of paper, so its last
+     * sentence can rest above the pill. One that fits the view stays as it
+     * is: it never scrolls, and the veil keeps text out of the pill. */
+    if(ui->col_h > VIEW_H) ui->col_h += COL_TAIL;
     ui->scroll_max = ui->col_h > VIEW_H ? ui->col_h - VIEW_H : 0;
     ui->col_serial = ui->chapter_serial;
     /* The end of the chapter shows its top line whole too: an end that
@@ -3254,7 +3267,7 @@ static void render_chrome(ra_ui_t *ui, int state, int icon, const char *t1, cons
         /* F13: in landscape centred on the text page, 8 px above its bottom. */
         int pw = geo.land ? geo.text_w : RA_UI_W;
         if(w > pw - 24) w = pw - 24;
-        ui_set_rect(ui, ui->toast, (pw - w) / 2, geo.land ? RA_UI_LAND_H - 40 : RA_UI_TOAST_Y, w, 32);
+        ui_set_rect(ui, ui->toast, (pw - w) / 2, PILL_Y, w, 32);
         if(lv_obj_get_style_width(ui->toast_label, LV_PART_MAIN) != w - 32) {
             lv_obj_set_width(ui->toast_label, w - 32);
             ui->stat_lv_sets++;
@@ -5185,7 +5198,7 @@ static void drag_release(ra_ui_t *ui, int32_t y)
         motion_start(ui, MO_FLING);
         return;
     }
-    settle(ui);
+    settle_rest(ui);
 }
 
 /* The text column: tap by y (7.3), the pressed tint, the 600 ms hold, and
