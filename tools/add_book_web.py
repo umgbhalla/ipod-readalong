@@ -48,12 +48,13 @@ button.alt{background:transparent;color:var(--acc)}button:disabled{opacity:.45;c
 #plan{font:12px ui-monospace,monospace;white-space:pre-wrap}.err{color:#b3261e}
 </style></head><body><main>
 <h1>Add a book</h1>
-<p class="sub">Drop an EPUB with its audiobook (an .m4b, or a folder of .mp3 parts), or an EPUB alone for a Vocalizer edition.</p>
+<p class="sub">Drop an EPUB with its audiobook (an .m4b, or a folder of .mp3 parts), or an EPUB alone with "Vocalizer edition" ticked.</p>
 <div id="drop" tabindex="0">Drop files or a folder here, or click to choose<input id="pick" type="file" multiple hidden></div>
 <ul id="files"></ul>
 <div class="row">
 <label>Book id (optional)<input type="text" id="bookid" placeholder="from the EPUB file name"></label>
 <label>Language (optional)<input type="text" id="lang" placeholder="auto"></label>
+<label title="No recording: the firmware Vocalizer speaks it. Opens only in a reader with Vocalizer support."><span><input type="checkbox" id="voice"> Vocalizer edition</span></label>
 <button id="build" disabled>Build and check</button>
 </div>
 <section id="status"><div id="score"></div><div id="detail"></div><div id="pages"></div>
@@ -73,8 +74,10 @@ function show() {
   for (const f of chosen) { const li = document.createElement("li"); const b = document.createElement("b");
     b.textContent = f.kind; li.append(b, " " + f.path + " (" + (f.file.size / 1048576).toFixed(1) + " MB)"); ul.append(li); }
   const epubs = chosen.filter(f => f.kind === "epub").length;
-  $("build").disabled = epubs !== 1;
-  $("build").textContent = chosen.some(f => f.kind === "audio") ? "Build and check" : "Build voice edition";
+  const audio = chosen.some(f => f.kind === "audio");
+  $("voice").disabled = audio;
+  $("build").disabled = epubs !== 1 || (!audio && !$("voice").checked);
+  $("build").textContent = audio ? "Build and check" : "Build voice edition";
 }
 function add(file, path) { const k = kind(file); if (k && !file.name.startsWith(".")) chosen.push({file, kind: k, path: path || file.name}); }
 async function walk(entry, prefix) {
@@ -82,6 +85,7 @@ async function walk(entry, prefix) {
   else if (entry.isDirectory) { const rd = entry.createReader(); let batch;
     do { batch = await new Promise(res => rd.readEntries(res, () => res([]))); for (const e of batch) await walk(e, prefix + entry.name + "/"); } while (batch.length); }
 }
+$("voice").onchange = show;
 const drop = $("drop");
 drop.onclick = () => $("pick").click();
 $("pick").onchange = e => { for (const f of e.target.files) add(f); show(); };
@@ -101,7 +105,7 @@ $("build").onclick = async () => {
       await api("/api/job/" + job + "/file?kind=" + f.kind + "&name=" + encodeURIComponent(String(i).padStart(4, "0") + "-" + f.path.replaceAll("/", "_")),
                 {method: "PUT", body: f.file});
     }
-    await api("/api/job/" + job + "/build", {method: "POST", body: JSON.stringify({book_id: $("bookid").value.trim(), language: $("lang").value.trim()})});
+    await api("/api/job/" + job + "/build", {method: "POST", body: JSON.stringify({book_id: $("bookid").value.trim(), language: $("lang").value.trim(), voice: $("voice").checked})});
     poll();
   } catch (err) { fail(err.message); }
 };
@@ -117,6 +121,7 @@ async function poll() {
   $("detail").textContent = q.score_pct != null
     ? (q.credited ?? "") + (q.credited != null ? " of " + q.sentences + " sentences credited, " : "") + "basis " + q.basis + " · " + r.checks.checks.chapters + " chapters"
     : q.published_sentences + " sentences in " + q.chapters + " chapters, spoken on the iPod. " + (r.checks.preview_note || "");
+  for (const w of r.warnings || []) { const d = document.createElement("div"); d.className = "err"; d.textContent = "Warning: " + w; $("detail").append(d); }
   const pages = $("pages"); pages.textContent = "";
   for (const n of st.previews) { const img = document.createElement("img"); img.alt = "Page " + n; img.src = "/api/job/" + job + "/preview/" + n + "?t=" + Date.now(); pages.append(img); }
   $("plan-btn").disabled = $("copy").disabled = false; $("build").disabled = false;
@@ -125,6 +130,7 @@ async function poll() {
 function showPlan(p) {
   const lines = [];
   if (p.problem) lines.push("Cannot copy: " + p.problem);
+  if (p.warning) lines.push("Warning: " + p.warning);
   lines.push((p.installed ? "Copied" : p.dry_run ? "Dry run" : "") + " → " + p.dest);
   for (const a of p.actions || []) lines.push("  • " + a);
   $("plan").textContent = lines.join("\n");
@@ -156,6 +162,19 @@ class Jobs:
             return self.jobs.get(jid) if JOB_RE.match(jid or "") else None
 
 
+def _strip_upload_index(files: list) -> list:
+    """The page prefixes each upload with its browser index ("0007-"), which
+    is file-picker order (part1, part10, part2). Drop it so add_book joins the
+    parts in natural name order; keep it only where two uploads share a name."""
+    names = [re.sub(r"^\d{4}-", "", f.name) for f in files]
+    out = []
+    for f, n in zip(files, names):
+        if n and names.count(n) == 1 and n != f.name:
+            f = f.rename(f.with_name(n))
+        out.append(f)
+    return out
+
+
 def run_build(jobs: Jobs, jid: str, opts: dict):
     job = jobs.get(jid)
     log = lambda m: job["log"].append(str(m))  # noqa: E731
@@ -165,7 +184,7 @@ def run_build(jobs: Jobs, jid: str, opts: dict):
         try:
             d = job["dir"]
             epubs = sorted((d / "epub").glob("*"))
-            audio = sorted((d / "audio").glob("*")) if (d / "audio").is_dir() else []
+            audio = _strip_upload_index(sorted((d / "audio").glob("*"))) if (d / "audio").is_dir() else []
             trans = sorted((d / "transcript").glob("*")) if (d / "transcript").is_dir() else []
             if len(epubs) != 1:
                 raise ab.AddBookError("drop exactly one EPUB")
@@ -175,6 +194,7 @@ def run_build(jobs: Jobs, jid: str, opts: dict):
             nice_epub = epub.with_name(re.sub(r"^\d{4}-", "", epub.name))  # book id from the real name
             epub.rename(nice_epub)
             rep = ab.add_book(nice_epub, audio=audio or None, transcript=trans[0] if trans else None,
+                              voice=opts.get("voice") is True and not audio,
                               book_id=opts.get("book_id") or None, language=opts.get("language") or None,
                               work_root=jobs.root, replace=True, ipod=Path(opts.get("ipod") or "/Volumes/IPOD"),
                               do_install=False, log=log)

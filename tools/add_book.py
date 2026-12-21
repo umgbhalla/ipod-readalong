@@ -3,7 +3,7 @@
 
     tools/add_book --epub BOOK.epub --audio BOOK.m4b       # timed (G6 pipeline)
     tools/add_book --epub BOOK.epub --audio mp3-folder/    # folder of MP3 parts
-    tools/add_book --epub BOOK.epub                        # Vocalizer edition
+    tools/add_book --epub BOOK.epub --voice                # Vocalizer edition (see --voice)
     tools/add_book check PACKAGE                           # checks + preview only
     tools/add_book serve                                   # local drop page
 
@@ -78,6 +78,9 @@ def derive_book_id(epub: Path, wanted: str | None) -> str:
 # ---------------------------------------------------------------- audio input
 
 def collect_audio(paths) -> list:
+    """Audio parts in natural name order (part2 before part10), whether given
+    as a folder or as separate files (a shell glob or a file picker sorts
+    them as text: part1, part10, part2)."""
     files = []
     for p in map(Path, paths or []):
         if p.is_dir():
@@ -92,7 +95,7 @@ def collect_audio(paths) -> list:
             raise AddBookError(f"DRM-protected audio is not accepted: {f.name}")
         if f.suffix.lower() not in AUDIO_EXT:
             raise AddBookError(f"not an audio file: {f.name}")
-    return files
+    return sorted(files, key=lambda q: (_natural(q.parent), _natural(q)))
 
 
 def join_audio(files: list, work: Path, log=None) -> Path:
@@ -239,14 +242,41 @@ def check_voice(pkg: Path) -> dict:
     return {"chapters": len(chs), "sentences": rows}
 
 
+_MOCK_FRESH = False
+
+
 def ensure_mock(log=None) -> Path:
-    if not MOCK.is_file():
-        _log("building the mock reader (nice -n 15, -j1)", log)
-        r = subprocess.run(["nice", "-n", "15", "make", "-j1", "-C", str(ROOT / "mock")],
+    """Bring the mock reader up to date with this checkout. make rebuilds only
+    what changed, so a binary older than its sources (one built before
+    --browse existed, say) is never used for checks or previews."""
+    global _MOCK_FRESH
+    if not _MOCK_FRESH:
+        _log("bringing the mock reader up to date (make -C mock, nice -n 15, -j1)", log)
+        r = subprocess.run(["nice", "-n", "15", "make", "-s", "-j1", "-C", str(ROOT / "mock"), "all"],
                            capture_output=True, text=True)
         if r.returncode or not MOCK.is_file():
             raise AddBookError("mock build failed: " + r.stdout[-600:] + r.stderr[-600:])
+        _MOCK_FRESH = True
     return MOCK
+
+
+def reader_opens_vocalizer() -> bool:
+    """True once this checkout's reader parses Vocalizer editions
+    (manifest "narration": "vocalizer"). Until then such a book shows
+    "Can't open" in the Library; it plays only in the separate
+    ReadAlong-Vocalizer app of NanoApps-platform (P5, RC5/RC6)."""
+    for src in list((ROOT / "core").glob("*.c")) + list((ROOT / "app").glob("*.c")):
+        try:
+            if '"vocalizer"' in src.read_text(encoding="utf-8", errors="replace"):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+VOICE_UNSUPPORTED = ("this reader cannot open Vocalizer editions yet (its Library shows "
+                     "\"Can't open\"); the book plays only in the separate ReadAlong-Vocalizer app "
+                     "(NanoApps-platform docs/platform/P5-reader.md)")
 
 
 def check_pages(pkg: Path, log=None) -> dict:
@@ -263,48 +293,74 @@ def check_pages(pkg: Path, log=None) -> dict:
 
 def _silent_mp3(path: Path, seconds: float):
     r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
-                        "anullsrc=r=22050:cl=mono", "-t", f"{seconds:.3f}", "-b:a", "32k", str(path)],
+                        "anullsrc=r=22050:cl=mono", "-t", f"{seconds:.3f}", "-b:a", "8k", str(path)],
                        capture_output=True, text=True)
     if r.returncode:
         raise AddBookError("ffmpeg could not write preview audio: " + r.stderr[-300:])
 
 
 MIN_PREVIEW_ROWS = 12
+FRONT_MATTER = re.compile(r"^\W*(copyright|all rights reserved|(table of )?contents\b|also by|other books|"
+                          r"books by|by the same author|praise\b|advance praise|dedication|title page|"
+                          r"half title|epigraph)", re.I)
+_SENTENCE_END = re.compile(r"[.!?\u2026][\"'\u201d\u2019)\]]*$")
+
+
+def _is_prose(lines: list) -> bool:
+    """Running sentences, not a list: enough rows, long ones, most ending a
+    sentence, and not headed like front matter (bibliography of other books,
+    copyright, contents)."""
+    if len(lines) < MIN_PREVIEW_ROWS:
+        return False
+    if FRONT_MATTER.match(lines[0].strip()):
+        return False
+    avg = sum(map(len, lines)) / len(lines)
+    ended = sum(1 for l in lines if _SENTENCE_END.search(l.strip())) / len(lines)
+    return avg >= 60 and ended >= 0.75
 
 
 def _first_substantial(chapters: list) -> int:
-    """Skip title pages, contents and copyright: the first chapter of prose.
-    chapters: [list of sentence lines] per chapter."""
-    def prose(lines):
-        return len(lines) >= MIN_PREVIEW_ROWS and sum(map(len, lines)) / len(lines) >= 40
+    """Skip title pages, contents, copyright and lists of other books: the
+    first chapter of prose. chapters: [list of sentence lines] per chapter."""
     for i, lines in enumerate(chapters):
-        if prose(lines):
+        if _is_prose(lines):
             return i
     return max(range(len(chapters)), key=lambda i: len(chapters[i]))
 
 
+SHADOW_STEP_MS = 1000
+
+
 def layout_shadow(voice_pkg: Path, dest: Path) -> Path:
-    """Timed copy of one chapter of a Vocalizer edition, for layout preview only
-    (the mock reader needs a clock). 2 s of silence per sentence."""
+    """Timed copy of every chapter of a Vocalizer edition, for the page walk
+    and the layout preview only (the C reader needs a clock): 1 s of silence
+    per sentence, the same chapter texts byte for byte."""
     man = json.loads((voice_pkg / "manifest.json").read_text(encoding="utf-8"))
-    pick = _first_substantial([[l for l in (voice_pkg / c["text"]).read_text(encoding="utf-8").splitlines()
-                                 if l.strip()] for c in man["chapters"]])
     dest.mkdir(parents=True)
     (dest / "chapters").mkdir()
     (dest / "audio").mkdir()
     t, out_ch = 0, []
-    for order, ch in enumerate(man["chapters"][pick:pick + 1], 1):
+    for order, ch in enumerate(man["chapters"], 1):
         text = (voice_pkg / ch["text"]).read_text(encoding="utf-8")
-        (dest / ch["text"]).write_text(text, encoding="utf-8")
-        start, rows = t, []
+        # A Vocalizer chapter may repeat a sentence; a timed one may not (text
+        # IDs are hashes of the line). Mark each repeat with trailing no-break
+        # spaces: invisible, and the layout stays that of the real text.
+        seen, lines = {}, []
         for line in text.splitlines():
             if line.strip():
-                rows.append(f"{hp.make_text_id(ch['id'], line.strip())}\t{t}\t{t + 1800}\ttext")
-                t += 2000
+                n = seen[line] = seen.get(line, 0) + 1
+                line += "\u00a0" * (n - 1)
+            lines.append(line)
+        (dest / ch["text"]).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        start, rows = t, []
+        for line in lines:
+            if line.strip():
+                rows.append(f"{hp.make_text_id(ch['id'], line)}\t{t}\t{t + SHADOW_STEP_MS - 100}\ttext")
+                t += SHADOW_STEP_MS
         cues = f"chapters/{ch['id']}.cues"
         (dest / cues).write_text("\n".join(rows) + "\n", encoding="utf-8")
         out_ch.append({"id": ch["id"], "order": order, "title": ch["title"], "text": ch["text"],
-                       "cues": cues, "audio_id": "main", "start_ms": start, "end_ms": t - 200,
+                       "cues": cues, "audio_id": "main", "start_ms": start, "end_ms": t - 100,
                        "sentences": len(rows), "narrated_sentences": len(rows)})
     audio = dest / "audio" / "silence.mp3"
     _silent_mp3(audio, t / 1000 + 1)
@@ -321,7 +377,11 @@ def layout_shadow(voice_pkg: Path, dest: Path) -> Path:
 
 def render_preview(pkg: Path, out_dir: Path, pages: int = PREVIEW_PAGES, theme: str = "light",
                    log=None) -> list:
-    """Screenshot the first pages exactly as the C reader lays them out."""
+    """Screenshot the first pages of prose exactly as the C reader lays them
+    out: page 1 of the first substantial chapter, then the pages after it,
+    going on into the next chapters when that one is shorter. Every shot is a
+    different page (the reader clamps --browse at the chapter end, so a
+    repeat means the chapter is over)."""
     ensure_mock(log)
     out_dir.mkdir(parents=True, exist_ok=True)
     for old in out_dir.glob("page*.*"):
@@ -334,29 +394,45 @@ def render_preview(pkg: Path, out_dir: Path, pages: int = PREVIEW_PAGES, theme: 
         firsts.append(rows[0] if rows else None)
         texts.append([l for l in (pkg / ch["text"]).read_text(encoding="utf-8").splitlines() if l.strip()])
     pick = _first_substantial(texts)
-    ch, first = man["chapters"][pick], firsts[pick]
-    state_text = (f"book={man['book']['id']}\nchapter={ch['id']}\ntext={first[0]}\n"
-                  f"audio={ch['audio_id']}\nmedia_ms={first[1]}\n") if first else None
-    shots = []
+    order = [i for i in range(pick, len(firsts)) if firsts[i]] or [pick]
+    shots, seen = [], set()
     with tempfile.TemporaryDirectory() as td:
         state = Path(td) / "state.pos"
-        for k in range(pages):
-            if state_text:
-                state.write_text(state_text, encoding="utf-8")
-            bmp = Path(td) / f"p{k}.bmp"
-            png = out_dir / f"page{k + 1}.png"
+
+        def shoot(ci: int, k: int) -> bytes:
+            ch, first = man["chapters"][ci], firsts[ci]
+            if first:
+                state.write_text(f"book={man['book']['id']}\nchapter={ch['id']}\ntext={first[0]}\n"
+                                 f"audio={ch['audio_id']}\nmedia_ms={first[1]}\n", encoding="utf-8")
+            bmp = Path(td) / "shot.bmp"
+            bmp.unlink(missing_ok=True)
             r = subprocess.run(["nice", "-n", "15", str(MOCK), "--headless", "--quiet", "--paused",
                                 "--theme", theme, "--state", str(state),
                                 "--package", str(pkg), "--screenshot", str(bmp), "--browse", str(k)],
                                capture_output=True, text=True, timeout=120)
             if r.returncode or not bmp.is_file():
                 raise AddBookError("preview render failed: " + (r.stderr or r.stdout)[-400:])
-            c = subprocess.run(["sips", "-s", "format", "png", str(bmp), "--out", str(png)],
-                               capture_output=True, text=True)
-            if c.returncode:
-                shutil.copyfile(bmp, png.with_suffix(".bmp"))
-                png = png.with_suffix(".bmp")
-            shots.append(png)
+            return bmp.read_bytes()
+
+        for ci in order:
+            k = 0
+            while len(shots) < pages:
+                data = shoot(ci, k)
+                if data in seen:
+                    break  # clamped at the end of this chapter: go on to the next
+                seen.add(data)
+                bmp = Path(td) / f"p{len(shots)}.bmp"
+                bmp.write_bytes(data)
+                png = out_dir / f"page{len(shots) + 1}.png"
+                c = subprocess.run(["sips", "-s", "format", "png", str(bmp), "--out", str(png)],
+                                   capture_output=True, text=True)
+                if c.returncode:
+                    png = png.with_suffix(".bmp")
+                    shutil.copyfile(bmp, png)
+                shots.append(png)
+                k += 1
+            if len(shots) >= pages:
+                break
     _log(f"rendered {len(shots)} preview pages -> {out_dir}", log)
     return shots
 
@@ -371,13 +447,20 @@ def check_package(pkg: Path, preview_dir: Path | None, pages_check=True, log=Non
         summ = hp.validate_reader_package(str(pkg))
         res["checks"] = {"chapters": len(summ["chapters"]),
                          "sentences": sum(c["sentences"] for c in summ["chapters"])}
+    res["warnings"] = []
+    res["glyphs"] = hp.package_glyphs(str(pkg), man)
+    gw = hp.glyph_warning(res["glyphs"])
+    if gw:
+        res["warnings"].append(gw)
+    if voice and not reader_opens_vocalizer():
+        res["warnings"].append(VOICE_UNSUPPORTED)
     target = pkg
     tmp = None
     if voice:
         tmp = tempfile.TemporaryDirectory()
         target = layout_shadow(pkg, Path(tmp.name) / (pkg.name[:31] + "-layout"))
         hp.validate_reader_package(str(target))
-        res["preview_note"] = ("layout preview of the first chapters through the timed reader; "
+        res["preview_note"] = ("layout preview through the timed reader (every chapter, same text); "
                                "the Vocalizer reader uses the same text layout")
     try:
         if pages_check:
@@ -421,6 +504,8 @@ def install_plan(pkg: Path, mount: Path, backup_root: Path) -> dict:
     plan = {"book_id": book_id, "mount": str(mount), "dest": str(dest), "bytes": size,
             "files": len(_tree_files(pkg)), "mounted": (mount / "Data").is_dir(),
             "replaces_existing": dest.is_dir(), "identical": False, "actions": []}
+    if man.get("narration") == "vocalizer" and not reader_opens_vocalizer():
+        plan["warning"] = VOICE_UNSUPPORTED
     if not plan["mounted"]:
         plan["problem"] = f"{mount} is not a mounted iPod (no Data/ folder)"
         return plan
@@ -508,8 +593,12 @@ def add_book(epub: Path, audio=None, transcript=None, voice=False, book_id=None,
         raise AddBookError("choose either an audiobook or --voice, not both")
     bid = derive_book_id(epub, book_id)
     if not audio_files and not voice:
+        if not reader_opens_vocalizer():
+            raise AddBookError("no audiobook given (--audio). A Vocalizer edition is not the default: "
+                               + VOICE_UNSUPPORTED + ". Pass --voice to build one for that app anyway.")
         voice = True
-        bid = bid if book_id else (bid[:34].rstrip("-_") + "-voice")
+    if voice and not book_id:
+        bid = bid[:34].rstrip("-_") + "-voice"  # its own id: progress stays apart from a recording
     home = work_root / bid
     pkg = home / bid
     if pkg.exists():
@@ -525,7 +614,7 @@ def add_book(epub: Path, audio=None, transcript=None, voice=False, book_id=None,
         shutil.rmtree(home / "audio-work", ignore_errors=True)
     checks = check_package(pkg, home / "preview" if preview else None, pages_check, log)
     report = {"book_id": bid, "package": str(pkg), "mode": "vocalizer" if voice else "timed",
-              "score": quality, "checks": checks}
+              "score": quality, "checks": checks, "warnings": checks.get("warnings", [])}
     report["install"] = install(pkg, ipod, work_root / "backups", dry_run=not do_install, log=log)
     (home / "report.json").write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
     report["report"] = str(home / "report.json")
@@ -547,7 +636,8 @@ def summary_line(rep: dict) -> str:
         i = f"copied to {inst['dest']}"
     else:
         i = f"dry run: would copy to {inst['dest']} (pass --install)"
-    return f"{rep['book_id']}: {s}; {i}"
+    w = rep.get("warnings") or []
+    return f"{rep['book_id']}: {s}; {i}" + "".join(f"\n  warning: {x}" for x in w)
 
 
 def main(argv=None):
@@ -575,7 +665,8 @@ def main(argv=None):
     p.add_argument("--audio", nargs="+", help="m4b/m4a/mp3 file(s) or a folder of parts")
     p.add_argument("--transcript", type=Path, help="timed words/Whisper JSON/SRT instead of local ASR")
     p.add_argument("--model", type=Path, help="whisper.cpp model (default ~/.whisper-models/ggml-base.bin)")
-    p.add_argument("--voice", action="store_true", help="Vocalizer edition (default when no audio)")
+    p.add_argument("--voice", action="store_true",
+                   help="Vocalizer edition (no audio; plays only in a reader with Vocalizer support)")
     p.add_argument("--book-id")
     p.add_argument("--language")
     p.add_argument("--work", type=Path, default=WORK, help=f"output root (default {WORK})")

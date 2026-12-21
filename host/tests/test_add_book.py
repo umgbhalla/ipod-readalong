@@ -18,7 +18,9 @@ import add_book_web as web  # noqa: E402
 FIX = ROOT / "fixture" / "src"
 EPUB = FIX / "the-lantern-keeper.epub"
 HAVE_VOICE = (ab.PLATFORM / "tools" / "vocalizer_book.py").is_file()
-HAVE_MOCK = ab.MOCK.is_file()
+HAVE_MOCK = (ab.ROOT / "mock" / "Makefile").is_file()  # ensure_mock builds or refreshes it
+REAL = [p for p in (Path(__import__("os").environ.get("ADDBOOK_REAL_ROOT", ab.ROOT.parent / "ipod-readalong"))
+                    / "private").glob("*/package-rc4") if (p / "manifest.json").is_file()]
 
 
 def fake_ipod(root: Path) -> Path:
@@ -59,8 +61,12 @@ class AddBookTest(unittest.TestCase):
         self.assertTrue((self.work / "the-lantern-keeper" / "report.json").is_file())
         if HAVE_MOCK:
             self.assertEqual(len(rep["checks"]["preview"]), 3)
-            for p in rep["checks"]["preview"]:
-                self.assertEqual(Path(p).read_bytes()[:4], b"\x89PNG")
+            shots = [Path(p).read_bytes() for p in rep["checks"]["preview"]]
+            for b in shots:
+                self.assertEqual(b[:4], b"\x89PNG")
+            # Regression: the fixture's first chapter is under 3 pages; the
+            # preview goes on into the next chapter instead of repeating.
+            self.assertEqual(len(set(shots)), 3, "preview pages must be distinct")
         self.assert_resident_untouched()
 
     def test_install_backup_compare_rename(self):
@@ -103,11 +109,98 @@ class AddBookTest(unittest.TestCase):
         self.assertGreater(ab.hp.probe_duration_ms(str(joined)), 3 * 48000)
         with self.assertRaises(ab.AddBookError):
             ab.collect_audio([self.td / "book.aax"])
+        # Regression: separate files (shell glob, file picker) join in natural order too.
+        listed = sorted(parts / n for n in ("part10.mp3", "part2.mp3", "part1.mp3"))
+        self.assertEqual([f.name for f in ab.collect_audio(listed)], ["part1.mp3", "part2.mp3", "part10.mp3"])
+
+    def test_drop_page_uploads_join_in_natural_order(self):
+        """Regression: the page prefixes uploads with the browser index
+        (file-picker order part1, part10, part2); the build drops it."""
+        up = self.td / "audio"
+        up.mkdir()
+        for i, n in enumerate(("book_part1.mp3", "book_part10.mp3", "book_part2.mp3", "a_x.mp3", "b_x.mp3")):
+            shutil.copyfile(FIX / "narration.mp3", up / f"{i:04d}-{n}")
+        (up / "0005-a_x.mp3").write_bytes((up / "0003-a_x.mp3").read_bytes())  # same name twice: kept apart
+        files = ab.collect_audio(web._strip_upload_index(sorted(up.glob("*"))))
+        names = [f.name for f in files]
+        self.assertEqual(names[-3:], ["book_part1.mp3", "book_part2.mp3", "book_part10.mp3"])
+        self.assertIn("b_x.mp3", names)
+        self.assertIn("0003-a_x.mp3", names)
+        self.assertIn("0005-a_x.mp3", names)
+
+    def test_ensure_mock_refreshes_existing_binary(self):
+        """Regression: a stale mock (built before --browse) was reused because
+        ensure_mock only built a missing binary. It now always runs make."""
+        calls = []
+        real_run, real_fresh = ab.subprocess.run, ab._MOCK_FRESH
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            return ab.subprocess.CompletedProcess(cmd, 0, "", "")
+        ab.subprocess.run, ab._MOCK_FRESH = fake_run, False
+        try:
+            if ab.MOCK.is_file():
+                ab.ensure_mock()
+                ab.ensure_mock()
+                self.assertEqual(len(calls), 1, "make runs once per process, also when the binary exists")
+                self.assertIn("make", calls[0])
+                self.assertIn(str(ab.ROOT / "mock"), calls[0])
+        finally:
+            ab.subprocess.run, ab._MOCK_FRESH = real_run, real_fresh
+
+    def test_preview_skips_front_matter(self):
+        """Regression: a list of other books (Thinking in Systems page 1) is not prose."""
+        books = ["OTHER BOOKS BY DONELLA H. MEADOWS:"] + [
+            "Harvesting One Hundredfold: Key Concepts and Case Studies (%d)." % y if y % 2 else
+            "The Global Citizen, Island Press, Washington DC %d" % y for y in range(1972, 1988)]
+        copyright_ = ["Copyright 2008 by Sustainability Institute."] + ["All rights reserved, no part %d." % i
+                                                                      for i in range(20)]
+        contents = ["CONTENTS"] + ["Chapter %d" % i for i in range(30)]
+        prose = ["This is a long sentence of real running prose, number %d, about systems." % i
+                 for i in range(30)]
+        self.assertEqual(ab._first_substantial([books, ["Title"], copyright_, contents, prose]), 4)
+        for pkg in REAL:
+            man = json.loads((pkg / "manifest.json").read_text())
+            texts = [[l for l in (pkg / c["text"]).read_text().splitlines() if l.strip()] for c in man["chapters"]]
+            pick = ab._first_substantial(texts)
+            self.assertNotRegex(texts[pick][0], r"(?i)other books|copyright|contents|dedication", pkg)
+
+    def test_epub_alone_is_not_a_silent_voice_default(self):
+        """Regression: an EPUB alone made a Vocalizer edition that this
+        reader's Library shows as "Can't open"."""
+        if ab.reader_opens_vocalizer():
+            self.skipTest("this reader opens Vocalizer editions")
+        with self.assertRaisesRegex(ab.AddBookError, "Can't open"):
+            ab.add_book(EPUB, work_root=self.work, ipod=self.mount, pages_check=False, preview=False)
+        self.assertFalse((self.work / "the-lantern-keeper-voice").exists())
+
+    @unittest.skipUnless(HAVE_VOICE, "needs NanoApps-platform tools/vocalizer_book.py")
+    def test_voice_pages_walk_every_chapter_and_flags_glyphs(self):
+        """Regressions: book-pages walked one chapter of a voice edition; a
+        glyph the fonts lack (Jørgen drawn as J?RGEN) was not flagged."""
+        pkg = self.work / "v" / "lk-voice"
+        ab.build_voice(EPUB, pkg, "lk-voice")
+        man = json.loads((pkg / "manifest.json").read_text())
+        with open(pkg / man["chapters"][0]["text"], "a", encoding="utf-8") as f:
+            f.write("\nJ\u00f8rgen Randers wrote it.\nThe end.\n\nThe end.\n")  # a repeat, as in real books
+        shadow = ab.layout_shadow(pkg, self.td / "shadow" / "lk-voice-layout")
+        sm = json.loads((shadow / "manifest.json").read_text())
+        self.assertEqual([c["id"] for c in sm["chapters"]], [c["id"] for c in man["chapters"]])
+        ab.hp.validate_reader_package(str(shadow))
+        res = ab.check_package(pkg, None, pages_check=HAVE_MOCK)
+        self.assertIn("U+00F8", res["glyphs"]["uncovered"])
+        self.assertTrue(any("U+00F8" in w for w in res["warnings"]), res["warnings"])
+        if HAVE_MOCK:
+            rows = [l.split(",") for l in res["pages"]["tail"] if l[:1].isdigit()]
+            self.assertTrue(rows and all(int(r[2]) == len(man["chapters"]) for r in rows), res["pages"])
 
     @unittest.skipUnless(HAVE_VOICE, "needs NanoApps-platform tools/vocalizer_book.py")
     def test_voice_edition(self):
-        rep = ab.add_book(EPUB, work_root=self.work, ipod=self.mount, do_install=True,
+        rep = ab.add_book(EPUB, voice=True, work_root=self.work, ipod=self.mount, do_install=True,
                           pages_check=False, preview=HAVE_MOCK)
+        if not ab.reader_opens_vocalizer():
+            self.assertIn("Can't open", rep["install"]["warning"])
+            self.assertTrue(any("Can't open" in w for w in rep["warnings"]))
         self.assertEqual(rep["book_id"], "the-lantern-keeper-voice")
         man = json.loads((self.books() / rep["book_id"] / "manifest.json").read_text())
         self.assertEqual(man["narration"], "vocalizer")
@@ -162,7 +255,7 @@ class AddBookWebTest(unittest.TestCase):
         self.call(f"/api/job/{other}/file?kind=epub&name=..%2F..%2F..%2Fx.epub", "PUT", b"x")
         self.assertEqual([p.name for p in (self.td / "work").rglob("x.epub")], ["x.epub"])
         self.assertTrue((self.td / "work" / "uploads" / other / "epub" / "x.epub").is_file())
-        self.call(f"/api/job/{job}/build", "POST", json.dumps({"ipod": str(self.mount)}).encode())
+        self.call(f"/api/job/{job}/build", "POST", json.dumps({"ipod": str(self.mount), "voice": True}).encode())
         for _ in range(600):
             st = self.call(f"/api/job/{job}")
             if st["state"] in ("done", "error"):
