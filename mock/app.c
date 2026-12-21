@@ -560,6 +560,13 @@ static void mock_theme_clock(app_t *a);
 static void lib_set_chose(void *ctx, int what, int value);
 static int s_hour_override;
 
+/* The panel as it is now, without a refresh (a slide frame stays). */
+const uint32_t *app_panel_raw(app_t *app)
+{
+    if(app == NULL || !app->opts.direct || app->disp == NULL) return NULL;
+    return (const uint32_t *)app->draw_buf;
+}
+
 void app_set_clock_hour(app_t *app, int hour)
 {
     s_hour_override = hour;
