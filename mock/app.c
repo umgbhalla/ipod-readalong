@@ -26,6 +26,7 @@
 #include "ra_transition.h"
 #include "ra_rotate.h"
 #include "ra_present.h"
+#include "ra_layout.h"
 
 /* F2 figure loading in the mock mirrors the device: at most one bounded read
  * per timer tick, gated by the device's ra_figure_pace() (frame budget, no
@@ -479,9 +480,10 @@ static void cb_exit_to_library(void *ctx)
 /* ---- F13 orientation (landscape-spec 9) -------------------------------------
  * The device build polls hb_orientation() each UI frame; the mock reads the
  * simulated angle (app_set_tilt). The display rotates first, then the
- * reader re-lays out on its existing objects. Screens with a portrait
- * layout only (Library, Contents, Settings, figure viewer) are shown in
- * portrait: the reader asks for portrait before it opens one. */
+ * reader, the Library, its Settings panel and the figure viewer lay out
+ * again from the layout table (ui/ra_layout.h): every screen has both. */
+static void mock_current_settings(const app_t *a, ra_settings_t *s);
+
 static void mock_apply_layout(app_t *a, int layout)
 {
     if(a == NULL || a->disp == NULL || a->layout == layout) return;
@@ -503,26 +505,26 @@ static void mock_apply_layout(app_t *a, int layout)
     }
     else lv_display_set_rotation(a->disp, ra_rotate_lv(angle));
     a->layout = layout;
+    ra_layout_set(layout == RA_LAYOUT_LANDSCAPE);
     if(a->ui) ra_ui_set_layout(a->ui, layout);
+    else ra_trans_set_size(ra_layout()->w, ra_layout()->h);
+    if(a->lib) ra_library_set_layout(a->lib);
+    if(ra_setpanel_layout(a->lib_set)) {
+        ra_settings_t s;
+        mock_current_settings(a, &s);
+        ra_setpanel_sync(a->lib_set, &s);
+    }
+    if(a->fig) ra_figure_set_layout(a->fig);
     clock_gettime(CLOCK_MONOTONIC, &ts);
     a->rot_last_us = (uint32_t)((uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u - t0);
     a->rot_count++;
     app_log(a, "RAROT %d %u us", layout == RA_LAYOUT_LANDSCAPE ? RA_ORIENT_LAND_ANGLE : 0, a->rot_last_us);
 }
 
-static void cb_need_portrait(void *ctx)
-{
-    mock_apply_layout((app_t *)ctx, RA_LAYOUT_PORTRAIT);
-}
-
-/* The layout the screen can show now: landscape only for a visible reader
- * with no panel over it. */
+/* The layout the screen shows: the committed orientation, on every screen. */
 static int mock_layout_target(const app_t *a)
 {
-    if(a->orient.layout != RA_LAYOUT_LANDSCAPE) return RA_LAYOUT_PORTRAIT;
-    if(a->ui == NULL || a->in_library || a->fig != NULL || a->lib_narrating) return RA_LAYOUT_PORTRAIT;
-    if(lv_obj_has_flag(ra_ui_root(a->ui), LV_OBJ_FLAG_HIDDEN) || !ra_ui_landscape_ok(a->ui)) return RA_LAYOUT_PORTRAIT;
-    return RA_LAYOUT_LANDSCAPE;
+    return a->orient.layout == RA_LAYOUT_LANDSCAPE ? RA_LAYOUT_LANDSCAPE : RA_LAYOUT_PORTRAIT;
 }
 
 static int motion_busy(const app_t *a)
@@ -1790,7 +1792,6 @@ static ra_ui_callbacks_t make_callbacks(app_t *a)
     cbs.search_release = cb_search_release;
     cbs.line_text = cb_line_text;
     if(a->manifest.vocalizer) cbs.speak = cb_speak;
-    cbs.need_portrait = cb_need_portrait;
     return cbs;
 }
 
@@ -2128,6 +2129,10 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
 
     app_t *a = (app_t *)calloc(1, sizeof(*a));
     if(a == NULL) { set_err(err, err_cap, "out of memory"); return NULL; }
+    /* Every launch starts portrait (the display does); the layout table and
+     * the slide size follow the first turn. */
+    ra_layout_set(0);
+    ra_trans_set_size(RA_TR_W, RA_TR_H);
     a->opts = *opts;
     a->current_book = -1;
     a->figures_on = 1;

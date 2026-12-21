@@ -105,6 +105,10 @@ extern "C" {
  * RA_TR_HOME_PARK_MS; if the app is still in front then, the Library
  * returns. */
 #define RA_TR_HOME_BYTES      (RA_TR_SNAP_BYTES + RA_TR_W * 2)
+/* One reserved slide buffer: a screen plus one row of the wider layout
+ * (432 px in landscape, F13), 384 B over the portrait-only size. */
+#define RA_TR_MAX_W           (RA_TR_W > RA_TR_H ? RA_TR_W : RA_TR_H)
+#define RA_TR_SLOT_BYTES      (RA_TR_SNAP_BYTES + RA_TR_MAX_W * 2)
 #define RA_TR_HOME_FILL       0x39c7u   /* RetailOS 1.1.2 Home wallpaper (RGB565) */
 #define RA_TR_HOME_PARK_MS    1500
 
@@ -269,6 +273,10 @@ int ra_trans_switching(void);
 
 /* The drawer: its rest top in screen px (default 110). */
 void ra_trans_set_sheet_top(int top);
+/* F13: the logical screen the slides run on (240 x 432 or 432 x 240, the
+ * same pixels, so the reserved pair serves both). A slide in flight ends
+ * first. 0 for another size. */
+int ra_trans_set_size(int w, int h);
 int ra_trans_sheet_top(void);
 /* Played drawer: open (1) rises the sheet that sw(ctx) shows, close (0)
  * drops it. Same return and guard as ra_trans_play. */

@@ -507,13 +507,35 @@ lv_obj_t *ra_comp_header(lv_obj_t *parent, int w, int margin, const char *title,
     lv_obj_refresh_ext_draw_size(h);
     const lv_font_t *tf = ra_comp_font(RA_T_TITLE), *mf = ra_comp_font(RA_T_UI);
     int tl = (int)lv_font_get_line_height(tf), ml = (int)lv_font_get_line_height(mf);
-    lv_obj_t *t = ra_comp_label(h, margin, top_for(36, tf), w - 2 * margin - 96, tl, title, RA_T_TITLE, RA_C_INK,
+    lv_obj_t *t = ra_comp_label(h, margin, top_for(30, tf), w - 2 * margin - 96, tl, title, RA_T_TITLE, RA_C_INK,
                                 LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
-    lv_obj_t *m = ra_comp_label(h, w - margin - 96, top_for(35, mf), 96, ml, meta ? meta : "", RA_T_UI,
+    lv_obj_t *m = ra_comp_label(h, w - margin - 96, top_for(29, mf), 96, ml, meta ? meta : "", RA_T_UI,
                                 RA_C_INK_SOFT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_RIGHT);
     if(out_title) *out_title = t;
     if(out_meta) *out_meta = m;
     return h;
+}
+
+lv_obj_t *ra_comp_header_back(lv_obj_t *header)
+{
+    if(header == NULL) return NULL;
+    lv_obj_t *t = lv_obj_get_child(header, 0);       /* the title (child 0) */
+    lv_obj_t *b = ra_w_button(header, 0, 0, RA_COMP_HEADER_H, RA_COMP_HEADER_H);
+    lv_obj_t *im = ra_w_icon(b, (RA_COMP_HEADER_H - 20) / 2, (RA_COMP_HEADER_H - 20) / 2, RA_ICON_BACK, 20, PAL->accent);
+    ra_w_icon_states(im, PAL->accent, PAL->on_accent);
+    ra_w_pressable(b, PAL->accent_fill);
+    if(t) {
+        /* The title moves right of the arrow and keeps its whole word: it
+         * may use the meta's room when its text needs it (titles are short;
+         * the meta is right-aligned and empty on the list screens). */
+        int32_t x = lv_obj_get_style_x(t, LV_PART_MAIN), w = lv_obj_get_style_width(t, LV_PART_MAIN);
+        int32_t hw = lv_obj_get_style_width(header, LV_PART_MAIN), room = hw - RA_COMP_HEADER_H - x;
+        int32_t want = w - (RA_COMP_HEADER_H - x), tw = ra_w_text_w(lv_label_get_text(t), lv_obj_get_style_text_font(t, 0)) + 2;
+        if(want < tw) want = tw < room ? tw : room;
+        lv_obj_set_x(t, RA_COMP_HEADER_H);
+        lv_obj_set_width(t, want);
+    }
+    return b;
 }
 
 void ra_comp_header_raise(lv_obj_t *header, int raised)
@@ -610,11 +632,21 @@ lv_obj_t *ra_comp_segmented(lv_obj_t *parent, int x, int y, int w, int heading_x
     int inner = w - 4;
     /* Even split, unless a label (SemiBold, as when selected) needs more:
      * then each gets its own width plus an even share of what is left. */
-    int nat[8], sum = 0, even = 1;
+    int nat[8], sum = 0, even = 1, pad = 16;
     for(int i = 0; i < n; i++) {
-        nat[i] = ra_w_text_w(labels[i], sb) + 16 + (swatch ? 18 : 0);
+        nat[i] = ra_w_text_w(labels[i], sb) + (swatch ? 18 : 0);
         sum += nat[i];
-        if(nat[i] > inner / n) even = 0;
+        if(nat[i] + 4 > inner / n) even = 0;   /* even split while every label fits its share */
+    }
+    /* Measured otherwise: the padding shrinks before any label would clip
+     * (".andscape"), and no segment is narrower than a 44 px target
+     * (32 + its 2 x 6 px of click area). */
+    if(sum + n * pad > inner) pad = sum < inner ? (inner - sum) / n : 0;
+    sum = 0;
+    for(int i = 0; i < n; i++) {
+        nat[i] += pad;
+        if(nat[i] < 32) nat[i] = 32;
+        sum += nat[i];
     }
     int edge[9];
     edge[0] = 0;
@@ -634,8 +666,11 @@ lv_obj_t *ra_comp_segmented(lv_obj_t *parent, int x, int y, int w, int heading_x
         int cw = lw + sw, cx = (ex - sx - cw) / 2;
         if(cx < 2) cx = 2;
         /* label box full width of the text area: SemiBold when selected */
-        ra_comp_label(s, swatch ? cx + sw : 2, top_for(21, ui), swatch ? lw + 4 : ex - sx - 4,
-                      (int)lv_font_get_line_height(ui), labels[i], RA_T_UI, RA_C_INK_SOFT, LV_LABEL_LONG_MODE_CLIP,
+        /* A label wider than its segment (only when the words cannot all
+         * fit) ends in "…" rather than losing its first letters. */
+        ra_comp_label(s, swatch ? cx + sw : 1, top_for(21, ui), swatch ? lw + 4 : ex - sx - 2,
+                      (int)lv_font_get_line_height(ui), labels[i], RA_T_UI, RA_C_INK_SOFT,
+                      lw > ex - sx - 2 ? LV_LABEL_LONG_MODE_DOTS : LV_LABEL_LONG_MODE_CLIP,
                       swatch ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_CENTER);
         if(swatch) {
             lv_obj_t *d = ra_comp_box(s, cx, (RA_COMP_SEG_TRACK_H - 4 - 12) / 2, 12, 12);
@@ -864,19 +899,6 @@ typedef struct {
     int parent_w;
 } pill_meta_t;
 
-static void disc_cb(lv_event_t *e)
-{
-    lv_obj_t *o = lv_event_get_current_target(e);
-    int kind = (int)(intptr_t)lv_event_get_user_data(e);
-    lv_layer_t *l = lv_event_get_layer(e);
-    lv_area_t a;
-    lv_obj_get_coords(o, &a);
-    const ra_palette_t *p = PAL;
-    if(kind == RA_PILL_PLAYING) ra_comp_draw_round(l, &a, 14, p->accent_fill, LV_OPA_COVER);
-    else if(kind == RA_PILL_BROWSING) ra_comp_draw_round(l, &a, 14, p->mark_tint, LV_OPA_COVER);
-    else ra_comp_draw_ring(l, &a, 14, p->line_strong, LV_OPA_COVER);
-}
-
 static lv_obj_t *pill_child(lv_obj_t *pill, int i)
 {
     return lv_obj_get_child(pill, i);
@@ -887,10 +909,11 @@ lv_obj_t *ra_comp_pill(lv_obj_t *parent, int parent_w, int y)
     lv_obj_t *p = body_obj(parent, (parent_w - 120) / 2, y, 120, RA_PILL_H,
                            pack(RA_E4, RA_R_PILL, RA_C_FLOAT, RA_CORNERS_ALL, RA_B_PRESS | SP_PILL), 1);
     lv_obj_set_ext_click_area(p, 4);                    /* hit >= 48 tall */
-    lv_obj_t *disc = ra_comp_box(p, 6, 6, 28, 28);       /* child 0 */
-    lv_obj_add_event_cb(disc, disc_cb, LV_EVENT_DRAW_MAIN_BEGIN, (void *)(intptr_t)RA_PILL_PAUSED);
-    sink_style(disc);
-    ra_comp_icon(disc, 6, 6, RA_ICON_PLAY, 16, RA_C_INK);                   /* child 0 of disc */
+    /* The state glyph is a status, never a button: no disc, no ring, the
+     * play triangle while the voice plays, the pause bars while it waits
+     * (a physical key or the drawer changes it). */
+    lv_obj_t *disc = ra_comp_box(p, 6, 6, 28, 28);       /* child 0: the glyph's box */
+    ra_comp_icon(disc, 6, 6, RA_ICON_PAUSE, 16, RA_C_INK_SOFT);             /* child 0 of disc */
     const lv_font_t *sb = ra_comp_font(RA_T_UI_SB), *ui = ra_comp_font(RA_T_UI);
     ra_comp_label(p, 44, top_for(25, sb), 40, (int)lv_font_get_line_height(sb), "", RA_T_UI_SB, RA_C_INK,
                   LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);                     /* child 1: percent */
@@ -898,6 +921,14 @@ lv_obj_t *ra_comp_pill(lv_obj_t *parent, int parent_w, int y)
                   LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);                     /* child 2: time left */
     lv_obj_set_user_data(p, (void *)(intptr_t)(parent_w | (0x7f << 16)));
     return p;
+}
+
+void ra_comp_pill_place(lv_obj_t *pill, int parent_w, int y)
+{
+    if(pill == NULL) return;
+    intptr_t ud = (intptr_t)lv_obj_get_user_data(pill);
+    lv_obj_set_user_data(pill, (void *)(intptr_t)((ud & ~(intptr_t)0xffff) | (parent_w & 0xffff)));
+    lv_obj_set_pos(pill, (parent_w - lv_obj_get_style_width(pill, LV_PART_MAIN)) / 2, y);
 }
 
 int ra_comp_pill_kind(const lv_obj_t *pill)
@@ -950,19 +981,13 @@ int ra_comp_pill_set(lv_obj_t *pill, const ra_pill_state_t *s)
     lv_obj_t *glyph = lv_obj_get_child(disc, 0);
     int w = 0;
     if(s->kind != old) {
-        uint32_t n = lv_obj_get_event_count(disc);
-        for(uint32_t i = 0; i < n; i++) {
-            lv_event_dsc_t *d = lv_obj_get_event_dsc(disc, i);
-            if(d && lv_event_dsc_get_cb(d) == disc_cb) d->user_data = (void *)(intptr_t)s->kind;
-        }
-        lv_obj_invalidate(disc);
         w++;
         lv_obj_set_user_data(pill, (void *)(intptr_t)(pw | (s->kind << 16)));
     }
-    int icon = s->kind == RA_PILL_PLAYING ? RA_ICON_PAUSE : s->kind == RA_PILL_BROWSING ? RA_ICON_NOW_READING :
-               s->kind == RA_PILL_NO_AUDIO ? RA_ICON_AUDIO_OFF : RA_ICON_PLAY;
-    uint32_t gc = s->kind == RA_PILL_PLAYING ? p->on_accent : s->kind == RA_PILL_BROWSING ? p->accent :
-                  s->kind == RA_PILL_NO_AUDIO ? p->ink_faint : p->ink;
+    int icon = s->kind == RA_PILL_PLAYING ? RA_ICON_PLAY : s->kind == RA_PILL_BROWSING ? RA_ICON_NOW_READING :
+               s->kind == RA_PILL_NO_AUDIO ? RA_ICON_AUDIO_OFF : RA_ICON_PAUSE;
+    uint32_t gc = s->kind == RA_PILL_PLAYING || s->kind == RA_PILL_BROWSING ? p->accent :
+                  s->kind == RA_PILL_NO_AUDIO ? p->ink_faint : p->ink_soft;
     w += ra_w_icon_set(glyph, icon, 16);
     w += set_color(glyph, 1, gc);
     w += set_x(glyph, icon == RA_ICON_PLAY ? 7 : 6);           /* the play triangle's optical centre */

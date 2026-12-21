@@ -114,11 +114,15 @@ lv_obj_t *ra_comp_overline(lv_obj_t *parent, int x, int y, int w, const char *ca
 /* Surface / Page (3.1): a full paper object (E0, never rounded). */
 lv_obj_t *ra_comp_page(lv_obj_t *parent, int x, int y, int w, int h);
 
-/* Header (3.10): title t_title at x margin, baseline 36; meta t_ui ink_soft
- * right-aligned, baseline 35. 52 tall. out_title / out_meta may be NULL. */
-#define RA_COMP_HEADER_H 52
+/* Header (3.10), compact (F13: the same in both layouts): title t_title at
+ * x margin, baseline 30; meta t_ui ink_soft right-aligned, baseline 29. 44
+ * tall. out_title / out_meta may be NULL. */
+#define RA_COMP_HEADER_H 44
 lv_obj_t *ra_comp_header(lv_obj_t *parent, int w, int margin, const char *title, const char *meta,
                          lv_obj_t **out_title, lv_obj_t **out_meta);
+/* A 44 x 44 back arrow at the header's left; the title moves right of it.
+ * Returns the button (CLICKED is the caller's). */
+lv_obj_t *ra_comp_header_back(lv_obj_t *header);
 /* E1 down-edge profile under the header while its list is scrolled (one
  * invalidation on a change). */
 void ra_comp_header_raise(lv_obj_t *header, int raised);
@@ -194,6 +198,8 @@ lv_obj_t *ra_comp_pill(lv_obj_t *parent, int parent_w, int y);
 /* Returns the number of objects it changed (0: nothing to redraw). */
 int ra_comp_pill_set(lv_obj_t *pill, const ra_pill_state_t *s);
 int ra_comp_pill_kind(const lv_obj_t *pill);
+/* F13: centre it on a screen parent_w wide at y (a rotation). */
+void ra_comp_pill_place(lv_obj_t *pill, int parent_w, int y);
 
 /* Toast / band (3.9): E4 r_l float, 20 px icon (warn / accent) at x+12,
  * line 1 t_ui_sb ink, line 2 t_ui ink_soft; h 48 (one line) or 64. */

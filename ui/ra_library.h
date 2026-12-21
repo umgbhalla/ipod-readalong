@@ -168,6 +168,11 @@ void ra_library_show_playback(ra_library_t *ui);
 
 /* Root container (240x432). */
 lv_obj_t *ra_library_root(const ra_library_t *ui);
+/* The header's back arrow (Home), NULL without go_home. */
+lv_obj_t *ra_library_back_button(const ra_library_t *ui);
+/* F13: build the screen again at the layout's size (ui/ra_layout.h) after a
+ * rotation. 1 when it changed. */
+int ra_library_set_layout(ra_library_t *ui);
 
 /* Row of book i (selftest synthetic clicks). NULL when out of range. */
 lv_obj_t *ra_library_row(const ra_library_t *ui, int i);

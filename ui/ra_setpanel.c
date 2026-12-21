@@ -5,6 +5,7 @@
 #include "ra_transition.h"
 #include "ra_scroll.h"
 #include "ra_comp.h"
+#include "ra_layout.h"
 
 #define HEX(c) lv_color_hex(c)
 
@@ -176,15 +177,12 @@ static void bubble(lv_obj_t *o)
     lv_obj_add_flag(o, LV_OBJ_FLAG_GESTURE_BUBBLE);
 }
 
-ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs)
+/* Everything on screen, at the layout's size (F13: built again on a turn). */
+static void build(ra_setpanel_t *p, lv_obj_t *parent)
 {
-    ra_setpanel_t *p = lv_malloc_zeroed(sizeof(*p));
-    if(p == NULL) return NULL;
-    if(cbs) p->cbs = *cbs;
-    p->pal = ra_theme();
     const ra_palette_t *c = p->pal;
-
-    p->root = ra_comp_page(parent, 0, 0, 240, 432);
+    const int W = ra_layout()->w, H = ra_layout()->h, top = RA_COMP_HEADER_H;
+    p->root = ra_comp_page(parent, 0, 0, W, H);
     ra_theme_own(p->root);          /* ra_setpanel_apply_theme restyles it, never an ancestor's walk */
     /* Opaque to touch: nothing under the panel can be hit (rule 4). */
     lv_obj_add_flag(p->root, LV_OBJ_FLAG_CLICKABLE);
@@ -201,16 +199,16 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
      * width under it (feedback 5), 76 px apart; the rows scroll under the
      * header (it rises to E1 once they do) and fade into the paper at the
      * bottom. */
-    const int W = 240, H = 432, top = RA_COMP_HEADER_H;
     p->body = ra_comp_box(p->root, 0, top, W, H - top);
     bubble(p->body);
     p->content = ra_comp_box(p->body, 0, 0, W, H - top);
     bubble(p->content);
     p->header = ra_comp_header(p->root, W, 20, "Settings", NULL, &p->title, NULL);
     bubble(p->header);
-    /* The legacy hidden Back keeps the host API (a swipe closes the panel). */
-    p->back = ra_w_button(p->header, 0, 0, 1, 1);
-    lv_obj_add_flag(p->back, LV_OBJ_FLAG_HIDDEN);
+    /* The compact header of every list: a back arrow, then the title (a
+     * swipe up or right from the left edge closes too). */
+    p->back = ra_comp_header_back(p->header);
+    bubble(p->back);
     lv_obj_add_event_cb(p->back, back_cb, LV_EVENT_CLICKED, p);
 
     static const char *const names[RA_SETPANEL_SEGS] = {
@@ -274,7 +272,35 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
     p->list.thumb = p->thumb;
     lv_obj_move_to_index(p->header, -1);
     lv_obj_add_flag(p->root, LV_OBJ_FLAG_HIDDEN);
+}
+
+ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs)
+{
+    ra_setpanel_t *p = lv_malloc_zeroed(sizeof(*p));
+    if(p == NULL) return NULL;
+    if(cbs) p->cbs = *cbs;
+    p->pal = ra_theme();
+    build(p, parent);
     return p;
+}
+
+int ra_setpanel_layout(ra_setpanel_t *p)
+{
+    if(p == NULL || p->root == NULL) return 0;
+    int w = ra_layout()->w;
+    if(lv_obj_get_style_width(p->root, LV_PART_MAIN) == w) return 0;
+    lv_obj_t *parent = lv_obj_get_parent(p->root);
+    int open = p->open, idx = lv_obj_get_index(p->root);
+    ra_list_stop(&p->list);
+    lv_obj_delete(p->root);
+    p->root = NULL;
+    p->pal = ra_theme();
+    p->pause_hint = 0;
+    p->open = 0;
+    build(p, parent);
+    lv_obj_move_to_index(p->root, idx);
+    if(open) ra_setpanel_show(p, 1);
+    return 1;
 }
 
 void ra_setpanel_destroy(ra_setpanel_t *p)

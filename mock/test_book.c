@@ -289,7 +289,7 @@ static int check_column(ra_ui_t *ui, chapter_view_t *v)
     int land = ra_ui_layout(ui) == RA_LAYOUT_LANDSCAPE;
     lv_area_t ta;
     lv_obj_get_coords(ra_ui_text_area(ui), &ta);
-    int col_x0 = land ? 18 : RA_UI_TEXT_COL_X, col_w = land ? 372 : RA_UI_TEXT_COL_W, col_y0 = ta.y1;
+    int col_x0 = land ? RA_UI_LAND_COL_X : RA_UI_TEXT_COL_X, col_w = land ? RA_UI_LAND_COL_W : RA_UI_TEXT_COL_W, col_y0 = ta.y1;
     for (int32_t y = 0;; y += step_px) {
         if (y > max) y = max;
         ra_ui_scroll_to(ui, y);
