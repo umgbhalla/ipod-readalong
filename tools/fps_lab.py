@@ -64,8 +64,8 @@ RUNS = {
         ("left-edge slide", EDGE, [["wait", 780], POLL, ["tap", 139, 110, 180], ["wait", 1500], POLL]),
     ]),
     "B": dict(package="lab24", gestures=[
-        ("drawer open (24 ch)", DRAWER, [["wait", 780], POLL]),
-        ("Contents scroll", CONTENTS, [["wait", 1500], POLL]),
+        ("drawer open (24 ch)", DRAWER, [["wait", 780], POLL, ["tap", 120, 266, 150], ["wait", 1500], POLL]),
+        ("Contents scroll", CONTENTS, [["wait", 2500], POLL, ["wait", 3000], POLL]),
     ]),
 }
 ORDER = ["reader slow drag", "reader fling", "drawer open", "left-edge slide", "Contents scroll"]
@@ -214,7 +214,7 @@ def merged_trace(guest):
             continue
         for i in range(max(0, count - 256), count):
             tag, a, b = struct.unpack_from("<8sII", data, 16 + i % 256 * 16)
-            name = tag.rstrip(b"\0")
+            name = tag.rstrip(b"\0 ")
             name = name.decode() if name.isascii() and name.decode().isprintable() else tag.hex()
             records[i] = (name, a, b)
         last = (index, count)

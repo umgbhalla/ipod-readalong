@@ -1902,6 +1902,7 @@ static struct {
     uint32_t idle_calls, idle_cpu, cb_draw, cb_flush, flush_t0;
     int32_t lead;
     int cb_drew;
+    uint32_t steps;     /* RATRSTEP: one per slide frame drawn on the surface */
 } lab;
 
 static void lab_event(lv_event_code_t code)
@@ -1998,7 +1999,16 @@ static void measure_display(lv_event_t *e)
 static void after_frame(void)
 {
     ra_present_finish();
+#ifdef RA_TR_PROFILE
+    uint32_t lab_t0 = hb_time_uptime_us(), lab_steps = lab.steps;
     ra_trans_present();
+    if (lab.steps != lab_steps) {
+        lab.cb_drew = 1;
+        lab.cb_draw += hb_time_uptime_us() - lab_t0;
+    }
+#else
+    ra_trans_present();
+#endif
     draw.last_us = hb_time_uptime_us() - draw.frame_start;
     if (s_rot_draw) {                    /* F13: the one full redraw after a rotation */
         s_rot_draw = 0;
@@ -2566,7 +2576,13 @@ static void *tr_alloc(uint32_t bytes) { return hb_os_alloc(bytes); }
 static void tr_free(void *p) { hb_os_free(p); }
 static uint32_t tr_heap_free(void) { return hb_os_heap_free(); }
 static uint32_t tr_now_us(void) { return hb_time_uptime_us(); }
-static void tr_trace(const char *tag, uint32_t a, uint32_t b) { hb_trace_log(tag, a, b); }
+static void tr_trace(const char *tag, uint32_t a, uint32_t b)
+{
+#ifdef RA_TR_PROFILE
+    if (!strcmp(tag, "RATRSTEP")) lab.steps++;
+#endif
+    hb_trace_log(tag, a, b);
+}
 
 static void free_app_buffers(void)
 {
