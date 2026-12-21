@@ -93,6 +93,7 @@ static int s_chapter_index = -1;
 /* Voice books: the sentence of s_chapter_index the iPod voice is on, or was
  * on when it stopped. Saved as the book's position (no media clock). */
 static int s_voice_at;
+#define RA_VOICE_POLL_MS 125u
 static char s_root[96] = PKG_ROOT;
 static ra_ui_t *s_ui;
 static ra_library_t *s_lib;
@@ -1629,15 +1630,16 @@ static void speech_start(void *ctx, int sentence)
 static void speech_poll(void)
 {
     if (!speech.state || speech.state == HB_SAY_ENDED || speech.state == HB_SAY_FAILED) return;
-    /* A held voice changes only on a key at Home: poll it at 4 Hz, not
-     * every frame. Speaking or preparing, every frame keeps the highlight
-     * within a frame of the hardware playhead. */
-    static uint32_t held_poll_ms;
-    if (speech.state == HB_SAY_HELD) {
-        uint32_t now = hb_time_uptime_ms();
-        if (now - held_poll_ms < 250) return;
-        held_poll_ms = now;
-    }
+    /* Each status call takes the speech service's refill gate (speechd
+     * speech_lock), the same gate its pump needs to keep the mixer fed.
+     * Polling every frame contended with synthesis and starved the output
+     * (NanoEmu r7bd13d: 6 empty, 5 gaps). A sentence highlight needs no
+     * frame accuracy: 8 Hz while speaking or preparing, 4 Hz when held
+     * (a held voice changes only on a key at Home). */
+    static uint32_t last_poll_ms;
+    uint32_t now = hb_time_uptime_ms();
+    if (now - last_poll_ms < (speech.state == HB_SAY_HELD ? 250u : RA_VOICE_POLL_MS)) return;
+    last_poll_ms = now;
     hb_speech_book_t b = {.voice = {.op = HB_SAY_BOOK_STATUS}};
     if (!hb_speech_book(&b)) return;
     if (b.chapter != (unsigned)s_chapter_index) {
