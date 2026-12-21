@@ -5,12 +5,14 @@
  * no libc. The host owns the pixels (an RGB565 lv_image_dsc_t it loaded on
  * demand) and frees them after ra_figure_destroy(). Layout, all visible:
  *
- *   y   0..44   top bar     "‹ Back" (left) | "Fit" (right, dimmed at fit)
+ *   y   0..44   top bar     "‹ Back" (left) | "Figure N" (centred) | "Fit"
+ *                           (right, only while zoomed in)
  *   y  44..384  body        the figure; drag pans, double tap toggles
  *                           Fit / 2x, pinch zooms (host feeds ra_figure_pinch
  *                           from its multi-touch source). Its touch area is
  *                           52..376 (8 px from the bars' targets, rule 2).
- *   y 384..432  bottom bar  "Zoom out" (left) | "Zoom in" (right)
+ *   y 384..432  bottom bar  "Zoom out" (left) | "Zoom in" (right); hidden
+ *                           with no figure (loading, not enough memory)
  *
  * Colours come from ra_theme() when the viewer is created (the theme can only
  * change in the Library, so a viewer never lives across a switch).

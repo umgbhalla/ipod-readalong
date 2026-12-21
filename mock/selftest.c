@@ -1363,10 +1363,9 @@ static lv_obj_t *lib_row_label_prefix(lv_obj_t *obj, const char *text, size_t n)
     return NULL;
 }
 
-/* Row title geometry for the UI font (Inter 14: 18 px lines, Vibes Mono 14:
- * 17 px): a one-line title sits at y=18 with one line of height; a wrapped
- * title holds lines*line_height (at most two, the rest is cut with dots); the
- * author always starts 2 px below the title box. */
+/* Row geometry (polish spec 10): the title beside the cover at r+8 in
+ * 72..208, one or two lines (then "…"); the author full width 16..224 under
+ * the cover at r+82, so it is never squeezed beside it; pitch 126. */
 static void check_row_title(st_t *st, lv_obj_t *row, const char *title, const char *author, int want_lines)
 {
     /* The author label is the title's next sibling (create_row order); its
@@ -1385,19 +1384,29 @@ static void check_row_title(st_t *st, lv_obj_t *row, const char *title, const ch
     }
     if(!st_check(st, tl != NULL && author_ok, "row labels '%s' / '%s' must exist (author got '%s')", title, author, at ? at : "?")) return;
     lv_obj_update_layout(row);
-    /* Polish spec 10: the title wraps to two lines (then dots) at r+8 in
-     * 72..204; the author starts 2 px under it, then the meta line. */
     lv_point_t sz;
-    lv_text_get_size(&sz, title, &ra_font_body16, 0, 0, 132, LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&sz, title, &ra_font_body16, 0, 0, 136, LV_TEXT_FLAG_NONE);
     int lines = sz.y > 20 ? 2 : 1;
     if(want_lines > 0) st_check(st, lines == want_lines, "row title '%s' takes %d lines (want %d)", title, lines, want_lines);
     int32_t ty = lv_obj_get_y(tl), ay = lv_obj_get_y(al);
-    st_check(st, ty == 8 && lv_obj_get_x(tl) == 72 && lv_obj_get_width(tl) == 132 && lv_obj_get_height(tl) == lines * 20 &&
-             lv_label_get_long_mode(tl) == LV_LABEL_LONG_MODE_DOTS,
-             "row title '%s' is %d line(s) at 72..204, y r+8 (got x %d y %d w %d h %d)", title, lines, (int)lv_obj_get_x(tl),
+    st_check(st, ty == 8 && lv_obj_get_x(tl) == 72 && lv_obj_get_width(tl) == 136 && lv_obj_get_height(tl) == lines * 20 &&
+             lv_label_get_long_mode(tl) == LV_LABEL_LONG_MODE_WRAP,
+             "row title '%s' is %d line(s) at 72..208, y r+8 (got x %d y %d w %d h %d)", title, lines, (int)lv_obj_get_x(tl),
              (int)ty, (int)lv_obj_get_width(tl), (int)lv_obj_get_height(tl));
-    st_check(st, ay == 8 + lines * 20 + 2, "row author '%s' 2 px under the title (got y %d)", author, (int)ay);
-    st_check(st, lv_obj_get_height(row) == 116, "row pitch 116 (got %d)", (int)lv_obj_get_height(row));
+    st_check(st, ay == 82 && lv_obj_get_x(al) == 16 && lv_obj_get_width(al) == 208,
+             "row author '%s' full width 16..224 under the cover (got x %d y %d w %d)", author, (int)lv_obj_get_x(al), (int)ay,
+             (int)lv_obj_get_width(al));
+    /* Nothing in the row is cut with ASCII dots: a fitted line ends in "…"
+     * and the whole author shows when it fits 208 px. */
+    for(uint32_t i = 0; i < lv_obj_get_child_count(row); i++) {
+        lv_obj_t *c = lv_obj_get_child(row, (int32_t)i);
+        if(!lv_obj_check_type(c, &lv_label_class)) continue;
+        st_check(st, lv_label_get_long_mode(c) != LV_LABEL_LONG_MODE_DOTS && strstr(lv_label_get_text(c), "...") == NULL,
+                 "row '%s': label '%s' must not use ASCII dots", title, lv_label_get_text(c));
+    }
+    if(ra_w_text_w(author, &ra_font_ui14) <= 208)
+        st_check(st, strcmp(lv_label_get_text(al), author) == 0, "row author '%s' shows whole (got '%s')", author, lv_label_get_text(al));
+    st_check(st, lv_obj_get_height(row) == 126, "row pitch 126 (got %d)", (int)lv_obj_get_height(row));
 }
 
 static void step_library(st_t *st, const app_opts_t *base)
@@ -1456,7 +1465,7 @@ static void step_library(st_t *st, const app_opts_t *base)
      * columns) wraps them to two. */
     int short_lines = ra_font_family_get() == RA_FONT_INTER ? 1 : 2;
     if(row0 != NULL) check_row_title(st, row0, "The Lantern Keeper", "ReadAlong Fixture Authors", short_lines);
-    if(row1 != NULL) check_row_title(st, row1, "The Tide Almanac", "Another Author", short_lines);
+    if(row1 != NULL) check_row_title(st, row1, "The Tide Almanac", "Another Author", 0);
     if(row0 != NULL) {
         st_check(st, do_click(st, row0, "library row 0") == 0, "tap row 0 failed");
         lv_timer_handler();
@@ -2154,6 +2163,7 @@ static ra_setpanel_t *fg_lib_settings(st_t *st, app_t *app)
 }
 
 static void pol_hit_scan(st_t *st, lv_obj_t *panel, const char *what);
+static int pol_shown(lv_obj_t *o);
 static void pol_targets(st_t *st, lv_obj_t *root, const char *what);
 
 static void step_figures(st_t *st, const app_opts_t *base)
@@ -2280,7 +2290,22 @@ static void step_figures(st_t *st, const app_opts_t *base)
     st_check(st, ra_figure_zoom(fig) == ra_figure_fit_zoom(fig) && ra_figure_fit_zoom(fig) == 256, "opens at Fit (1:1 for a fitted figure)");
     st_check(st, fig && th_bg_is(ra_figure_root(fig), L->paper), "light viewer background");
     st_check(st, fig && th_text_is(lv_obj_get_child(ra_figure_back_button(fig), 0), L->accent), "'< Back' in accent");
-    st_check(st, fig && th_text_is(lv_obj_get_child(ra_figure_fit_button(fig), 0), L->ink_faint), "'Fit' dimmed at Fit");
+    st_check(st, fig && lv_obj_has_flag(ra_figure_fit_button(fig), LV_OBJ_FLAG_HIDDEN),
+             "'Fit' is not shown at Fit (no disabled word told apart by colour alone)");
+    {
+        /* One header system: the title is set like every screen title and
+         * stands alone (no unexplained speaker beside it). */
+        lv_obj_t *tl = fig ? lib_row_label(ra_figure_root(fig), ra_figure_title_text(fig)) : NULL;
+        int icons = 0;
+        for(uint32_t i = 0; fig && i < lv_obj_get_child_count(ra_figure_root(fig)); i++) {
+            lv_obj_t *c = lv_obj_get_child(ra_figure_root(fig), (int32_t)i);
+            if(lv_obj_check_type(c, &lv_image_class) && pol_shown(c)) icons++;
+        }
+        st_check(st, tl != NULL && lv_obj_get_style_text_font(tl, LV_PART_MAIN) == RA_W_FONT_TITLE && lv_obj_get_x(tl) == RA_W_TITLE_X &&
+                     lv_obj_get_width(tl) == RA_W_TITLE_W && icons == 0,
+                 "viewer title '%s' is a screen title centred in 64..176, no status icon (%d icons)", fig ? ra_figure_title_text(fig) : "?",
+                 icons);
+    }
     st_check(st, fig && lv_obj_get_width(ra_figure_back_button(fig)) >= 72 && lv_obj_get_height(ra_figure_zoom_in_button(fig)) >= 40,
              "viewer controls are real tap targets");
     advance_ms(st, app, 400);
@@ -2319,7 +2344,8 @@ static void step_figures(st_t *st, const app_opts_t *base)
     st_check(st, dsc != NULL && dsc->header.w == 313 && dsc->header.h == 418, "detail copy 313x418 must replace the base");
     st_check(st, ra_figure_view_buffer(fig) && app_figure_live_bytes(app) == 313u * 418u * 2u + RA_FIG_VIEW_BYTES,
              "base pixels freed after the swap; detail + one view buffer held (%zu B)", app_figure_live_bytes(app));
-    st_check(st, th_text_is(lv_obj_get_child(ra_figure_fit_button(fig), 0), L->accent), "'Fit' active when zoomed");
+    st_check(st, th_text_is(lv_obj_get_child(ra_figure_fit_button(fig), 0), L->accent) &&
+                 !lv_obj_has_flag(ra_figure_fit_button(fig), LV_OBJ_FLAG_HIDDEN), "'Fit' shown and active when zoomed");
     lv_obj_t *img = ra_figure_image(fig);
     st_check(st, ra_figure_display_w(fig) == 360 && ra_figure_display_h(fig) == 480, "displayed size follows zoom (got %dx%d)",
              ra_figure_display_w(fig), ra_figure_display_h(fig));
@@ -2425,6 +2451,11 @@ static void step_figures(st_t *st, const app_opts_t *base)
     st_check(st, fig && strstr(ra_figure_message(fig), "Not enough memory") != NULL && !app_figure_loading(app) &&
              app_figure_live_bytes(app) == 0, "low memory: viewer says so and allocates nothing");
     fg_msg_fits(st, fig, "low memory");
+    st_check(st, fig && !lv_obj_is_visible(ra_figure_zoom_in_button(fig)) && !lv_obj_is_visible(ra_figure_zoom_out_button(fig)) &&
+                 !lv_obj_is_visible(lv_obj_get_parent(ra_figure_zoom_in_button(fig))) &&
+                 lv_obj_has_flag(ra_figure_fit_button(fig), LV_OBJ_FLAG_HIDDEN) &&
+                 strstr(lv_label_get_text(ra_figure_message_label(fig)), "Back returns") == NULL,
+             "low memory: no empty zoom bar, no Fit, and the message does not repeat Back");
     if(fig != NULL) {
         pol_targets(st, ra_figure_root(fig), "figure viewer low memory");
         pol_hit_scan(st, ra_figure_root(fig), "figure viewer low memory");
@@ -2536,6 +2567,15 @@ static void step_figures(st_t *st, const app_opts_t *base)
     st_check(st, fig && th_text_is(lv_obj_get_child(ra_figure_back_button(fig), 0), D->accent) &&
              th_text_is(lv_obj_get_child(ra_figure_zoom_in_button(fig), 0), D->accent), "dark viewer controls");
     st_shot(st, app, "38_figures_viewer_dark");
+    /* 16.3 in the dark theme too: at Fit and zoomed. */
+    if(fig != NULL) {
+        pol_targets(st, ra_figure_root(fig), "figure viewer at Fit (dark)");
+        pol_hit_scan(st, ra_figure_root(fig), "figure viewer (dark)");
+        do_click(st, ra_figure_zoom_in_button(fig), "Zoom in (dark)");
+        fg_wait_loaded(st, app, 2000);
+        st_check(st, ra_figure_zoom(fig) > ra_figure_fit_zoom(fig), "dark viewer zooms in");
+        pol_targets(st, ra_figure_root(fig), "figure viewer zoomed (dark)");
+    }
     fg_back(st, app);
     app_show_library(app);
     lv_timer_handler();
@@ -2801,8 +2841,9 @@ static void step_swipes(st_t *st, const app_opts_t *base)
                  "paused strip: A shows play, B reads 'Paused · m:ss left' (is '%s')", ra_ui_strip_text(ui));
     }
 
-    /* 2. Strip hitboxes: A's corner and B's far corner both toggle play/pause
-     * while following. */
+    /* 2. Strip hitboxes: A's corner toggles play/pause; B is a status label
+     * while following (a target only when it navigates), so its far corner
+     * does nothing. */
     ptr_tap(app, 2, RA_UI_STRIP_Y + 2);
     advance_ms(st, app, 200);
     st_check(st, app_state(app)->playing == 1, "tap at strip A's top-left corner must play");
@@ -2811,10 +2852,14 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     st_shot(st, app, "40_strip_playing");
     ptr_tap(app, RA_UI_W - 2, RA_UI_H - 2);
     advance_ms(st, app, 200);
-    st_check(st, app_state(app)->playing == 0, "tap at the strip's bottom-right corner must pause");
-    ptr_tap(app, RA_UI_W / 2, RA_UI_STRIP_Y + RA_UI_STRIP_H / 2);
+    st_check(st, app_state(app)->playing == 1 && !lv_obj_has_flag(ra_ui_button(ui, RA_UI_BTN_FOLLOW), LV_OBJ_FLAG_CLICKABLE),
+             "following: strip B is a label, a tap at its bottom-right corner does nothing");
+    ptr_tap(app, RA_UI_STRIP_A_W - 2, RA_UI_H - 2);
+    advance_ms(st, app, 200);
+    st_check(st, app_state(app)->playing == 0, "tap at strip A's bottom-right corner must pause");
+    ptr_tap(app, RA_UI_STRIP_A_W / 2, RA_UI_STRIP_Y + RA_UI_STRIP_H / 2);
     advance_ms(st, app, 300);
-    st_check(st, app_state(app)->playing == 1, "strip centre plays again");
+    st_check(st, app_state(app)->playing == 1, "strip A's centre plays again");
 
     /* 3. Page swipes while narration plays: both recognisers, no seek, no
      * click on the sentence under the finger, no animation. */
@@ -2877,14 +2922,14 @@ static void step_swipes(st_t *st, const app_opts_t *base)
         st_check(st, app_library_in_library(app) == 0, "a slow drag from Library stays in the reader");
         /* A tap with a little jitter is still a tap. */
         int pl1 = app_state(app)->playing;
-        ptr_step(app, 120, RA_UI_STRIP_Y + 24, 1, 0);
-        ptr_step(app, 126, RA_UI_STRIP_Y + 27, 1, 30);
-        ptr_step(app, 128, RA_UI_STRIP_Y + 28, 0, 30);
+        ptr_step(app, 20, RA_UI_STRIP_Y + 24, 1, 0);
+        ptr_step(app, 26, RA_UI_STRIP_Y + 27, 1, 30);
+        ptr_step(app, 28, RA_UI_STRIP_Y + 28, 0, 30);
         lv_timer_handler();
         advance_ms(st, app, 100);
-        st_check(st, app_state(app)->playing != pl1, "a strip tap with 8 px of jitter still toggles");
+        st_check(st, app_state(app)->playing != pl1, "a strip A tap with 8 px of jitter still toggles");
         if(app_state(app)->playing != pl0) {
-            ptr_tap(app, 120, RA_UI_STRIP_Y + 24);
+            ptr_tap(app, 24, RA_UI_STRIP_Y + 24);
             advance_ms(st, app, 100);
         }
         st_check(st, app_state(app)->playing == pl0, "strip restored");
@@ -2915,13 +2960,18 @@ static void step_swipes(st_t *st, const app_opts_t *base)
                 st_check(st, !ra_ui_strip_follow(ui) && strstr(tx, "Playing") != NULL && strstr(tx, "left") != NULL,
                          "back on the narrated page: strip reads 'Playing · m:ss left' (is '%s')", tx);
                 st_shot(st, app, "41b_strip_on_narrated_page");
+                /* B is the status there, not a button: a tap on it right
+                 * after the swipes can no longer pause by surprise. */
                 ptr_tap(app, 120, RA_UI_H - 20);
                 advance_ms(st, app, 100);
-                st_check(st, app_state(app)->follow == 1 && app_state(app)->playing == 0,
-                         "strip tap on the narrated page rejoins and pauses");
-                ptr_tap(app, 120, RA_UI_H - 20);
+                st_check(st, app_state(app)->follow == 1 && app_state(app)->playing == 1,
+                         "a tap on strip B on the narrated page does nothing (narration keeps playing)");
+                ptr_tap(app, 24, RA_UI_H - 20);
                 advance_ms(st, app, 100);
-                st_check(st, app_state(app)->playing == 1, "strip tap plays again");
+                st_check(st, app_state(app)->playing == 0, "strip A pauses there");
+                ptr_tap(app, 24, RA_UI_H - 20);
+                advance_ms(st, app, 100);
+                st_check(st, app_state(app)->playing == 1, "strip A plays again");
             }
         }
     }
@@ -3012,9 +3062,9 @@ static void step_swipes(st_t *st, const app_opts_t *base)
              "sleep timer pause: strip B reads 'Sleep timer · Paused' (is '%s')", ra_ui_strip_text(ui));
     ra_ui_set_sleep_test_ms(ui, 0);
     ra_ui_set_settings_open(ui, 0);
-    ptr_tap(app, 120, RA_UI_STRIP_Y + 24);
+    ptr_tap(app, 24, RA_UI_STRIP_Y + 24);
     advance_ms(st, app, 100);
-    st_check(st, app_state(app)->playing == 1, "tapping the sleep-timer strip plays again");
+    st_check(st, app_state(app)->playing == 1, "tapping play (strip A) after the sleep timer plays again");
     st_check(st, strstr(ra_ui_strip_text(ui), "Playing") != NULL, "after the sleep-timer resume the strip reads Playing (is '%s')",
              ra_ui_strip_text(ui));
     ra_ui_set_settings_open(ui, 1);
@@ -3457,8 +3507,14 @@ static void step_edge_press(st_t *st, const app_opts_t *base)
         lv_obj_get_coords(ra_edge_tab(e), &a);
         st_check(st, a.x2 == RA_EDGE_TAB_W - 1 && a.y2 - a.y1 + 1 == RA_EDGE_TAB_H && (a.y1 + a.y2 + 1) / 2 == RA_EDGE_Y_PLAY,
                  "tab: 6 x 40 at the left edge, centred on y %d (x2 %d, %d..%d)", RA_EDGE_Y_PLAY, (int)a.x2, (int)a.y1, (int)a.y2);
-        st_check(st, lv_color_eq(lv_obj_get_style_bg_color(ra_edge_tab(e), LV_PART_MAIN), lv_color_hex(ra_theme()->accent_fill)),
-                 "the paused tab is accent_fill");
+        st_check(st, lv_color_eq(lv_obj_get_style_bg_color(ra_edge_tab(e), LV_PART_MAIN), lv_color_hex(ra_theme()->accent)),
+                 "the paused notch is accent (a graphic on paper)");
+        /* WCAG 1.4.11: the notch is >= 3:1 against paper in both themes. */
+        for(int t = 0; t < 2; t++) {
+            const ra_palette_t *pp = ra_theme_palette(t ? RA_THEME_DARK : RA_THEME_LIGHT);
+            double cr = th_ratio(pp->accent, pp->paper);
+            st_check(st, cr >= 3.0, "paused notch %s: %.2f:1 on paper (>= 3:1)", t ? "dark" : "light", cr);
+        }
     }
     ra_ui_reset_counters(ui);
     ra_edge_stats_t es0, es1;
@@ -3491,10 +3547,10 @@ static void step_edge_press(st_t *st, const app_opts_t *base)
     st_check(st, t_pause <= RA_EDGE_MAX_STEPS, "dark press redraws the edge in %d frames", t_pause);
     {
         lv_obj_t *tab = ra_edge_tab(e);
-        st_check(st, lv_color_eq(lv_obj_get_style_bg_color(tab, LV_PART_MAIN), lv_color_hex(ra_theme_palette(RA_THEME_DARK)->accent_fill)),
-                 "the tab takes the dark accent_fill");
+        st_check(st, lv_color_eq(lv_obj_get_style_bg_color(tab, LV_PART_MAIN), lv_color_hex(ra_theme_palette(RA_THEME_DARK)->accent)),
+                 "the notch takes the dark accent");
         const char *b = ep_shot(st, app, "51_edge_paused_tab_dark");
-        st_check(st, ep_near(ep_pixel(b, 1, RA_EDGE_Y_PLAY), ra_theme_palette(RA_THEME_DARK)->accent_fill, 8), "dark tab drawn at the key");
+        st_check(st, ep_near(ep_pixel(b, 1, RA_EDGE_Y_PLAY), ra_theme_palette(RA_THEME_DARK)->accent, 8), "dark notch drawn at the key");
     }
 
     /* 4. Double and triple click: » next sentence, « back (dark, then light). */
@@ -3899,7 +3955,8 @@ static void pol_hit_scan(st_t *st, lv_obj_t *panel, const char *what)
 
 /* 16.3: tappables (objects with an event handler) >= 44 x 44 and >= 8 px
  * apart, except rows (>= 180 px wide) and the two page margins. */
-#define POL_MAX_T 64
+#define POL_MAX_T 256
+static int s_pol_overflow;   /* clickables seen past POL_MAX_T (must stay 0) */
 /* A list row: a child of a scrolling list (rule 2 exception a). */
 static int pol_is_row(lv_obj_t *o)
 {
@@ -3923,11 +3980,14 @@ static int pol_is_margin(lv_obj_t *o)
 static int pol_collect(lv_obj_t *o, lv_obj_t **out, int n)
 {
     if(lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return n;
-    if(lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) && n < POL_MAX_T) {
+    if(lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE)) {
         int w = lv_obj_get_width(o), h = lv_obj_get_height(o);
         int panel = w >= 240 && h >= 432;
         int list = lv_obj_has_flag(o, LV_OBJ_FLAG_SCROLLABLE) && lv_obj_get_child_count(o) > 0 && h > 300;
-        if(!panel && !list && !pol_is_margin(o)) out[n++] = o;
+        if(!panel && !list && !pol_is_margin(o)) {
+            if(n < POL_MAX_T) out[n++] = o;
+            else s_pol_overflow++;      /* never dropped silently: pol_targets fails */
+        }
     }
     for(uint32_t i = 0; i < lv_obj_get_child_count(o); i++) n = pol_collect(lv_obj_get_child(o, (int32_t)i), out, n);
     return n;
@@ -3959,8 +4019,11 @@ static void pol_targets(st_t *st, lv_obj_t *root, const char *what)
 {
     lv_obj_t *t[POL_MAX_T];
     lv_obj_update_layout(lv_screen_active());
+    s_pol_overflow = 0;
     int n = pol_collect(root, t, 0);
     int bad = 0;
+    if(!st_check(st, s_pol_overflow == 0, "%s: %d clickables past the %d the scan holds (raise POL_MAX_T)", what, s_pol_overflow,
+                 POL_MAX_T)) bad++;
     for(int i = 0; i < n; i++) {
         lv_area_t a;
         pol_hit_area(t[i], &a);
@@ -3995,6 +4058,16 @@ static void pol_column_scan(st_t *st, ra_ui_t *ui, const char *what)
     st_check(st, dead == 0, "%s: 7.3 column has %d dead rows (first at y %d)", what, dead, first_dead);
     st_check(st, next == 0 || first_next + next == RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H,
              "%s: next-page zone is %d px from y %d and must run to the column end", what, next, first_next);
+    /* Rule 2 and 7.3: the tap-below zone is a whole 44 px target on every
+     * page (RA_UI_NEXT_MIN_PX), and the item just above it (last sentence or
+     * preview) keeps a 44 px band of its own. */
+    st_check(st, next >= RA_UI_NEXT_MIN_PX && RA_UI_NEXT_MIN_PX >= 44,
+             "%s: next-page zone is %d px (>= %d)", what, next, RA_UI_NEXT_MIN_PX);
+    if(first_next > RA_UI_TEXT_COL_Y) {
+        int last = ra_ui_column_hit(ui, first_next - 1), run = 0;
+        for(int y = first_next - 1; y >= RA_UI_TEXT_COL_Y && ra_ui_column_hit(ui, y) == last; y--) run++;
+        st_check(st, last >= 0 && run >= 44, "%s: the last item above the zone (sentence %d) owns %d px (>= 44)", what, last, run);
+    }
     st_out(st, "    %s: next-page zone %d px", what, next);
 }
 
@@ -4095,6 +4168,17 @@ static void pol_pressed_shot(st_t *st, app_t *app, int x, int y, const char *nam
     lv_timer_handler();
 }
 
+/* Narration at the second sentence (still page 1): a real resume point. */
+static void pol_seek_second_sentence(st_t *st, app_t *app)
+{
+    const ra_chapter_t *c = ch_of(app);
+    int cue = (c && c->sentence_count > 1) ? c->sentence_cue[1] : -1;
+    mock_backend_reanchor(app_backend(app), cue >= 0 ? (int32_t)c->cues[cue].start_ms : 4000);
+    app_poll_now(app);
+    ra_ui_follow(ui_of(app));
+    advance_ms(st, app, 40);
+}
+
 static void pol_reader_matrix(st_t *st, app_t *app, const char *tn, const char *fn)
 {
     ra_ui_t *ui = ui_of(app);
@@ -4129,14 +4213,30 @@ static void pol_reader_matrix(st_t *st, app_t *app, const char *tn, const char *
     advance_ms(st, app, 40);
     POL_SHOT("76_reader", "notice");
     advance_ms(st, app, 3000);
-    ra_ui_set_error(ui, "Wrong audio", "Copy the book again");
+    /* The one wording and icon for wrong audio everywhere (the strip error,
+     * 11_wrong_audio_warning, notices): warning + "Audio doesn't match" /
+     * "Text only, no sound", and A shows audio_off. */
+    ra_ui_set_error(ui, RA_UI_ERR_WRONG_AUDIO, RA_UI_ERR_TEXT_ONLY);
     advance_ms(st, app, 40);
+    st_check(st, ra_ui_strip_a_icon(ui) == RA_ICON_AUDIO_OFF && !lv_obj_has_flag(ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE), LV_OBJ_FLAG_CLICKABLE),
+             "an error shows audio_off on A, not clickable (%s %s, icon %d)", tn, fn, ra_ui_strip_a_icon(ui));
     POL_SHOT("76_reader", "error");
     ra_ui_set_error(ui, NULL, NULL);
+    /* "Resumed" only for a real position: at 0:00 there is nothing to resume. */
+    mock_backend_reanchor(app_backend(app), 0);
+    app_poll_now(app);
+    ra_ui_show_resumed(ui);
+    advance_ms(st, app, 40);
+    st_check(st, ra_ui_strip_state(ui) != RA_UI_STRIP_RESUMED, "no 'Resumed · 0:00' at the very start (%s %s)", tn, fn);
+    pol_seek_second_sentence(st, app);
     ra_ui_show_resumed(ui);
     advance_ms(st, app, 40);
     POL_SHOT("76_reader", "resumed");
     advance_ms(st, app, 3200);
+    mock_backend_reanchor(app_backend(app), 0);
+    app_poll_now(app);
+    ra_ui_follow(ui);
+    advance_ms(st, app, 40);
     lv_obj_t *w = ra_ui_sentence_widget(ui, 0);
     if(w != NULL) {
         lv_area_t a;
@@ -4239,8 +4339,11 @@ static void pol_library_matrix(st_t *st, const app_opts_t *base)
     ra_ui_on_play_pause(ui);
     advance_ms(st, app, 100);
     app_save_position(app, "polish");
+    int32_t saved_ms = app_state(app)->media_ms;
     app_show_library(app);
     advance_ms(st, app, 100);
+    char row_text[2][256];
+    row_text[0][0] = row_text[1][0] = 0;
     for(int theme = 0; theme < 2; theme++) {
         const char *tn = theme ? "dark" : "light";
         for(int fam = 0; fam < 2; fam++) {
@@ -4255,6 +4358,64 @@ static void pol_library_matrix(st_t *st, const app_opts_t *base)
             char nm[96];
             snprintf(nm, sizeof(nm), "79_library_rows%s_%s", fam ? "_inter" : "", tn);
             st_shot(st, app, nm);
+            if(fam == 0) {
+                /* The same saved position reads the same in both themes. */
+                lv_obj_t *r0 = app_library_row(app, 0);
+                char *rt = row_text[theme];
+                for(uint32_t i = 0; r0 && i < lv_obj_get_child_count(r0); i++) {
+                    lv_obj_t *c = lv_obj_get_child(r0, (int32_t)i);
+                    if(lv_obj_check_type(c, &lv_label_class) && pol_shown(c) &&
+                       strlen(rt) + strlen(lv_label_get_text(c)) + 2 < sizeof(row_text[0])) {
+                        strcat(rt, lv_label_get_text(c));
+                        strcat(rt, "|");
+                    }
+                }
+                if(theme == 1)
+                    st_check(st, strcmp(row_text[0], row_text[1]) == 0, "Library row reads the same in light and dark ('%s' vs '%s')",
+                             row_text[0], row_text[1]);
+            }
+            if(fam == 0 && theme == 0) {
+                /* MISFIRES on a Library row (section 13: a press that
+                 * travels 10..39 px does nothing, wherever it is released;
+                 * a hold starts at 600 ms like everywhere else). */
+                lv_obj_t *r0 = app_library_row(app, 0);
+                lv_area_t a;
+                lv_obj_get_coords(r0, &a);
+                int cy = (a.y1 + a.y2) / 2;
+                static const int out_back[] = { 165, 180, 165 };
+                ptr_step(app, 150, cy, 1, 0);
+                for(int k = 0; k < 3; k++) ptr_step(app, out_back[k], cy, 1, 20);
+                ptr_step(app, 152, cy, 0, 20);
+                lv_timer_handler();
+                advance_ms(st, app, 100);
+                st_check(st, app_library_in_library(app), "misfire: a 30 px out-and-back drift on a Library row opens nothing");
+                ptr_step(app, 150, cy, 1, 0);
+                ptr_step(app, 165, cy, 1, 20);
+                ptr_step(app, 151, cy, 0, 20);
+                lv_timer_handler();
+                advance_ms(st, app, 100);
+                st_check(st, app_library_in_library(app), "misfire: a 15 px out-and-back in three reads opens nothing");
+                ptr_step(app, 150, cy, 1, 0);
+                for(int t = 0; t < 700; t += 35) ptr_step(app, 150, cy, 1, 35);
+                ptr_step(app, 150, cy, 0, 20);
+                lv_timer_handler();
+                advance_ms(st, app, 100);
+                st_check(st, app_library_in_library(app), "a still 700 ms hold on a row is a hold (no open)");
+                /* 460 ms is still a tap (the hold starts at 600 ms, as in the
+                 * reader): it opens the book instead of being dropped. */
+                ptr_step(app, 150, cy, 1, 0);
+                for(int t = 0; t < 460; t += 46) ptr_step(app, 150, cy, 1, 46);
+                ptr_step(app, 150, cy, 0, 10);
+                lv_timer_handler();
+                advance_ms(st, app, 100);
+                st_check(st, !app_library_in_library(app), "a still 460 ms press on a row is a tap and opens the book");
+                if(!app_library_in_library(app)) {
+                    mock_backend_reanchor(app_backend(app), saved_ms);
+                    app_poll_now(app);
+                    app_show_library(app);
+                    advance_ms(st, app, 100);
+                }
+            }
             if(fam == 0) {
                 char w2[64];
                 snprintf(w2, sizeof(w2), "Library %s", tn);
@@ -4332,6 +4493,10 @@ static void pol_library_matrix(st_t *st, const app_opts_t *base)
         st_check(st, !app_library_in_library(app), "the Now reading row returns to the reader (%s)", tn);
         ra_ui_on_play_pause(ui_of(app));
         advance_ms(st, app, 100);
+        /* Back to the saved position, so the next theme shows the same row. */
+        mock_backend_reanchor(app_backend(app), saved_ms);
+        app_poll_now(app);
+        app_save_position(app, "polish");
         app_show_library(app);
         advance_ms(st, app, 100);
     }
@@ -4401,6 +4566,16 @@ static void step_polish(st_t *st, const app_opts_t *base)
         lv_area_t a;
         lv_obj_get_coords(w, &a);
         st_check(st, lv_area_get_height(&a) < 44, "the fixture sentence is one line (%d px)", (int)lv_area_get_height(&a));
+        /* 7.3: the one-line sentence owns a contiguous 44 px band. */
+        int band = 0, b0 = -1;
+        for(int y = RA_UI_TEXT_COL_Y; y < RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H; y++) {
+            if(ra_ui_column_hit(ui, y) != yes) continue;
+            if(b0 < 0) b0 = y;
+            band++;
+        }
+        st_check(st, band >= 44 && b0 >= 0 && ra_ui_column_hit(ui, b0 + band - 1) == yes,
+                 "short sentence: its tap band is %d px from y %d (>= 44, contiguous; box %d px)", band, b0,
+                 (int)lv_area_get_height(&a));
         const int ys[3] = { (a.y1 + a.y2) / 2, a.y1 - RA_UI_HIT_BAND, a.y2 + RA_UI_HIT_BAND };
         const char *nm[3] = { "centre", "8 px above", "8 px below" };
         int32_t start = (int32_t)ch->cues[ch->sentence_cue[yes]].start_ms;
@@ -4599,6 +4774,75 @@ static void step_polish(st_t *st, const app_opts_t *base)
         }
     }
 
+    /* Settings: the section 9 table, built exactly (spec and build agree). */
+    {
+        static const struct { int id, x, y, w; } want[] = {
+            { RA_UI_BTN_SET_LIGHT, 84, 52, 70 },       { RA_UI_BTN_SET_DARK, 162, 52, 70 },
+            { RA_UI_BTN_SET_FONT_VIBES, 84, 106, 70 }, { RA_UI_BTN_SET_FONT_INTER, 162, 106, 70 },
+            { RA_UI_BTN_SET_SPEED_HALF, 84, 160, 44 }, { RA_UI_BTN_SET_SPEED_1X, 136, 160, 44 },
+            { RA_UI_BTN_SET_SPEED_2X, 188, 160, 44 },  { RA_UI_BTN_SET_FIG_ON, 84, 214, 70 },
+            { RA_UI_BTN_SET_FIG_OFF, 162, 214, 70 },   { RA_UI_BTN_SET_SLEEP_OFF, 84, 268, 70 },
+            { RA_UI_BTN_SET_SLEEP_15, 162, 268, 70 },  { RA_UI_BTN_SET_SLEEP_30, 84, 320, 70 },
+            { RA_UI_BTN_SET_SLEEP_60, 162, 320, 70 },  { RA_UI_BTN_SET_MOTION_FULL, 84, 374, 70 },
+            { RA_UI_BTN_SET_MOTION_REDUCED, 162, 374, 70 },
+        };
+        ra_ui_set_settings_open(ui, 1);
+        advance_ms(st, app, 40);
+        lv_obj_update_layout(lv_screen_active());
+        int bad = 0;
+        for(unsigned k = 0; k < sizeof(want) / sizeof(want[0]); k++) {
+            lv_obj_t *b = ra_ui_button(ui, want[k].id);
+            lv_area_t a;
+            if(b) lv_obj_get_coords(b, &a);
+            if(!st_check(st, b && a.x1 == want[k].x && a.y1 == want[k].y && lv_area_get_width(&a) == want[k].w &&
+                             lv_area_get_height(&a) == 44,
+                         "Settings segment %d at %d,%d %dx44 (got %d,%d %dx%d)", want[k].id, want[k].x, want[k].y, want[k].w,
+                         b ? (int)a.x1 : -1, b ? (int)a.y1 : -1, b ? (int)lv_area_get_width(&a) : 0,
+                         b ? (int)lv_area_get_height(&a) : 0)) bad++;
+        }
+        st_out(st, "    Settings table: 15 segments, %d off the spec", bad);
+
+        /* MISFIRE: a drift that goes out 30 px and comes back before the
+         * release is a drift, not a tap: Dark is not chosen (no full-screen
+         * restyle while narrating). */
+        if(!app_state(app)->playing) ra_ui_on_play_pause(ui);
+        advance_ms(st, app, 40);
+        lv_obj_t *dk = ra_ui_button(ui, RA_UI_BTN_SET_DARK);
+        lv_area_t a;
+        lv_obj_get_coords(dk, &a);
+        int cx = (a.x1 + a.x2) / 2, cy = (a.y1 + a.y2) / 2;
+        int th0 = ra_ui_settings(ui)->theme;
+        static const int path[] = { 10, 20, 30, 15, 2 };
+        ptr_step(app, cx - 15, cy, 1, 0);
+        for(int k = 0; k < 4; k++) ptr_step(app, cx - 15 + path[k], cy, 1, 20);
+        ptr_step(app, cx - 15 + path[4], cy, 0, 20);
+        lv_timer_handler();
+        advance_ms(st, app, 40);
+        st_check(st, ra_ui_settings(ui)->theme == th0 && ra_theme_get() == RA_THEME_LIGHT,
+                 "misfire: an out-and-back drift on Dark (30 px out, released 2 px from the press) chooses nothing (theme %d -> %d)",
+                 th0, ra_ui_settings(ui)->theme);
+        /* A 15 px out-and-back in three reads: nothing either. */
+        ptr_step(app, cx, cy, 1, 0);
+        ptr_step(app, cx + 15, cy, 1, 20);
+        ptr_step(app, cx + 1, cy, 0, 20);
+        lv_timer_handler();
+        advance_ms(st, app, 40);
+        st_check(st, ra_ui_settings(ui)->theme == th0, "misfire: a 15 px out-and-back on Dark chooses nothing");
+        ra_ui_on_play_pause(ui);
+        advance_ms(st, app, 100);
+
+        /* Rule 4: the paused notch hides under Contents and Settings. */
+        st_check(st, !app_state(app)->playing && !ra_edge_tab_visible(ra_ui_edge(ui)),
+                 "rule 4: the paused notch is hidden under the Settings panel");
+        ra_ui_set_settings_open(ui, 0);
+        ra_ui_set_drawer_open(ui, 1);
+        advance_ms(st, app, 40);
+        st_check(st, !ra_edge_tab_visible(ra_ui_edge(ui)), "rule 4: the paused notch is hidden under Contents");
+        ra_ui_set_drawer_open(ui, 0);
+        advance_ms(st, app, 40);
+        st_check(st, ra_edge_tab_visible(ra_ui_edge(ui)), "the paused notch is back when the panel closes");
+    }
+
     for(int theme = 0; theme < 2; theme++) {
         const char *tn = theme ? "dark" : "light";
         ra_ui_choose_setting(ui, RA_UI_SET_THEME, theme);
@@ -4661,20 +4905,34 @@ static void step_polish(st_t *st, const app_opts_t *base)
                      (int)lv_area_get_width(&ma), (int)lv_area_get_height(&ma), (int)ma.x1, (int)ma.y1);
         }
         pol_targets(st, ra_ui_root(ui), what);
-        {
-            const ra_chapter_t *cc = ch_of(app);
-            int np = cc ? cc->page_count : 0;
-            for(int k = 0; k < 8; k++) ra_ui_browse(ui, -1);
-            for(int pg = 0; pg < np; pg++) {
-                advance_ms(st, app, 20);
-                char cw[64];
-                snprintf(cw, sizeof(cw), "column %s p%d", tn, pg + 1);
-                pol_column_scan(st, ui, cw);
-                ra_ui_browse(ui, +1);
+        /* Every page of every chapter, in both book fonts (Inter pages are
+         * laid out differently and had the smallest next-page zones). */
+        for(int fam = 0; fam < 2; fam++) {
+            ra_ui_choose_setting(ui, RA_UI_SET_FONT, fam ? RA_FONT_INTER : RA_FONT_VIBES);
+            advance_ms(st, app, 40);
+            const ra_manifest_t *mf = app_manifest(app);
+            int chs = mf ? mf->chapter_count : 1;
+            for(int c = 0; c < chs; c++) {
+                if(app_chapter_index(app) != c) { app_switch_chapter(app, c); ui = ui_of(app); advance_ms(st, app, 40); }
+                const ra_chapter_t *cc = ch_of(app);
+                int np = cc ? cc->page_count : 0;
+                for(int k = 0; k < np + 2; k++) ra_ui_browse(ui, -1);
+                for(int pg = 0; pg < np; pg++) {
+                    advance_ms(st, app, 20);
+                    char cw[64];
+                    snprintf(cw, sizeof(cw), "column %s %s ch%d p%d", tn, fam ? "inter" : "vibes", c + 1, pg + 1);
+                    pol_column_scan(st, ui, cw);
+                    ra_ui_browse(ui, +1);
+                }
             }
+            if(app_chapter_index(app) != 0) { app_switch_chapter(app, 0); ui = ui_of(app); }
+            mock_backend_reanchor(app_backend(app), 0);
+            app_poll_now(app);
             ra_ui_follow(ui);
             advance_ms(st, app, 40);
         }
+        ra_ui_choose_setting(ui, RA_UI_SET_FONT, RA_FONT_VIBES);
+        advance_ms(st, app, 40);
         ra_ui_set_drawer_open(ui, 1);
         lv_timer_handler();
         snprintf(what, sizeof(what), "Contents %s", tn);
@@ -4708,15 +4966,31 @@ static void step_polish(st_t *st, const app_opts_t *base)
                 ra_ui_follow(ui);
                 ra_ui_mark_jump(ui, app_chapter_index(app), app_state(app)->media_ms);
             }
-            if(k == 4) ra_ui_show_resumed(ui);
+            if(k == 4) {
+                pol_seek_second_sentence(st, app);
+                ra_ui_show_resumed(ui);
+            }
             if(k == 5) {
-                /* Book end: the last chapter, narrated to its end. */
+                /* Book end: the last chapter, narrated through its last
+                 * sentence (the page follows) to its end. */
                 const ra_manifest_t *mf = app_manifest(app);
                 int last = mf ? mf->chapter_count - 1 : 0;
                 if(app_chapter_index(app) != last) app_switch_chapter(app, last);
                 ui = ui_of(app);
+                const ra_chapter_t *lc = ch_of(app);
+                int lcue = -1;
+                for(int s = lc ? lc->sentence_count - 1 : -1; s >= 0 && lcue < 0; s--) lcue = lc->sentence_cue[s];
+                if(lcue >= 0) {
+                    mock_backend_reanchor(app_backend(app), (int32_t)lc->cues[lcue].start_ms);
+                    app_poll_now(app);
+                    ra_ui_follow(ui);
+                    advance_ms(st, app, 40);
+                }
                 mock_backend_reanchor(app_backend(app), mock_backend_duration(app_backend(app)));
                 app_poll_now(app);
+                st_check(st, lc && ra_ui_built_page(ui) == lc->page_count - 1,
+                         "book end: 'The end' shows over the last page (page %d of %d)", ra_ui_built_page(ui) + 1,
+                         lc ? lc->page_count : 0);
             }
             advance_ms(st, app, 100);
             int s = ra_ui_strip_state(ui);

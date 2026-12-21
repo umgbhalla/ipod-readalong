@@ -1,20 +1,20 @@
 /*
  * ra_setpanel.h — the Settings panel (docs/ux/polish-spec.md section 9), one
  * full-screen opaque panel used over the Reader (ra_ui owns one) and over
- * the Library (the host owns one). No scrolling. Short choices are one row
- * (label at x 16, segments in one column 84..232); the two settings with
- * four choices or long words have their label on a line of its own:
+ * the Library (the host owns one). No scrolling. One row design: the label
+ * at x 16 (up to two lines, centred on its segments), the segments in one
+ * column 84..232:
  *
- *   Theme    Light 84..154 | Dark 162..232        y  52..96
- *   Font     Mono 84..154 | Sans 162..232         y 108..152 (each in its face)
- *   Speed    ½× 84..128 | 1× 136..180 | 2× 188..232   y 164..208
- *   Figures  On 84..154 | Off 162..232            y 220..264
- *   Sleep timer (minutes)                          label y 276..296
- *            Off 16..64 | 15 72..120 | 30 128..176 | 60 184..232   y 300..344
- *   Key press at screen edge                       label y 356..376
- *            Animated 16..120 | Simple 128..232    y 380..424
+ *   Theme      Light 84..154 | Dark 162..232                 y  52..96
+ *   Font       Mono 84..154 | Sans 162..232 (each in its face) y 106..150
+ *   Speed      0.5x 84..128 | 1x 136..180 | 2x 188..232      y 160..204
+ *   Figures    On 84..154 | Off 162..232                      y 214..258
+ *   Sleep      Off 84..154 | 15 min 162..232                  y 268..312
+ *   timer      30 min 84..154 | 60 min 162..232               y 320..364
+ *   Play key   Animated 84..154 | Still 162..232              y 374..418
+ *   feedback
  *
- * Every row is 12 px from the next.
+ * Rows are 10 px apart, segments 8 px apart; 418..432 is panel paper.
  * The selected segment is LV_STATE_CHECKED (accent_fill, on_accent); a sync
  * writes only the segments whose selection changed. Closing: Back, a swipe
  * up, or a right swipe from the left edge (x < 16, >= 60 px).
@@ -35,9 +35,9 @@ extern "C" {
 #define RA_SETPANEL_ROW0_Y 52
 #define RA_SETPANEL_SEG_X  84
 #define RA_SETPANEL_SEG_FONT_VIBES 13
-/* What Animated / Simple change: the dent drawn at the screen edge when a
- * side key (Play/Pause) is pressed. */
-#define RA_SETPANEL_MOTION_LABEL "Key press at screen edge"
+/* What Animated / Still change: how a press of the physical Play/Pause key
+ * is echoed at the screen edge beside it (a moving dent, or a still tick). */
+#define RA_SETPANEL_MOTION_LABEL "Play key\nfeedback"
 
 typedef struct {
     void *ctx;

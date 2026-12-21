@@ -1034,7 +1034,7 @@ static void cb_switch_chapter(void *ctx, int index)
     if (index < 0 || index >= s_pkg.chapter_count || index == s_chapter_index) return;
     const chapter_meta_t *m = &s_pkg.chapters[index];
     if (s_audio_active && strcmp(m->audio_id, s_view->chapter.audio_id)) {
-        ra_ui_set_notice(s_ui, "Wrong audio");
+        ra_ui_set_notice(s_ui, RA_UI_ERR_WRONG_AUDIO);
         return;
     }
     if (prepare_chapter(index, 1) < 0) {
@@ -1189,7 +1189,7 @@ static void key_seek(void)
     int ci = s_key_nav.need;
     if (ci < 0 || ci >= s_pkg.chapter_count || !s_view ||
         strcmp(s_pkg.chapters[ci].audio_id, s_view->chapter.audio_id)) {
-        key_error("Wrong audio");
+        key_error(RA_UI_ERR_WRONG_AUDIO);
         return;
     }
     const ra_chapter_t *ch = &s_view->chapter;

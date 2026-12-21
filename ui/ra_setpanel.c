@@ -14,6 +14,7 @@ struct ra_setpanel {
     lv_obj_t *seg[RA_SETPANEL_SEGS];
     int open;
     int sw_down, sw_done;
+    int sw_moved;           /* the finger got RA_UI_TAP_SLOP or more from the press */
     lv_point_t sw0;
     uint32_t sw_t0;
     int long_tap;           /* the ending press was held still RA_UI_LONG_PRESS_MS */
@@ -74,7 +75,8 @@ int ra_setpanel_closes(int x0, int y0, int dx, int dy)
 }
 
 /* Press/release delta on the panel (its controls bubble here). A press that
- * travelled RA_UI_TAP_SLOP or more is never a tap. */
+ * travelled RA_UI_TAP_SLOP or more at any point is never a tap, even when
+ * it comes back before the release. */
 static void root_cb(lv_event_t *e)
 {
     ra_setpanel_t *p = lv_event_get_user_data(e);
@@ -86,15 +88,22 @@ static void root_cb(lv_event_t *e)
     if(code == LV_EVENT_PRESSED) {
         p->sw_down = 1;
         p->sw_done = 0;
+        p->sw_moved = 0;
         p->long_tap = 0;
         p->sw0 = pt;
         p->sw_t0 = lv_tick_get();
+    }
+    else if(code == LV_EVENT_PRESSING && p->sw_down) {
+        int ax = (int)(pt.x - p->sw0.x), ay = (int)(pt.y - p->sw0.y);
+        if(ax < 0) ax = -ax;
+        if(ay < 0) ay = -ay;
+        if(ax >= RA_UI_TAP_SLOP || ay >= RA_UI_TAP_SLOP) p->sw_moved = 1;
     }
     else if(code == LV_EVENT_RELEASED && p->sw_down) {
         p->sw_down = 0;
         int dx = (int)(pt.x - p->sw0.x), dy = (int)(pt.y - p->sw0.y);
         int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
-        if(ax < RA_UI_TAP_SLOP && ay < RA_UI_TAP_SLOP) {
+        if(ax < RA_UI_TAP_SLOP && ay < RA_UI_TAP_SLOP && !p->sw_moved) {
             if(lv_tick_elaps(p->sw_t0) >= RA_UI_LONG_PRESS_MS) {
                 p->long_tap = 1;
                 p->t_up = lv_tick_get();
@@ -131,6 +140,7 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
     lv_obj_remove_flag(p->root, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_remove_flag(p->root, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_event_cb(p->root, root_cb, LV_EVENT_PRESSED, p);
+    lv_obj_add_event_cb(p->root, root_cb, LV_EVENT_PRESSING, p);
     lv_obj_add_event_cb(p->root, root_cb, LV_EVENT_RELEASED, p);
     lv_obj_add_event_cb(p->root, root_cb, LV_EVENT_PRESS_LOST, p);
 
@@ -143,38 +153,38 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
 
     const lv_font_t *ui = RA_W_FONT_UI;
     int lh = lv_font_get_line_height(ui);
-    /* Two row kinds, each used as one block: short choices are one row with
-     * the label at x 16 and the segments in one column 84..232 (2 x 70 or
-     * 3 x 44); the two settings with four choices or long words put the
-     * label on its own line over full-width segments. Every row is 12 px
-     * from the next. The Font segments are samples: each word is set in
-     * the face it picks. */
-    static const struct { const char *label; int y, first, n, x0, w; } rows[] = {
-        { "Theme",    RA_SETPANEL_ROW0_Y,       0, 2, RA_SETPANEL_SEG_X, 70 },
-        { "Font",     RA_SETPANEL_ROW0_Y + 56,  13, 2, RA_SETPANEL_SEG_X, 70 },
-        { "Speed",    RA_SETPANEL_ROW0_Y + 112, 2, 3, RA_SETPANEL_SEG_X, 44 },
-        { "Figures",  RA_SETPANEL_ROW0_Y + 168, 9, 2, RA_SETPANEL_SEG_X, 70 },
-        { "Sleep timer (minutes)", RA_SETPANEL_ROW0_Y + 248, 5, 4, 16, 48 },
-        { RA_SETPANEL_MOTION_LABEL, RA_SETPANEL_ROW0_Y + 328, 11, 2, 16, 104 },
+    /* One row design for every setting: the label at x 16 (ink_soft, up to
+     * two lines, centred on its segments), the segments in one column
+     * 84..232 (two of 70 or three of 44, 8 px apart). The sleep timer's four
+     * choices take two lines of two. Rows are 10 px apart. The Font segments
+     * are samples: each word is set in the face it picks. */
+    static const struct { const char *label; int y, first, n, w; } rows[] = {
+        { "Theme",              RA_SETPANEL_ROW0_Y,       0, 2, 70 },
+        { "Font",               RA_SETPANEL_ROW0_Y + 54,  13, 2, 70 },
+        { "Speed",              RA_SETPANEL_ROW0_Y + 108, 2, 3, 44 },
+        { "Figures",            RA_SETPANEL_ROW0_Y + 162, 9, 2, 70 },
+        { "Sleep\ntimer",       RA_SETPANEL_ROW0_Y + 216, 5, 4, 70 },
+        { RA_SETPANEL_MOTION_LABEL, RA_SETPANEL_ROW0_Y + 322, 11, 2, 70 },
     };
     static const char *const names[RA_SETPANEL_SEGS] = {
-        "Light", "Dark", "\xC2\xBD\xC3\x97", "1\xC3\x97", "2\xC3\x97", "Off", "15", "30", "60",
-        "On", "Off", "Animated", "Simple", "Mono", "Sans",
+        "Light", "Dark", "0.5\xC3\x97", "1\xC3\x97", "2\xC3\x97", "Off", "15 min", "30 min", "60 min",
+        "On", "Off", "Animated", "Still", "Mono", "Sans",
     };
     for(unsigned r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
-        if(rows[r].x0 == 16)   /* label on its own line, 24 px above the segments */
-            ra_w_label(p->root, 16, rows[r].y - 24, 216, 20, rows[r].label, ui, c->ink_soft,
-                       LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
-        else
-            ra_w_label(p->root, 16, rows[r].y + (44 - lh) / 2, rows[r].x0 - 16 - 8, lh, rows[r].label, ui,
-                       c->ink_soft, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
+        int per = rows[r].n == 4 ? 2 : rows[r].n;            /* segments per line */
+        int lines = (rows[r].n + per - 1) / per;
+        int block = lines * 44 + (lines - 1) * 8;
+        int ll = 1;
+        for(const char *s = rows[r].label; *s; s++) ll += *s == '\n';
+        ra_w_label(p->root, 16, rows[r].y + (block - ll * lh) / 2, RA_SETPANEL_SEG_X - 16 - 4, ll * lh, rows[r].label, ui,
+                   c->ink_soft, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
         for(int i = 0; i < rows[r].n; i++) {
             int k = rows[r].first + i;
-            int x = rows[r].x0 + i * (rows[r].w + 8);
+            int x = RA_SETPANEL_SEG_X + (i % per) * (rows[r].w + 8);
+            int y = rows[r].y + (i / per) * 52;
             const lv_font_t *f = ui;
             if(k == RA_SETPANEL_SEG_FONT_VIBES) f = &ra_font_vibes14;   /* a sample of each face */
-            int icon = -1;
-            p->seg[k] = ra_w_segment(p->root, x, rows[r].y, rows[r].w, names[k], f, icon, NULL, NULL);
+            p->seg[k] = ra_w_segment(p->root, x, y, rows[r].w, names[k], f, -1, NULL, NULL);
             bubble(p->seg[k]);
             lv_obj_add_event_cb(p->seg[k], seg_cb, LV_EVENT_CLICKED, p);
         }

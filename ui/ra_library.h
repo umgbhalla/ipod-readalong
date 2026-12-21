@@ -6,12 +6,14 @@
  * and supplies a small callback table; the widget renders:
  *
  *   0 books   empty state (a book drawing, "No books yet", where to copy them)
- *   1+ books  always rows (pitch 116), one design: cover 44 x 62, title on
- *             up to two lines, author, meta, resume snippet when the book
- *             has one, 2 px progress line, chevron
+ *   1+ books  always rows (pitch 126), one design: beside the cover 44 x 62
+ *             the title on up to two lines and the meta line; under it,
+ *             full width 16..224, the author and the resume snippet when the
+ *             book has one, then the 2 px progress line; chevron on the cover
+ *             line. Cut text ends in a real "…".
  *
  * Layout (docs/ux/polish-spec.md section 10):
- *   y   0..44  top bar: "Library" centred in 88..188 (Inter SemiBold 20);
+ *   y   0..44  top bar: "Library" centred on the screen in 64..176 (Inter SemiBold 20);
  *              gear 196..240 when the host gives open_settings
  *   y  52..    the list (8 px below the bar), finger scroll only. While a
  *              book is loaded mid-book its own row is the top row, marked
@@ -22,8 +24,8 @@
  *
  * Covers are generated deterministically from book_id (palette colour, spine,
  * cream monogram/rule) unless book_cover returns a real 44 x 62 RGB565 image.
- * Marquee: one-shot, the last-read row's title only, on Library entry or a
- * 400 ms hold, never while narration plays.
+ * Marquee: one-shot, on a 600 ms still hold of a row (the one hold time on
+ * every screen), never while narration plays.
  *
  * Portability: this file is copied into the NanoApps app directory by
  * app/build_nanoapp.sh alongside ra_ui.c/ra_ui.h. Only lvgl.h + stdint.h.
@@ -97,10 +99,11 @@ typedef struct {
     void (*resume_reader)(void *ctx);
 
     /* Tap on a row. For BROKEN books the widget shows a 2 s notice instead of
-     * calling open_book. A press that travelled 10 px or more never opens. */
+     * calling open_book. A press that travelled 10 px or more at any point
+     * (even if it came back) never opens. */
     void (*open_book)(void *ctx, int i);
 
-    /* Optional long-press (400 ms): the row also runs its one-shot marquee. */
+    /* Optional long-press (600 ms still): the row also runs its one-shot marquee. */
     void (*long_press_book)(void *ctx, int i);
 
     /* Optional trace/log hook. May be NULL. */

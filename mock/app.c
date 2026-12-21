@@ -481,7 +481,7 @@ int app_key_press(app_t *app, int code, int low_lead)
     if(s == NULL || s->chapter == NULL) return -1;
     if(!s->audio_ok) {
         ra_ui_key_echo_flags(app->ui, RA_UI_ECHO_UNAVAILABLE, flags);
-        ra_ui_set_notice(app->ui, s->has_audio ? "Wrong audio" : "Audio not linked");
+        ra_ui_set_notice(app->ui, s->has_audio ? RA_UI_ERR_WRONG_AUDIO : "Audio not linked");
         return RA_UI_ECHO_UNAVAILABLE;
     }
     if(code == APP_KEY_TOGGLE) {

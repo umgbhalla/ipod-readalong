@@ -48,25 +48,35 @@
 #define RA_LIB_HEADER_H       44
 #define RA_LIB_LIST_Y         52     /* 8 px below the bar: the gear is never next to a row (rule 2) */
 #define RA_LIB_LIST_H         (RA_LIB_H - RA_LIB_LIST_Y)
-#define RA_LIB_ROW_H          116    /* 115 + a 1 px rule 16..240 */
+/* One row, two zones: beside the cover (72..208, the chevron at 216..232
+ * centred on the cover) the title on up to two lines and the meta line;
+ * under the cover, full width 16..224 (nothing beside them), the author and
+ * the resume snippet, then the progress line. Cut text ends in "…". */
+#define RA_LIB_ROW_H          126    /* 125 + a 1 px rule 16..240 */
 #define RA_LIB_TITLE_Y        8
-#define RA_LIB_TITLE_LINES    2      /* titles wrap to two lines, then dots */
+#define RA_LIB_TITLE_LINES    2      /* titles wrap to two lines, then "…" */
 #define RA_LIB_LINE_H         18     /* author, meta and snippet lines (Inter 14) */
+#define RA_LIB_WIDE_X         16     /* author and snippet: 16..224 under the cover */
+#define RA_LIB_WIDE_W         208
+#define RA_LIB_AUTHOR_Y       82     /* 8 px under the cover (r+12..74) */
+#define RA_LIB_SNIPPET_Y      100
 #define RA_LIB_COVER_X        16
 #define RA_LIB_COVER_Y        12
 #define RA_LIB_COVER_W        44
 #define RA_LIB_COVER_H        62
 #define RA_LIB_TEXT_X         72
-#define RA_LIB_TEXT_W         132    /* 72..204 */
-#define RA_LIB_BAR_Y          106
+#define RA_LIB_TEXT_W         136    /* 72..208 */
+#define RA_LIB_BAR_Y          120
 #define RA_UI_TARGET_GAP_LIB  8      /* rule 2 gap (RA_UI_TARGET_GAP) */
-#define RA_LIB_BAR_W          152    /* 72..224 */
+#define RA_LIB_BAR_X          16
+#define RA_LIB_BAR_W          208    /* 16..224 */
 #define RA_LIB_TOAST_X        16
 #define RA_LIB_TOAST_Y        376
 #define RA_LIB_TOAST_W        208
 #define RA_LIB_TOAST_H        48
 #define RA_LIB_NOTICE_MS      2000
 #define RA_LIB_TAP_SLOP       10
+#define RA_LIB_HOLD_MS        600    /* RA_UI_LONG_PRESS_MS: one hold time on every screen */
 #define RA_LIB_FINISHED_OPA   178
 #define RA_LIB_BROKEN_OPA     110
 #define RA_LIB_MARQUEE_PX_S   30     /* one-shot marquee speed */
@@ -77,7 +87,11 @@ typedef struct {
     ra_library_t *ui;
     int index;
     int long_fired;
+    int moved;                  /* the finger went RA_LIB_TAP_SLOP or more from the press */
+    int down;                   /* a real press is in progress (not a synthetic click) */
+    uint32_t press_t;
     lv_point_t press;
+    char title_full[128];
 
     lv_obj_t *row;
     lv_obj_t *cover;
@@ -121,6 +135,7 @@ struct ra_library {
     char notice[96];
 
     lv_obj_t *marquee;          /* title label running its one-shot marquee */
+    char marquee_full[128];     /* its whole title (the label shows a fitted one) */
     lv_timer_t *marquee_timer;
 
     int empty;                  /* empty state built */
@@ -406,7 +421,11 @@ static int narration_playing(ra_library_t *ui)
 static void marquee_stop(ra_library_t *ui)
 {
     if(ui->marquee != NULL) {
-        lv_label_set_long_mode(ui->marquee, LV_LABEL_LONG_MODE_DOTS);
+        /* Back to the still, fitted title (two lines, then "…"). */
+        char fit[160];
+        lv_label_set_long_mode(ui->marquee, LV_LABEL_LONG_MODE_WRAP);
+        ra_w_fit_text(fit, (int)sizeof(fit), ui->marquee_full, FONT_ROW, RA_LIB_TEXT_W, RA_LIB_TITLE_LINES);
+        lv_label_set_text(ui->marquee, fit);
         ui->marquee = NULL;
     }
     if(ui->marquee_timer) lv_timer_pause(ui->marquee_timer);
@@ -418,16 +437,18 @@ static void marquee_timer_cb(lv_timer_t *t)
     if(ui) marquee_stop(ui);
 }
 
-static void marquee_start(ra_library_t *ui, lv_obj_t *label)
+static void marquee_start(ra_library_t *ui, lv_obj_t *label, const char *full)
 {
-    if(label == NULL || narration_playing(ui)) return;
-    const char *txt = lv_label_get_text(label);
+    if(label == NULL || full == NULL || narration_playing(ui)) return;
+    const char *txt = full;
     lv_point_t sz;
     lv_text_get_size(&sz, txt, lv_obj_get_style_text_font(label, LV_PART_MAIN), 0, 0, lv_obj_get_width(label),
                      LV_TEXT_FLAG_NONE);
     int over = (int)sz.y - (int)lv_obj_get_height(label);   /* more lines than the label shows */
     if(over <= 0) return;
     marquee_stop(ui);
+    lv_strlcpy(ui->marquee_full, full, sizeof(ui->marquee_full));
+    lv_label_set_text(label, full);
     /* One pass there and back at RA_LIB_MARQUEE_PX_S, then dots again. */
     uint32_t ms = (uint32_t)over * 1000u / RA_LIB_MARQUEE_PX_S;
     lv_obj_set_style_anim_duration(label, ms, 0);
@@ -468,28 +489,48 @@ static void row_event_cb(lv_event_t *e)
 
     if(code == LV_EVENT_PRESSED) {
         r->long_fired = 0;
+        r->moved = 0;
+        r->down = 1;
+        r->press_t = lv_tick_get();
         if(indev) lv_indev_get_point(indev, &r->press);
         return;
     }
-    if(code == LV_EVENT_LONG_PRESSED) {
-        r->long_fired = 1;
-        library_status(ui, "long press book");
-        marquee_start(ui, r->title);
-        if(ui->cbs.long_press_book != NULL) ui->cbs.long_press_book(ui->cbs.ctx, r->index);
-        return;
-    }
-    if(code == LV_EVENT_CLICKED) {
-        if(r->long_fired) {
-            r->long_fired = 0;
-            return;
-        }
-        if(indev) {
+    if(code == LV_EVENT_PRESSING) {
+        /* Travel is the furthest the finger got, not where it let go: a
+         * drift that goes out and comes back is still a drift (section 13). */
+        if(indev && !r->moved) {
             lv_point_t p;
             lv_indev_get_point(indev, &p);
             int dx = p.x - r->press.x, dy = p.y - r->press.y;
             if(dx < 0) dx = -dx;
             if(dy < 0) dy = -dy;
-            if(dx >= RA_LIB_TAP_SLOP || dy >= RA_LIB_TAP_SLOP) return;   /* a drag never opens */
+            if(dx >= RA_LIB_TAP_SLOP || dy >= RA_LIB_TAP_SLOP) r->moved = 1;
+        }
+        /* A hold starts at RA_LIB_HOLD_MS, as everywhere else; before that
+         * a still press is a tap. */
+        if(!r->moved && !r->long_fired && lv_tick_elaps(r->press_t) >= RA_LIB_HOLD_MS) {
+            r->long_fired = 1;
+            library_status(ui, "long press book");
+            marquee_start(ui, r->title, r->title_full);
+            if(ui->cbs.long_press_book != NULL) ui->cbs.long_press_book(ui->cbs.ctx, r->index);
+        }
+        return;
+    }
+    if(code == LV_EVENT_CLICKED) {
+        int down = r->down && indev != NULL;    /* a synthetic click has no indev */
+        r->down = 0;
+        if(r->long_fired || (down && lv_tick_elaps(r->press_t) >= RA_LIB_HOLD_MS)) {
+            r->long_fired = 0;
+            return;
+        }
+        if(down && r->moved) return;             /* a drag never opens */
+        if(indev && down) {
+            lv_point_t p;
+            lv_indev_get_point(indev, &p);
+            int dx = p.x - r->press.x, dy = p.y - r->press.y;
+            if(dx < 0) dx = -dx;
+            if(dy < 0) dy = -dy;
+            if(dx >= RA_LIB_TAP_SLOP || dy >= RA_LIB_TAP_SLOP) return;
         }
         if(ui->now_row != NULL && r->row == ui->now_row && ui->cbs.resume_reader != NULL) {
             /* The Now reading row returns to the reader without reloading. */
@@ -595,7 +636,7 @@ static void create_row(ra_library_t *ui, int i)
     lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
     ra_w_pressable(row, COL_ACCENT_FILL);
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_CLICKED, r);
-    lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_LONG_PRESSED, r);
+    lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_PRESSING, r);
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_PRESSED, r);
     r->row = row;
     r->nbar = ra_w_box(row, 0, 0, 4, RA_LIB_ROW_H - 1, COL_MARK_BAR, LV_OPA_COVER);
@@ -618,28 +659,30 @@ static void create_row(ra_library_t *ui, int i)
     }
 
     int rh = lv_font_get_line_height(FONT_ROW);
+    /* Text is fitted before it is set (ra_w_fit_text, a real "…"), so the
+     * labels clip instead of using LVGL's ASCII dots. */
     r->title = ra_w_label(row, RA_LIB_TEXT_X, RA_LIB_TITLE_Y, RA_LIB_TEXT_W, RA_LIB_TITLE_LINES * rh, "", FONT_ROW,
-                          COL_INK, LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
+                          COL_INK, LV_LABEL_LONG_MODE_WRAP, LV_TEXT_ALIGN_LEFT);
     ra_w_text_states(r->title, COL_INK, COL_ON_ACCENT);
-    r->author = ra_w_label(row, RA_LIB_TEXT_X, 0, RA_LIB_TEXT_W, RA_LIB_LINE_H, "", FONT_UI, COL_INK_SOFT,
-                           LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
+    r->author = ra_w_label(row, RA_LIB_WIDE_X, RA_LIB_AUTHOR_Y, RA_LIB_WIDE_W, RA_LIB_LINE_H, "", FONT_UI, COL_INK_SOFT,
+                           LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
     ra_w_text_states(r->author, COL_INK_SOFT, COL_ON_ACCENT);
     r->meta_icon = ra_w_icon(row, RA_LIB_TEXT_X, 0, RA_ICON_CHECK, 16, COL_INK_SOFT);
     ra_w_icon_states(r->meta_icon, COL_INK_SOFT, COL_ON_ACCENT);
     lv_obj_add_flag(r->meta_icon, LV_OBJ_FLAG_HIDDEN);
     r->meta = ra_w_label(row, RA_LIB_TEXT_X, 0, RA_LIB_TEXT_W, RA_LIB_LINE_H, "", FONT_UI, COL_INK_SOFT,
-                         LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
+                         LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
     ra_w_text_states(r->meta, COL_INK_SOFT, COL_ON_ACCENT);
-    r->third = ra_w_label(row, RA_LIB_TEXT_X, 0, RA_LIB_TEXT_W, RA_LIB_LINE_H, "", FONT_UI, COL_INK_SOFT,
-                          LV_LABEL_LONG_MODE_DOTS, LV_TEXT_ALIGN_LEFT);
+    r->third = ra_w_label(row, RA_LIB_WIDE_X, RA_LIB_SNIPPET_Y, RA_LIB_WIDE_W, RA_LIB_LINE_H, "", FONT_UI, COL_INK_SOFT,
+                          LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
     ra_w_text_states(r->third, COL_INK_SOFT, COL_ON_ACCENT);
-    r->track = ra_w_box(row, RA_LIB_TEXT_X, RA_LIB_BAR_Y, RA_LIB_BAR_W, 2, COL_TRACK, LV_OPA_COVER);
+    r->track = ra_w_box(row, RA_LIB_BAR_X, RA_LIB_BAR_Y, RA_LIB_BAR_W, 2, COL_TRACK, LV_OPA_COVER);
     r->fill = ra_w_box(r->track, 0, 0, 0, 2, COL_ACCENT, LV_OPA_COVER);
     /* Pressed row (accent_fill): the track darkens and the fill turns
      * on_accent, so the progress still reads while the finger is down. */
     lv_obj_set_style_bg_color(r->track, COL_HEX(PAL->accent_down), LV_STATE_PRESSED);
     lv_obj_set_style_bg_color(r->fill, COL_HEX(COL_ON_ACCENT), LV_STATE_PRESSED);
-    r->chev = ra_w_icon(row, 216, (RA_LIB_ROW_H - 16) / 2, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
+    r->chev = ra_w_icon(row, 216, RA_LIB_COVER_Y + (RA_LIB_COVER_H - 16) / 2, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
     ra_w_icon_states(r->chev, COL_INK_SOFT, COL_ON_ACCENT);
     ra_w_rule(row, 16, RA_LIB_ROW_H - 1, RA_LIB_W - 16);
     r->lines = 0;
@@ -666,11 +709,9 @@ static void place_lines(ra_library_row_t *r, int n)
     r->lines = n;
     int rh = lv_font_get_line_height(FONT_ROW);
     lv_obj_set_height(r->title, n * rh);
-    int y = RA_LIB_TITLE_Y + n * rh + 2;
-    lv_obj_set_y(r->author, y);
-    lv_obj_set_y(r->meta, y + RA_LIB_LINE_H);
-    lv_obj_set_y(r->meta_icon, y + RA_LIB_LINE_H + 1);
-    lv_obj_set_y(r->third, y + 2 * RA_LIB_LINE_H);
+    int y = RA_LIB_TITLE_Y + n * rh + 2;   /* the meta line, beside the cover */
+    lv_obj_set_y(r->meta, y);
+    lv_obj_set_y(r->meta_icon, y + 1);
 }
 
 static void set_now_meta(ra_library_t *ui, ra_library_row_t *r, int chapter, int playing)
@@ -680,7 +721,8 @@ static void set_now_meta(ra_library_t *ui, ra_library_row_t *r, int chapter, int
     lv_snprintf(s, sizeof(s), "Ch %d \xC2\xB7 %s", chapter + 1, playing ? "Playing" : "Paused");
     lv_label_set_text(r->meta, s);
     ra_w_text_states(r->meta, COL_INK_SOFT, COL_ON_ACCENT);
-    ra_w_icon_set(r->meta_icon, RA_ICON_NOW_READING, 16);
+    /* The icon agrees with the word: speaker while playing, pause when paused. */
+    ra_w_icon_set(r->meta_icon, playing ? RA_ICON_NOW_READING : RA_ICON_PAUSE, 16);
     ra_w_icon_states(r->meta_icon, COL_ACCENT, COL_ON_ACCENT);
     lv_obj_remove_flag(r->meta_icon, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_x(r->meta, RA_LIB_TEXT_X + 20);
@@ -764,12 +806,16 @@ static void update_row(ra_library_t *ui, int i)
 
     /* Title on up to two lines (dots after the second), so a book that was
      * never opened can still be told from one with a similar start. */
-    if(ui->marquee != r->title) lv_label_set_text(r->title, title);
+    char fit[160];
+    lv_strlcpy(r->title_full, title, sizeof(r->title_full));
+    ra_w_fit_text(fit, (int)sizeof(fit), title, FONT_ROW, RA_LIB_TEXT_W, RA_LIB_TITLE_LINES);
+    if(ui->marquee != r->title) lv_label_set_text(r->title, fit);
     lv_point_t sz;
     lv_text_get_size(&sz, title, FONT_ROW, 0, 0, RA_LIB_TEXT_W, LV_TEXT_FLAG_NONE);
     place_lines(r, sz.y > lv_font_get_line_height(FONT_ROW) ? RA_LIB_TITLE_LINES : 1);
     ra_w_text_states(r->title, broken ? COL_INK_SOFT : is_now ? COL_MARK_INK : COL_INK, COL_ON_ACCENT);
-    lv_label_set_text(r->author, author);
+    ra_w_fit_text(fit, (int)sizeof(fit), author, FONT_UI, RA_LIB_WIDE_W, 1);
+    lv_label_set_text(r->author, fit);
 
     if(is_now) {
         set_now_meta(ui, r, ui->now_chapter, ui->now_playing);
@@ -778,7 +824,8 @@ static void update_row(ra_library_t *ui, int i)
         uint32_t meta_col;
         int meta_icon;
         compute_meta(state, prog, read_raw_meta(ui, i), meta, sizeof(meta), &meta_col, &meta_icon);
-        lv_label_set_text(r->meta, meta);
+        ra_w_fit_text(fit, (int)sizeof(fit), meta, FONT_UI, RA_LIB_TEXT_W - (meta_icon >= 0 ? 20 : 0), 1);
+        lv_label_set_text(r->meta, fit);
         ra_w_text_states(r->meta, meta_col, COL_ON_ACCENT);
         if(meta_icon >= 0) {
             ra_w_icon_set(r->meta_icon, meta_icon, 16);
@@ -796,7 +843,8 @@ static void update_row(ra_library_t *ui, int i)
         char q[96], s[80];
         copy_font_safe(s, sizeof(s), snip);
         lv_snprintf(q, sizeof(q), "\xE2\x80\x9C%s\xE2\x80\x9D", s);
-        lv_label_set_text(r->third, q);
+        ra_w_fit_text(fit, (int)sizeof(fit), q, FONT_UI, RA_LIB_WIDE_W, 1);
+        lv_label_set_text(r->third, fit);
     }
     else {
         lv_label_set_text(r->third, "");

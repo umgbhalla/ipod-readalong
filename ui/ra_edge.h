@@ -6,7 +6,7 @@
  * to 12 px deep, in accent_fill, the slate of the tile), a 20 x 32 tile in accent_fill
  * with a 16 px icon in on_accent (play, pause, next_sentence, prev_sentence,
  * unavailable) sits in the dent for RA_EDGE_TILE_MS, then the edge springs
- * back. While narration is paused a static 6 x 40 accent_fill notch marks
+ * back. While narration is paused a static 6 x 40 accent notch marks
  * where the Play/Pause key is (polish spec 12). It has no icon and is
  * narrower than a fingertip so it never reads as an on-screen play button
  * (it sits in the left page margin, whose tap turns the page).
@@ -59,7 +59,7 @@ extern "C" {
 #define RA_EDGE_TILE_MS     600
 #define RA_EDGE_TICK_W      3
 #define RA_EDGE_TILE_W      20     /* visible width from the screen edge; 32 tall */
-#define RA_EDGE_TAB_W       6      /* paused notch 6 x 40 in accent_fill, no icon */
+#define RA_EDGE_TAB_W       6      /* paused notch 6 x 40 in accent (>= 3:1 on paper), no icon */
 #define RA_EDGE_TAB_H       40
 
 /* Presets from docs/ux/edge-press/presets.json, scaled for 240 px. */
@@ -91,7 +91,7 @@ typedef struct ra_edge ra_edge_t;
 
 /* Build the hidden widgets under parent (the reader root). key_y may be NULL
  * for the defaults. Colours: dent and tick ra_theme()->bezel (= ink); tile
- * ->accent_fill with a 16 px icon in ->on_accent; paused notch ->accent_fill. */
+ * ->accent_fill with a 16 px icon in ->on_accent; paused notch ->accent. */
 ra_edge_t *ra_edge_create(lv_obj_t *parent, const int key_y[RA_EDGE_KEYS]);
 void ra_edge_destroy(ra_edge_t *e);
 

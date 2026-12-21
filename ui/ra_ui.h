@@ -29,6 +29,7 @@ extern "C" {
 
 /* Geometry (docs/ux/polish-spec.md section 7.1), 240 x 432:
  *   top bar      0..44   Back "Library" 0..80 | Contents 88..188 | gear 196..240
+ *                        (panel titles elsewhere: centred on the screen in 64..176)
  *   text        52..376  page-turn margins 0..24 and 216..240 (tap = prev /
  *                        next page); the text column 24..216 is the only
  *                        target between them (no dead gap)
@@ -49,16 +50,14 @@ extern "C" {
 #define RA_UI_TARGET_GAP        8
 #define RA_UI_MARK_BAR_X        20    /* 4 px current-sentence bar 20..24 */
 #define RA_UI_MARK_BAR_W        4
-/* Browsing: chevron_up / chevron_down 20 in the left margin pointing to the
- * spoken page (up: at the column top, down: at its foot). Not a target. */
-#define RA_UI_DIR_X             2
-#define RA_UI_DIR_UP_Y          52
-#define RA_UI_DIR_DOWN_Y        356
 /* Strip errors (7.5 state 1): line 1 says what is wrong, line 2 what still
  * works. Each fits B's 144 px. */
 #define RA_UI_ERR_WRONG_AUDIO   "Audio doesn't match"
 #define RA_UI_ERR_NO_AUDIO      "No audio found"
 #define RA_UI_ERR_TEXT_ONLY     "Text only, no sound"
+/* Contents bookmark row after a 600 ms hold (section 8). */
+#define RA_UI_BM_REMOVE_ASK     "Tap again to remove"
+#define RA_UI_BM_REMOVE_KEEP    "Tap elsewhere to keep it"
 
 /* Gestures (section 13). One press is classified by how far the finger
  * travelled from where it went down:
@@ -78,12 +77,17 @@ extern "C" {
 #define RA_UI_LONG_PRESS_MS     600
 #define RA_UI_KEY_GUARD_MS      300   /* left-margin taps ignored after a key event */
 #define RA_UI_HIT_BAND          8     /* a tap within 8 px of a sentence picks it */
-#define RA_UI_NEXT_MIN_PX       24    /* the tap-below next-page zone is at least this tall */
+#define RA_UI_MIN_TAP_PX        44    /* a sentence shorter than this gets a band this tall */
+#define RA_UI_HIT_EXT_MAX       10    /* how far that band reaches past a one-line box (>= 24 px) */
+#define RA_UI_NEXT_MIN_PX       44    /* the tap-below next-page zone is at least this tall */
 #define RA_UI_NOTICE_MS         2500
 #define RA_UI_BACK_TO_MS        5000
 #define RA_UI_RESUMED_MS        3000
 #define RA_UI_COL_PAD_V         2
-#define RA_UI_PAGE_BUDGET       (RA_UI_TEXT_COL_H - 2 * RA_UI_COL_PAD_V)
+/* Text fills the column less a reserve at its foot, so the tap-below
+ * next-page zone (7.3) is a full 44 px target on every page, after the last
+ * item's own tap band. */
+#define RA_UI_PAGE_BUDGET       (RA_UI_TEXT_COL_H - 2 * RA_UI_COL_PAD_V - RA_UI_NEXT_MIN_PX - RA_UI_HIT_EXT_MAX)
 #define RA_UI_SENT_PAD_H        6
 #define RA_UI_SENT_PAD_V        4
 #define RA_UI_SENT_TEXT_W       (RA_UI_TEXT_COL_W - 2 * RA_UI_SENT_PAD_H)
@@ -343,7 +347,7 @@ struct ra_edge *ra_ui_edge(const ra_ui_t *ui);
 #define RA_UI_STRIP_NOTICE    2   /* icon + one line for 2500 ms, tap as underneath   */
 #define RA_UI_STRIP_BACK_TO   3   /* accent: "Back to where I was" for 5000 ms        */
 #define RA_UI_STRIP_BROWSING  4   /* accent: "Now reading · p N" + direction chevron  */
-#define RA_UI_STRIP_RESUMED   5   /* "Resumed · 12:04" for 3000 ms, tap plays         */
+#define RA_UI_STRIP_RESUMED   5   /* "Resumed · 12:04" for 3000 ms, a label            */
 #define RA_UI_STRIP_BOOK_END  6   /* "The end", no tap                                */
 #define RA_UI_STRIP_FOLLOWING 7   /* "Playing" / "Paused" + "0:32 left", tap = A      */
 int ra_ui_strip_state(const ra_ui_t *ui);

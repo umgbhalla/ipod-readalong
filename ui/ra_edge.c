@@ -91,6 +91,9 @@ const char *ra_edge_glyph_text(int glyph)
  * crescent over the paper read as a rendering tear. */
 static uint32_t bezel_of(const ra_palette_t *p) { return p->bezel; }
 static uint32_t tile_of(const ra_palette_t *p) { return p->accent_fill; }
+/* The paused notch is a graphic on paper, so it takes the accent role
+ * (5.9:1 light, 8.2:1 dark): accent_fill is only 2.1:1 on the dark paper. */
+static uint32_t notch_of(const ra_palette_t *p) { return p->accent; }
 
 /* The paused tab steps aside while a press shows its dent and tile. */
 static int tab_sync(ra_edge_t *e)
@@ -213,7 +216,7 @@ ra_edge_t *ra_edge_create(lv_obj_t *parent, const int key_y[RA_EDGE_KEYS])
     e->tab = lv_obj_create(parent);
     lv_obj_remove_style_all(e->tab);
     plain(e->tab);
-    lv_obj_set_style_bg_color(e->tab, lv_color_hex(tile_of(e->pal)), 0);
+    lv_obj_set_style_bg_color(e->tab, lv_color_hex(notch_of(e->pal)), 0);
     lv_obj_set_style_bg_opa(e->tab, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(e->tab, 4, 0);
     lv_obj_set_size(e->tab, RA_EDGE_TAB_W + 4, RA_EDGE_TAB_H);   /* 4 px left of the glass */
@@ -498,7 +501,7 @@ int ra_edge_apply_theme(ra_edge_t *e)
     e->pal = ra_theme();
     lv_color_t ink = lv_color_hex(bezel_of(e->pal));
     for(int k = 0; k < RA_EDGE_KEYS; k++) lv_obj_set_style_image_recolor(e->dent[k], ink, 0);
-    lv_obj_set_style_bg_color(e->tab, lv_color_hex(tile_of(e->pal)), 0);
+    lv_obj_set_style_bg_color(e->tab, lv_color_hex(notch_of(e->pal)), 0);
     lv_obj_set_style_image_recolor(e->tab_icon, lv_color_hex(e->pal->on_accent), 0);
     lv_obj_set_style_bg_color(e->tile, lv_color_hex(tile_of(e->pal)), 0);
     lv_obj_set_style_image_recolor(e->tile_label, lv_color_hex(e->pal->on_accent), 0);

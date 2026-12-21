@@ -22,7 +22,9 @@ struct ra_figure {
     lv_obj_t *root;
     lv_obj_t *back_btn, *back_label;
     lv_obj_t *fit_btn, *fit_label;     /* fit_label: the fit icon */
-    lv_obj_t *title, *title_icon, *msg_icon;
+    lv_obj_t *title, *msg_icon;
+    lv_obj_t *bottom;                  /* zoom bar: shown only with a figure */
+    lv_obj_t *msg_detail;              /* ink_soft second line under a problem */
     char title_text[24];
     lv_obj_t *body;
     lv_obj_t *img;
@@ -149,9 +151,11 @@ static void update_controls(ra_figure_t *f)
     int have = f->dsc != NULL;
     /* No figure (loading, or it does not fit in memory): nothing to zoom,
      * so the zoom and Fit controls are not shown at all. */
-    set_shown(f->fit_btn, have);
-    set_shown(f->out_btn, have);
-    set_shown(f->in_btn, have);
+    /* Fit appears only when there is something to fit back (zoomed in):
+     * at Fit it would be a disabled word told apart by colour alone. The
+     * whole zoom bar goes with the figure: no empty toolbar. */
+    set_shown(f->fit_btn, have && f->zoom > f->fit);
+    set_shown(f->bottom, have);
     set_enabled(f->fit_btn, f->fit_label, have && f->zoom > f->fit);
     set_enabled(f->out_btn, f->out_label, have && f->zoom > f->fit);
     set_enabled(f->in_btn, f->in_label, have && f->zoom < f->max && !f->view_refused);
@@ -414,10 +418,20 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     lv_obj_set_style_bg_opa(f->msg, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_ver(f->msg, 4, 0);
     lv_obj_add_flag(f->msg, LV_OBJ_FLAG_EVENT_BUBBLE);
+    f->msg_detail = lv_label_create(f->body);
+    lv_obj_remove_style_all(f->msg_detail);
+    lv_obj_set_size(f->msg_detail, RA_FIG_BODY_W - 32, LV_SIZE_CONTENT);
+    lv_obj_set_style_text_font(f->msg_detail, RA_W_FONT_UI, 0);
+    lv_obj_set_style_text_color(f->msg_detail, HEX(p->ink_soft), 0);
+    lv_obj_set_style_text_align(f->msg_detail, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(f->msg_detail, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_add_flag(f->msg_detail, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(f->msg_detail, LV_OBJ_FLAG_HIDDEN);
 
     /* Bottom bar 384..432 (surface, rule y 384): Zoom out 0..116, Zoom in
      * 124..240, 24 px icons; ink_faint and not clickable at Fit / at 4x. */
     lv_obj_t *bottom = mk_box(f->root, 0, RA_FIG_BOTTOM_Y, RA_FIG_W, RA_FIG_H - RA_FIG_BOTTOM_Y, p->surface);
+    f->bottom = bottom;
     ra_w_rule(bottom, 0, 0, RA_FIG_W);
     int bh = RA_FIG_H - RA_FIG_BOTTOM_Y;
     f->out_btn = ra_w_icon_button(bottom, 0, 0, 116, bh, RA_ICON_ZOOM_OUT, 24, p->accent, &f->out_label);
@@ -437,15 +451,14 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     if(f->note_timer) lv_timer_pause(f->note_timer);
 
     /* Top bar 0..44 (surface, rule y 43): Back 0..80 and Fit 196..240, both
-     * 44 tall. Title "Figure N" centred in 88..188, with now_reading while
-     * narration plays. */
+     * 44 tall. Title "Figure N" set like every screen title (Inter SemiBold
+     * 20, centred on the screen in 64..176); no status icon beside it. */
     lv_obj_t *bar = mk_box(f->root, 0, 0, RA_FIG_W, RA_FIG_BAR_H, p->surface);
     ra_w_rule(bar, 0, RA_FIG_BAR_H - 1, RA_FIG_W);
     int lh = lv_font_get_line_height(RA_W_FONT_UI);
-    f->title = ra_w_label(f->root, 88, (RA_FIG_BAR_H - lh) / 2, 100, lh, "", RA_W_FONT_UI, p->ink,
+    int th = lv_font_get_line_height(RA_W_FONT_TITLE);
+    f->title = ra_w_label(f->root, RA_W_TITLE_X, (RA_FIG_BAR_H - th) / 2, RA_W_TITLE_W, th, "", RA_W_FONT_TITLE, p->ink,
                           LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
-    f->title_icon = ra_w_icon(f->root, 172, (RA_FIG_BAR_H - 16) / 2, RA_ICON_NOW_READING, 16, p->accent);
-    lv_obj_add_flag(f->title_icon, LV_OBJ_FLAG_HIDDEN);
     f->back_btn = ra_w_back_button(f->root, "Back", &f->back_label);
     lv_obj_set_height(f->back_btn, RA_W_BAR_H);
     lv_obj_t *bi = lv_obj_get_child(f->back_btn, 0);
@@ -476,21 +489,25 @@ void ra_figure_destroy(ra_figure_t *f)
     lv_free(f);
 }
 
-/* The words as shown: "Not enough memory" on a line of its own, then what
- * it stops (never one word left alone on line 2); with no figure shown,
- * a last line says where Back goes. */
+/* The words as shown. Over a figure (a refused zoom): "Not enough memory"
+ * then what it stops, as a two-line note. With no figure: a head line
+ * (warn) and a plain second line in ink_soft saying what happened, under
+ * the warning icon; Back in the bar already says the way out. */
+static const char k_mem_head[] = "Not enough memory";
+static int is_mem_msg(const char *m)
+{
+    int n = (int)sizeof(k_mem_head) - 1;
+    return lv_strncmp(m, k_mem_head, (size_t)n) == 0 && m[n] == ' ';
+}
+
 static void display_text(const ra_figure_t *f, char *out, int cap)
 {
     const char *m = f->msg_text;
-    static const char head[] = "Not enough memory ";
-    int n = (int)sizeof(head) - 1;
-    int i = 0;
-    while(i < n && m[i] == head[i]) i++;
-    if(i == n && m[n]) {
-        const char *rest = m + n;
+    if(is_mem_msg(m)) {
+        const char *rest = m + sizeof(k_mem_head);
         const char *tail = lv_strcmp(rest, "to enlarge") == 0 ? " this figure" : "";
-        if(f->dsc != NULL) lv_snprintf(out, (uint32_t)cap, "Not enough memory\n%s%s", rest, tail);
-        else lv_snprintf(out, (uint32_t)cap, "Not enough memory\n%s%s\nBack returns to the book", rest, tail);
+        if(f->dsc != NULL) lv_snprintf(out, (uint32_t)cap, "%s\n%s%s", k_mem_head, rest, tail);
+        else lv_strlcpy(out, k_mem_head, (uint32_t)cap);
         return;
     }
     lv_strlcpy(out, m, (uint32_t)cap);
@@ -518,11 +535,17 @@ void ra_figure_set_message(ra_figure_t *f, const char *msg)
     if(f->note && !lv_obj_has_flag(f->note, LV_OBJ_FLAG_HIDDEN)) lv_obj_add_flag(f->note, LV_OBJ_FLAG_HIDDEN);
     if(f->note_timer) lv_timer_pause(f->note_timer);
     lv_label_set_text(f->msg, shown);
+    int detail = f->dsc == NULL && is_mem_msg(f->msg_text);
+    if(detail) {
+        lv_label_set_text(f->msg_detail, "This figure is too big to show");
+        lv_obj_remove_flag(f->msg_detail, LV_OBJ_FLAG_HIDDEN);
+    }
+    else lv_obj_add_flag(f->msg_detail, LV_OBJ_FLAG_HIDDEN);
     /* Centred in the empty body; over a shown figure the note sits at the
      * foot of the body on paper. The label is LV_SIZE_CONTENT high, so a
      * wrapped second line grows it instead of being clipped. */
     if(f->dsc != NULL) lv_obj_align(f->msg, LV_ALIGN_BOTTOM_MID, 0, -4);
-    else lv_obj_align(f->msg, LV_ALIGN_CENTER, 0, 12);
+    else lv_obj_align(f->msg, LV_ALIGN_CENTER, 0, detail ? 2 : 12);
     /* Problems carry the warning icon (rule 6); "Loading figure…" does not. */
     int warn = 0;
     for(const char *s = f->msg_text; *s && !warn; s++)
@@ -541,6 +564,11 @@ void ra_figure_set_message(ra_figure_t *f, const char *msg)
         lv_obj_move_to_index(f->msg_icon, -1);
     }
     else lv_obj_add_flag(f->msg_icon, LV_OBJ_FLAG_HIDDEN);
+    if(detail) {
+        lv_obj_update_layout(f->msg);
+        lv_obj_align_to(f->msg_detail, f->msg, LV_ALIGN_OUT_BOTTOM_MID, 0, 0);
+        lv_obj_move_to_index(f->msg_detail, -1);
+    }
 }
 
 void ra_figure_set_image(ra_figure_t *f, const lv_image_dsc_t *dsc)
@@ -593,11 +621,7 @@ void ra_figure_set_title(ra_figure_t *f, const char *title, int playing)
         lv_strlcpy(f->title_text, title, sizeof(f->title_text));
         lv_label_set_text(f->title, f->title_text);
     }
-    int hidden = lv_obj_has_flag(f->title_icon, LV_OBJ_FLAG_HIDDEN) ? 1 : 0;
-    if(hidden != (playing ? 0 : 1)) {
-        if(playing) lv_obj_remove_flag(f->title_icon, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(f->title_icon, LV_OBJ_FLAG_HIDDEN);
-    }
+    (void)playing;   /* the header names the figure only: no unexplained status icon */
 }
 
 int ra_figure_zoom(const ra_figure_t *f) { return f ? f->zoom : 0; }

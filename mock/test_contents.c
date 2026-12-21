@@ -501,8 +501,8 @@ static void check_library_playback(lv_display_t *display)
      * and the others keep theirs (book 0 already led the list). */
     assert(!lib_other_reads && ra_library_now_row(lib) == row);
     assert(!lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN) && lv_obj_get_y(row) == 0);
-    assert(lv_obj_get_y(ra_library_row(lib, 1)) == 116);
-    assert(lv_obj_get_y(ra_library_row(lib, 11)) == 11 * 116);
+    assert(lv_obj_get_y(ra_library_row(lib, 1)) == 126);
+    assert(lv_obj_get_y(ra_library_row(lib, 11)) == 11 * 126);
     ra_library_show(lib, 0);
     ra_library_show(lib, 1);
     assert(lib_other_reads && !ra_library_overflow_px(lib));

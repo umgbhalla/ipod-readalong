@@ -5,7 +5,7 @@
  *   top bar      0..240 x 0..44, surface, 1 px line rule at y 43
  *   back button  hitbox 0..80 x 0..44: back icon (accent) at 8..28, label from x 30
  *   icon button  hitbox 44 x 44 (or any size), one icon centred
- *   screen title Inter SemiBold 20, ink, centred in 88..188 (every screen)
+ *   screen title Inter SemiBold 20, ink, centred on the screen in 64..176 (every screen)
  *   segment      44 tall, surface + 1 px line_strong border, radius 6;
  *                selected (LV_STATE_CHECKED) = accent_fill, on_accent content
  *
@@ -43,8 +43,8 @@ extern "C" {
 #define RA_W_BAR_H     44
 #define RA_W_BACK_W    80
 #define RA_W_TITLE_R   224     /* legacy: panel titles used to end here */
-#define RA_W_TITLE_X   88      /* screen titles: centred in the middle slot 88..188 */
-#define RA_W_TITLE_W   100
+#define RA_W_TITLE_X   64      /* screen titles: centred on the screen in 64..176 */
+#define RA_W_TITLE_W   112     /* (clears "Back" ink, ends x 63, and the gear / Fit at 196) */
 #define RA_W_FONT_TITLE (&ra_font_head20)
 #define RA_W_SEG_H     44
 #define RA_W_SEG_R     6
@@ -86,6 +86,11 @@ lv_obj_t *ra_w_icon_button(lv_obj_t *parent, int x, int y, int w, int h, int ico
                            uint32_t color, lv_obj_t **out_icon);
 /* Panel title, right-aligned to x 224 on a top bar (title font, ink). */
 lv_obj_t *ra_w_panel_title(lv_obj_t *bar, const char *text);
+/* Fit text into max_lines lines of width px (broken where an LVGL WRAP
+ * label would break them); when it does not fit, the last line is cut at a
+ * word and ends in a real ellipsis "…" (never ASCII "..."). Returns 1 when
+ * it cut. Use with a CLIP or WRAP label. */
+int ra_w_fit_text(char *out, int cap, const char *text, const lv_font_t *font, int width, int max_lines);
 
 /* Segment (Settings): text and/or icon, see header. */
 lv_obj_t *ra_w_segment(lv_obj_t *parent, int x, int y, int w, const char *text,

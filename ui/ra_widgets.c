@@ -1,5 +1,6 @@
 /* ra_widgets.c — shared chrome components, see ra_widgets.h. */
 #include "ra_widgets.h"
+#include "src/misc/lv_text_private.h"   /* the line breaks lv_label uses */
 
 #define HEX(c) lv_color_hex(c)
 #define PAL (ra_theme())
@@ -199,8 +200,8 @@ lv_obj_t *ra_w_icon_button(lv_obj_t *parent, int x, int y, int w, int h, int ico
 lv_obj_t *ra_w_panel_title(lv_obj_t *bar, const char *text)
 {
     /* Every screen names itself the same way: Inter SemiBold 20, centred
-     * in the middle slot 88..188 (the slot of the reader's Contents button
-     * and the figure title), whatever the book font. */
+     * on the screen (x 120) in 64..176, whatever the book font, with or
+     * without a Back button on its left. */
     const lv_font_t *f = RA_W_FONT_TITLE;
     int lh = lv_font_get_line_height(f);
     return ra_w_label(bar, RA_W_TITLE_X, (RA_W_BAR_H - lh) / 2, RA_W_TITLE_W, lh, text, f, PAL->ink,
@@ -267,6 +268,43 @@ int ra_w_set_checked(lv_obj_t *btn, int on)
 lv_obj_t *ra_w_rule(lv_obj_t *parent, int x, int y, int w)
 {
     return ra_w_box(parent, x, y, w, 1, PAL->line, LV_OPA_COVER);
+}
+
+int ra_w_fit_text(char *out, int cap, const char *text, const lv_font_t *font, int width, int max_lines)
+{
+    if(out == NULL || cap < 8) return 0;
+    if(text == NULL) text = "";
+    if(max_lines < 1) max_lines = 1;
+    lv_text_attributes_t attrs;
+    lv_text_attributes_init(&attrs);
+    attrs.max_width = width;
+    /* Keep whole lines as LVGL's WRAP would break them... */
+    const char *p = text;
+    for(int line = 0; line < max_lines - 1 && *p; line++) {
+        uint32_t n = lv_text_get_next_line(p, LV_TEXT_LEN_MAX, font, NULL, &attrs);
+        if(n == 0) break;
+        p += n;
+    }
+    uint32_t last = *p ? lv_text_get_next_line(p, LV_TEXT_LEN_MAX, font, NULL, &attrs) : 0;
+    if(p[last] == '\0' && (int)lv_strlen(text) < cap) {
+        lv_strlcpy(out, text, (size_t)cap);
+        return 0;
+    }
+    /* ...then cut the last one at a word that leaves room for "…". */
+    static const char ell[] = "\xE2\x80\xA6";
+    int head = (int)(p - text);
+    if(head > cap - 8) head = cap - 8;
+    while(head > 0 && ((unsigned char)text[head] & 0xC0) == 0x80) head--;
+    lv_memcpy(out, text, (size_t)head);
+    attrs.max_width = width - ra_w_text_w(ell, font);
+    uint32_t k = attrs.max_width > 0 ? lv_text_get_next_line(p, LV_TEXT_LEN_MAX, font, NULL, &attrs) : 0;
+    int m = (int)k;
+    while(m > 0 && (p[m - 1] == ' ' || p[m - 1] == '\n' || p[m - 1] == ',' || p[m - 1] == ';')) m--;
+    if(head + m + 4 > cap) m = cap - head - 4;
+    while(m > 0 && ((unsigned char)p[m] & 0xC0) == 0x80) m--;
+    lv_memcpy(out + head, p, (size_t)m);
+    lv_memcpy(out + head + m, ell, sizeof(ell));
+    return 1;
 }
 
 int ra_w_text_w(const char *text, const lv_font_t *font)
