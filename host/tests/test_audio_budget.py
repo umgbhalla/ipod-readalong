@@ -133,6 +133,33 @@ class BudgetTests(unittest.TestCase):
             with self.subTest(broken=broken):
                 self.assertTrue(ab.power(early + broken)["errors"])
 
+    def test_background_service_battery_is_a_foreground_interval(self):
+        first = 4100 << 16 | 14 << 8
+        last = 4000 << 16 | 12 << 8 | 1
+        initial = [("P8BTIME", 0xfffffff0, 0), ("P8BATT", first, first)]
+        final = [("P8BTIME", 0xfffffff0, 60000), ("P8BATT", first, last)]
+        trace = initial + [("RAHSPAN", 40000, 39555), ("RAOPEN", 0, 0x80000000)] + final
+        result = ab.power(trace)
+        self.assertEqual(result, dict(errors=[], source="p8_foreground", reports=2,
+                                      wall_ms=60000, charger_states=[0, 1],
+                                      first=dict(mv=4100, level=14, charger=0),
+                                      last=dict(mv=4000, level=12, charger=1)))
+        # A wrapped ring can start inside an old pair. The last pair is self-contained.
+        self.assertEqual(ab.power(trace[1:]), dict(result, reports=1))
+        for reset in ("P8ATTACH", "P8LOCAL", "RAOPEN"):
+            self.assertTrue(ab.power(trace + [(reset, 120, 1)])["errors"])
+        self.assertTrue(ab.power(trace + initial)["errors"])
+        self.assertEqual(ab.power(trace + initial + final), result)
+        local = [("RAHSPAN", 10000, 10000), ("RABATT", first, first), ("RACUM", 400, 180)]
+        self.assertEqual(ab.power(trace + [("P8LOCAL", 60000, 1)] + local), ab.power(local))
+        for bad in (initial, final[:1], initial + final[::-1], trace + final,
+                    initial + [("P8BTIME", 42, 60), final[1]], final + local,
+                    initial + [final[0], ("P8BATT", first, 0)],
+                    initial + [final[0], ("P8BATT", last, last)],
+                    [("P8BTIME", 0, 60000), ("P8BATT", first, 3800 << 16 | 16 << 8)]):
+            with self.subTest(bad=bad):
+                self.assertTrue(ab.power(bad)["errors"])
+
     def test_guest(self):
         r = ab.budget(fixture("refill"))
         self.assertEqual([], r["errors"])

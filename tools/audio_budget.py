@@ -265,29 +265,65 @@ def soak(entries, events):
     return result
 
 
+def _battery(word):
+    return dict(mv=word >> 16, level=(word >> 8) & 255, charger=word & 255)
+
+
+def _service_power(rows):
+    """Only the attached app sampled the PMU. No service CPU counter is available."""
+    if len(rows) % 2 or any(row[0] != ("P8BTIME", "P8BATT")[i % 2] for i, row in enumerate(rows)):
+        return {"errors": ["need complete P8BTIME/P8BATT pairs"]}
+    start, first = rows[0][1], _battery(rows[1][1])
+    chargers = {first["charger"]}
+    errors = set()
+    elapsed = -1
+    for i in range(0, len(rows), 2):
+        (_, base, now), (_, initial, latest) = rows[i:i+2]
+        last = _battery(latest)
+        if base != start or _battery(initial) != first or (not now and first != last):
+            errors.add("P8 battery baseline changed")
+        if now <= elapsed:
+            errors.add("invalid P8 sample time")
+        if any(not b["mv"] or b["level"] > 15 for b in (first, last)):
+            errors.add("invalid battery reading")
+        chargers.add(last["charger"])
+        elapsed = now
+    if not elapsed:
+        errors.add("only one P8 battery sample")
+    return dict(errors=sorted(errors), source="p8_foreground", reports=len(rows) // 2,
+                wall_ms=elapsed, first=first, last=last, charger_states=sorted(chargers))
+
+
 def power(entries):
-    """Summarize the worker and PMU since the last open, even after trace wrap."""
+    """Report the local worker or P8 foreground readings, even after trace wrap."""
     order = ("RAHSPAN", "RABATT", "RACUM")
-    rows = []
+    rows, service = [], []
     for tag, a, b in entries:
-        if tag == "RAOPEN" and b != 0x80000000:
+        if ((tag == "RAOPEN" and b != 0x80000000) or
+                tag in ("P8OPEN", "P8ATTACH", "P8LOCAL")):
             rows.clear()
+            service.clear()
+        elif tag == "P8BTIME" or (service and tag == "P8BATT"):
+            if tag == "P8BTIME" and not b:  # first save after play or resume
+                service.clear()
+            service.append((tag, a, b))
         elif tag == order[0] or (rows and tag in order):
             rows.append((tag, a, b))
+    if service:
+        if any(tag in ("RABATT", "RACUM") for tag, _, _ in rows):
+            return {"errors": ["mixed service and local power reports"]}
+        return _service_power(service)
     if not rows or len(rows) % 3 or any(r[0] != order[i % 3] for i, r in enumerate(rows)):
         return {"errors": ["need complete RAHSPAN/RABATT/RACUM worker reports"]}
 
-    def battery(word):
-        return dict(mv=word >> 16, level=(word >> 8) & 255, charger=word & 255)
-
     errors = set()
-    first = battery(rows[1][1])
+    first = _battery(rows[1][1])
     chargers = {first["charger"]}
     elapsed = sampled = busy = passes = 0
     for i in range(0, len(rows), 3):
         (_, now, at), (_, base, latest), (_, ms, count) = rows[i:i + 3]
-        last = battery(latest)
-        if battery(base) != first:
+        last = _battery(latest)
+        if _battery(base) != first:
             errors.add("battery baseline changed")
         if any(not b["mv"] or b["level"] > 15 for b in (first, last)):
             errors.add("invalid battery reading")
@@ -310,7 +346,7 @@ def main():
     kind = parser.add_mutually_exclusive_group()
     kind.add_argument("--steady-only", action="store_true", help="omit startup check for older traces")
     kind.add_argument("--heap", action="store_true", help="grade heap reports since the last audio open")
-    kind.add_argument("--power", action="store_true", help="summarize worker occupancy and PMU readings")
+    kind.add_argument("--power", action="store_true", help="show PMU readings and local worker occupancy when available")
     kind.add_argument("--soak-events", type=Path, metavar="CSV",
                       help="check a continuous two-hour heap trace and its mixer CSV or CSV.gz")
     kind.add_argument("--seek-events", type=Path, metavar="CSV",
