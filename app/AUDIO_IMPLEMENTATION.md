@@ -376,9 +376,11 @@ No new voice, decoder seek or wall clock is needed. Up to six pulls fit in
 the three slots. The eight mapping entries cover those pulls, the audible
 speed and a pending change. Repeated requests at one boundary replace
 the last one. Seeking or restarting clears the old windows and mappings.
-At 2x, prepare an extra half block on cold start. One worker pull can then
-link the second block within the first 320 ms. A playing seek still stages
-only the first replacement block.
+At 2x, prepare half the successor on cold start. Start the voice before
+finishing that block. If at least one slice of the first block remains
+at a verified mixer position, link the successor immediately. Otherwise
+leave it ready for the worker's normal queue check. A playing seek still
+stages only the first replacement block. A resume uses the quiet handoff.
 
 ## Trace tags (`hb_trace_log`, ≤8 chars)
 

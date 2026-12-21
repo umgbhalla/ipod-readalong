@@ -923,12 +923,14 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
         return 1;
     }
 
-    /* At 2x one pull can use the whole tick budget. Prepare one extra
-     * slice on a cold start so the first worker tick can publish NEXT.
+    /* At 2x a pull can use the whole tick budget. Split the next block
+     * across the first play call so its second half doesn't delay sound.
      * Never wait for an additional slot or extend a playing seek. */
+    int prime = -1;
     if ((flags & RA_OUT_PRIME_NEXT) && !replacing && !g_quiet_armed && !s_source_done) {
         for (int i = 0; i < SLOTS; ++i) {
             if (g_slot[i].state == SLOT_FREE && g_slot[i].pcm) {
+                prime = i;
                 build_step(&g_slot[i]);
                 break;
             }
@@ -984,6 +986,10 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
             return 0;
         }
     }
+    /* A slow first decode or a mixer that hasn't taken the voice yet
+     * leaves the successor READY. The worker rechecks the head first. */
+    if (prime >= 0 && build_step(&g_slot[prime]) && ra_out_confirmed_lead() >= CHUNK_FRAMES)
+        chain_slot(prime);
     if (replacing) RA_TRACE("RAHAND", left, hb_time_uptime_us() - unlink_us);
     return 1;
 }

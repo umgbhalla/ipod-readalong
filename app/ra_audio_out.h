@@ -45,7 +45,7 @@ int  ra_out_acquire(uint32_t sample_rate);
  * quiet block if the output was paused). Returns 1 on success. */
 #define RA_OUT_FADE_IN    1u
 #define RA_OUT_MONO_44100 2u
-#define RA_OUT_PRIME_NEXT 4u  /* prepare the first slice of the second block before play */
+#define RA_OUT_PRIME_NEXT 4u  /* on cold start, split a successor across the first play */
 int  ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
                   unsigned flags);
 

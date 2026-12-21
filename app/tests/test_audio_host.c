@@ -1190,6 +1190,17 @@ static void t_speed(const pkg_t *pk)
         run_begin(&r, 0, 0);
         r.percent = percent;
         CHECK(ra_audio_start_at(0), "speed start");
+        if (percent == 200) {
+            ra_out_stats_t primed = ostats();
+            CHECK(primed.queued == 2 && primed.links == 1 && !primed.unknown_links,
+                  "cold double speed: %u queued, %u/%u unconfirmed",
+                  primed.queued, primed.unknown_links, primed.links);
+            /* The first real draw can delay the worker past the 320 ms
+             * boundary. The mixer must already have its successor. */
+            sim_advance(340000u);
+            CHECK(g_plays == 1 && ra_out_confirmed_lead() > 0,
+                  "cold double speed ran out during first draw");
+        }
         drive_t d = drive_default();
         d.stall_us = 150000;
         drive_res_t res = {0};
@@ -1246,6 +1257,25 @@ static void t_speed(const pkg_t *pk)
     drive_res_t res = {0};
     drive(pk, &r, &d, 4500000u, &res);
     CHECK(!res.pos_bad && !res.pos_nonmono, "resumed double-speed position");
+    check_speed_pcm(pk, &r);
+    ra_audio_close();
+
+    /* The voice's counter can still name an old descriptor immediately
+     * after play. Keep the finished successor for the first fresh tick. */
+    sim_reset();
+    CHECK(ra_audio_open(pk->root, &pk->info) && ra_audio_set_speed(200), "stale startup open");
+    run_begin(&r, 0, 0);
+    r.percent = 200;
+    cfg.stale_desc = 1;
+    CHECK(ra_audio_start_at(0), "stale startup play");
+    CHECK(ostats().queued == 1 && !ostats().links, "linked without startup confirmation");
+    cfg.stale_desc = 0;
+    ra_audio_tick();
+    CHECK(ostats().queued == 2 && ostats().links == 1 && !ostats().unknown_links,
+          "first fresh tick did not link the prepared successor");
+    memset(&res, 0, sizeof res);
+    drive(pk, &r, &d, 2100000u, &res);
+    CHECK(!res.pos_bad && !res.pos_nonmono && g_plays == 1, "stale startup recovery");
     check_speed_pcm(pk, &r);
     ra_audio_close();
 
