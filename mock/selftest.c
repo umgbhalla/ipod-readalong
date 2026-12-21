@@ -10087,6 +10087,8 @@ static void step_vocalizer(st_t *st, const app_opts_t *base)
     for(int vt = 0; vt < 3; vt++) {
         int theme = voc_themes[vt];
         const char *tn = theme == APP_THEME_CLASSIC ? "classic" : theme == APP_THEME_DARK ? "dark" : "light";
+        st_rm_rf_sandbox(statedir);       /* each theme starts unread */
+        ensure_dir(statedir);
         app_opts_t ao = *base;
         ao.package_dir = NULL;
         ao.library_dir = booksdir;
@@ -10237,16 +10239,72 @@ static void step_vocalizer(st_t *st, const app_opts_t *base)
         snprintf(shot, sizeof(shot), "41_voice_next_chapter_%s", tn);
         st_shot(st, app, shot);
 
+        /* A chapter chosen in Contents while the voice speaks: the voice
+         * reads on from the top of that chapter (it used to stop). Real taps:
+         * state bar, the drawer's Contents row, the chapter row. */
+        int jump = app_chapter_index(app) + 1 < chapters ? app_chapter_index(app) + 1 : 0;
+        int starts_before = starts;
+        voc_drawer_tap(st, app, RA_UI_BTN_DRAWER_TOGGLE);
+        advance_ms(st, app, 400);
+        st_check(st, ra_ui_drawer_open(ui), "the drawer's Contents row opens Contents while the voice speaks");
+        voc_tap_obj(app, ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE + jump));
+        advance_ms(st, app, 50);
+        app_voice(app, &vs, &vi, &starts, &joins);
+        st_check(st, app_chapter_index(app) == jump && starts == starts_before + 1 && vi == 0 &&
+                     (vs == APP_SAY_PREPARING || vs == APP_SAY_PLAYING) && app_state(app)->playing,
+                 "Contents jump to chapter %d keeps the voice going from its top (chapter %d, starts %d->%d, "
+                 "sentence %d, state %d)", jump + 1, app_chapter_index(app) + 1, starts_before, starts, vi, vs);
+        advance_ms(st, app, 600);
+        st_check(st, !ra_ui_drawer_open(ui), "Contents closes once the chosen chapter is ready");
+        for(int t = 0; t < 30000 && vi < 2; t += 100) {
+            advance_ms(st, app, 100);
+            app_voice(app, &vs, &vi, &starts, &joins);
+        }
+        ui_settle(st, app);
+        st_check(st, vs == APP_SAY_PLAYING && vi >= 2 && ra_ui_highlighted_sentence(ui) == vi,
+                 "the voice reads the chosen chapter (sentence %d, state %d, hl %d)", vi, vs,
+                 ra_ui_highlighted_sentence(ui));
+        snprintf(shot, sizeof(shot), "41_voice_contents_jump_%s", tn);
+        st_shot(st, app, shot);
+        int left_ch = app_chapter_index(app), left_at = vi;
+
         /* Library (the left-edge swipe) stops the voice (as the device's Library does). */
         SWIPE_FAST(app, 4, 200, 140, 204);
         advance_ms(st, app, 600);
         app_voice(app, &vs, &vi, &starts, &joins);
         st_check(st, app_library_in_library(app) && app_ui(app) == NULL && vs == APP_SAY_IDLE,
                  "Library closes the voice book and stops speech (state %d)", vs);
+
+        /* Spec: tapping a book opens it where you left it. The voice book
+         * reopens at the chapter and sentence it stopped on, waits for Play,
+         * and Play speaks that sentence. */
+        vrow = app_library_row(app, 1);
+        st_check(st, vrow && lib_row_label_prefix(vrow, "iPod voice \xC2\xB7 ", 14) != NULL,
+                 "the voice row shows its progress after reading");
+        voc_tap_obj(app, vrow);
+        advance_ms(st, app, 400);
+        ui = ui_of(app);
+        if(st_check(st, ui != NULL && app_is_vocalizer(app), "the voice row reopens the reader")) {
+            ui_settle(st, app);
+            app_voice(app, &vs, &vi, &starts, &joins);
+            st_check(st, app_chapter_index(app) == left_ch && vs == APP_SAY_IDLE &&
+                         ra_ui_highlighted_sentence(ui) == left_at && ra_ui_row_in_view(ui, left_at),
+                     "reopened at chapter %d sentence %d (chapter %d, state %d, hl %d)", left_ch + 1, left_at,
+                     app_chapter_index(app) + 1, vs, ra_ui_highlighted_sentence(ui));
+            snprintf(shot, sizeof(shot), "41_voice_reopened_%s", tn);
+            st_shot(st, app, shot);
+            st_check(st, app_key_press(app, APP_KEY_TOGGLE, 0) == APP_KEY_ACT_PLAY, "the play/pause key plays the reopened voice book");
+            advance_ms(st, app, 450);
+            app_voice(app, &vs, &vi, &starts, &joins);
+            st_check(st, vs == APP_SAY_PLAYING && vi == left_at && ra_ui_highlighted_sentence(ui) == left_at,
+                     "Play speaks the saved sentence %d (sentence %d, state %d)", left_at, vi, vs);
+            SWIPE_FAST(app, 4, 200, 140, 204);
+            advance_ms(st, app, 600);
+        }
         ptr_detach();
         app_destroy(app);
     }
-    st_step_end(st, id, fb, NULL, "voice book: library badge, play, follow, tap, keys, scroll, pause, read on");
+    st_step_end(st, id, fb, NULL, "voice book: library badge, play, follow, tap, keys, scroll, pause, read on, Contents jump, reopen where left");
 }
 
 int selftest_run(const selftest_opts_t *opts)
@@ -10308,6 +10366,13 @@ int selftest_run(const selftest_opts_t *opts)
         else if(strcmp(only, "classic") == 0) step_classic(&st, &base);
         else step_search(&st, &base);
         st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps)", st.failures ? "FAIL" : "PASS", st.checks, st.failures, st.steps);
+        return st.failures ? 1 : 0;
+    }
+    /* RA_SELFTEST_ONLY=voice runs just the Vocalizer step (iteration). */
+    if(only != NULL && strcmp(only, "voice") == 0) {
+        step_vocalizer(&st, &base);
+        st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps, only %s)", st.failures ? "FAIL" : "PASS", st.checks,
+               st.failures, st.steps, only);
         return st.failures ? 1 : 0;
     }
     /* RA_SELFTEST_ONLY=words runs just the word underline step (iteration). */
