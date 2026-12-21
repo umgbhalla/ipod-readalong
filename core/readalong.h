@@ -65,6 +65,10 @@ typedef struct {
      * turns to page p once that share of the sentence's narration is spoken. */
     uint32_t page_offset[RA_MAX_PAGES];
     uint16_t page_frac[RA_MAX_PAGES];
+    /* F12 scrolling reader: each item's row height in the continuous
+     * chapter column (px, padding included), written by the UI layout pass
+     * with the page map; 0 until a layout ran. */
+    uint32_t sentence_h[RA_MAX_SENTENCES];
     ra_cue_t cues[RA_MAX_CUES];
 } ra_chapter_t;
 
@@ -78,6 +82,7 @@ typedef struct {
     const uint8_t *figure_slot;  /* borrowed for this pass, NULL for plain text */
     const struct ra_inline_map *inline_map;  /* image rows (ui/ra_inline.h), NULL for none */
     uint16_t starts[RA_MAX_SENTENCES];
+    uint32_t heights[RA_MAX_SENTENCES];   /* F12 column row heights */
     uint32_t offsets[RA_MAX_PAGES];
     uint16_t fracs[RA_MAX_PAGES];
 } ra_pagination_t;

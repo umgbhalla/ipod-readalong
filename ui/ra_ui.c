@@ -57,15 +57,21 @@ typedef struct {
     int id;
 } btn_ctx_t;
 
+/* One pooled row label of the scrolling column (F12). */
 typedef struct {
-    int sentence;
+    int sentence;    /* the row it shows, -1 free (hidden) */
     lv_obj_t *obj;
     lv_obj_t *icon;  /* figure rows: the figure icon */
     lv_obj_t *chev;  /* figure rows: the chevron at the right */
     int figure;      /* F2 marker row: never highlighted, opens the viewer */
-    int inl_h;       /* inline image row: fixed label height, 0 = text */
-    int cont;        /* F10: the rest of a sentence begun on the page before */
+    int h;           /* height set on the label (the row's measured height) */
+    int img;         /* inline image row (an empty label holds the image) */
 } page_label_t;
+
+/* Motion modes of the column (one timer, only while something moves). */
+#define MO_NONE  0
+#define MO_FLING 1   /* momentum after a flick */
+#define MO_ANIM  2   /* ease-out glide (follow) or bounce back (overscroll) */
 
 /* Top bar: Back 0..80 | 8 | Contents 88..188 | 8 | gear 196..240. */
 #define MENU_BTN_X     88
@@ -78,7 +84,7 @@ typedef struct {
 #define CHAPTER_ROWS   11
 #define CROW_SUB_Y     50
 #define BM_HEADER_H    36
-#define BM_MARKS       8
+#define BM_MARKS       RA_UI_MAX_BOOKMARKS
 #define BM_MARK_X      (RA_UI_TEXT_COL_X + RA_UI_TEXT_COL_W)   /* 224..240, the right margin */
 #define LIST_Y         (RA_UI_HEADER_H + RA_UI_TARGET_GAP)   /* 8 px from Back (rule 2) */
 
@@ -100,7 +106,9 @@ struct ra_ui {
     lv_obj_t *gear_btn;
 
     /* reader */
-    lv_obj_t *text_area;
+    lv_obj_t *text_area;        /* the fixed 240 x 324 viewport (tap target) */
+    lv_obj_t *col;              /* F12: the chapter column, moved by the scroll */
+    lv_obj_t *sbar;             /* F12: thin scroll position bar */
     lv_obj_t *mark_bar;         /* 4 px current-sentence bar 20..24 */
     lv_obj_t *bm_mark[BM_MARKS];
     int marks_page, marks_serial;
@@ -193,6 +201,16 @@ struct ra_ui {
         int tr;             /* F11: 0 undecided, 1 this press drags a transition, 2 none */
         int tr_kind;        /* RA_TR_* while tr == 1 */
         int tr_lib_hidden;  /* the Library root was hidden before its snapshot */
+        int in_col;         /* F12: the press went down on the text column */
+        int scroll;         /* F12: this press drags the column */
+        int axis;           /* F12: past the slop, the press chose its axis (once) */
+        int stopped;        /* F12: this press stopped a fling: never a tap */
+        int32_t scroll0;    /* column offset when the drag started */
+        int32_t anchor_y;   /* finger y when the drag started */
+        int32_t at_press;   /* column offset when the finger went down */
+        int32_t vy[4];      /* last finger samples (y, tick) for the fling speed */
+        uint32_t vt[4];
+        int vn;
     } sw;
     ra_ui_swipe_stats_t swipe_stats;
 
@@ -205,12 +223,37 @@ struct ra_ui {
     ra_inline_view_t *inl;
     int chapter_serial;
     int built_serial;
-    int built_page;
-    int label_count;
-    int label_capacity;
-    page_label_t page_labels[RA_MAX_SENTENCES];
+    int label_count;            /* rows bound now */
+    int label_capacity;         /* labels created (the pool) */
+    page_label_t page_labels[RA_UI_MAX_LIVE_ROWS];
     int highlighted;
-    int layout_overflow_px;
+    /* F12 column */
+    int32_t row_y[RA_MAX_SENTENCES + 1];   /* item tops in the column, gaps included */
+    int32_t col_h, scroll, scroll_max;
+    int col_serial, layout_serial;
+    int first_row;
+    int img_dirty;
+    int seek_target;            /* a tapped sentence the backend has not reported yet, -1 */
+    int paused_by_scroll;       /* follow was paused by a drag (rejoins if still in view) */
+    int menu_key, menu_form;
+    struct {
+        lv_timer_t *timer;
+        int mode;               /* MO_* */
+        uint32_t t_last;
+        int64_t pos_m;          /* fling position in milli-px */
+        int32_t v;              /* fling speed, px/s (+ = toward the end) */
+        int32_t an_from, an_to;
+        uint32_t an_t0, an_ms;
+        int an_kind;            /* RA_UI_SCROLL_GLIDE or RA_UI_SCROLL_FINGER (bounce) */
+    } mo;
+    struct {
+        int on, kind;
+        uint32_t frames, first, last, worst;
+        int32_t min_lead, y0, dist;
+    } ep;
+    ra_ui_scroll_stats_t scroll_stats;
+    uint32_t stat_binds, stat_pool_full;
+    int stat_live_max;
     char book_title[RA_TITLE_CAP];
     int chrome_open;
     uint32_t chrome_tick;
@@ -231,7 +274,7 @@ static void ui_status(ra_ui_t *ui, const char *text)
     if(ui->cbs.status) ui->cbs.status(ui->cbs.ctx, text);
 }
 
-static uint32_t page_count_of(const ra_ui_t *ui)
+static __attribute__((unused)) uint32_t page_count_of(const ra_ui_t *ui)
 {
     if(!ui->chapter || ui->chapter->page_count <= 0) return 0;
     return (uint32_t)ui->chapter->page_count;
@@ -366,6 +409,8 @@ static void back_timer_cb(lv_timer_t *t);
 static void resumed_timer_cb(lv_timer_t *t);
 static void bm_prompt_timer_cb(lv_timer_t *t);
 static void chapter_scroll_cb(lv_event_t *e);
+static void motion_stop(ra_ui_t *ui);
+static int32_t follow_target(const ra_ui_t *ui, int s, int force);
 static void refresh_bookmark_rows(ra_ui_t *ui);
 static void refresh_figure_rows(ra_ui_t *ui);
 static int bookmark_index(const ra_ui_t *ui, int chapter, int sentence);
@@ -521,33 +566,34 @@ static void build_top_bar(ra_ui_t *ui)
 
 static void build_reader(ra_ui_t *ui)
 {
-    /* The text column is ONE clickable container the full screen width
-     * (0..240): taps resolve by the finger's y (section 7.3), so sentence
-     * labels are not targets and the 16 px of paper beside the text belong
-     * to the sentence at that height. Text is set in 16..224. Pages turn by
-     * swipe only. */
+    /* The text area is ONE clickable viewport the full screen width
+     * (0..240, 52..376): taps resolve by the finger's y (section 7.3), so
+     * sentence labels are not targets and the 16 px of paper beside the
+     * text belong to the sentence at that height. Inside it the chapter
+     * column (F12) scrolls vertically under the finger; text is set in
+     * 16..224. */
     ui->text_area = ra_w_box(ui->root, 0, RA_UI_TEXT_COL_Y, RA_UI_W,
                              RA_UI_TEXT_COL_H, COL_PAPER, LV_OPA_TRANSP);
     lv_obj_add_flag(ui->text_area, LV_OBJ_FLAG_CLICKABLE);
     bubble(ui->text_area);
-    lv_obj_set_style_pad_left(ui->text_area, RA_UI_TEXT_COL_X, 0);
-    lv_obj_set_style_pad_right(ui->text_area, RA_UI_W - RA_UI_TEXT_COL_X - RA_UI_TEXT_COL_W, 0);
-    lv_obj_set_style_pad_top(ui->text_area, RA_UI_COL_PAD_V, 0);
-    lv_obj_set_style_pad_bottom(ui->text_area, RA_UI_COL_PAD_V, 0);
-    lv_obj_set_style_pad_row(ui->text_area, RA_UI_SENT_GAP, 0);
-    lv_obj_set_flex_flow(ui->text_area, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(ui->text_area, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_add_event_cb(ui->text_area, text_area_event_cb, LV_EVENT_ALL, ui);
 
+    ui->col = ra_w_box(ui->text_area, 0, 0, RA_UI_W, RA_UI_TEXT_COL_H, COL_PAPER, LV_OPA_TRANSP);
+    lv_obj_add_flag(ui->col, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(ui->col, LV_OBJ_FLAG_GESTURE_BUBBLE);
+
     /* Highlight bar (12..16) and bookmark marks (224..240) live in the side
-     * margins above the column, never targets themselves. */
-    int y = RA_UI_TEXT_COL_Y;
-    ui->mark_bar = ra_w_box(ui->root, RA_UI_MARK_BAR_X, y, RA_UI_MARK_BAR_W, 20, COL_MARK_BAR, LV_OPA_COVER);
+     * margins of the column, never targets themselves. */
+    ui->mark_bar = ra_w_box(ui->col, RA_UI_MARK_BAR_X, 0, RA_UI_MARK_BAR_W, 20, COL_MARK_BAR, LV_OPA_COVER);
     lv_obj_add_flag(ui->mark_bar, LV_OBJ_FLAG_HIDDEN);
     for(int i = 0; i < BM_MARKS; i++) {
-        ui->bm_mark[i] = ra_w_icon(ui->root, BM_MARK_X, y, RA_ICON_BOOKMARK, 16, COL_ACCENT);
+        ui->bm_mark[i] = ra_w_icon(ui->col, BM_MARK_X, 0, RA_ICON_BOOKMARK, 16, COL_ACCENT);
         lv_obj_add_flag(ui->bm_mark[i], LV_OBJ_FLAG_HIDDEN);
     }
+    ui->sbar = ra_w_box(ui->root, RA_UI_SCROLLBAR_X, RA_UI_TEXT_COL_Y, RA_UI_SCROLLBAR_W, RA_UI_SCROLLBAR_MIN_H,
+                        COL_INK_FAINT, LV_OPA_COVER);
+    lv_obj_set_style_radius(ui->sbar, RA_UI_SCROLLBAR_W / 2, 0);
+    lv_obj_add_flag(ui->sbar, LV_OBJ_FLAG_HIDDEN);
     ui->marks_page = -1;
     ui->marks_serial = -1;
     ui->pressed_sentence = -1;
@@ -718,8 +764,12 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     ra_ui_t *ui = lv_malloc_zeroed(sizeof(*ui));
     if(ui == NULL) return NULL;
     ui->cbs = *cbs;
-    ui->built_page = -1;
     ui->built_serial = -1;
+    ui->col_serial = -1;
+    ui->seek_target = -1;
+    ui->menu_key = -1;
+    ui->scroll_stats.min_lead_ever_ms = -1;
+    ui->scroll_stats.min_lead_ms = -1;
     ui->highlighted = -1;
     ui->scrolled_cur = -1;
     ui->chapter_btn_count = 0;
@@ -772,6 +822,7 @@ void ra_ui_destroy(ra_ui_t *ui)
     if(ui == NULL) return;
     /* A drag still bound to this reader ends; a completed slide settles on. */
     if(ui->sw.tr == 1 && ra_trans_dragging()) ra_trans_abort();
+    motion_stop(ui);
     lv_timer_t **timers[4] = { &ui->notice_timer, &ui->back_timer, &ui->resumed_timer, &ui->bm_prompt_timer };
     for(int i = 0; i < 4; i++) {
         if(*timers[i]) lv_timer_delete(*timers[i]);
@@ -790,80 +841,32 @@ void ra_ui_destroy(ra_ui_t *ui)
     lv_free(ui);
 }
 
-/* ---- Pagination using real LVGL text metrics ----------------------------- */
+/* ---- Column layout using real LVGL text metrics --------------------------- */
 
 static int item_padding(int para)
 {
     return 2 * RA_UI_SENT_PAD_V + (para ? RA_UI_PARA_EXTRA : 0);
 }
 
-/* Kerning can change at a page cut. LVGL measures the last character
- * against the next one, but the label ends at the cut. Recheck that
- * last line with the same terminator when counting and showing pages. */
-static uint32_t page_line(const char *text, lv_text_attributes_t *attrs, int last)
-{
-    uint32_t n = lv_text_get_next_line(text, LV_TEXT_LEN_MAX, ra_font_body, NULL, attrs);
-    if(!last || !n || !text[n]) return n;
-    char line[4 * RA_UI_SENT_TEXT_W + 1];
-    if(n >= sizeof(line)) {
-        n = sizeof(line) - 1;
-        while(n && ((unsigned char)text[n] & 0xc0) == 0x80) n--;
-    }
-    lv_memcpy(line, text, n);
-    for(;;) {
-        line[n] = 0;
-        uint32_t fit = lv_text_get_next_line(line, LV_TEXT_LEN_MAX, ra_font_body, NULL, attrs);
-        if(fit >= n || !fit) return n;
-        n = fit;
-    }
-}
-
 /* Use LVGL's line breaks without measuring every glyph a second time
  * for a maximum width we never use. Stop even inside a long item. */
 #define LINES_PER_SLICE 64
 
-/* Pages fill by LINE (F10): each page runs from the top bar to the strip
- * (RA_UI_PAGE_BUDGET). A sentence whose next line does not fit continues on
- * the next page at that line boundary, so a page only ends early when the
- * next item's first line (with its padding), an inline image row or a figure
- * row does not fit; those two stay whole. */
-static int new_page(ra_pagination_t *p, uint32_t offset, uint16_t frac)
+/* F12: one continuous column per chapter. Each item (a whole sentence, a
+ * figure row, an inline image row) is one row whose height is measured
+ * here with the label's own line breaking (lv_text_get_next_line at the
+ * text width), so a bound label never relays out. The page map the core
+ * still keeps (follow, positions) groups whole items into screen-sized
+ * chunks; nothing is split any more (page_offset stays 0). */
+static int new_page(ra_pagination_t *p)
 {
     if(p->used_px > p->max_px) p->max_px = p->used_px;
     p->page++;
     p->used_px = 0;
     if(p->page >= RA_MAX_PAGES) return RA_ERR_FULL;
-    p->offsets[p->page] = offset;
-    p->fracs[p->page] = frac;
+    p->offsets[p->page] = 0;
+    p->fracs[p->page] = 0;
     return 0;
-}
-
-/* A fixed-height item (figure row, inline image row): never split. */
-static int place_whole(ra_pagination_t *p, int height)
-{
-    if(p->used_px && p->used_px + RA_UI_SENT_GAP + height > RA_UI_PAGE_BUDGET) {
-        int rc = new_page(p, 0, 0);
-        if(rc < 0) return rc;
-    }
-    p->starts[p->sentence] = (uint16_t)p->page;
-    p->used_px += (p->used_px ? RA_UI_SENT_GAP : 0) + height;
-    if(p->used_px > p->max_px) p->max_px = p->used_px;
-    p->sentence++;
-    p->rows = 0;
-    p->byte_offset = 0;
-    p->part_start = 0;
-    p->text_len = 0;
-    return 0;
-}
-
-/* Height of the current part with `rows` lines, from the page's used
- * height (plus the gap before it). The first part of a paragraph's first
- * sentence carries the paragraph space; a continuation never does. */
-static int part_bottom(const ra_pagination_t *p, int rows, int para)
-{
-    int pitch = lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE;
-    int base = p->used_px ? p->used_px + RA_UI_SENT_GAP : 0;
-    return base + rows * pitch - RA_UI_TEXT_LINE_SPACE + item_padding(para && p->part_start == 0);
 }
 
 int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
@@ -875,73 +878,50 @@ int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
     lv_text_attributes_init(&attrs);
     attrs.line_space = RA_UI_TEXT_LINE_SPACE;
     attrs.max_width = RA_UI_SENT_TEXT_W;
+    int pitch = lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE;
 
     for(int line = 0; line < LINES_PER_SLICE && p->sentence < ch->sentence_count; line++) {
         int i = p->sentence;
-        int img_h = p->byte_offset ? 0 : ra_inline_row_h(p->inline_map, i);
-        if(img_h) {
-            int rc = place_whole(p, img_h + item_padding(para_start && para_start[i]));
-            if(rc < 0) return rc;
-            continue;
-        }
+        int para = para_start && para_start[i];
+        int h;
+        int img_h = ra_inline_row_h(p->inline_map, i);
+        if(img_h) h = img_h + item_padding(para);
         /* A figure row is one fixed 44 px item (7.1): "Figure N" on one
          * line between the figure icon and a chevron. */
-        if(p->figure_slot && p->figure_slot[i]) {
-            int rc = place_whole(p, RA_UI_FIG_ROW_H);
+        else if(p->figure_slot && p->figure_slot[i]) h = RA_UI_FIG_ROW_H;
+        else {
+            const char *shown = texts[i];
+            const char *text = shown ? shown + p->byte_offset : "";
+            p->rows++;
+            if(*text) {
+                uint32_t n = lv_text_get_next_line(text, LV_TEXT_LEN_MAX, ra_font_body, NULL, &attrs);
+                if(!n) return RA_ERR_ARG;
+                p->byte_offset += n;
+                if(text[n]) continue;                      /* more lines of this item */
+                if(text[n - 1] == '\n' || text[n - 1] == '\r') p->rows++;
+            }
+            h = p->rows * pitch - RA_UI_TEXT_LINE_SPACE + item_padding(para);
+        }
+        p->heights[i] = (uint32_t)h;
+        if(p->used_px && p->used_px + RA_UI_SENT_GAP + h > RA_UI_PAGE_BUDGET) {
+            int rc = new_page(p);
             if(rc < 0) return rc;
-            continue;
         }
-        int para = para_start && para_start[i];
-        const char *shown = texts[i];
-        const char *text = shown ? shown + p->byte_offset : "";
-        if(p->rows == 0 && p->byte_offset == 0) {
-            /* The sentence starts where its first line (and padding) fits. */
-            if(p->used_px && part_bottom(p, 1, para) > RA_UI_PAGE_BUDGET) {
-                int rc = new_page(p, 0, 0);
-                if(rc < 0) return rc;
-            }
-            if(p->page >= INT16_MAX) return RA_ERR_FULL;
-            p->starts[i] = (uint16_t)p->page;
-        }
-        p->rows++;
-        if(*text) {
-            /* The last line that fits on this page ends at the cut. */
-            int last = part_bottom(p, p->rows + 1, para) > RA_UI_PAGE_BUDGET;
-            uint32_t n = page_line(text, &attrs, last);
-            if(!n) return RA_ERR_ARG;
-            p->byte_offset += n;
-            if(text[n]) {
-                if(!last) continue;
-                /* Split at this line boundary: the rest starts the next page. */
-                p->used_px = part_bottom(p, p->rows, para);
-                if(!p->text_len) p->text_len = (uint32_t)lv_strlen(shown);
-                uint32_t f = (uint32_t)(((uint64_t)p->byte_offset << 16) / p->text_len);
-                int rc = new_page(p, p->byte_offset, (uint16_t)(f < 1 ? 1 : f > 65535 ? 65535 : f));
-                if(rc < 0) return rc;
-                p->part_start = p->byte_offset;
-                p->rows = 0;
-                continue;
-            }
-            if(text[n-1] == '\n' || text[n-1] == '\r') p->rows++;
-        }
-        p->used_px = part_bottom(p, p->rows, para);
+        if(p->page >= INT16_MAX) return RA_ERR_FULL;
+        p->starts[i] = (uint16_t)p->page;
+        p->used_px += (p->used_px ? RA_UI_SENT_GAP : 0) + h;
         if(p->used_px > p->max_px) p->max_px = p->used_px;
         p->sentence++;
         p->rows = 0;
         p->byte_offset = 0;
-        p->part_start = 0;
-        p->text_len = 0;
     }
     if(p->sentence < ch->sentence_count) return 1;
     int count = p->page + (p->used_px != 0 || p->page == 0);
     if(count > RA_MAX_PAGES) return RA_ERR_FULL;
     lv_memcpy(ch->sentence_page, p->starts, ch->sentence_count * sizeof p->starts[0]);
-    p->offsets[0] = 0;
-    p->fracs[0] = 0;
+    lv_memcpy(ch->sentence_h, p->heights, ch->sentence_count * sizeof p->heights[0]);
     lv_memzero(ch->page_offset, sizeof ch->page_offset);
     lv_memzero(ch->page_frac, sizeof ch->page_frac);
-    lv_memcpy(ch->page_offset, p->offsets, count * sizeof p->offsets[0]);
-    lv_memcpy(ch->page_frac, p->fracs, count * sizeof p->fracs[0]);
     ch->page_count = count;
     return 0;
 }
@@ -957,7 +937,7 @@ int ra_ui_paginate_ex(ra_chapter_t *ch, const char *const *texts,
                       const uint8_t *para_start, const uint8_t *figure_slot,
                       const struct ra_inline_map *inline_map, int *out_max_used_px)
 {
-    /* About 6 KB: off the caller's stack and the LVGL heap. One layout at a
+    /* About 8 KB: off the caller's stack and the LVGL heap. One layout at a
      * time (chapter open or font change on the UI thread). */
     static ra_pagination_t scratch;
     ra_pagination_t *p = &scratch;
@@ -986,18 +966,47 @@ int ra_ui_last_sentence_on_page(const ra_chapter_t *ch, int page)
     return ra_chapter_last_sentence_on_page(ch, page);
 }
 
+/* ---- The scrolling column (F12) -------------------------------------------
+ * The text area is a fixed 240 x 324 viewport. Inside it one column object
+ * (ui->col) holds the chapter's rows at their measured tops (row_y) and
+ * moves by the scroll offset: a scroll frame is one lv_obj_set_y, never a
+ * relayout. Only rows that intersect the viewport own a label (a pool of
+ * at most RA_UI_MAX_LIVE_ROWS, reused as rows enter and leave), so a
+ * chapter of 700 sentences costs the same widgets as one screen. The
+ * current-sentence bar and the bookmark marks are column children too and
+ * ride along for free. */
 
-/* ---- Page rendering ------------------------------------------------------ */
+#define VIEW_H RA_UI_TEXT_COL_H
+
+static int32_t row_top(const ra_ui_t *ui, int s) { return RA_UI_COL_PAD_V + ui->row_y[s]; }
+static int row_h(const ra_ui_t *ui, int s) { return ui->chapter->sentence_h[s]; }
+static int row_count(const ra_ui_t *ui)
+{
+    return (ui->chapter && ui->texts && ui->col_serial == ui->chapter_serial) ? ui->chapter->sentence_count : 0;
+}
+
+static int32_t lead_now(void)
+{
+    const ra_trans_env_t *e = ra_trans_env();
+    return (e && e->lead_ms) ? e->lead_ms() : -1;
+}
+
+/* North star: motion only while the audio lead is healthy. */
+static int lead_low(void)
+{
+    int32_t l = lead_now();
+    return l >= 0 && l < RA_TR_MIN_LEAD_MS;
+}
 
 static int label_index_of(const ra_ui_t *ui, int sentence)
 {
-    for(int i = 0; i < ui->label_count; i++)
+    for(int i = 0; i < ui->label_capacity; i++)
         if(ui->page_labels[i].sentence == sentence) return i;
     return -1;
 }
 
 /* Current sentence: mark_tint behind the whole sentence box, mark_ink text
- * and the 4 px mark_bar in 20..24 over the same y range. Square corners, no
+ * and the 4 px mark_bar at 12..16 over the same y range. Square corners, no
  * padding change: it never reflows. The sentence under a finger gets the
  * same tint without the bar. */
 static void apply_highlight(ra_ui_t *ui)
@@ -1007,9 +1016,9 @@ static void apply_highlight(ra_ui_t *ui)
         hi = (int)ui->st.active_sentence;
 
     int shown = -1;
-    lv_obj_t *bar_obj = NULL;
-    for(int i = 0; i < ui->label_count; i++) {
+    for(int i = 0; i < ui->label_capacity; i++) {
         page_label_t *pl = &ui->page_labels[i];
+        if(pl->sentence < 0) continue;
         int pressed = pl->sentence == ui->pressed_sentence;
         if(pl->figure) {
             /* Always filled (surface); line while the finger is down. */
@@ -1017,8 +1026,8 @@ static void apply_highlight(ra_ui_t *ui)
             ui_set_bg_opa(ui, pl->obj, LV_OPA_COVER);
             continue;
         }
-        int active = (pl->sentence == hi);
-        if(active) { shown = hi; bar_obj = pl->obj; }
+        int active = (pl->sentence == hi) && !pl->img;
+        if(active) shown = hi;
         /* Pressed is its own fill (line), so a press shows on the current
          * sentence too and never looks like the highlight moved. */
         ui_set_bg_color(ui, pl->obj, pressed ? COL_LINE : COL_MARK_TINT);
@@ -1026,27 +1035,22 @@ static void apply_highlight(ra_ui_t *ui)
         ui_set_text_color(ui, pl->obj, active && !pressed ? COL_MARK_INK : COL_INK_BODY);
     }
     ui->highlighted = shown;
-    /* Rule 4: under Contents or Settings the reader is hidden; a page turn
-     * there (rebuild_page) must not show or move the bar beneath the panel.
-     * ra_ui_refresh re-applies it when the panel closes. */
-    if(ui->drawer_open || ui->settings_open) {
-        ui_set_hidden(ui, ui->mark_bar, 1);
-        return;
-    }
-    if(bar_obj != NULL) {
-        lv_area_t a;
-        lv_obj_get_coords(bar_obj, &a);
-        ui_set_rect(ui, ui->mark_bar, RA_UI_MARK_BAR_X, a.y1, RA_UI_MARK_BAR_W, a.y2 - a.y1 + 1);
-    }
-    ui_set_hidden(ui, ui->mark_bar, bar_obj == NULL);
+    /* The bar lives in the column at the sentence's rows, so it scrolls with
+     * the text and needs no update per frame. */
+    int bar = hi >= 0 && hi < row_count(ui) && !(ui->figure_slot && ui->figure_slot[hi]) &&
+              ra_inline_slot(ui->inline_map, hi) < 0;
+    if(bar) ui_set_rect(ui, ui->mark_bar, RA_UI_MARK_BAR_X, row_top(ui, hi), RA_UI_MARK_BAR_W, row_h(ui, hi));
+    ui_set_hidden(ui, ui->mark_bar, !bar || ui->drawer_open || ui->settings_open);
 }
 
 static lv_obj_t *mk_sentence_label(ra_ui_t *ui)
 {
-    lv_obj_t *l = lv_label_create(ui->text_area);
+    lv_obj_t *l = lv_label_create(ui->col);
     lv_obj_remove_style_all(l);
     lv_obj_remove_flag(l, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);   /* the column is the target */
+    lv_obj_add_flag(l, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_set_pos(l, RA_UI_TEXT_COL_X, 0);
     lv_obj_set_width(l, RA_UI_TEXT_COL_W);
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_style_text_font(l, ra_font_body, 0);
@@ -1058,13 +1062,14 @@ static lv_obj_t *mk_sentence_label(ra_ui_t *ui)
     lv_obj_set_style_radius(l, RA_UI_SENT_RADIUS, 0);
     lv_obj_set_style_bg_color(l, HEX(COL_MARK_TINT), 0);
     lv_obj_set_style_bg_opa(l, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
     /* Synthetic CLICKED on a label (hosts, tests) taps that sentence. */
     lv_obj_add_event_cb(l, sentence_event_cb, LV_EVENT_CLICKED, ui);
     return l;
 }
 
-/* Keep the column intact when a figure enters or leaves a page. Only
- * the marker needs a child and a different inset. The column owns taps. */
+/* A label turns into a figure row or back. Only the marker needs a child
+ * and a different inset. The column owns taps. */
 static void set_marker(ra_ui_t *ui, page_label_t *pl, int fig)
 {
     if(pl->figure == fig) return;
@@ -1079,7 +1084,6 @@ static void set_marker(ra_ui_t *ui, page_label_t *pl, int fig)
     lv_obj_set_style_pad_bottom(l, fig ? 0 : RA_UI_SENT_PAD_V, 0);
     lv_obj_set_style_border_width(l, fig ? 1 : 0, 0);
     lv_obj_set_style_border_color(l, HEX(COL_LINE), 0);
-    lv_obj_set_height(l, fig ? RA_UI_FIG_ROW_H : LV_SIZE_CONTENT);
     lv_label_set_long_mode(l, fig ? LV_LABEL_LONG_MODE_CLIP : LV_LABEL_LONG_MODE_WRAP);
     ui_set_text_color(ui, l, fig ? COL_ACCENT : COL_INK_BODY);
     if(fig) {
@@ -1098,169 +1102,478 @@ static void set_marker(ra_ui_t *ui, page_label_t *pl, int fig)
     }
 }
 
-/* Top padding of a page item: a figure row centres its one line in 44 px. */
+/* Top padding of an item: a figure row centres its one line in 44 px. */
 static int item_pad_top(int para, int fig)
 {
     if(fig) return (RA_UI_FIG_ROW_H - lv_font_get_line_height(ra_font_body)) / 2;
     return RA_UI_SENT_PAD_V + (para ? RA_UI_PARA_EXTRA : 0);
 }
 
-/* The bytes of `sentence` shown on `page`: all of it, or the part
- * between the page breaks the pagination stored (F10). The label owns a
- * copy of its slice; chapter storage is never terminated in place. */
-static void set_page_text(ra_ui_t *ui, lv_obj_t *label, int sentence, uint32_t from, uint32_t to)
+/* Give a pooled label row s: its text (borrowed, never copied, for a
+ * sentence), its inset and its measured height at its column top. */
+static void bind_row(ra_ui_t *ui, page_label_t *pl, int s)
 {
-    const ra_chapter_t *ch = ui->chapter;
-    int fig = ui->figure_slot && ui->figure_slot[sentence];
-    char mb[96];
+    int fig = (ui->figure_slot != NULL && ui->figure_slot[s] != 0) ? 1 : 0;
+    int para = (ui->para_start != NULL && ui->para_start[s]) ? 1 : 0;
+    set_marker(ui, pl, fig);
+    lv_obj_t *l = pl->obj;
+    pl->sentence = s;
+    lv_obj_set_user_data(l, (void *)(intptr_t)s);
+    int top = item_pad_top(para, fig);
+    if(lv_obj_get_style_pad_top(l, LV_PART_MAIN) != top) lv_obj_set_style_pad_top(l, top, 0);
+    int h = row_h(ui, s);
+    if(pl->h != h) {
+        lv_obj_set_height(l, h);
+        pl->h = h;
+    }
+    lv_obj_set_y(l, row_top(ui, s));
+    int img = !fig && ra_inline_row_h(ui->inline_map, s) > 0;
+    if(img || pl->img) ui->img_dirty = 1;
+    pl->img = img;
     if(fig) {
-        char fit[128];
+        char mb[96], fit[128];
         ra_w_fit_text(fit, (int)sizeof(fit),
-                      marker_text((const char *const *)ui->texts, ch->sentence_count, sentence, mb, (int)sizeof(mb)),
+                      marker_text((const char *const *)ui->texts, ui->chapter->sentence_count, s, mb, (int)sizeof(mb)),
                       ra_font_body, FIG_TEXT_W, 1);
-        ui_set_text(ui, label, fit);
-        return;
+        lv_label_set_text(l, fit);
     }
-    const char *text = ui->texts[sentence];
-    if(!text || (!from && !to)) {
-        ui_set_text(ui, label, text);
-        return;
-    }
-    if(!to) to = (uint32_t)lv_strlen(text);
-    if(to < from) to = from;
-    lv_label_set_text_fmt(label, "%.*s", (int)(to - from), text + from);
+    else lv_label_set_text_static(l, img ? "" : (ui->texts[s] ? ui->texts[s] : ""));
     ui->stat_lv_sets++;
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_HIDDEN);
+    ui->stat_binds++;
 }
 
-static void rebuild_page(ra_ui_t *ui)
+static void unbind_row(ra_ui_t *ui, page_label_t *pl)
 {
-    ra_chapter_t *ch = ui->chapter;
-    const lv_font_t *body = ra_font_body;
+    if(pl->sentence < 0) return;
+    if(pl->img) ui->img_dirty = 1;
+    pl->img = 0;
+    pl->sentence = -1;
+    lv_obj_add_flag(pl->obj, LV_OBJ_FLAG_HIDDEN);
+}
 
-    int old_count = ui->label_count;
-    ui->label_count = 0;
-    ui->highlighted = -1;
-    ui->layout_overflow_px = 0;
-    ui->built_page = -1;
-    ui->pressed_sentence = -1;
-    ra_inline_page_begin(ui->inl);
+static void unbind_all(ra_ui_t *ui)
+{
+    for(int i = 0; i < ui->label_capacity; i++) unbind_row(ui, &ui->page_labels[i]);
+}
 
-    if(ch == NULL || ch->sentence_count <= 0 || ui->texts == NULL) {
-        ra_inline_page_end(ui->inl);
-        lv_obj_clean(ui->text_area);
-        ui->label_capacity = 0;
-        ra_w_label(ui->text_area, 0, 0, RA_UI_TEXT_COL_W, 24, "This chapter has no text.", body,
-                   COL_INK_SOFT, LV_LABEL_LONG_MODE_WRAP, LV_TEXT_ALIGN_LEFT);
-        ui->built_serial = ui->chapter_serial;
-        return;
+/* First row whose bottom is below column y (binary search on the tops). */
+static int row_at(const ra_ui_t *ui, int32_t y)
+{
+    int n = row_count(ui), lo = 0, hi = n;
+    while(lo < hi) {
+        int mid = (lo + hi) / 2;
+        if(row_top(ui, mid) + row_h(ui, mid) <= y) lo = mid + 1;
+        else hi = mid;
     }
+    return lo;
+}
 
-    int pages = ch->page_count > 0 ? ch->page_count : 1;
-    int page = clamp_i32((int)ui->st.page, 0, pages - 1);
-    /* Pages fill by line (F10): the page may open with the rest of a
-     * sentence begun on the page before and end inside one that continues
-     * on the next. Both parts are the same sentence (highlight, tap, hold). */
-    int first = ra_chapter_first_sentence_on_page(ch, page);
-    if(first < 0) first = 0;
-    int last = ra_chapter_last_sentence_on_page(ch, page) + 1;
-    if(last <= first) last = first + 1;
-    if(last - first > RA_MAX_SENTENCES) last = first + RA_MAX_SENTENCES;
-    int cont = ch->page_offset[page] != 0;   /* the first item is a continuation */
-
-    /* Keep styled rows across page turns. Never retarget a held finger. */
-    int reset = ui->label_capacity == 0;
-    for(int i = 0; i < ui->label_capacity && !reset; i++) {
+/* Bind exactly the rows the viewport shows; release the rest. */
+static void col_sync(ra_ui_t *ui)
+{
+    int n = row_count(ui);
+    if(n <= 0) return;
+    int32_t top = ui->scroll, bot = ui->scroll + VIEW_H;
+    int first = row_at(ui, top);
+    int last = first;
+    while(last < n && row_top(ui, last) < bot) last++;          /* [first, last) */
+    int changed = 0;
+    for(int i = 0; i < ui->label_capacity; i++) {
         page_label_t *pl = &ui->page_labels[i];
-        if(lv_obj_get_style_text_font(pl->obj, LV_PART_MAIN) != body) reset = 1;
-        if(lv_obj_has_state(pl->obj, LV_STATE_PRESSED)) reset = 1;   /* never retarget a held row */
+        if(pl->sentence >= 0 && (pl->sentence < first || pl->sentence >= last)) {
+            unbind_row(ui, pl);
+            changed = 1;
+        }
     }
-    if(reset) {
-        lv_obj_clean(ui->text_area);
-        ui->label_capacity = old_count = 0;
-    }
-    for(int i = last - first; i < old_count; i++) {
-        lv_obj_t *l = ui->page_labels[i].obj;
-        ui_set_hidden(ui, l, 1);
-        ui_set_text(ui, l, "");
-    }
-
     for(int s = first; s < last; s++) {
-        int part = cont && s == first;
-        int para = (!part && ui->para_start != NULL && ui->para_start[s]) ? 1 : 0;
-        int fig = (ui->figure_slot != NULL && ui->figure_slot[s] != 0) ? 1 : 0;
-        page_label_t *pl = &ui->page_labels[ui->label_count++];
-        if(ui->label_count > ui->label_capacity) {
-            ra_w_yield();
-            *pl = (page_label_t){.obj = mk_sentence_label(ui)};
-            ui->label_capacity = ui->label_count;
+        if(label_index_of(ui, s) >= 0) continue;
+        page_label_t *pl = NULL;
+        for(int i = 0; i < ui->label_capacity && !pl; i++)
+            if(ui->page_labels[i].sentence < 0) pl = &ui->page_labels[i];
+        if(pl == NULL) {
+            if(ui->label_capacity >= RA_UI_MAX_LIVE_ROWS) { ui->stat_pool_full++; break; }
+            pl = &ui->page_labels[ui->label_capacity++];
+            *pl = (page_label_t){ .sentence = -1, .obj = mk_sentence_label(ui) };
         }
-        else if(s != first && (s - first) % 3 == 0) ra_w_yield();
-        set_marker(ui, pl, fig);
-        lv_obj_t *l = pl->obj;
-        pl->sentence = s;
-        pl->cont = part;
-        lv_obj_set_user_data(l, (void *)(intptr_t)s);
-        int top = item_pad_top(para, fig);
-        if(lv_obj_get_style_pad_top(l, LV_PART_MAIN) != top) lv_obj_set_style_pad_top(l, top, 0);
-        /* Inline image row (ra_inline.h): an empty label of the image's
-         * height holds the image; the pixels arrive later (lazy load). */
-        int img_h = fig ? 0 : ra_inline_row_h(ui->inline_map, s);
-        int box_h = img_h ? img_h + top + RA_UI_SENT_PAD_V : 0;
-        if(pl->inl_h != box_h) {
-            lv_obj_set_height(l, box_h ? box_h : LV_SIZE_CONTENT);
-            pl->inl_h = box_h;
-        }
-        if(img_h) {
-            ui_set_text(ui, l, "");
-            ra_inline_page_row(ui->inl, l, ra_inline_slot(ui->inline_map, s), RA_UI_TEXT_COL_W,
+        bind_row(ui, pl, s);
+        changed = 1;
+    }
+    ui->first_row = first;
+    ui->label_count = 0;
+    for(int i = 0; i < ui->label_capacity; i++) ui->label_count += ui->page_labels[i].sentence >= 0;
+    if(ui->label_count > ui->stat_live_max) ui->stat_live_max = ui->label_count;
+    if(ui->img_dirty) {
+        /* Image rows entered or left: the inline view keeps the pixels of
+         * rows that stay and frees the others (lazy load, ra_inline.h). */
+        ui->img_dirty = 0;
+        ra_inline_page_begin(ui->inl);
+        for(int i = 0; i < ui->label_capacity; i++) {
+            page_label_t *pl = &ui->page_labels[i];
+            if(pl->sentence < 0 || !pl->img) continue;
+            ra_inline_page_row(ui->inl, pl->obj, ra_inline_slot(ui->inline_map, pl->sentence), RA_UI_TEXT_COL_W,
                                RA_UI_SENT_PAD_H, RA_INLINE_PAD_V, COL_INK_BODY);
         }
-        else {
-            uint32_t from = part ? ch->page_offset[page] : 0;
-            uint32_t to = (s == last - 1 && page + 1 < ch->page_count) ? ch->page_offset[page + 1] : 0;
-            set_page_text(ui, l, s, from, to);
-        }
-        ui_set_hidden(ui, l, 0);
+        ra_inline_page_end(ui->inl);
     }
-
-    ra_inline_page_end(ui->inl);
-    ui->built_serial = ui->chapter_serial;
-    ui->built_page = page;
-
-    /* Verify the column really fits (lv_text_get_size vs label layout). */
-    ra_w_yield();
-    lv_obj_update_layout(ui->text_area);
-    ra_w_yield();
-    lv_area_t col;
-    lv_obj_get_coords(ui->text_area, &col);
-    int col_end = col.y2 + 1 - RA_UI_COL_PAD_V;
-    for(int i = 0; i < ui->label_count; i++) {
-        lv_area_t a;
-        lv_obj_get_coords(ui->page_labels[i].obj, &a);
-        int over = a.y2 + 1 - col_end;
-        if(over > ui->layout_overflow_px) ui->layout_overflow_px = over;
-    }
-
-    apply_highlight(ui);
+    if(changed) apply_highlight(ui);
 }
 
-/* Bookmark marks in the right margin (static, not clickable). */
+/* Thin position bar at the right edge: static between scrolls. */
+static void sbar_sync(ra_ui_t *ui)
+{
+    if(ui->sbar == NULL) return;
+    int on = ui->scroll_max > 0 && !ui->drawer_open && !ui->settings_open;
+    ui_set_hidden(ui, ui->sbar, !on);
+    if(!on) return;
+    int32_t h = (int32_t)((int64_t)VIEW_H * VIEW_H / ui->col_h);
+    if(h < RA_UI_SCROLLBAR_MIN_H) h = RA_UI_SCROLLBAR_MIN_H;
+    int32_t s = clamp_i32(ui->scroll, 0, ui->scroll_max);
+    int32_t y = RA_UI_TEXT_COL_Y + (int32_t)((int64_t)(VIEW_H - h) * s / ui->scroll_max);
+    ui_set_rect(ui, ui->sbar, RA_UI_SCROLLBAR_X, y, RA_UI_SCROLLBAR_W, h);
+}
+
+static void refresh_menu(ra_ui_t *ui);
+
+/* ---- Scroll episodes: frames, worst frame, lead (RASCROLL) ---------------- */
+
+static void ep_begin(ra_ui_t *ui, int kind)
+{
+    if(ui->ep.on) {
+        if(kind == RA_UI_SCROLL_FINGER) ui->ep.kind = kind;
+        return;
+    }
+    lv_memzero(&ui->ep, sizeof ui->ep);
+    ui->ep.on = 1;
+    ui->ep.kind = kind;
+    ui->ep.y0 = ui->scroll;
+    ui->ep.min_lead = -1;
+}
+
+static void ep_frame(ra_ui_t *ui)
+{
+    if(!ui->ep.on) return;
+    uint32_t now = lv_tick_get();
+    if(ui->ep.frames) {
+        uint32_t gap = now - ui->ep.last;
+        /* A finger held still between moves is no late frame. */
+        /* Under the finger a frame is a moving read (one held still is no
+         * late frame); in motion the timer's ticks are the frames. */
+        if(ui->mo.mode == MO_NONE && gap > ui->ep.worst && gap <= 100) ui->ep.worst = gap;
+    }
+    else ui->ep.first = now;
+    ui->ep.last = now;
+    ui->ep.frames++;
+    int32_t l = lead_now();
+    if(l >= 0 && (ui->ep.min_lead < 0 || l < ui->ep.min_lead)) ui->ep.min_lead = l;
+    int32_t d = ui->scroll - ui->ep.y0;
+    if(d < 0) d = -d;
+    if(d > ui->ep.dist) ui->ep.dist = d;
+    int32_t over = ui->scroll < 0 ? -ui->scroll : ui->scroll > ui->scroll_max ? ui->scroll - ui->scroll_max : 0;
+    if(over > ui->scroll_stats.max_overscroll) ui->scroll_stats.max_overscroll = over;
+}
+
+static void ep_end(ra_ui_t *ui)
+{
+    if(!ui->ep.on) return;
+    ui->ep.on = 0;
+    if(ui->ep.frames == 0) return;
+    uint32_t ms = ui->ep.last - ui->ep.first;
+    ra_ui_scroll_stats_t *s = &ui->scroll_stats;
+    s->episodes++;
+    s->kind = ui->ep.kind;
+    s->frames = ui->ep.frames;
+    s->ms = ms;
+    s->worst_ms = ui->ep.worst;
+    s->min_lead_ms = ui->ep.min_lead;
+    s->total_frames += ui->ep.frames;
+    if(ui->ep.worst > s->worst_ever_ms) s->worst_ever_ms = ui->ep.worst;
+    if(ui->ep.min_lead >= 0 && (s->min_lead_ever_ms < 0 || ui->ep.min_lead < s->min_lead_ever_ms))
+        s->min_lead_ever_ms = ui->ep.min_lead;
+    const ra_trans_env_t *e = ra_trans_env();
+    if(e && e->trace) {
+        uint32_t wf = ui->ep.worst > 0xffff ? 0xffff : ui->ep.worst;
+        e->trace("RASCROLL", (ui->ep.frames & 0xffffu) | (wf << 16), (ms & 0xffffffu) | ((uint32_t)ui->ep.kind << 28));
+        e->trace("RASCRLD", ui->ep.min_lead < 0 ? 0xffffffffu : (uint32_t)ui->ep.min_lead, (uint32_t)ui->ep.dist);
+    }
+    char b[64];
+    uint32_t fps10 = ms ? (ui->ep.frames - 1) * 10000u / ms : 0;
+    lv_snprintf(b, sizeof b, "scroll %s: %u frames %u.%u fps worst %u ms", ui->ep.kind == RA_UI_SCROLL_GLIDE ? "glide" : "finger",
+                (unsigned)ui->ep.frames, (unsigned)(fps10 / 10), (unsigned)(fps10 % 10), (unsigned)ui->ep.worst);
+    ui_status(ui, b);
+}
+
+/* One scroll frame: move the column, bind rows that came into view, move
+ * the position bar, update the percent. Returns 1 when it moved. */
+static int scroll_set(ra_ui_t *ui, int32_t y)
+{
+    if(ui->col == NULL || y == ui->scroll) return 0;
+    ui->scroll = y;
+    lv_obj_set_y(ui->col, -y);
+    col_sync(ui);
+    sbar_sync(ui);
+    refresh_menu(ui);
+    ep_frame(ui);
+    return 1;
+}
+
+static int32_t clamp_scroll(const ra_ui_t *ui, int32_t y)
+{
+    return clamp_i32(y, 0, ui->scroll_max);
+}
+
+/* ---- Motion: momentum, glides, bounce (one 16 ms timer, only while moving) */
+
+static void mo_timer_cb(lv_timer_t *t);
+
+static void motion_stop(ra_ui_t *ui)
+{
+    if(ui->mo.timer) lv_timer_delete(ui->mo.timer);
+    ui->mo.timer = NULL;
+    ui->mo.mode = MO_NONE;
+}
+
+static void motion_start(ra_ui_t *ui, int mode)
+{
+    ui->mo.mode = mode;
+    ui->mo.t_last = lv_tick_get();
+    if(ui->ep.on && ui->ep.frames) ui->ep.last = ui->mo.t_last;   /* motion frames count from here */
+    if(ui->mo.timer == NULL) ui->mo.timer = lv_timer_create(mo_timer_cb, 16, ui);
+}
+
+static int spoken_sentence(const ra_ui_t *cui);
+static int row_in_view(const ra_ui_t *ui, int s);
+
+/* The finger is gone and nothing moves: close the episode. Scrolling that
+ * leaves the spoken sentence in full view did not scroll away from it:
+ * follow carries on. */
+static void settle(ra_ui_t *ui)
+{
+    int was_on = ui->ep.on;
+    ep_end(ui);
+    int sp = spoken_sentence(ui);
+    /* Rejoin only where following would leave the column as it is: a
+     * rejoin never moves the text the reader just placed. */
+    if(!ui->st.follow && ui->st.audio_ok && ui->paused_by_scroll && sp >= 0 && row_in_view(ui, sp) &&
+       (follow_target(ui, sp, 0) < 0 || follow_target(ui, sp, 0) == ui->scroll)) {
+        ui->st.follow = 1;
+        ui->paused_by_scroll = 0;
+        ui_status(ui, "follow: spoken sentence still in view");
+    }
+    if(was_on) ra_ui_refresh(ui);
+}
+
+/* Ease-out (cubic) from where the column is to y over ms. A low audio
+ * lead, a hidden reader or the Instant setting jump instead. */
+static void glide_to(ra_ui_t *ui, int32_t y, uint32_t ms, int kind)
+{
+    int hidden = ui->drawer_open || ui->settings_open || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN);
+    if(y == ui->scroll) {
+        if(ui->mo.mode == MO_ANIM) motion_stop(ui);
+        return;
+    }
+    int32_t far = y - ui->scroll;
+    if(far < 0) far = -far;
+    if(lead_low() || hidden || ui->set.transitions != RA_TRANS_SLIDE ||
+       (kind == RA_UI_SCROLL_GLIDE && far > 3 * VIEW_H)) {
+        motion_stop(ui);
+        scroll_set(ui, y);
+        ui->scroll_stats.jumps++;
+        if(kind == RA_UI_SCROLL_FINGER) settle(ui);
+        return;
+    }
+    if(ui->mo.mode == MO_ANIM && ui->mo.an_to == y) return;   /* already on its way */
+    ep_begin(ui, kind);
+    if(ui->ep.frames == 0) ep_frame(ui);                        /* the clock starts at the first frame */
+    ui->mo.an_from = ui->scroll;
+    ui->mo.an_to = y;
+    ui->mo.an_t0 = lv_tick_get();
+    ui->mo.an_ms = ms;
+    ui->mo.an_kind = kind;
+    if(kind == RA_UI_SCROLL_GLIDE) ui->scroll_stats.glides++;
+    else ui->scroll_stats.bounces++;
+    motion_start(ui, MO_ANIM);
+}
+
+static void bounce_back(ra_ui_t *ui)
+{
+    int32_t to = clamp_scroll(ui, ui->scroll);
+    if(to == ui->scroll) { motion_stop(ui); settle(ui); return; }
+    glide_to(ui, to, RA_UI_BOUNCE_MS, RA_UI_SCROLL_FINGER);
+}
+
+static void mo_timer_cb(lv_timer_t *t)
+{
+    ra_ui_t *ui = lv_timer_get_user_data(t);
+    if(ui == NULL) return;
+    uint32_t now = lv_tick_get();
+    uint32_t dt = now - ui->mo.t_last;
+    if(dt == 0) return;
+    if(dt > 50) dt = 50;                       /* a stalled frame never teleports */
+    ui->mo.t_last = now;
+    if(ui->ep.on && ui->ep.frames) {           /* frame cadence while in motion */
+        uint32_t gap = now - ui->ep.last;
+        if(gap > ui->ep.worst) ui->ep.worst = gap;
+        ui->ep.last = now;
+    }
+    if(ui->mo.mode == MO_FLING) {
+        int32_t lo = 0, hi = ui->scroll_max;
+        ui->mo.pos_m += (int64_t)ui->mo.v * (int32_t)dt;   /* px/s * ms = milli-px */
+        ui->mo.v = (int32_t)((int64_t)ui->mo.v * (1000 - RA_UI_SCROLL_FRICTION * (int32_t)dt) / 1000);
+        int32_t y = (int32_t)(ui->mo.pos_m / 1000);
+        int over = y < lo || y > hi;
+        if(over && lead_low()) {               /* no bounce while the lead is low */
+            motion_stop(ui);
+            scroll_set(ui, clamp_i32(y, lo, hi));
+            settle(ui);
+            return;
+        }
+        if(over) {
+            /* Past the end: strong drag, then spring back. */
+            ui->mo.v = (int32_t)((int64_t)ui->mo.v * (1000 - 14 * (int32_t)dt) / 1000);
+            int32_t o = y < lo ? lo - y : y - hi;
+            if(o > RA_UI_OVERSCROLL_MAX) {
+                y = y < lo ? lo - RA_UI_OVERSCROLL_MAX : hi + RA_UI_OVERSCROLL_MAX;
+                ui->mo.v = 0;
+            }
+            scroll_set(ui, y);
+            if(ui->mo.v > -RA_UI_BOUNCE_V && ui->mo.v < RA_UI_BOUNCE_V) bounce_back(ui);
+            return;
+        }
+        scroll_set(ui, y);
+        if(ui->mo.v > -RA_UI_SCROLL_STOP_PX_S && ui->mo.v < RA_UI_SCROLL_STOP_PX_S) {
+            motion_stop(ui);
+            settle(ui);
+        }
+        return;
+    }
+    if(ui->mo.mode == MO_ANIM) {
+        uint32_t el = now - ui->mo.an_t0;
+        int kind = ui->mo.an_kind;
+        if(el >= ui->mo.an_ms) {
+            motion_stop(ui);
+            scroll_set(ui, ui->mo.an_to);
+            if(kind == RA_UI_SCROLL_FINGER || !ui->sw.down) settle(ui);
+            else ep_end(ui);
+            return;
+        }
+        int64_t q = 1024 - (int64_t)el * 1024 / ui->mo.an_ms;     /* 1 - p */
+        int64_t e = 1024 - q * q * q / (1024 * 1024);              /* 1 - (1 - p)^3 */
+        scroll_set(ui, ui->mo.an_from + (int32_t)((ui->mo.an_to - ui->mo.an_from) * e / 1024));
+        return;
+    }
+    motion_stop(ui);
+}
+
+/* ---- Follow (F12): the spoken sentence stays in the upper third ----------- */
+
+static int row_in_view(const ra_ui_t *ui, int s)
+{
+    if(s < 0 || s >= row_count(ui)) return 0;
+    int32_t y = row_top(ui, s) - ui->scroll;
+    int h = row_h(ui, s);
+    if(h > VIEW_H) return y < VIEW_H && y + h > 0;
+    return y >= 0 && y + h <= VIEW_H;
+}
+
+/* Where a follow puts the column for spoken sentence s (force: always
+ * place it; else -1 while it is fine where it is). A sentence taller than
+ * the third below the top follows its spoken line: its cue's elapsed share
+ * of its height (narration interpolated over the lines). */
+static int32_t follow_target(const ra_ui_t *ui, int s, int force)
+{
+    if(s < 0 || s >= row_count(ui)) return -1;
+    int32_t y = row_top(ui, s), rel = y - ui->scroll;
+    int h = row_h(ui, s);
+    int32_t want;
+    if(h <= VIEW_H - RA_UI_FOLLOW_ZONE) {
+        if(!force && rel >= 0 && rel <= RA_UI_FOLLOW_ZONE && rel + h <= VIEW_H) return -1;
+        want = y - RA_UI_FOLLOW_TOP;
+    }
+    else {
+        int32_t line = y;
+        const ra_chapter_t *ch = ui->chapter;
+        int c = ch->sentence_cue[s];
+        if(c >= 0 && ui->st.active_sentence == s) {
+            const ra_cue_t *cue = &ch->cues[c];
+            int32_t len = (int32_t)cue->end_ms - (int32_t)cue->start_ms;
+            int32_t el = ui->st.media_ms - (int32_t)cue->start_ms;
+            if(len > 0 && el > 0) line = y + (int32_t)((int64_t)h * (el > len ? len : el) / len);
+        }
+        int32_t lrel = line - ui->scroll;
+        if(!force && rel <= RA_UI_FOLLOW_ZONE && lrel >= 0 && lrel <= 2 * VIEW_H / 3) return -1;
+        want = line - VIEW_H / 3;
+        if(want > y - RA_UI_FOLLOW_TOP && line - y < VIEW_H / 3) want = y - RA_UI_FOLLOW_TOP;
+    }
+    return clamp_scroll(ui, want);
+}
+
+/* While following: glide (or jump) the spoken sentence into place. Never
+ * under a finger on the text, during a fling or a bounce. */
+static void follow_check(ra_ui_t *ui, int force)
+{
+    if(!ui->st.follow || !ui->st.audio_ok || row_count(ui) <= 0) return;
+    if(ui->sw.scroll || (ui->sw.down && ui->sw.in_col)) return;
+    if(ui->mo.mode == MO_FLING || (ui->mo.mode == MO_ANIM && ui->mo.an_kind == RA_UI_SCROLL_FINGER)) return;
+    int s = spoken_sentence(ui);
+    int32_t to = follow_target(ui, s, force);
+    if(to < 0) return;
+    glide_to(ui, to, RA_UI_GLIDE_MS, RA_UI_SCROLL_GLIDE);
+}
+
+/* Measure the bound chapter once (the host's layout pass normally did,
+ * see ra_ui_paginate_step) and lay the column out: tops, height, limits. */
+static void col_layout(ra_ui_t *ui)
+{
+    ra_chapter_t *ch = ui->chapter;
+    unbind_all(ui);
+    ui->col_serial = -1;
+    ui->label_count = 0;
+    ra_inline_page_begin(ui->inl);
+    ra_inline_page_end(ui->inl);
+    ui->img_dirty = 0;
+    if(ch == NULL || ui->texts == NULL || ch->sentence_count <= 0) {
+        ui->col_h = 0;
+        ui->scroll_max = 0;
+        return;
+    }
+    int missing = 0;
+    for(int s = 0; s < ch->sentence_count && !missing; s++) missing = ch->sentence_h[s] == 0;
+    if(missing) {
+        int16_t page = ui->st.page;
+        ra_ui_paginate_ex(ch, ui->texts, ui->para_start, ui->figure_slot, ui->inline_map, NULL);
+        ui->st.page = page;
+    }
+    int32_t y = 0;
+    for(int s = 0; s < ch->sentence_count; s++) {
+        ui->row_y[s] = y;
+        y += ch->sentence_h[s] + RA_UI_SENT_GAP;
+    }
+    ui->row_y[ch->sentence_count] = y;
+    ui->col_h = y - RA_UI_SENT_GAP + 2 * RA_UI_COL_PAD_V;
+    ui->scroll_max = ui->col_h > VIEW_H ? ui->col_h - VIEW_H : 0;
+    lv_obj_set_height(ui->col, ui->col_h > VIEW_H ? ui->col_h : VIEW_H);
+    ui->col_serial = ui->chapter_serial;
+    ui->marks_page = -1;
+    ui->layout_serial++;
+}
+
+/* Bookmark marks in the right margin: column children at their sentence's
+ * first line, placed once per layout or bookmark change. */
 static void refresh_marks(ra_ui_t *ui)
 {
-    if(ui->marks_page == ui->built_page && ui->marks_serial == ui->bm_serial + ui->chapter_serial * 4096) return;
-    ui->marks_page = ui->built_page;
-    ui->marks_serial = ui->bm_serial + ui->chapter_serial * 4096;
+    int key = ui->bm_serial + ui->layout_serial * 4096;
+    if(ui->marks_page == 0 && ui->marks_serial == key) return;
+    ui->marks_page = 0;
+    ui->marks_serial = key;
     int cur = current_chapter(ui);
-    int k = 0;
-    for(int i = 0; i < ui->label_count && k < BM_MARKS; i++) {
-        page_label_t *pl = &ui->page_labels[i];
-        /* The mark sits on the first line: never on a continued part. */
-        if(pl->figure || pl->cont || bookmark_index(ui, cur, pl->sentence) < 0) continue;
-        int top = lv_obj_get_style_pad_top(pl->obj, LV_PART_MAIN);
-        lv_area_t a;
-        lv_obj_get_coords(pl->obj, &a);
-        int y = a.y1 + top;
-        ui_set_pos(ui, ui->bm_mark[k], BM_MARK_X, y);
+    int n = row_count(ui), k = 0;
+    for(int i = 0; i < ui->bm_count && k < BM_MARKS; i++) {
+        int s = ui->bm[i].sentence;
+        if(ui->bm[i].chapter != cur || s < 0 || s >= n) continue;
+        if(ui->figure_slot && ui->figure_slot[s]) continue;
+        int para = ui->para_start && ui->para_start[s];
+        ui_set_pos(ui, ui->bm_mark[k], BM_MARK_X, row_top(ui, s) + item_pad_top(para, 0));
         ui_set_hidden(ui, ui->bm_mark[k], 0);
         k++;
     }
@@ -1272,7 +1585,7 @@ static void refresh_marks(ra_ui_t *ui)
 /* How far a box's tap band reaches past it: 8 px, or enough to make the
  * band RA_UI_MIN_TAP_PX tall for a short box (7.3: a one-line sentence still
  * gets a 44 px target). */
-#define HIT_MAX_BOXES 32   /* a page holds at most budget / 27 px items */
+#define HIT_MAX_BOXES RA_UI_MAX_LIVE_ROWS
 
 static int hit_ext(int h)
 {
@@ -1282,30 +1595,27 @@ static int hit_ext(int h)
 
 int ra_ui_column_hit(const ra_ui_t *ui, int y)
 {
-    if(ui == NULL || ui->label_count <= 0) return -1;
-    /* The item boxes, top to bottom. Both parts of a sentence split over
-     * pages answer with that sentence (F10). */
+    if(ui == NULL || ui->label_count <= 0 || row_count(ui) <= 0) return -1;
+    lv_area_t c;
+    lv_obj_get_coords(ui->text_area, &c);
+    int col_top = c.y1, col_end = c.y2 + 1;
+    /* The rows on screen, top to bottom, from the column map (the labels
+     * sit exactly there). */
     lv_area_t box[HIT_MAX_BOXES];
     int who[HIT_MAX_BOXES], firm[HIT_MAX_BOXES];
     int n = 0;
-    for(int i = 0; i < ui->label_count && n < HIT_MAX_BOXES; i++) {
+    for(int i = 0; i < ui->label_capacity && n < HIT_MAX_BOXES; i++) {
         const page_label_t *pl = &ui->page_labels[i];
-        if(lv_obj_has_flag(pl->obj, LV_OBJ_FLAG_HIDDEN)) continue;
-        lv_obj_get_coords(pl->obj, &box[n]);
-        firm[n] = pl->figure;     /* a figure row is a drawn 44 px control: its box is all its own */
-        who[n++] = pl->sentence;
-    }
-    int col_end = RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H;
-    if(ui->text_area) {
-        lv_area_t c;
-        lv_obj_get_coords(ui->text_area, &c);
-        col_end = c.y2 + 1;
-    }
-    int col_top = RA_UI_TEXT_COL_Y;
-    if(ui->text_area) {
-        lv_area_t c;
-        lv_obj_get_coords(ui->text_area, &c);
-        col_top = c.y1;
+        if(pl->sentence < 0) continue;
+        int s = pl->sentence, j = n++;
+        while(j > 0 && who[j - 1] > s) {
+            box[j] = box[j - 1]; who[j] = who[j - 1]; firm[j] = firm[j - 1];
+            j--;
+        }
+        box[j].y1 = col_top + row_top(ui, s) - ui->scroll;
+        box[j].y2 = box[j].y1 + row_h(ui, s) - 1;
+        firm[j] = pl->figure;     /* a figure row is a drawn 44 px control: its box is all its own */
+        who[j] = s;
     }
     /* Bands [top, bot) partition the column without overlapping. Each
      * starts as the box plus hit_ext(h) above and below (44 px for a short
@@ -1314,8 +1624,8 @@ int ra_ui_column_hit(const ra_ui_t *ui, int y)
      * the midpoint between the two centres, kept inside the gap between
      * the boxes. Then a band still under 44 px (two short neighbours split
      * their overlap) grows, up first, into a neighbouring band that keeps
-     * 44 px or into free rows, the last one down to the 44 px next-page
-     * zone. So every item keeps 44 px and no two bands overlap. */
+     * 44 px or into free rows. So every item keeps 44 px and no two bands
+     * overlap. */
     int top[HIT_MAX_BOXES], bot[HIT_MAX_BOXES], hgt[HIT_MAX_BOXES];
     for(int i = 0; i < n; i++) {
         hgt[i] = box[i].y2 - box[i].y1 + 1;
@@ -1323,7 +1633,7 @@ int ra_ui_column_hit(const ra_ui_t *ui, int y)
         top[i] = box[i].y1 - e;
         bot[i] = box[i].y2 + 1 + e;
         if(top[i] < col_top) top[i] = col_top;   /* rows above the column are not the column */
-        if(bot[i] > col_end) bot[i] = col_end;   /* nor rows below it (full pages, F10) */
+        if(bot[i] > col_end) bot[i] = col_end;   /* nor rows below it */
     }
     for(int i = 0; i + 1 < n; i++) {
         if(top[i + 1] < bot[i]) {
@@ -1343,7 +1653,6 @@ int ra_ui_column_hit(const ra_ui_t *ui, int y)
         }
         if(top[i + 1] < bot[i]) top[i + 1] = bot[i];
     }
-    int zone_from = col_end;   /* full pages (F10): bands may reach the column end */
     for(int i = 0; i < n; i++) {
         int need = RA_UI_MIN_TAP_PX - (bot[i] - top[i]);
         if(need <= 0) continue;
@@ -1360,9 +1669,9 @@ int ra_ui_column_hit(const ra_ui_t *ui, int y)
         }
         need = RA_UI_MIN_TAP_PX - (bot[i] - top[i]);
         if(need <= 0) continue;
-        /* Down: into the band below, or free rows above the next-page zone. */
+        /* Down: into the band below, or free rows. */
         if(i + 1 < n && top[i + 1] == bot[i]) lim = bot[i + 1] - RA_UI_MIN_TAP_PX;
-        else lim = i + 1 < n ? top[i + 1] : zone_from;
+        else lim = i + 1 < n ? top[i + 1] : col_end;
         if(i + 1 < n && firm[i + 1] && lim > box[i + 1].y1) lim = box[i + 1].y1;
         int b = bot[i] + need;
         if(b > lim) b = lim;
@@ -1371,10 +1680,9 @@ int ra_ui_column_hit(const ra_ui_t *ui, int y)
             bot[i] = b;
         }
     }
-    /* Rule 3: the rows under the last item's band do nothing. Pages fill
-     * to the strip (F10), so on a full page that is at most a line; it never
-     * starts inside a box. */
-    int last_bottom = RA_UI_TEXT_COL_Y, next_from = RA_UI_TEXT_COL_Y;
+    /* Rule 3: the rows under the last item's band (the chapter's end) do
+     * nothing. */
+    int last_bottom = col_top, next_from = col_top;
     for(int i = 0; i < n; i++) {
         if(box[i].y2 + 1 > last_bottom) last_bottom = box[i].y2 + 1;
         if(bot[i] > next_from) next_from = bot[i];
@@ -1426,22 +1734,23 @@ int ra_ui_apply_fonts(ra_ui_t *ui)
 
     ra_chapter_t *ch = ui->chapter;
     if(ch != NULL && ui->texts != NULL && ui->st.chapter == ch) {
-        /* Anchor: the playhead sentence while following, else the first
-         * sentence of the page on screen. */
+        /* Anchor: the playhead sentence while following (placed again by
+         * follow), else the first sentence on screen at the same offset. */
         int follow = ui->st.follow;
-        int anchor = -1;
-        if(follow && ui->st.active_sentence >= 0) anchor = ui->st.active_sentence;
-        if(anchor < 0) anchor = ra_ui_first_sentence_on_page(ch, ui->st.page);
+        int anchor = row_count(ui) > 0 ? row_at(ui, ui->scroll) : -1;
+        int32_t rel = anchor >= 0 ? row_top(ui, anchor) - ui->scroll : 0;
+        motion_stop(ui);
         if(ra_ui_paginate_ex(ch, ui->texts, ui->para_start, ui->figure_slot, ui->inline_map, NULL) == 0) {
-            int p = anchor < 0 ? 0 : follow ? ra_chapter_page_at(ch, anchor, ui->st.media_ms)
-                                            : ra_chapter_page_for_sentence(ch, anchor);
-            if(p < 0) p = 0;
-            ui->st.page = (int16_t)p;
             ui->st.follow = (uint8_t)follow;
         }
-        ui->built_serial = -1;
-        ui->built_page = -1;
-        ui->marks_page = -1;
+        col_layout(ui);
+        int32_t y = 0;
+        int sp = spoken_sentence(ui);
+        if(follow && sp >= 0) y = follow_target(ui, sp, 1);
+        else if(anchor >= 0 && anchor < row_count(ui)) y = clamp_scroll(ui, row_top(ui, anchor) - rel);
+        ui->scroll = y + 1;           /* force the move and the bind */
+        scroll_set(ui, y < 0 ? 0 : y);
+        ui->built_serial = ui->chapter_serial;
     }
     ra_ui_refresh(ui);
     return writes;
@@ -1746,37 +2055,43 @@ static int book_end(const ra_ui_t *ui)
     return ui->st.chapter_ended && (total <= 0 || cur >= total - 1);
 }
 
-static int spoken_page(const ra_ui_t *cui)
+/* The sentence narration is in, or the last one it was in (a gap or an
+ * unmatched cue keeps it, so the browsing cue never flickers); a tapped
+ * sentence the backend has not reported yet stands in for it. -1 none. */
+static int spoken_sentence(const ra_ui_t *cui)
 {
     ra_ui_t *ui = (ra_ui_t *)cui;     /* updates the last-spoken cache only */
     if(!ui->st.audio_ok || ui->chapter == NULL) return -1;
+    if(ui->seek_target >= 0 && ui->seek_target < ui->chapter->sentence_count) return ui->seek_target;
     int s = (int)ui->st.active_sentence;
     if(s >= 0) {
         ui->last_spoken = s;
         ui->last_spoken_ch = ui->chapter;
     }
     else if(ui->last_spoken_ch == ui->chapter && ui->last_spoken >= 0) {
-        s = ui->last_spoken;          /* a gap between cues: same page */
+        s = ui->last_spoken;          /* a gap between cues: same sentence */
     }
-    if(s < 0) return -1;
-    /* A sentence split over pages: the page of its spoken part (F10). */
-    return ra_chapter_page_at(ui->chapter, s, ui->st.media_ms);
+    return s;
+}
+
+static int at_column_end(const ra_ui_t *ui)
+{
+    return ui->scroll >= ui->scroll_max - RA_UI_SENT_GAP;
 }
 
 /* The strip state without (skip_notice) or with the notice. */
-static int strip_state_of(const ra_ui_t *ui, int page, int skip_notice)
+static int strip_state_of(const ra_ui_t *ui, int skip_notice)
 {
     if(wrong_audio(ui) || !ui->st.has_audio || ui->err1[0]) return RA_UI_STRIP_ERROR;
     if(!skip_notice && notice_active(ui)) return RA_UI_STRIP_NOTICE;
-    /* Browsing away outranks "Back to where I was": once the reader pages
-     * off, strip B's job is to return to the spoken page. */
-    int sp = spoken_page(ui);
-    if(!ui->st.follow && sp >= 0 && sp != page) return RA_UI_STRIP_BROWSING;
+    /* Follow paused by scrolling away outranks "Back to where I was": then
+     * strip B's job is to glide back to the spoken sentence. */
+    if(!ui->st.follow && spoken_sentence(ui) >= 0) return RA_UI_STRIP_BROWSING;
     if(ui->back_active) return RA_UI_STRIP_BACK_TO;
     if(ui->resumed) return RA_UI_STRIP_RESUMED;
-    /* "The end" only over the book's last page: a reader looking at an
-     * earlier page sees the plain status instead of a contradiction. */
-    if(book_end(ui) && page >= (int)page_count_of(ui) - 1) return RA_UI_STRIP_BOOK_END;
+    /* "The end" only over the chapter's end: a reader looking at earlier
+     * text sees the plain status instead of a contradiction. */
+    if(book_end(ui) && at_column_end(ui)) return RA_UI_STRIP_BOOK_END;
     return RA_UI_STRIP_FOLLOWING;
 }
 
@@ -1796,11 +2111,11 @@ static void notice_icon(const char *msg, int *icon, uint32_t *color)
     }
 }
 
-static void refresh_strip(ra_ui_t *ui, int page)
+static void refresh_strip(ra_ui_t *ui)
 {
     ra_chapter_t *ch = ui->chapter;
-    int state = strip_state_of(ui, page, 0);
-    int under = strip_state_of(ui, page, 1);
+    int state = strip_state_of(ui, 0);
+    int under = strip_state_of(ui, 1);
     ui->strip_state = state;
     ui->strip_under = under;
     ui->strip_follow = (under == RA_UI_STRIP_BROWSING);
@@ -1837,14 +2152,14 @@ static void refresh_strip(ra_ui_t *ui, int page)
             break;
         case RA_UI_STRIP_BROWSING: {
             accent = 1; icon = RA_ICON_NOW_READING;
-            int sp = spoken_page(ui);
-            lv_snprintf(b1, sizeof(b1), "Now reading \xC2\xB7 p %d", sp + 1);
-            if(ra_w_text_w(b1, FONT_UI) > 120) lv_snprintf(b1, sizeof(b1), "Now p %d", sp + 1);
+            int sp = spoken_sentence(ui);
+            lv_snprintf(b1, sizeof(b1), "Now reading");
             t1 = b1;
-            /* Pages turn sideways, so the chevron points the way a swipe
-             * would go: left to an earlier page, right to a
-             * later one. */
-            chev = sp < page ? RA_ICON_CHEVRON_LEFT : RA_ICON_CHEVRON_RIGHT;
+            /* The column scrolls vertically, so the chevron points where
+             * the spoken sentence is: down below the view, up above it. */
+            int up = sp >= 0 && sp < row_count(ui) &&
+                     row_top(ui, sp) + row_h(ui, sp) / 2 < ui->scroll + VIEW_H / 2;
+            chev = up ? RA_ICON_CHEVRON_UP : RA_ICON_CHEVRON_DOWN;
             break;
         }
         case RA_UI_STRIP_RESUMED: {
@@ -1932,52 +2247,48 @@ static void refresh_strip(ra_ui_t *ui, int page)
 
 }
 
-/* One form of the top bar Contents label (0 "Ch 2 · p 1/3", 1 "2 · p 1/3",
- * 2 "p 1/3", 3 "1/3"), with the page number given as text. */
-static void menu_form_text(char *buf, size_t cap, int form, int cur, const char *page, int pages)
+/* One form of the top bar Contents label (0 "Ch 2 · 40%", 1 "2 · 40%",
+ * 2 "40%"), with the percent given as text. */
+static void menu_form_text(char *buf, size_t cap, int form, int cur, const char *pct)
 {
-    if(form == 0) lv_snprintf(buf, cap, "Ch %d \xC2\xB7 p %s/%d", cur + 1, page, pages);
-    else if(form == 1) lv_snprintf(buf, cap, "%d \xC2\xB7 p %s/%d", cur + 1, page, pages);
-    else if(form == 2) lv_snprintf(buf, cap, "p %s/%d", page, pages);
-    else lv_snprintf(buf, cap, "%s/%d", page, pages);
+    if(form == 0) lv_snprintf(buf, cap, "Ch %d \xC2\xB7 %s%%", cur + 1, pct);
+    else if(form == 1) lv_snprintf(buf, cap, "%d \xC2\xB7 %s%%", cur + 1, pct);
+    else lv_snprintf(buf, cap, "%s%%", pct);
 }
 
-/* Top bar Contents label: the first form that fits MENU_TEXT_W for every
- * page of the chapter (measured with the widest page number), so turning a
- * page never changes the form ("Ch 2 · p 1/3" then "2 · p 2/3"). */
-static void refresh_menu(ra_ui_t *ui, int page, int pages)
+/* How far down the chapter column the view is (0 top, 100 end). */
+static int scroll_percent(const ra_ui_t *ui)
 {
+    if(ui->scroll_max <= 0) return 100;
+    int32_t s = clamp_scroll(ui, ui->scroll);
+    return (int)(((int64_t)s * 100 + ui->scroll_max / 2) / ui->scroll_max);
+}
+
+/* Top bar Contents label (F12): chapter and how far the view is through it.
+ * The form is picked once per chapter for the widest percent ("100%"), so
+ * scrolling never changes the form; the text only changes when the whole
+ * percent does. */
+static void refresh_menu(ra_ui_t *ui)
+{
+    if(ui->menu_label == NULL || ui->chapter == NULL) return;
     char buf[32];
     int cur = current_chapter(ui);
     int total = ui->cbs.chapter_count ? ui->cbs.chapter_count(ui->cbs.ctx) : ui->chapter_btn_count;
     if(cur >= 0 && total <= 0) cur = -1;
-    char pnum[12];
-    lv_snprintf(pnum, sizeof(pnum), "%d", page + 1);
-    /* "p" labels the page count so "1/2" never reads as chapter 1 of 2. */
-    menu_form_text(buf, sizeof(buf), cur >= 0 ? 0 : 2, cur, pnum, pages);
-    if(lv_strcmp(buf, ui->menu_full) != 0) {
-        lv_strlcpy(ui->menu_full, buf, sizeof(ui->menu_full));
-        /* The widest page number of this chapter: its digit count, each digit
-         * the widest one in the UI font. */
-        char wd = '0';
-        int ww = -1;
-        for(char d = '0'; d <= '9'; d++) {
-            char s[2] = { d, '\0' };
-            int w = ra_w_text_w(s, FONT_UI);
-            if(w > ww) { ww = w; wd = d; }
-        }
-        char widest[12];
-        int nd = 0;
-        for(int n = pages > 0 ? pages : 1; n > 0 && nd < (int)sizeof(widest) - 1; n /= 10) widest[nd++] = wd;
-        widest[nd] = '\0';
+    int key = (cur + 1) * 4 + ui->fam;
+    if(key != ui->menu_key) {
+        ui->menu_key = key;
         int form = cur >= 0 ? 0 : 2;
-        for(; form < 3; form++) {
-            menu_form_text(buf, sizeof(buf), form, cur, widest, pages);
+        for(; form < 2; form++) {
+            menu_form_text(buf, sizeof(buf), form, cur, "100");
             if(ra_w_text_w(buf, FONT_UI) <= MENU_TEXT_W) break;
         }
-        menu_form_text(buf, sizeof(buf), form, cur, pnum, pages);
-        lv_strlcpy(ui->menu_text, buf, sizeof(ui->menu_text));
+        ui->menu_form = form;
     }
+    char pct[8];
+    lv_snprintf(pct, sizeof(pct), "%d", scroll_percent(ui));
+    menu_form_text(buf, sizeof(buf), ui->menu_form, cur, pct);
+    lv_strlcpy(ui->menu_text, buf, sizeof(ui->menu_text));
     ui_set_text(ui, ui->menu_label, ui->menu_text);
 }
 
@@ -1987,11 +2298,7 @@ static void reader_hidden(ra_ui_t *ui, int hidden)
 {
     lv_obj_t *nodes[4] = { ui->chrome_top, ui->text_area, ui->chrome_bottom, NULL };
     for(int i = 0; nodes[i]; i++) ui_set_hidden(ui, nodes[i], hidden);
-    if(hidden) {
-        ui_set_hidden(ui, ui->mark_bar, 1);
-        for(int k = 0; k < BM_MARKS; k++) ui_set_hidden(ui, ui->bm_mark[k], 1);
-        ui->marks_page = -1;
-    }
+    if(hidden) ui_set_hidden(ui, ui->sbar, 1);
 }
 
 void ra_ui_refresh(ra_ui_t *ui)
@@ -2017,13 +2324,29 @@ void ra_ui_refresh(ra_ui_t *ui)
         ui->notice[0] = '\0';
         if(ui->notice_timer) lv_timer_pause(ui->notice_timer);
     }
-    int pages = page_count_of(ui) > 0 ? (int)page_count_of(ui) : 1;
-    int page = clamp_i32((int)ui->st.page, 0, pages - 1);
-
-    if(ui->built_serial != ui->chapter_serial || ui->built_page != page) rebuild_page(ui);
+    if(ui->built_serial != ui->chapter_serial) {
+        /* A new chapter (or none bound yet): lay the column out and put the
+         * view where reading is (the spoken sentence while following, else
+         * the page the state opened on), without motion. */
+        ui->built_serial = ui->chapter_serial;
+        motion_stop(ui);
+        col_layout(ui);
+        int32_t y = 0;
+        int sp = spoken_sentence(ui);
+        if(ui->st.follow && sp >= 0) y = follow_target(ui, sp, 1);
+        else if(row_count(ui) > 0) {
+            int s = ra_chapter_first_sentence_on_page(ch, ui->st.page);
+            if(!ui->st.follow && sp >= 0 && ra_chapter_page_for_sentence(ch, sp) == ui->st.page) s = sp;
+            if(s >= 0) y = clamp_scroll(ui, row_top(ui, s) - (s == sp ? RA_UI_FOLLOW_TOP : RA_UI_COL_PAD_V));
+        }
+        ui->scroll = (y < 0 ? 0 : y) + 1;
+        scroll_set(ui, y < 0 ? 0 : y);
+    }
+    else follow_check(ui, 0);
     if(!panel) {
         apply_highlight(ui);
         refresh_marks(ui);
+        sbar_sync(ui);
     }
 
     /* Status string (host/selftest API). */
@@ -2036,8 +2359,8 @@ void ra_ui_refresh(ra_ui_t *ui)
     else status = "Browsing";
     lv_strlcpy(ui->status_text, status, sizeof(ui->status_text));
 
-    refresh_strip(ui, page);
-    refresh_menu(ui, page, pages);
+    refresh_strip(ui);
+    refresh_menu(ui);
 
     if(ui->drawer_open) {
         int cur = current_chapter(ui);
@@ -2180,8 +2503,11 @@ void ra_ui_open_chapter(ra_ui_t *ui, ra_chapter_t *ch,
     ra_inline_view_bind(ui->inl, ui->inline_map);
     ui->chapter_serial++;
     ui->built_serial = -1;
-    ui->built_page = -1;
     ui->marks_page = -1;
+    ui->seek_target = -1;
+    ui->paused_by_scroll = 0;
+    motion_stop(ui);
+    ep_end(ui);
     drop_notice(ui);
     ui->err1[0] = ui->err2[0] = 0;
     clear_resumed(ui);
@@ -2244,6 +2570,8 @@ uint32_t ra_ui_update(ra_ui_t *ui, const char *audio_id, int32_t media_ms, int p
     if(ui == NULL) return RA_CHANGE_NONE;
     int was_ended = ui->st.chapter_ended;
     uint32_t change = ra_state_update(&ui->st, audio_id, media_ms, playing);
+    /* The backend reported where the tap's seek landed: follow that now. */
+    if(ui->seek_target >= 0 && (ui->st.active_sentence >= 0 || !ui->st.audio_ok)) ui->seek_target = -1;
     if(playing && ui->resumed) clear_resumed(ui);
     (void)was_ended;
     sleep_check(ui);
@@ -2253,21 +2581,40 @@ uint32_t ra_ui_update(ra_ui_t *ui, const char *audio_id, int32_t media_ms, int p
 
 /* ---- Handlers ------------------------------------------------------------ */
 
+/* Pause follow because the reader scrolled (a drag or ra_ui_scroll_to). */
+static void pause_follow(ra_ui_t *ui)
+{
+    if(!ui->st.follow || !ui->st.audio_ok) return;
+    ui->st.follow = 0;
+    ui->paused_by_scroll = 1;
+    ui->scroll_stats.follow_pauses++;
+    ui_status(ui, "follow paused: scrolled");
+}
+
+uint32_t ra_ui_scroll_to(ra_ui_t *ui, int32_t y)
+{
+    if(ui == NULL || row_count(ui) <= 0) return RA_CHANGE_NONE;
+    motion_stop(ui);
+    ep_end(ui);
+    y = clamp_scroll(ui, y);
+    if(y == ui->scroll) return RA_CHANGE_NONE;
+    int was = ui->st.follow;
+    pause_follow(ui);
+    scroll_set(ui, y);
+    settle(ui);
+    drop_notice(ui);
+    ra_ui_refresh(ui);
+    return RA_CHANGE_PAGE | (was != ui->st.follow ? RA_CHANGE_FOLLOW : 0);
+}
+
+/* Browse a screen at a time (hosts, keys, tests): the same as a drag of
+ * one view less a line, without motion. */
 uint32_t ra_ui_browse(ra_ui_t *ui, int delta)
 {
-    if(ui == NULL) return RA_CHANGE_NONE;
-    uint32_t change = ra_state_browse(&ui->st, delta);
-    if(change & RA_CHANGE_PAGE) {
-        /* Paging back onto the spoken page rejoins narration: the strip
-         * says "Playing" there, so the next page turn must follow too. */
-        if(!ui->st.follow && ui->st.audio_ok) {
-            int sp = spoken_page(ui);
-            if(sp >= 0 && sp == (int)ui->st.page) ra_state_follow_now(&ui->st);
-        }
-        drop_notice(ui);
-        ra_ui_refresh(ui);
-        ui_status(ui, delta > 0 ? "browse next" : "browse prev");
-    }
+    if(ui == NULL || row_count(ui) <= 0) return RA_CHANGE_NONE;
+    int32_t step = VIEW_H - lv_font_get_line_height(ra_font_body) - RA_UI_TEXT_LINE_SPACE;
+    uint32_t change = ra_ui_scroll_to(ui, ui->scroll + delta * step);
+    if(change) ui_status(ui, delta > 0 ? "browse next" : "browse prev");
     return change;
 }
 
@@ -2280,7 +2627,15 @@ uint32_t ra_ui_follow(ra_ui_t *ui)
         return RA_CHANGE_NONE;
     }
     uint32_t change = ra_state_follow_now(&ui->st);
+    ui->paused_by_scroll = 0;
     drop_notice(ui);
+    /* Glide back to the spoken sentence (the far ones jump). */
+    if(ui->mo.mode == MO_FLING || (ui->mo.mode == MO_ANIM && ui->mo.an_kind == RA_UI_SCROLL_FINGER)) {
+        motion_stop(ui);
+        ep_end(ui);
+    }
+    int32_t to = follow_target(ui, spoken_sentence(ui), 1);
+    if(to >= 0) glide_to(ui, to, RA_UI_GLIDE_MS, RA_UI_SCROLL_GLIDE);
     ra_ui_refresh(ui);
     ui_status(ui, "follow");
     return change;
@@ -2309,6 +2664,8 @@ void ra_ui_on_tap_sentence(ra_ui_t *ui, int sentence)
     int from_s = (int)ui->st.active_sentence;
     if(ra_state_tap_sentence(&ui->st, sentence, &target)) {
         drop_notice(ui);
+        ui->paused_by_scroll = 0;
+        if(sentence != from_s) ui->seek_target = sentence;   /* follow it, not the old one */
         /* A tap that moves narration to another sentence is a jump: offer
          * "Back to where I was" for 5 s (goals F9, one-level undo). */
         if(from_ch >= 0 && sentence != from_s) ra_ui_mark_jump(ui, from_ch, from_ms);
@@ -2327,7 +2684,7 @@ int ra_ui_on_column_tap(ra_ui_t *ui, int y)
     if(ui == NULL) return -1;
     int r = ra_ui_column_hit(ui, y);
     if(r >= 0) ra_ui_on_tap_sentence(ui, r);
-    /* r == -2, the rows below the last item: nothing. Pages turn by swipe only. */
+    /* r == -2, the rows below the chapter's last item: nothing. */
     return r;
 }
 
@@ -2731,10 +3088,9 @@ int ra_ui_swipe_classify(int x0, int y0, int dx, int dy)
     int ay = dy < 0 ? -dy : dy;
     if(ax < RA_UI_SWIPE_MIN_PX && ay < RA_UI_SWIPE_MIN_PX) return RA_UI_SWIPE_NONE;
     if(ax >= ay) {
-        /* Any horizontal swipe turns the page, from the top bar too. */
-        if(dx > 0 && x0 < RA_UI_EDGE_PX)
-            return ax >= RA_UI_EDGE_TRAVEL ? RA_UI_SWIPE_LIBRARY : RA_UI_SWIPE_PAGE_PREV;
-        return dx < 0 ? RA_UI_SWIPE_PAGE_NEXT : RA_UI_SWIPE_PAGE_PREV;
+        /* F12: no sideways pages. Only the left-edge Library swipe. */
+        if(dx > 0 && x0 < RA_UI_EDGE_PX && ax >= RA_UI_EDGE_TRAVEL) return RA_UI_SWIPE_LIBRARY;
+        return RA_UI_SWIPE_NONE;
     }
     if(dy < 0 && y0 >= RA_UI_STRIP_Y) return RA_UI_SWIPE_CONTENTS;
     if(dy > 0 && y0 < RA_UI_HEADER_H) return RA_UI_SWIPE_SETTINGS;
@@ -2956,19 +3312,6 @@ void ra_ui_swipe_stats(const ra_ui_t *ui, ra_ui_swipe_stats_t *out)
 static void set_pressed_sentence(ra_ui_t *ui, int s);
 static int press_page_changed(const ra_ui_t *ui);
 
-/* A page-turn swipe whose page turned under the finger (narration auto-
- * turned it after the press) is dropped (section 13): turning from the new
- * page would skip one. Swipes that open or close a screen are not about
- * the page and still act. */
-static int swipe_page_turned(ra_ui_t *ui, int dx, int dy)
-{
-    if(ui->drawer_open || ui->settings_open || !press_page_changed(ui)) return 0;
-    int act = ra_ui_swipe_classify(ui->sw.x0, ui->sw.y0, dx, dy);
-    if(act != RA_UI_SWIPE_PAGE_NEXT && act != RA_UI_SWIPE_PAGE_PREV) return 0;
-    ui_status(ui, "swipe dropped: the page turned under the finger");
-    return 1;
-}
-
 /* A Contents bookmark row held still RA_UI_LONG_PRESS_MS asks to remove it
  * (once per press). */
 static void bm_row_hold(ra_ui_t *ui)
@@ -3005,8 +3348,15 @@ static void root_event_cb(lv_event_t *e)
             ui->sw.held = 0;
             ui->sw.still = 0;
             ui->sw.long_tap = 0;
-            ui->sw.page0 = ui->built_page;
+            ui->sw.page0 = 0;
             ui->sw.serial0 = ui->chapter_serial;
+            ui->sw.in_col = lv_event_get_target(e) == ui->text_area;
+            if(!ui->sw.in_col) {
+                ui->sw.scroll = 0;
+                ui->sw.axis = 0;
+                ui->sw.stopped = 0;
+                ui->sw.at_press = ui->scroll;
+            }
             ui->sw.x0 = ui->sw.x = p.x;
             ui->sw.y0 = ui->sw.y = p.y;
             ui->sw.moved = 0;
@@ -3039,7 +3389,7 @@ static void root_event_cb(lv_event_t *e)
             ui->sw.tr = 2;
             break;
         case LV_EVENT_GESTURE: {
-            if(!ui->sw.down || ui->sw.done) break;
+            if(!ui->sw.down || ui->sw.done || ui->sw.scroll) break;   /* F12: a column drag is no swipe */
             if(ui->sw.tr == 1 && ra_trans_dragging()) break;   /* the release decides */
             /* A hold (still RA_UI_LONG_PRESS_MS, acted or not) is never
              * followed by a swipe, and a swipe ends within
@@ -3065,7 +3415,6 @@ static void root_event_cb(lv_event_t *e)
             if(dx > 0 && ax >= ay && ui->sw.x0 < RA_UI_EDGE_PX && ax < RA_UI_EDGE_TRAVEL) break;
             ui->sw.done = 1;
             lv_indev_wait_release(indev);
-            if(swipe_page_turned(ui, dx, dy)) break;
             on_swipe(ui, ui->sw.x0, ui->sw.y0, dx, dy, RA_UI_SWIPE_PATH_GESTURE, ui->sw.list_top0);
             break;
         }
@@ -3098,7 +3447,6 @@ static void root_event_cb(lv_event_t *e)
             if(ui->sw.held || ui->sw.still) break;          /* a hold: no swipe after it */
             if(lv_tick_elaps(ui->sw.t0) > RA_UI_SWIPE_MAX_MS) break;
             if(ax < RA_UI_SWIPE_MIN_PX && ay < RA_UI_SWIPE_MIN_PX) break;   /* dead band */
-            if(swipe_page_turned(ui, dx, dy)) break;
             on_swipe(ui, ui->sw.x0, ui->sw.y0, dx, dy, RA_UI_SWIPE_PATH_DELTA, ui->sw.list_top0);
             break;
         }
@@ -3117,10 +3465,11 @@ static int take_long_tap(ra_ui_t *ui)
     return lv_tick_elaps(ui->sw.t_up) < 50;
 }
 
-/* The page under the finger changed since it went down. */
+/* The text under the finger moved (or the chapter changed) since it went
+ * down. */
 static int press_page_changed(const ra_ui_t *ui)
 {
-    return ui->sw.page0 != ui->built_page || ui->sw.serial0 != ui->chapter_serial;
+    return ui->sw.at_press != ui->scroll || ui->sw.serial0 != ui->chapter_serial;
 }
 
 static void set_pressed_sentence(ra_ui_t *ui, int s)
@@ -3130,7 +3479,93 @@ static void set_pressed_sentence(ra_ui_t *ui, int s)
     apply_highlight(ui);
 }
 
-/* The text column: tap by y (7.3), the pressed tint, and the 600 ms hold. */
+/* ---- Column drag (F12) ----------------------------------------------------- */
+
+static void vel_push(ra_ui_t *ui, int32_t y)
+{
+    if(ui->sw.vn == 4) {
+        for(int i = 0; i < 3; i++) { ui->sw.vy[i] = ui->sw.vy[i + 1]; ui->sw.vt[i] = ui->sw.vt[i + 1]; }
+        ui->sw.vn = 3;
+    }
+    ui->sw.vy[ui->sw.vn] = y;
+    ui->sw.vt[ui->sw.vn] = lv_tick_get();
+    ui->sw.vn++;
+}
+
+/* Column speed at the release in px/s (+ = toward the chapter's end):
+ * over the samples of the last RA_TR_VEL_WINDOW_MS; 0 after a pause. */
+static int32_t vel_release(const ra_ui_t *ui)
+{
+    int n = ui->sw.vn;
+    if(n < 2) return 0;
+    uint32_t now = lv_tick_get();
+    if(now - ui->sw.vt[n - 1] > RA_TR_VEL_WINDOW_MS) return 0;
+    int k = n - 2;
+    while(k > 0 && ui->sw.vt[n - 1] - ui->sw.vt[k - 1] <= RA_TR_VEL_WINDOW_MS) k--;
+    uint32_t dt = ui->sw.vt[n - 1] - ui->sw.vt[k];
+    if(dt == 0) return 0;
+    int32_t v = -(ui->sw.vy[n - 1] - ui->sw.vy[k]) * 1000 / (int32_t)dt;
+    return clamp_i32(v, -RA_UI_FLING_MAX_PX_S, RA_UI_FLING_MAX_PX_S);
+}
+
+/* Rubber band past an end: half the finger's travel at first, never more
+ * than RA_UI_OVERSCROLL_MAX. */
+static int32_t rubber(int32_t o)
+{
+    return (int32_t)((int64_t)o * RA_UI_OVERSCROLL_MAX / (o + 2 * RA_UI_OVERSCROLL_MAX));
+}
+
+static void drag_move(ra_ui_t *ui, int32_t y)
+{
+    int32_t raw = ui->sw.scroll0 - (y - ui->sw.anchor_y);
+    int32_t shown = raw;
+    int low = lead_low();
+    if(raw < 0) shown = low ? 0 : -rubber(-raw);
+    else if(raw > ui->scroll_max) shown = low ? ui->scroll_max : ui->scroll_max + rubber(raw - ui->scroll_max);
+    vel_push(ui, y);
+    scroll_set(ui, shown);
+}
+
+static void drag_begin(ra_ui_t *ui, int32_t y)
+{
+    ui->sw.scroll = 1;
+    ui->sw.scroll0 = ui->scroll;
+    ui->sw.anchor_y = y;
+    ui->sw.vn = 0;
+    vel_push(ui, y);
+    set_pressed_sentence(ui, -1);
+    motion_stop(ui);
+    ep_begin(ui, RA_UI_SCROLL_FINGER);
+    ui->scroll_stats.drags++;
+    pause_follow(ui);
+    refresh_strip(ui);
+}
+
+/* The finger lifted off a drag: fling on, bounce back, or settle. */
+static void drag_release(ra_ui_t *ui, int32_t y)
+{
+    drag_move(ui, y);
+    ui->sw.scroll = 0;
+    int32_t v = vel_release(ui);
+    if(ui->scroll < 0 || ui->scroll > ui->scroll_max) {
+        bounce_back(ui);
+        return;
+    }
+    /* Flung into the end it sits on (the low-lead guard held it there): no
+     * motion at all. */
+    int into_end = (v > 0 && ui->scroll >= ui->scroll_max) || (v < 0 && ui->scroll <= 0);
+    if(!into_end && (v >= RA_UI_FLING_MIN_PX_S || v <= -RA_UI_FLING_MIN_PX_S)) {
+        ui->mo.v = v;
+        ui->mo.pos_m = (int64_t)ui->scroll * 1000;
+        ui->scroll_stats.flings++;
+        motion_start(ui, MO_FLING);
+        return;
+    }
+    settle(ui);
+}
+
+/* The text column: tap by y (7.3), the pressed tint, the 600 ms hold, and
+ * (F12) the vertical drag that scrolls the column. */
 static void text_area_event_cb(lv_event_t *e)
 {
     ra_ui_t *ui = lv_event_get_user_data(e);
@@ -3141,34 +3576,63 @@ static void text_area_event_cb(lv_event_t *e)
         if(indev == NULL) return;
         lv_point_t p;
         lv_indev_get_point(indev, &p);
-        int s = ra_ui_column_hit(ui, (int)p.y);
-        /* The current sentence too: its pressed fill is the line colour
-         * with the bar kept (apply_highlight), so a press never looks like
-         * the highlight moved and never shows nothing (section 14). */
-        set_pressed_sentence(ui, s);
+        ui->sw.scroll = 0;
+        ui->sw.axis = 0;
+        ui->sw.stopped = 0;
+        ui->sw.vn = 0;
+        if(ui->mo.mode == MO_FLING || (ui->mo.mode == MO_ANIM && ui->mo.an_kind == RA_UI_SCROLL_FINGER)) {
+            /* A finger on a moving column stops it where it is: that press
+             * is never a tap (it may still hold or drag on). */
+            motion_stop(ui);
+            ui->sw.stopped = 1;
+            ui->scroll_stats.catches++;
+        }
+        else if(ui->mo.mode == MO_ANIM) {
+            /* A follow glide finishes at once, so the text under the finger
+             * is the text that stays there. */
+            int32_t to = ui->mo.an_to;
+            motion_stop(ui);
+            scroll_set(ui, to);
+            ep_end(ui);
+        }
+        ui->sw.at_press = ui->scroll;
+        vel_push(ui, p.y);
+        if(!ui->sw.stopped) set_pressed_sentence(ui, ra_ui_column_hit(ui, (int)p.y));
     }
     else if(code == LV_EVENT_PRESSING) {
+        lv_point_t p = { 0, 0 };
+        if(indev != NULL) lv_indev_get_point(indev, &p);
+        if(ui->sw.scroll) {
+            drag_move(ui, p.y);
+            return;
+        }
         /* The column gets PRESSING before it bubbles to the root tracker,
          * so measure this read's travel here instead of reading sw.moved. */
         int32_t moved = ui->sw.moved;
+        int32_t mx = p.x - ui->sw.x0, my = p.y - ui->sw.y0;
+        if(mx < 0) mx = -mx;
+        if(my < 0) my = -my;
         if(indev != NULL) {
-            lv_point_t p;
-            lv_indev_get_point(indev, &p);
-            int32_t mx = p.x - ui->sw.x0, my = p.y - ui->sw.y0;
-            if(mx < 0) mx = -mx;
-            if(my < 0) my = -my;
             if(mx > moved) moved = mx;
             if(my > moved) moved = my;
         }
         if(moved >= RA_UI_TAP_SLOP) {
             set_pressed_sentence(ui, -1);
+            /* Up or down past the slop: the column follows the finger. A
+             * hold that fired, or a sideways move (left-edge Library), never
+             * scrolls. */
+            if(ui->sw.axis || indev == NULL) return;
+            ui->sw.axis = 1;                 /* decided once, at the slop */
+            if(ui->sw.down && !ui->sw.held && !ui->sw.still && !ui->sw.done &&
+               my >= mx && row_count(ui) > 0 && !ui->drawer_open && !ui->settings_open)
+                drag_begin(ui, p.y);
             return;
         }
         if(!ui->sw.held && ui->sw.down && lv_tick_elaps(ui->sw.t0) >= RA_UI_LONG_PRESS_MS) {
             ui->sw.held = 1;
             set_pressed_sentence(ui, -1);
-            /* A page that turned under the finger (narration moved on) is
-             * not the page that was pressed: no bookmark at all. */
+            /* Text that moved under the finger (a follow jump) is not the
+             * text that was pressed: no bookmark at all. */
             if(!press_page_changed(ui)) {
                 int s = ra_ui_column_hit(ui, (int)ui->sw.y0);
                 if(s >= 0) ra_ui_on_hold_sentence(ui, s);
@@ -3177,6 +3641,16 @@ static void text_area_event_cb(lv_event_t *e)
     }
     else if(code == LV_EVENT_RELEASED) {
         set_pressed_sentence(ui, -1);
+        if(ui->sw.scroll) {
+            lv_point_t p = { 0, ui->sw.y };
+            if(indev != NULL) lv_indev_get_point(indev, &p);
+            ui->sw.done = 1;
+            if(indev != NULL) lv_indev_reset(indev, NULL);       /* never a click after a drag */
+            drag_release(ui, p.y);
+            return;
+        }
+        if(ui->scroll < 0 || ui->scroll > ui->scroll_max) bounce_back(ui);   /* a caught bounce */
+        else if(ui->sw.stopped && ui->mo.mode == MO_NONE) settle(ui);
         /* Still and released on the first read at or past the hold time:
          * no PRESSING read fired the hold, and the release makes the press
          * a long tap (CLICKED dropped), so the hold acts here. */
@@ -3200,6 +3674,11 @@ static void text_area_event_cb(lv_event_t *e)
     }
     else if(code == LV_EVENT_PRESS_LOST) {
         set_pressed_sentence(ui, -1);
+        if(ui->sw.scroll) {
+            ui->sw.scroll = 0;
+            if(ui->scroll < 0 || ui->scroll > ui->scroll_max) bounce_back(ui);
+            else settle(ui);
+        }
     }
     else if(code == LV_EVENT_CLICKED) {
         if(ui->sw.held) {               /* the hold already acted */
@@ -3209,8 +3688,12 @@ static void text_area_event_cb(lv_event_t *e)
         int y = indev ? (int)ui->sw.y0 : -1;
         if(y < 0) return;
         if(take_long_tap(ui)) return;
-        if(press_page_changed(ui)) {    /* the press was on another page */
-            ui_status(ui, "tap dropped: the page turned under the finger");
+        if(ui->sw.stopped) {            /* that press caught a moving column */
+            ui_status(ui, "tap dropped: it stopped a scroll");
+            return;
+        }
+        if(press_page_changed(ui)) {    /* the text moved under the finger */
+            ui_status(ui, "tap dropped: the text moved under the finger");
             return;
         }
         ra_ui_on_column_tap(ui, y);
@@ -3334,7 +3817,14 @@ lv_obj_t *ra_ui_sentence_widget(ra_ui_t *ui, int sentence)
 
 int ra_ui_sentence_widget_count(const ra_ui_t *ui) { return ui ? ui->label_count : 0; }
 int ra_ui_page_sentence_count(const ra_ui_t *ui) { return ui ? ui->label_count : 0; }
-int ra_ui_built_page(const ra_ui_t *ui) { return ui ? ui->built_page : -1; }
+/* F12: the core's page (a screen-sized chunk of whole items) of the first
+ * row in view. */
+int ra_ui_built_page(const ra_ui_t *ui)
+{
+    if(ui == NULL || row_count(ui) <= 0) return -1;
+    int s = ui->first_row < row_count(ui) ? ui->first_row : row_count(ui) - 1;
+    return ui->chapter->sentence_page[s];
+}
 int ra_ui_highlighted_sentence(const ra_ui_t *ui) { return ui ? ui->highlighted : -1; }
 
 int ra_ui_follow_enabled_ui(const ra_ui_t *ui)
@@ -3345,7 +3835,72 @@ int ra_ui_follow_enabled_ui(const ra_ui_t *ui)
 }
 
 int ra_ui_wrong_audio_ui(const ra_ui_t *ui) { return ui ? wrong_audio(ui) : 0; }
-int ra_ui_layout_overflow_px(const ra_ui_t *ui) { return ui ? ui->layout_overflow_px : 0; }
+/* Tests: every bound text row measured by LVGL's label itself (content
+ * height) against the height the layout pass gave it; the worst difference.
+ * Off the normal paths (it relayouts the labels it checks). */
+int ra_ui_layout_overflow_px(const ra_ui_t *cui)
+{
+    ra_ui_t *ui = (ra_ui_t *)cui;
+    if(ui == NULL || ui->col == NULL) return 0;
+    int worst = 0;
+    for(int i = 0; i < ui->label_capacity; i++) {
+        page_label_t *pl = &ui->page_labels[i];
+        if(pl->sentence < 0 || pl->figure || pl->img) continue;
+        lv_obj_set_height(pl->obj, LV_SIZE_CONTENT);
+        lv_obj_update_layout(pl->obj);
+        int real = lv_obj_get_height(pl->obj);
+        lv_obj_set_height(pl->obj, pl->h);
+        int d = real > pl->h ? real - pl->h : pl->h - real;
+        if(d > worst) worst = d;
+    }
+    lv_obj_update_layout(ui->col);
+    return worst;
+}
+
+int32_t ra_ui_scroll_y(const ra_ui_t *ui) { return ui ? ui->scroll : 0; }
+int32_t ra_ui_scroll_max(const ra_ui_t *ui) { return ui ? ui->scroll_max : 0; }
+int32_t ra_ui_column_h(const ra_ui_t *ui) { return ui ? ui->col_h : 0; }
+int ra_ui_scroll_moving(const ra_ui_t *ui) { return ui ? ui->mo.mode : 0; }
+int ra_ui_scroll_dragging(const ra_ui_t *ui) { return ui ? ui->sw.scroll : 0; }
+int ra_ui_scroll_percent(const ra_ui_t *ui) { return ui && ui->chapter ? scroll_percent(ui) : 0; }
+int ra_ui_live_rows(const ra_ui_t *ui) { return ui ? ui->label_count : 0; }
+int ra_ui_live_rows_max(const ra_ui_t *ui) { return ui ? ui->stat_live_max : 0; }
+int ra_ui_row_objects(const ra_ui_t *ui) { return ui ? ui->label_capacity : 0; }
+int ra_ui_first_visible(const ra_ui_t *ui) { return ui && row_count(ui) > 0 ? ui->first_row : -1; }
+lv_obj_t *ra_ui_scrollbar(const ra_ui_t *ui) { return ui ? ui->sbar : NULL; }
+lv_obj_t *ra_ui_mark_bar(const ra_ui_t *ui) { return ui ? ui->mark_bar : NULL; }
+
+int32_t ra_ui_row_top(const ra_ui_t *ui, int sentence)
+{
+    if(ui == NULL || sentence < 0 || sentence >= row_count(ui)) return -1;
+    return row_top(ui, sentence);
+}
+
+int ra_ui_row_height(const ra_ui_t *ui, int sentence)
+{
+    if(ui == NULL || sentence < 0 || sentence >= row_count(ui)) return 0;
+    return row_h(ui, sentence);
+}
+
+int ra_ui_row_in_view(const ra_ui_t *ui, int sentence)
+{
+    return ui ? row_in_view(ui, sentence) : 0;
+}
+
+uint32_t ra_ui_scroll_to_sentence(ra_ui_t *ui, int sentence)
+{
+    if(ui == NULL || sentence < 0 || sentence >= row_count(ui)) return RA_CHANGE_NONE;
+    return ra_ui_scroll_to(ui, row_top(ui, sentence) - RA_UI_COL_PAD_V);
+}
+
+void ra_ui_scroll_stats(const ra_ui_t *ui, ra_ui_scroll_stats_t *out)
+{
+    if(out == NULL) return;
+    if(ui == NULL) { lv_memzero(out, sizeof(*out)); return; }
+    *out = ui->scroll_stats;
+    out->binds = ui->stat_binds;
+    out->pool_full = ui->stat_pool_full;
+}
 
 const char *ra_ui_status_text(const ra_ui_t *ui)
 {

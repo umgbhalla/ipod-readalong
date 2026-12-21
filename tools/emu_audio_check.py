@@ -162,6 +162,36 @@ def load_events(path: Path):
     return out
 
 
+def scroll_report(trace_txt: Path) -> dict:
+    """F12: RASCROLL a = frames | worst_gap_ms << 16, b = ms | kind << 28;
+    RASCRLD a = min audio lead in ms (0xffffffff none), b = distance px."""
+    eps, leads = [], []
+    if trace_txt.exists():
+        for line in trace_txt.read_text(errors="replace").splitlines():
+            f = line.split()
+            if len(f) < 3 or f[0] not in ("RASCROLL", "RASCRLD"):
+                continue
+            try:
+                a, b = int(f[1], 16), int(f[2], 16)
+            except ValueError:
+                continue
+            if f[0] == "RASCROLL":
+                eps.append({"frames": a & 0xFFFF, "worst_ms": a >> 16, "ms": b & 0x0FFFFFFF,
+                            "kind": "finger" if b >> 28 == 1 else "glide"})
+            elif a != 0xFFFFFFFF:
+                leads.append(a)
+    frames = sum(e["frames"] for e in eps)
+    ms = sum(e["ms"] for e in eps)
+    return {
+        "episodes": len(eps),
+        "frames": frames,
+        "fps": round(frames * 1000.0 / ms, 1) if ms else None,
+        "worst_frame_ms": max((e["worst_ms"] for e in eps), default=None),
+        "min_lead_ms": min(leads) if leads else None,
+        "by_kind": {k: sum(1 for e in eps if e["kind"] == k) for k in ("finger", "glide")},
+    }
+
+
 def analyze(out: Path, pcm_path: Path, gap_ms: int, rate_tol: float, trace_args):
     rep = {"out": str(out), "pcm": str(pcm_path), "checks": {}}
     events = load_events(out / "events.jsonl")
@@ -290,6 +320,8 @@ def main(argv=None):
     ap.add_argument("--work", type=Path, default=None, help="big artifacts: stage disk, package, pcm.wav (default temp dir)")
     ap.add_argument("--play-s", type=int, default=20, help="seconds of continuous play to grade (default 20)")
     ap.add_argument("--pause-test", action="store_true", help="after the play window, tap Pause, wait 3 s, tap Play")
+    ap.add_argument("--scroll-test", action="store_true",
+                    help="F12: drag, fling, catch and overscroll the reader while playing; report RASCROLL fps and min lead")
     ap.add_argument("--gap-ms", type=int, default=20, help="digital-silence run that counts as a dropout (default 20)")
     ap.add_argument("--rate-tol", type=float, default=0.05, help="PCM byte-rate tolerance (default 0.05)")
     ap.add_argument("--frames-per-segment", type=int, default=256,
@@ -379,6 +411,8 @@ def main(argv=None):
                "--pcm", str(pcm), "--play-s", str(args.play_s)]
         if args.pause_test:
             drv.append("--pause-test")
+        if args.scroll_test:
+            drv.append("--scroll-test")
         d = subprocess.run(drv, timeout=args.play_s + 120)
         if d.returncode != 0:
             log("driver failed (exit %d)" % d.returncode)
@@ -395,6 +429,8 @@ def main(argv=None):
                 proc.wait()
         lf.close()
     rep, code = analyze(out, pcm, args.gap_ms, args.rate_tol, args.trace_arg)
+    if args.scroll_test:
+        rep["scroll"] = scroll_report(out / "trace.txt")
     rep["work"] = str(work)
     rep["stream"] = {k: meta[k] for k in ("segment_count", "frames_per_segment", "duration_ms")}
     tail = [l for l in run_log.read_text(errors="replace").splitlines() if "audio" in l.lower() or "pcm" in l.lower()]

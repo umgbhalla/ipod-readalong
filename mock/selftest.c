@@ -223,6 +223,13 @@ static void close_drawer(st_t *st, app_t *app)
 }
 
 /* The bottom strip offers Follow (one full-width target, always shown). */
+/* F12: let a glide, fling or bounce of the reader column finish (the
+ * clock runs on, as it does for a user). */
+static void ui_settle(st_t *st, app_t *app)
+{
+    for(int i = 0; i < 100 && ui_of(app) != NULL && ra_ui_scroll_moving(ui_of(app)); i++) advance_ms(st, app, 10);
+}
+
 static int follow_btn_visible(app_t *app)
 {
     lv_obj_t *b = ra_ui_button(ui_of(app), RA_UI_BTN_FOLLOW);
@@ -394,8 +401,13 @@ static void step_page_boundary(st_t *st, app_t *app)
     st_check(st, s->active_sentence >= 0 && s->page == ra_chapter_page_at(ch, s->active_sentence, s->media_ms),
              "follow page (%d) should be the page of the active sentence (%d)", (int)s->page + 1,
              s->active_sentence >= 0 ? ra_chapter_page_at(ch, s->active_sentence, s->media_ms) + 1 : -1);
-    st_check(st, ra_ui_built_page(ui) == s->page, "built page (%d) should equal state page (%d)",
-             ra_ui_built_page(ui) + 1, (int)s->page + 1);
+    ui_settle(st, app);
+    s = app_state(app);
+    st_check(st, ra_ui_row_in_view(ui, s->active_sentence) &&
+                 (ra_ui_row_top(ui, s->active_sentence) - ra_ui_scroll_y(ui) <= RA_UI_FOLLOW_ZONE ||
+                  ra_ui_scroll_y(ui) == ra_ui_scroll_max(ui)),
+             "F12: the column followed: spoken sentence %d in view, top in the upper third or the column's end (top %d, view %d)",
+             (int)s->active_sentence, (int)ra_ui_row_top(ui, s->active_sentence), (int)ra_ui_scroll_y(ui));
     st_check(st, ra_ui_highlighted_sentence(ui) == s->active_sentence,
              "highlighted sentence (%d) should equal active sentence (%d)",
              ra_ui_highlighted_sentence(ui), (int)s->active_sentence);
@@ -507,7 +519,8 @@ static void step_wake_reanchor(st_t *st, app_t *app)
     st_check(st, s->follow == 1, "follow should stay 1 across wake");
     st_check(st, s->page == (int)ch->sentence_page[target_sentence], "page (%d) should re-anchor to sentence page (%d)",
              (int)s->page + 1, (int)ch->sentence_page[target_sentence] + 1);
-    st_check(st, ra_ui_built_page(ui) == s->page, "built page should follow the re-anchored page");
+    ui_settle(st, app);
+    st_check(st, ra_ui_row_in_view(ui, target_sentence), "F12: the column follows the re-anchored sentence into view");
     st_check(st, ra_ui_highlighted_sentence(ui) == target_sentence, "highlight (%d) should re-anchor to %d",
              ra_ui_highlighted_sentence(ui), target_sentence);
 
@@ -536,11 +549,8 @@ static void step_tap_sentence(st_t *st, app_t *app)
     if(needs_browse) {
         st_out(st, "    note: no second narrated sentence on this page; browsing to page %d to tap sentence %d",
                target_page + 1, target);
-        while(app_state(app)->page != target_page) {
-            int dir = target_page > app_state(app)->page ? +1 : -1;
-            ra_ui_browse(ui, dir);   /* pages turn by swipe; the swipe tests drive the pointer */
-            lv_timer_handler();
-        }
+        ra_ui_scroll_to_sentence(ui, target);   /* F12: the drag tests drive the pointer */
+        lv_timer_handler();
     }
 
     lv_obj_t *label = ra_ui_sentence_widget(ui, target);
@@ -569,7 +579,8 @@ static void step_tap_sentence(st_t *st, app_t *app)
     st_check(st, s->follow == 1 && ra_ui_follow_enabled_ui(ui) == 1, "tapping a sentence should re-enable follow");
     st_check(st, s->page == (int)ch->sentence_page[target], "page (%d) should be the tapped sentence page (%d)",
              (int)s->page + 1, (int)ch->sentence_page[target] + 1);
-    st_check(st, ra_ui_built_page(ui) == s->page, "built page should equal state page");
+    ui_settle(st, app);
+    st_check(st, ra_ui_row_in_view(ui, target), "F12: the tapped sentence stays in view");
     st_check(st, ra_ui_highlighted_sentence(ui) == target, "visible highlight (%d) should be the tapped sentence %d",
              ra_ui_highlighted_sentence(ui), target);
     st_check(st, ra_ui_layout_overflow_px(ui) == 0, "page labels must fit (overflow=%d px)", ra_ui_layout_overflow_px(ui));
@@ -612,26 +623,29 @@ static void step_browse_ahead(st_t *st, app_t *app)
     int32_t seeks_before = mock_backend_seek_count(app_backend(app));
     int total_before = ch->sentence_count;
 
-    ra_ui_browse(ui, dir);   /* same path as a page swipe (step 15 drives the real pointer) */
+    int32_t y_before = ra_ui_scroll_y(ui);
+    if(dir > 0 && y_before >= ra_ui_scroll_max(ui)) dir = -1;
+    ra_ui_browse(ui, dir);   /* a screen of scroll (step 29 drives the real pointer) */
     lv_timer_handler();
 
     s = app_state(app);
-    st_check(st, s->page == page_before + dir, "page should move %d -> %d (got %d)", page_before + 1, page_before + dir + 1, (int)s->page + 1);
-    st_check(st, ra_ui_strip_state(ui) == RA_UI_STRIP_BROWSING && strstr(ra_ui_strip_text(ui), "Now") != NULL &&
+    st_check(st, s->page == page_before, "F12: scrolling leaves the core page alone (%d -> %d)", page_before + 1, (int)s->page + 1);
+    st_check(st, (ra_ui_scroll_y(ui) - y_before) * dir > RA_UI_TEXT_COL_H / 2, "F12: the column scrolled a screen %s (%d -> %d)",
+             dir > 0 ? "down" : "up", (int)y_before, (int)ra_ui_scroll_y(ui));
+    st_check(st, ra_ui_strip_state(ui) == RA_UI_STRIP_BROWSING && strstr(ra_ui_strip_text(ui), "Now reading") != NULL &&
              ra_ui_strip_follow(ui),
-             "browsing: strip B reads 'Now reading · p N' and returns to the narration (is '%s')", ra_ui_strip_text(ui));
+             "browsing: strip B reads 'Now reading' and returns to the narration (is '%s')", ra_ui_strip_text(ui));
     st_check(st, s->follow == 0, "browsing should clear follow");
     st_check(st, ra_ui_follow_enabled_ui(ui) == 0, "UI follow state should be off while browsing");
-    st_check(st, ra_ui_built_page(ui) == s->page, "built page (%d) should equal browsed page (%d)", ra_ui_built_page(ui) + 1, (int)s->page + 1);
     st_check(st, s->active_sentence == active_before, "browsing must not change the active sentence/playhead");
     st_check(st, s->media_ms == media_before, "browsing must not change media_ms (%d -> %d)", (int)media_before, (int)s->media_ms);
     st_check(st, mock_backend_position(app_backend(app)) == pos_before, "browsing must not move the MOCK clock");
     st_check(st, mock_backend_seek_count(app_backend(app)) == seeks_before, "browsing must not issue a seek");
-    int active_on_page = (s->active_sentence >= 0 &&
-                          ra_chapter_page_at(ch, s->active_sentence, s->media_ms) == (int)s->page);
+    int active_on_page = s->active_sentence >= 0 && ra_ui_sentence_widget(ui, s->active_sentence) != NULL;
     st_check(st, ra_ui_highlighted_sentence(ui) == (active_on_page ? active_before : -1),
-             "highlighted sentence (%d) must match whether the playhead sentence (%d) is on page %d",
-             ra_ui_highlighted_sentence(ui), active_before, (int)s->page + 1);
+             "highlighted sentence (%d) must match whether the playhead sentence (%d) is in view",
+             ra_ui_highlighted_sentence(ui), active_before);
+    st_check(st, !ra_ui_row_in_view(ui, active_before), "F12: browsed away: the spoken sentence is out of view");
     st_check(st, follow_btn_visible(app), "Follow button should be visible while browsing");
     st_check(st, strcmp(ra_ui_status_text(ui), "Browsing") == 0, "status should read 'Browsing' (got '%s')", ra_ui_status_text(ui));
     st_check(st, ra_ui_layout_overflow_px(ui) == 0, "page labels must fit (overflow=%d px)", ra_ui_layout_overflow_px(ui));
@@ -668,11 +682,17 @@ static void step_follow_again(st_t *st, app_t *app)
     int exp_page = active >= 0 ? ra_chapter_page_at(ch, active, s->media_ms) : page_before;
     st_check(st, s->follow == 1 && ra_ui_follow_enabled_ui(ui) == 1, "follow should be re-enabled");
     st_check(st, s->page == exp_page, "page (%d) should jump to the playhead page (%d)", (int)s->page + 1, exp_page + 1);
-    st_check(st, ra_ui_built_page(ui) == exp_page, "built page should equal playhead page");
+    st_check(st, ra_ui_scroll_moving(ui) == 2 || ra_ui_row_in_view(ui, active), "F12: Follow glides back to the spoken sentence");
+    ui_settle(st, app);
+    s = app_state(app);
+    active = s->active_sentence;
+    st_check(st, ra_ui_row_in_view(ui, active) && (ra_ui_row_top(ui, active) - ra_ui_scroll_y(ui) <= RA_UI_FOLLOW_ZONE ||
+                                                   ra_ui_scroll_y(ui) == ra_ui_scroll_max(ui)),
+             "F12: after the glide the spoken sentence sits in the upper third (or the column's end)");
     st_check(st, ra_ui_highlighted_sentence(ui) == active, "highlight (%d) should be restored to active sentence (%d)",
              ra_ui_highlighted_sentence(ui), active);
     st_check(st, !follow_btn_visible(app), "Follow button should hide after following");
-    st_check(st, s->active_sentence == active && s->media_ms == media_before, "Follow must not change playhead or media_ms");
+    st_check(st, s->media_ms >= media_before, "Follow must not move the playhead back");
     st_check(st, mock_backend_seek_count(app_backend(app)) == seeks_before, "Follow must not seek");
     st_check(st, mock_backend_position(app_backend(app)) == media_before ||
              mock_backend_position(app_backend(app)) >= media_before, "MOCK clock should keep moving forward only");
@@ -2910,6 +2930,23 @@ static void ptr_swipe(app_t *app, int x0, int y0, int x1, int y1, int n, int ms)
     ptr_step(app, x1, y1, 0, ms);
     lv_timer_handler();
 }
+/* Press, move in n reads ms apart, hold still hold_ms (so the release
+ * carries no speed: no fling), lift. */
+static void ptr_drag_hold(app_t *app, int x0, int y0, int x1, int y1, int n, int ms, int hold_ms)
+{
+    ptr_step(app, x0, y0, 1, 0);
+    lv_timer_handler();
+    for(int i = 1; i <= n; i++) {
+        ptr_step(app, x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, 1, ms);
+        lv_timer_handler();
+    }
+    for(int t = 0; t < hold_ms; t += 20) {
+        ptr_step(app, x1, y1, 1, 20);
+        lv_timer_handler();
+    }
+    ptr_step(app, x1, y1, 0, 10);
+    lv_timer_handler();
+}
 /* Fast: 20 px per read, LVGL's gesture recogniser fires. */
 #define SWIPE_FAST(app, x0, y0, x1, y1) ptr_swipe(app, x0, y0, x1, y1, 6, 16)
 /* Slow: 2 px per read (below gesture_min_velocity), only the delta path. */
@@ -3012,14 +3049,14 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     const ra_chapter_t *ch = ch_of(app);
     st_check(st, ch != NULL && ch->page_count >= 2, "fixture chapter needs >= 2 pages (has %d)", ch ? ch->page_count : 0);
 
-    /* 0. Pure classifier: the edge rule. */
-    st_check(st, ra_ui_swipe_classify(120, 200, -60, 4) == RA_UI_SWIPE_PAGE_NEXT, "classify: left in the page = next page");
-    st_check(st, ra_ui_swipe_classify(120, 200, 60, -4) == RA_UI_SWIPE_PAGE_PREV, "classify: right in the page = previous page");
+    /* 0. Pure classifier: the edge rule. F12: no sideways pages. */
+    st_check(st, ra_ui_swipe_classify(120, 200, -60, 4) == RA_UI_SWIPE_NONE, "classify: left in the text does nothing (no pages)");
+    st_check(st, ra_ui_swipe_classify(120, 200, 60, -4) == RA_UI_SWIPE_NONE, "classify: right in the text does nothing (no pages)");
     st_check(st, ra_ui_swipe_classify(5, 200, 60, 0) == RA_UI_SWIPE_LIBRARY, "classify: right from the left edge = Library");
     st_check(st, ra_ui_swipe_classify(15, 200, 60, 0) == RA_UI_SWIPE_LIBRARY, "classify: left edge is 16 px");
-    st_check(st, ra_ui_swipe_classify(16, 200, 60, 0) == RA_UI_SWIPE_PAGE_PREV, "classify: x=16 is the page, not the edge");
-    st_check(st, ra_ui_swipe_classify(5, 200, 59, 0) == RA_UI_SWIPE_PAGE_PREV,
-             "classify: an edge swipe shorter than 60 px is previous page");
+    st_check(st, ra_ui_swipe_classify(16, 200, 60, 0) == RA_UI_SWIPE_NONE, "classify: x=16 is the text, not the edge");
+    st_check(st, ra_ui_swipe_classify(5, 200, 59, 0) == RA_UI_SWIPE_NONE,
+             "classify: an edge swipe shorter than 60 px does nothing");
     st_check(st, ra_ui_swipe_classify(120, 200, -60, 70) == RA_UI_SWIPE_NONE, "classify: the dominant axis wins (down)");
     st_check(st, ra_ui_swipe_classify(120, RA_UI_H - 5, 0, -60) == RA_UI_SWIPE_CONTENTS, "classify: up from the bottom edge = Contents");
     st_check(st, ra_ui_swipe_classify(120, 5, 0, 60) == RA_UI_SWIPE_SETTINGS, "classify: down from the top edge = Settings");
@@ -3044,7 +3081,7 @@ static void step_swipes(st_t *st, const app_opts_t *base)
             lv_area_t sa;
             lv_obj_get_coords(sl, &sa);
             if(nsent == 1) {
-                lv_obj_t *colw = lv_obj_get_parent(sl);
+                lv_obj_t *colw = lv_obj_get_parent(lv_obj_get_parent(sl));   /* F12: viewport > column > row */
                 lv_area_t ca;
                 lv_obj_get_coords(colw, &ca);
                 st_check(st, ca.x1 == 0 && ca.x2 == RA_UI_W - 1 && ca.y1 == RA_UI_TEXT_COL_Y &&
@@ -3071,11 +3108,11 @@ static void step_swipes(st_t *st, const app_opts_t *base)
         }
         st_check(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) == sa && ra_ui_button(ui, RA_UI_BTN_FOLLOW) == strip,
                  "Play/Pause is strip A, Follow is strip B");
-        /* "Ch N · p/n", then "N · p/n", then "p/n" when it does not fit. */
+        /* F12: "Ch N · P%", then "N · P%", then "P%" when it does not fit. */
         const char *want_ch = "Ch 1 \xC2\xB7 ";
         st_check(st, strstr(ra_ui_position_text(ui), want_ch) == ra_ui_position_text(ui) &&
-                     strstr(ra_ui_position_text(ui), "/") != NULL,
-                 "top bar must read '%sp/n' (is '%s')", want_ch, ra_ui_position_text(ui));
+                     strstr(ra_ui_position_text(ui), "%") != NULL,
+                 "top bar must read '%sP%%' (is '%s')", want_ch, ra_ui_position_text(ui));
         lv_obj_t *mb = ra_ui_position_text(ui) ? ft_find_label(ra_ui_root(ui), ra_ui_position_text(ui)) : NULL;
         lv_obj_t *lb = ra_ui_button(ui, RA_UI_BTN_LIBRARY);
         if(mb != NULL && lb != NULL) {
@@ -3110,40 +3147,40 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     advance_ms(st, app, 300);
     st_check(st, app_state(app)->playing == 1, "strip A's centre plays again");
 
-    /* 3. Page swipes while narration plays: both recognisers, no seek, no
-     * click on the sentence under the finger, no animation. */
+    /* 3. F12: sideways swipes on the text do nothing while narration plays
+     * (no pages, both recognisers), never seek and never leave the reader;
+     * an up drag scrolls the column and pauses follow. */
     int32_t seeks0 = mock_backend_seek_count(app_backend(app));
-    int page0 = ra_ui_built_page(ui);
+    int32_t y0s = ra_ui_scroll_y(ui);
     ra_ui_swipe_stats_t ss0, ss;
     ra_ui_swipe_stats(ui, &ss0);
     SWIPE_FAST(app, 180, 150, 60, 154);
-    ra_ui_swipe_stats(ui, &ss);
-    st_check(st, ss.by_gesture == ss0.by_gesture + 1 && ss.last_action == RA_UI_SWIPE_PAGE_NEXT,
-             "fast swipe left must turn the page through LV_EVENT_GESTURE (gesture %u->%u, action %d)",
-             (unsigned)ss0.by_gesture, (unsigned)ss.by_gesture, ss.last_action);
-    st_check(st, ra_ui_built_page(ui) == page0 + 1, "fast swipe left: page %d -> %d", page0, ra_ui_built_page(ui));
-    st_check(st, ra_ui_strip_follow(ui), "browsing away turns strip B into the way back");
-    st_check(st, ra_ui_strip_state(ui) == RA_UI_STRIP_BROWSING && strstr(ra_ui_strip_text(ui), "Now") != NULL &&
-             ra_ui_strip_a_icon(ui) == RA_ICON_PAUSE,
-             "browsing: B reads 'Now reading · p N', A still shows pause (is '%s')", ra_ui_strip_text(ui));
-    st_shot(st, app, "41_swipe_next_follow_strip");
     SWIPE_SLOW(app, 60, 150, 120, 152);
-    ra_ui_swipe_stats(ui, &ss);
-    st_check(st, ss.by_delta == ss0.by_delta + 1 && ss.last_action == RA_UI_SWIPE_PAGE_PREV,
-             "slow swipe right (2 px/read, no LVGL gesture) must turn back through the delta fallback (delta %u->%u)",
-             (unsigned)ss0.by_delta, (unsigned)ss.by_delta);
-    st_check(st, ra_ui_built_page(ui) == page0, "slow swipe right: back to page %d (is %d)", page0, ra_ui_built_page(ui));
-    SWIPE_SLOW(app, 150, 150, 90, 150);
-    st_check(st, ra_ui_built_page(ui) == page0 + 1, "slow swipe left: next page through the fallback");
-    SWIPE_FAST(app, 60, 150, 180, 150);
-    st_check(st, ra_ui_built_page(ui) == page0, "fast swipe right: previous page");
-    /* A swipe starting just inside the page (x=30) turns the page, never the Library. */
     SWIPE_FAST(app, 30, 200, 150, 200);
+    ui_settle(st, app);
+    ra_ui_swipe_stats(ui, &ss);
+    st_check(st, ra_ui_scroll_y(ui) == y0s && ss.by_gesture + ss.by_delta == ss0.by_gesture + ss0.by_delta &&
+                 app_state(app)->follow == 1,
+             "F12: sideways swipes on the text do nothing (scroll %d -> %d, swipes %u -> %u)", (int)y0s,
+             (int)ra_ui_scroll_y(ui), (unsigned)(ss0.by_gesture + ss0.by_delta), (unsigned)(ss.by_gesture + ss.by_delta));
     st_check(st, app_library_in_library(app) == 0, "a swipe from x=30 must not leave the reader");
-    st_check(st, mock_backend_seek_count(app_backend(app)) == seeks0, "page swipes must never seek (seeks %d -> %d)",
+    ptr_drag_hold(app, 120, 330, 120, 90, 12, 16, 120);
+    ui_settle(st, app);
+    st_check(st, (ra_ui_scroll_y(ui) >= y0s + 200 || ra_ui_scroll_y(ui) == ra_ui_scroll_max(ui)) && ra_ui_scroll_y(ui) > y0s,
+             "F12: an up drag scrolls the column with the finger (%d -> %d of %d)", (int)y0s, (int)ra_ui_scroll_y(ui),
+             (int)ra_ui_scroll_max(ui));
+    ui_settle(st, app);
+    st_check(st, ra_ui_strip_follow(ui), "scrolling away turns strip B into the way back");
+    st_check(st, ra_ui_strip_state(ui) == RA_UI_STRIP_BROWSING && strstr(ra_ui_strip_text(ui), "Now reading") != NULL &&
+             ra_ui_strip_icon(ui) == RA_ICON_NOW_READING && ra_ui_strip_a_icon(ui) == RA_ICON_PAUSE,
+             "browsing: B reads 'Now reading', A still shows pause (is '%s')", ra_ui_strip_text(ui));
+    st_shot(st, app, "41_scroll_follow_strip");
+    ra_ui_follow(ui);
+    ui_settle(st, app);
+    st_check(st, mock_backend_seek_count(app_backend(app)) == seeks0, "swipes and drags must never seek (seeks %d -> %d)",
              (int)seeks0, (int)mock_backend_seek_count(app_backend(app)));
-    st_check(st, app_state(app)->playing == 1 && mock_backend_playing(app_backend(app)), "narration keeps playing through page swipes");
-    st_check(st, lv_anim_count_running() == 0, "no animation runs after swipes while audio plays (%d)", (int)lv_anim_count_running());
+    st_check(st, app_state(app)->playing == 1 && mock_backend_playing(app_backend(app)), "narration keeps playing through swipes and drags");
+    st_check(st, lv_anim_count_running() == 0, "no LVGL animation runs after swipes while audio plays (%d)", (int)lv_anim_count_running());
 
     /* 3b. Slow drags (>= 30 px, over RA_UI_SWIPE_MAX_MS, too slow for LVGL's gesture):
      * not a swipe, and never a tap on what they started on either. */
@@ -3159,7 +3196,7 @@ static void step_swipes(st_t *st, const app_opts_t *base)
         st_check(st, mock_backend_seek_count(app_backend(app)) == sk0,
                  "a slow drag starting on a sentence must not seek (seeks %d -> %d)", (int)sk0,
                  (int)mock_backend_seek_count(app_backend(app)));
-        st_check(st, ra_ui_built_page(ui) == pgd, "a drag over RA_UI_SWIPE_MAX_MS is not a page swipe");
+        st_check(st, ra_ui_built_page(ui) == pgd, "a slow sideways drag over RA_UI_SWIPE_MAX_MS scrolls nothing");
         ptr_swipe(app, 60, RA_UI_STRIP_Y + 24, 140, RA_UI_STRIP_Y + 24, 40, 32);   /* on the strip */
         advance_ms(st, app, 100);
         st_check(st, app_state(app)->playing == pl0, "a slow drag starting on the strip must not toggle play/pause");
@@ -3184,12 +3221,11 @@ static void step_swipes(st_t *st, const app_opts_t *base)
         st_check(st, app_state(app)->playing == pl0, "strip restored");
     }
 
-    /* 4. No page-turn margins: pages turn by swipe only. The paper beside
-     * the text belongs to the sentence at that height, so a tap at x 6 or
-     * x 234 seeks to that sentence like a tap on its words and never turns
-     * the page (real pointer input). */
+    /* 4. No page-turn margins. The paper beside the text belongs to the
+     * sentence at that height, so a tap at x 6 or x 234 seeks to that
+     * sentence like a tap on its words (real pointer input). */
     {
-        int pg = ra_ui_built_page(ui);
+        ui_settle(st, app);
         int xs[2] = { 6, RA_UI_W - 6 };
         int done = 0;
         for(int s = 0; s < ch->sentence_count && done < 2; s++) {
@@ -3204,8 +3240,8 @@ static void step_swipes(st_t *st, const app_opts_t *base)
             int32_t sk = mock_backend_seek_count(app_backend(app));
             ptr_tap(app, xs[done], cy);
             advance_ms(st, app, 200);
-            st_check(st, ra_ui_built_page(ui) == pg, "a tap at x %d never turns the page (%d -> %d)", xs[done], pg,
-                     ra_ui_built_page(ui));
+            ui_settle(st, app);
+            st_check(st, ra_ui_row_in_view(ui, s), "a tap at x %d keeps its sentence %d in view", xs[done], s);
             st_check(st, mock_backend_seek_count(app_backend(app)) == sk + 1 && app_state(app)->active_sentence == s,
                      "a tap at x %d, y %d seeks to sentence %d beside it (active %d)", xs[done], cy, s,
                      (int)app_state(app)->active_sentence);
@@ -3217,45 +3253,62 @@ static void step_swipes(st_t *st, const app_opts_t *base)
         seeks0 = mock_backend_seek_count(app_backend(app));
     }
 
-    /* 4b. Paged away and back onto the spoken sentence's page: follow is on
-     * again, the strip shows state and time; its tap toggles. */
+    /* 4b. F12: scrolled away and back so the spoken sentence is in full view
+     * again: follow is on again, the strip shows state and time; its tap
+     * toggles. */
     {
-        int pn = ra_ui_built_page(ui);
-        SWIPE_FAST(app, 180, 150, 60, 150);
-        SWIPE_FAST(app, 60, 150, 180, 150);
-        /* Paging back onto the spoken page rejoins narration (the strip
-         * says "Playing" there, so the next auto-turn must follow). */
-        if(st_check(st, ra_ui_built_page(ui) == pn && app_state(app)->follow == 1,
-                    "next+prev swipe returns to page %d and follows again", pn)) {
+        ui_settle(st, app);
+        ra_ui_follow(ui);
+        ui_settle(st, app);
+        int32_t yb = ra_ui_scroll_y(ui);
+        /* Away by 120 px (down the column when there is room, else up),
+         * then the same drag back. */
+        int up = yb + 140 <= ra_ui_scroll_max(ui);
+        int ya = up ? 300 : 140, yz = up ? 180 : 260;
+        ptr_drag_hold(app, 120, ya, 120, yz, 12, 16, 120);
+        ui_settle(st, app);
+        st_check(st, app_state(app)->follow == 0 && ra_ui_strip_follow(ui), "dragged away: follow paused (scroll %d -> %d)", (int)yb,
+                 (int)ra_ui_scroll_y(ui));
+        ptr_drag_hold(app, 120, yz, 120, ya, 12, 16, 120);
+        ui_settle(st, app);
+        int sp = app_state(app)->active_sentence;
+        if(st_check(st, ra_ui_scroll_y(ui) == yb && app_state(app)->follow == 1 && ra_ui_row_in_view(ui, sp),
+                    "dragged back over the spoken sentence: follows again (scroll %d -> %d, follow %d)", (int)yb,
+                    (int)ra_ui_scroll_y(ui), app_state(app)->follow)) {
             const char *tx = ra_ui_strip_text(ui);
-            int ppn = app_state(app)->active_sentence >= 0 ?
-                      ra_chapter_page_for_sentence(ch, app_state(app)->active_sentence) : -1;
-            if(st_check(st, ppn == pn, "narration still on page %d (is %d)", pn, ppn)) {
-                st_check(st, !ra_ui_strip_follow(ui) && strstr(tx, "Playing") != NULL && strstr(tx, "left") != NULL,
-                         "back on the narrated page: strip reads 'Playing · m:ss left' (is '%s')", tx);
-                st_shot(st, app, "41b_strip_on_narrated_page");
-                /* B is the status there, not a button: a tap on it right
-                 * after the swipes can no longer pause by surprise. */
-                ptr_tap(app, 120, RA_UI_H - 20);
-                advance_ms(st, app, 100);
-                st_check(st, app_state(app)->follow == 1 && app_state(app)->playing == 1,
-                         "a tap on strip B on the narrated page does nothing (narration keeps playing)");
-                ptr_tap(app, 24, RA_UI_H - 20);
-                advance_ms(st, app, 100);
-                st_check(st, app_state(app)->playing == 0, "strip A pauses there");
-                ptr_tap(app, 24, RA_UI_H - 20);
-                advance_ms(st, app, 100);
-                st_check(st, app_state(app)->playing == 1, "strip A plays again");
-            }
+            st_check(st, !ra_ui_strip_follow(ui) && strstr(tx, "Playing") != NULL && strstr(tx, "left") != NULL,
+                     "back over the narration: strip reads 'Playing · m:ss left' (is '%s')", tx);
+            st_shot(st, app, "41b_strip_on_narrated_page");
+            /* B is the status there, not a button: a tap on it right
+             * after the drags can no longer pause by surprise. */
+            ptr_tap(app, 120, RA_UI_H - 20);
+            advance_ms(st, app, 100);
+            st_check(st, app_state(app)->follow == 1 && app_state(app)->playing == 1,
+                     "a tap on strip B over the narration does nothing (narration keeps playing)");
+            ptr_tap(app, 24, RA_UI_H - 20);
+            advance_ms(st, app, 100);
+            st_check(st, app_state(app)->playing == 0, "strip A pauses there");
+            ptr_tap(app, 24, RA_UI_H - 20);
+            advance_ms(st, app, 100);
+            st_check(st, app_state(app)->playing == 1, "strip A plays again");
         }
     }
 
-    /* 5. Follow through strip B (its whole slot is the target). */
-    SWIPE_FAST(app, 180, 150, 60, 150);
-    if(ra_ui_strip_follow(ui)) {
+    /* 5. Follow through strip B (its whole slot is the target): a flick
+     * flies the column away, the tap glides back. */
+    ra_ui_follow(ui);
+    ui_settle(st, app);
+    int32_t yf0 = ra_ui_scroll_y(ui);
+    if(yf0 * 2 > ra_ui_scroll_max(ui)) SWIPE_FAST(app, 120, 150, 120, 330);   /* at the end: flick back */
+    else SWIPE_FAST(app, 120, 330, 120, 150);
+    ui_settle(st, app);
+    if(st_check(st, ra_ui_strip_follow(ui), "a flick scrolls away from the narration (%d -> %d of %d, follow %d)", (int)yf0,
+                (int)ra_ui_scroll_y(ui), (int)ra_ui_scroll_max(ui), app_state(app)->follow)) {
         ptr_tap(app, RA_UI_W - 4, RA_UI_H - 4);
         advance_ms(st, app, 100);
         st_check(st, app_state(app)->follow == 1 && !ra_ui_strip_follow(ui), "strip tap while browsing returns to the narration");
+        ui_settle(st, app);
+        st_check(st, ra_ui_row_in_view(ui, app_state(app)->active_sentence), "the glide back shows the spoken sentence");
     }
 
     /* 6. Edge: swipe up from the bottom edge opens Contents (both paths);
@@ -3270,9 +3323,12 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     SWIPE_SLOW(app, 120, RA_UI_H - 6, 122, RA_UI_H - 70);
     st_check(st, ra_ui_drawer_open(ui), "slow swipe up from the bottom edge opens Contents (fallback)");
     do_click(st, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), "Contents Back");
-    /* Up from the middle of the page: nothing. */
+    /* Up from the middle of the text: it scrolls, it opens nothing. */
     SWIPE_FAST(app, 120, 300, 120, 150);
-    st_check(st, !ra_ui_drawer_open(ui) && !ra_ui_settings_open(ui), "a vertical swipe in the page opens nothing");
+    st_check(st, !ra_ui_drawer_open(ui) && !ra_ui_settings_open(ui), "a vertical swipe in the text opens nothing");
+    ui_settle(st, app);
+    ra_ui_follow(ui);
+    ui_settle(st, app);
 
     /* 7. Edge: swipe down from the top edge opens Settings (both paths);
      * the Ch button under the finger is not clicked. */
@@ -3453,17 +3509,16 @@ static void step_swipes(st_t *st, const app_opts_t *base)
             st_check(st, !ra_ui_drawer_open(ui), "a 100 px right swipe from the edge at 15 px per read closes Contents");
             ra_ui_set_drawer_open(ui, 0);
 
-            /* A horizontal swipe that starts on the top bar turns the page. */
+            /* F12: a horizontal swipe on the top bar does nothing. */
             for(int k = 0; k < 6; k++) ra_ui_browse(ui, -1);
             advance_ms(st, app, 40);
-            int p0 = ra_ui_built_page(ui);
+            int32_t p0 = ra_ui_scroll_y(ui);
             SWIPE_FAST(app, 200, 30, 80, 30);
             advance_ms(st, app, 40);
-            st_check(st, ra_ui_built_page(ui) == p0 + 1, "a left swipe starting on the top bar turns the page (%d -> %d)",
-                     p0, ra_ui_built_page(ui));
             SWIPE_SLOW(app, 80, 30, 200, 30);
             advance_ms(st, app, 40);
-            st_check(st, ra_ui_built_page(ui) == p0, "a slow right swipe on the top bar turns back (%d)", ra_ui_built_page(ui));
+            st_check(st, ra_ui_scroll_y(ui) == p0 && !ra_ui_drawer_open(ui) && !ra_ui_settings_open(ui),
+                     "sideways swipes on the top bar do nothing (scroll %d -> %d)", (int)p0, (int)ra_ui_scroll_y(ui));
 
             /* Browsing while narration crosses a gap between cues: the
              * strip keeps "Now reading" (no flicker to Playing and back). */
@@ -3478,8 +3533,8 @@ static void step_swipes(st_t *st, const app_opts_t *base)
             for(int k = 0; k < 400 && bch != NULL; k++) {
                 advance_ms(st, app, 50);
                 int act = app_state(app)->active_sentence;
-                if(act >= 0) last_sp = ra_chapter_page_for_sentence(bch, act);
-                if(last_sp == ra_ui_built_page(ui)) break;      /* narration reached the shown page */
+                if(act >= 0) last_sp = act;
+                if(last_sp >= 0 && ra_ui_row_in_view(ui, last_sp)) break;   /* narration reached the view */
                 if(act < 0) gaps++;
                 if(last_sp >= 0 && ra_ui_strip_state(ui) != RA_UI_STRIP_BROWSING) flicker++;
             }
@@ -3625,24 +3680,23 @@ static void step_contents_figures(st_t *st, const app_opts_t *base)
             ptr_tap(app, 40, 22);                                   /* Contents Back */
             advance_ms(st, app, 40);
             st_check(st, !ra_ui_drawer_open(ui), "Contents Back closes it");
-            /* Swipe-only paging: a tap in the free rows under the last item
-             * of the page (and beside the text) never turns the page. */
+            /* F12: at the chapter's end the column stops with its last item
+             * at the bottom: the rows there belong to it (or do nothing),
+             * and a tap there never scrolls. */
             {
-                /* Pages fill to the strip (F10): use the chapter's last
-                 * page, whose free rows are under its last sentence. */
                 const ra_chapter_t *zc = ch_of(app);
-                if(zc) ra_ui_browse(ui, zc->page_count - 1 - ra_ui_built_page(ui));
+                ra_ui_scroll_to(ui, ra_ui_scroll_max(ui));
                 advance_ms(st, app, 40);
-                int pg = ra_ui_built_page(ui), seeks = mock_backend_seek_count(app_backend(app));
+                int32_t y0 = ra_ui_scroll_y(ui);
                 int zy = RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H - 8;
                 int zone = ra_ui_column_hit(ui, zy);
-                ptr_tap(app, 120, zy);
-                advance_ms(st, app, 60);
                 ptr_tap(app, RA_UI_W - 6, zy);
                 advance_ms(st, app, 60);
-                st_check(st, zone == -2 && ra_ui_built_page(ui) == pg && mock_backend_seek_count(app_backend(app)) == seeks,
-                         "a tap under the last sentence (y %d, hit %d) neither turns the page (%d -> %d) nor seeks", zy, zone, pg,
-                         ra_ui_built_page(ui));
+                st_check(st, zc && (zone == zc->sentence_count - 1 || zone == -2) && y0 == ra_ui_scroll_max(ui),
+                         "at the column's end the bottom rows are the last item's (y %d, hit %d of %d)", zy, zone,
+                         zc ? zc->sentence_count : 0);
+                ra_ui_follow(ui);
+                ui_settle(st, app);
             }
             ra_ui_set_settings_open(ui, 1);
             advance_ms(st, app, 40);
@@ -4216,7 +4270,10 @@ static void pol_column_scan(st_t *st, ra_ui_t *ui, const char *what)
             if(!dup && ns < HIT_SEEN_MAX) seen[ns++] = r;
             items++;
             st_check(st, !dup, "%s: 7.3 sentence %d owns two separate bands (the second from y %d)", what, r, y0);
-            st_check(st, y - y0 >= 44, "%s: 7.3 sentence %d owns %d px from y %d (>= 44)", what, r, y - y0, y0);
+            /* F12: a row cut by the top or bottom of the view owns what
+             * shows of it. */
+            int edge = y0 == RA_UI_TEXT_COL_Y || y == RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H;
+            st_check(st, edge || y - y0 >= 44, "%s: 7.3 sentence %d owns %d px from y %d (>= 44)", what, r, y - y0, y0);
         }
         st_out(st, "    %s: next-page zone %d px, %d item bands >= 44 px", what, next, items);
     }
@@ -4305,6 +4362,7 @@ static lv_obj_t *pol_find_cover(lv_obj_t *o, uint32_t fill)
 /* 16.7: invalidated areas over one idle second. */
 static int pol_idle_areas(st_t *st, app_t *app, int ms)
 {
+    ui_settle(st, app);          /* F12: a follow glide is a change, then idle */
     lv_refr_now(NULL);
     memset(&s_inv, 0, sizeof(s_inv));
     s_inv.on = 1;
@@ -4823,10 +4881,18 @@ static void step_polish(st_t *st, const app_opts_t *base)
         const char *nm[3] = { "centre", "8 px above", "8 px below" };
         int32_t start = (int32_t)ch->cues[ch->sentence_cue[yes]].start_ms;
         for(int k = 0; k < 3; k++) {
-            st_check(st, ra_ui_column_hit(ui, ys[k]) == yes, "short sentence: column hit at %s (y %d) is %d, want %d",
-                     nm[k], ys[k], ra_ui_column_hit(ui, ys[k]), yes);
+            /* F12: the seek's follow may glide the column: probe where the
+             * sentence is now. */
+            ui_settle(st, app);
+            lv_obj_update_layout(w);
+            lv_obj_get_coords(w, &a);
+            const int yk[3] = { (a.y1 + a.y2) / 2, a.y1 - RA_UI_HIT_BAND, a.y2 + RA_UI_HIT_BAND };
+            int y_k = yk[k];
+            (void)ys;
+            st_check(st, ra_ui_column_hit(ui, y_k) == yes, "short sentence: column hit at %s (y %d) is %d, want %d",
+                     nm[k], y_k, ra_ui_column_hit(ui, y_k), yes);
             int32_t seeks = mock_backend_seek_count(app_backend(app));
-            ptr_tap(app, 120, ys[k]);
+            ptr_tap(app, 120, y_k);
             advance_ms(st, app, 40);
             st_check(st, mock_backend_seek_count(app_backend(app)) == seeks + 1 &&
                          mock_backend_last_seek_requested(app_backend(app)) == start,
@@ -4879,12 +4945,15 @@ static void step_polish(st_t *st, const app_opts_t *base)
         ptr_tap(app, 52, RA_UI_STRIP_Y + 24);
         advance_ms(st, app, 40);
         st_check(st, app_state(app)->playing == playing, "probe: the strip gap at x 52 does nothing");
-        /* Diagonal swipe: the dominant axis wins (left 70, down 40 = next page). */
-        int page = app_state(app)->page;
+        /* Diagonal swipe: the dominant axis wins (left 70, down 40 =
+         * sideways: no scroll, no page, nothing opens). */
+        ui_settle(st, app);
+        int32_t sy0 = ra_ui_scroll_y(ui);
         SWIPE_FAST(app, 180, 200, 110, 240);
         advance_ms(st, app, 40);
-        st_check(st, app_state(app)->page == page + 1 && !ra_ui_drawer_open(ui) && !ra_ui_settings_open(ui),
-                 "probe: a diagonal swipe (dx -70, dy 40) turns the page (page %d -> %d)", page + 1, app_state(app)->page + 1);
+        st_check(st, ra_ui_scroll_y(ui) == sy0 && !ra_ui_drawer_open(ui) && !ra_ui_settings_open(ui),
+                 "probe: a diagonal swipe (dx -70, dy 40) is sideways: it scrolls nothing (%d -> %d)", (int)sy0,
+                 (int)ra_ui_scroll_y(ui));
         ra_ui_follow(ui);
         advance_ms(st, app, 40);
     }
@@ -4951,16 +5020,17 @@ static void step_polish(st_t *st, const app_opts_t *base)
                      "probe: an 800 ms hold on %s is not a tap (page %d -> %d, follow %d -> %d, playing %d -> %d)",
                      hold[k].nm, pg, ra_ui_built_page(ui), fl, app_state(app)->follow, pl, app_state(app)->playing);
         }
-        /* A swipe still turns the page right after (pages turn by swipe only). */
+        /* A drag still scrolls right after the holds. */
         {
-            int pg = ra_ui_built_page(ui);
-            const ra_chapter_t *cc = ch_of(app);
-            SWIPE_FAST(app, 200, 200, 80, 200);
-            advance_ms(st, app, 20);
-            st_check(st, cc && ra_ui_built_page(ui) == (pg + 1 < cc->page_count ? pg + 1 : pg),
-                     "probe: a swipe after the holds turns the page");
+            ui_settle(st, app);
+            int32_t y0 = ra_ui_scroll_y(ui);
+            ptr_drag_hold(app, 120, 300, 120, 200, 5, 16, 120);
+            ui_settle(st, app);
+            st_check(st, ra_ui_scroll_y(ui) == (y0 + 100 < ra_ui_scroll_max(ui) ? y0 + 100 : ra_ui_scroll_max(ui)),
+                     "probe: a drag after the holds scrolls with the finger (%d -> %d of %d)", (int)y0, (int)ra_ui_scroll_y(ui),
+                     (int)ra_ui_scroll_max(ui));
             ra_ui_follow(ui);
-            advance_ms(st, app, 40);
+            ui_settle(st, app);
         }
         /* Section 13: a hold has one meaning on every target. Still 700 ms,
          * then a fast drag (LVGL's gesture fires): never a swipe. */
@@ -5096,40 +5166,6 @@ static void step_polish(st_t *st, const app_opts_t *base)
             ra_ui_clear_notice(ui);
             ra_ui_follow(ui);
             advance_ms(st, app, 40);
-        }
-        /* A sentence pressed on page p while narration turns to p + 1 under
-         * the finger: the release seeks nothing. */
-        {
-            const ra_chapter_t *cc = ch_of(app);
-            ra_ui_follow(ui);
-            advance_ms(st, app, 40);
-            int pg = ra_ui_built_page(ui);
-            /* F10: the turn can come part-way through a split sentence. */
-            int32_t t1 = cc ? st_turn_ms(cc, pg + 1) : -1;
-            if(st_check(st, t1 > 150, "probe fixture: page %d has a narrated next page", pg + 1)) {
-                mock_backend_reanchor(app_backend(app), t1 - 150);
-                app_poll_now(app);
-                if(!app_state(app)->playing) ra_ui_on_play_pause(ui);
-                lv_timer_handler();
-                lv_obj_t *sw0 = ra_ui_sentence_widget(ui, ra_ui_first_sentence_on_page(cc, pg));
-                lv_area_t sa;
-                if(sw0) lv_obj_get_coords(sw0, &sa);
-                int py = sw0 ? (sa.y1 + sa.y2) / 2 : 120;
-                int32_t seeks = mock_backend_seek_count(app_backend(app));
-                ptr_step(app, 120, py, 1, 0);
-                for(int t = 0; t < 400; t += 40) { ptr_step(app, 120, py, 1, 40); lv_timer_handler(); }
-                ptr_step(app, 120, py, 0, 10);
-                lv_timer_handler();
-                st_check(st, ra_ui_built_page(ui) == pg + 1 && mock_backend_seek_count(app_backend(app)) == seeks,
-                         "probe: a tap whose page turned under the finger seeks nothing (page %d, seeks %d -> %d)",
-                         ra_ui_built_page(ui) + 1, (int)seeks, (int)mock_backend_seek_count(app_backend(app)));
-                ra_ui_on_play_pause(ui);
-                advance_ms(st, app, 100);
-                mock_backend_reanchor(app_backend(app), 0);
-                app_poll_now(app);
-                ra_ui_follow(ui);
-                advance_ms(st, app, 100);
-            }
         }
         /* A full list refuses instead of dropping the oldest. */
         {
@@ -5278,15 +5314,15 @@ static void step_polish(st_t *st, const app_opts_t *base)
                 int form0 = -1;
                 for(int pg = 0; pg < np; pg++) {
                     advance_ms(st, app, 20);
-                    /* The top bar label keeps one form for the whole chapter
-                     * and fits MENU_TEXT_W (80); one-digit chapters and page
-                     * counts always read "Ch N · p n/m". */
+                    /* F12: the top bar label keeps one form for the whole
+                     * chapter and fits MENU_TEXT_W (80); one-digit chapters
+                     * always read "Ch N · P%". */
                     {
                         const char *pt = ra_ui_position_text(ui);
-                        int form = strncmp(pt, "Ch ", 3) == 0 ? 0 : strstr(pt, " \xC2\xB7 p ") ? 1 : strncmp(pt, "p ", 2) == 0 ? 2 : 3;
+                        int form = strncmp(pt, "Ch ", 3) == 0 ? 0 : strstr(pt, " \xC2\xB7 ") ? 1 : 2;
                         if(form0 < 0) form0 = form;
-                        st_check(st, form == form0 && ra_w_text_w(pt, RA_W_FONT_UI) <= 80 &&
-                                     (c >= 9 || np >= 10 || form == 0),
+                        st_check(st, form == form0 && ra_w_text_w(pt, RA_W_FONT_UI) <= 80 && strchr(pt, '%') &&
+                                     (c >= 9 || form <= 1),
                                  "%s %s ch%d p%d: top bar label '%s' keeps the chapter's form %d (is %d, %d px)", tn,
                                  fam ? "inter" : "vibes", c + 1, pg + 1, pt, form0, form, ra_w_text_w(pt, RA_W_FONT_UI));
                     }
@@ -5359,9 +5395,10 @@ static void step_polish(st_t *st, const app_opts_t *base)
                 }
                 mock_backend_reanchor(app_backend(app), mock_backend_duration(app_backend(app)));
                 app_poll_now(app);
-                st_check(st, lc && ra_ui_built_page(ui) == lc->page_count - 1,
-                         "book end: 'The end' shows over the last page (page %d of %d)", ra_ui_built_page(ui) + 1,
-                         lc ? lc->page_count : 0);
+                ui_settle(st, app);
+                st_check(st, lc && ra_ui_scroll_y(ui) == ra_ui_scroll_max(ui),
+                         "book end: 'The end' shows over the column's end (scroll %d of %d)", (int)ra_ui_scroll_y(ui),
+                         (int)ra_ui_scroll_max(ui));
             }
             advance_ms(st, app, 100);
             int s = ra_ui_strip_state(ui);
@@ -5439,7 +5476,8 @@ static void step_polish(st_t *st, const app_opts_t *base)
         app_poll_now(app);
         ra_ui_follow(ui);
         advance_ms(st, app, 40);
-        int page0 = ra_ui_built_page(ui);
+        ui_settle(st, app);
+        int page0 = app_state(app)->active_sentence;
         if(pn) ra_ui_set_settings_open(ui, 1);
         else ra_ui_set_drawer_open(ui, 1);
         advance_ms(st, app, 100);
@@ -5450,8 +5488,9 @@ static void step_polish(st_t *st, const app_opts_t *base)
         advance_ms(st, app, 1200);    /* 200 ms past the turn: still narrating */
         s_inv.on = 0;
         ra_ui_on_play_pause(ui);
-        int page1 = ra_ui_built_page(ui);
-        st_check(st, page1 != page0, "rule 4: narration turns the page under %s (page %d -> %d)", pname, page0 + 1, page1 + 1);
+        int page1 = app_state(app)->active_sentence;
+        st_check(st, page1 != page0 && !ra_ui_scroll_moving(ui), "rule 4: narration moves on under %s, nothing glides (sentence %d -> %d)",
+                 pname, page0, page1);
         st_check(st, s_inv.bar == 0, "rule 4: a page turn under %s invalidates the mark bar %d times (want 0)", pname, s_inv.bar);
         if(pn) ra_ui_set_settings_open(ui, 0);
         else ra_ui_set_drawer_open(ui, 0);
@@ -5519,11 +5558,6 @@ static void pr_drift(app_t *app, int x, int y, int dx, int dy)
     pr_drag(app, pts, 5, 20);
 }
 
-static int pr_turn_ms(const ra_chapter_t *ch)
-{
-    return (int)st_turn_ms(ch, 1);
-}
-
 static void pr_auto_turn(st_t *st, const app_opts_t *base)
 {
     char root[1400], cmd[3200];
@@ -5545,81 +5579,69 @@ static void pr_auto_turn(st_t *st, const app_opts_t *base)
     ptr_attach();
     ra_ui_t *ui = ui_of(app);
     const ra_chapter_t *ch = ch_of(app);
-    int turn = -1;
+    /* F12: narration moving on while a finger is on the text never moves the
+     * text under it: follow waits for the release, the press acts on what
+     * was under the finger (a tap seeks it, a sideways swipe does nothing),
+     * then the column glides to the spoken sentence. */
     if(ui != NULL && ch != NULL) {
-        /* Where narration turns page 1 to page 2, measured: play from the
-         * start, 10 ms at a time. */
         ra_ui_on_play_pause(ui);
         advance_ms(st, app, 40);
-        int guess = pr_turn_ms(ch);
-        mock_backend_reanchor(app_backend(app), guess > 1000 ? guess - 1000 : 0);
-        app_poll_now(app);
-        ra_ui_follow(ui);
-        lv_timer_handler();
-        for(int t = guess > 1000 ? guess - 1000 : 0; t < guess + 30000 && turn < 0; t += 10) {
+        static const struct { const char *what; int pts[8][2]; int n, ms, tap; } g[] = {
+            { "a 100 ms tap beside the text (x 230)", { { 230, 200 }, { 230, 200 }, { 230, 200 }, { 230, 200 } }, 4, 33, 1 },
+            { "a 300 ms tap beside the text (x 8)", { { 8, 200 }, { 8, 200 }, { 8, 200 }, { 8, 200 } }, 4, 100, 1 },
+            { "a 400 ms swipe left", { { 200, 200 }, { 186, 200 }, { 171, 200 }, { 157, 200 }, { 143, 200 }, { 129, 200 },
+                                        { 114, 200 }, { 100, 200 } }, 8, 57, 0 },
+        };
+        int tested = 0;
+        for(int k = 0; k < (int)(sizeof(g) / sizeof(g[0])); k++) {
             mock_backend_reanchor(app_backend(app), 0);
             app_poll_now(app);
             ra_ui_follow(ui);
-            lv_timer_handler();
-            mock_backend_reanchor(app_backend(app), t);
-            app_poll_now(app);
-            lv_timer_handler();
-            if(ra_ui_built_page(ui) != 0) turn = t;
-        }
-    }
-    if(st_check(st, turn > 200, "narration turns page 1 to page 2 in the fixture (at %d ms)", turn)) {
-        /* MISFIRES: the auto-turn lands while the finger is down; the press
-         * is dropped on release (section 13), so the page shown is the
-         * spoken page and follow stays on. */
-        static const struct { const char *what; int pts[8][2]; int n, ms; } g[] = {
-            { "a 100 ms tap beside the text (x 230)", { { 230, 200 }, { 230, 200 }, { 230, 200 }, { 230, 200 } }, 4, 33 },
-            { "a 300 ms tap beside the text (x 8)", { { 8, 200 }, { 8, 200 }, { 8, 200 }, { 8, 200 } }, 4, 100 },
-            { "a 400 ms swipe left", { { 200, 200 }, { 186, 200 }, { 171, 200 }, { 157, 200 }, { 143, 200 }, { 129, 200 },
-                                        { 114, 200 }, { 100, 200 } }, 8, 57 },
-        };
-        static const int offs[] = { 20, 50, 80 };
-        int under = 0;
-        for(int k = 0; k < (int)(sizeof(g) / sizeof(g[0])); k++) {
-            for(int o = 0; o < (int)(sizeof(offs) / sizeof(offs[0])); o++) {
-                int lead = offs[o];
-                /* Narrating page 1 first, so a gap before the turn keeps it. */
-                mock_backend_reanchor(app_backend(app), 0);
-                app_poll_now(app);
-                ra_ui_follow(ui);
-                lv_timer_handler();
-                mock_backend_reanchor(app_backend(app), turn - lead);
-                app_poll_now(app);
-                lv_timer_handler();
-                int p0 = ra_ui_built_page(ui);
-                int f0 = app_state(app)->follow;
-                int turned = pr_drag_ui(app, ui, g[k].pts, g[k].n, g[k].ms);
-                advance_ms(st, app, 20);
-                const ra_state_t *s = app_state(app);
-                int spoken = s->active_sentence >= 0 ? ra_chapter_page_at(ch, s->active_sentence, s->media_ms) : -1;
-                if(!turned) continue;          /* the turn came after the release: the press acted first */
-                under++;
-                st_check(st, p0 == 0 && f0 == 1 && spoken == 1 && ra_ui_built_page(ui) == 1 && s->follow == 1,
-                         "misfire: %s %d ms before the auto-turn is dropped (page %d -> %d, spoken %d, follow %d -> %d)",
-                         g[k].what, lead, p0 + 1, ra_ui_built_page(ui) + 1, spoken + 1, f0, (int)s->follow);
+            ui_settle(st, app);
+            int32_t y0 = ra_ui_scroll_y(ui);
+            /* A narrated sentence on screen below the upper third: when
+             * narration reaches it, follow wants to move the column. */
+            int target = -1;
+            for(int s = 1; s < ch->sentence_count && target < 0; s++) {
+                int32_t top = ra_ui_row_top(ui, s) - y0;
+                if(ch->sentence_cue[s] >= 0 && top > RA_UI_FOLLOW_ZONE + 20 && top + ra_ui_row_height(ui, s) <= RA_UI_TEXT_COL_H)
+                    target = s;
             }
+            if(!st_check(st, target >= 0, "fixture: a narrated sentence low on the first screen")) break;
+            int pressed = ra_ui_column_hit(ui, g[k].pts[0][1]);
+            int32_t seeks = mock_backend_seek_count(app_backend(app));
+            int moved = 0;
+            ptr_step(app, g[k].pts[0][0], g[k].pts[0][1], 1, 0);
+            lv_timer_handler();
+            mock_backend_reanchor(app_backend(app), (int32_t)ch->cues[ch->sentence_cue[target]].start_ms + 20);
+            app_poll_now(app);
+            for(int i = 1; i < g[k].n; i++) {
+                ptr_step(app, g[k].pts[i][0], g[k].pts[i][1], 1, g[k].ms);
+                lv_timer_handler();
+                if(ra_ui_scroll_y(ui) != y0) moved++;
+            }
+            int follow_under = app_state(app)->follow;
+            ptr_step(app, g[k].pts[g[k].n - 1][0], g[k].pts[g[k].n - 1][1], 0, 10);
+            lv_timer_handler();
+            advance_ms(st, app, 300);         /* the next polls follow */
+            ui_settle(st, app);
+            const ra_state_t *s = app_state(app);
+            tested++;
+            st_check(st, moved == 0 && follow_under == 1, "misfire: %s while narration moves on: the text stays under the finger (%d reads moved)",
+                     g[k].what, moved);
+            if(g[k].tap)
+                st_check(st, pressed >= 0 && mock_backend_seek_count(app_backend(app)) == seeks + 1 && s->active_sentence == pressed &&
+                             ra_ui_row_in_view(ui, pressed),
+                         "%s seeks the sentence that was under it (%d, active %d, seeks %d -> %d)", g[k].what, pressed,
+                         (int)s->active_sentence, (int)seeks, (int)mock_backend_seek_count(app_backend(app)));
+            else
+                st_check(st, mock_backend_seek_count(app_backend(app)) == seeks && s->follow == 1 &&
+                             (ra_ui_row_top(ui, s->active_sentence) - ra_ui_scroll_y(ui) <= RA_UI_FOLLOW_ZONE ||
+                              ra_ui_scroll_y(ui) == ra_ui_scroll_max(ui)),
+                         "%s does nothing, then the column follows narration (active %d top %d, view %d)", g[k].what,
+                         (int)s->active_sentence, (int)ra_ui_row_top(ui, s->active_sentence), (int)ra_ui_scroll_y(ui));
         }
-        st_check(st, under >= 6, "the auto-turn landed under the finger in %d of 9 presses (want >= 6)", under);
-        /* The same gestures with no turn under the finger still act. */
-        mock_backend_reanchor(app_backend(app), turn - 3000 > 0 ? turn - 3000 : 0);
-        app_poll_now(app);
-        ra_ui_follow(ui);
-        lv_timer_handler();
-        int p0 = ra_ui_built_page(ui);
-        ptr_tap(app, 230, 200);
-        advance_ms(st, app, 20);
-        st_check(st, p0 == 0 && ra_ui_built_page(ui) == 0, "a tap beside the text with no auto-turn never turns the page (%d -> %d)",
-                 p0 + 1, ra_ui_built_page(ui) + 1);
-        ra_ui_follow(ui);
-        lv_timer_handler();
-        SWIPE_FAST(app, 200, 200, 100, 200);
-        advance_ms(st, app, 20);
-        st_check(st, ra_ui_built_page(ui) == 1, "a left swipe with no auto-turn still turns the page (page %d)",
-                 ra_ui_built_page(ui) + 1);
+        st_check(st, tested == 3, "three presses while narration moved on (%d)", tested);
         ra_ui_on_play_pause(ui);
         advance_ms(st, app, 40);
     }
@@ -6500,259 +6522,353 @@ static void step_transitions(st_t *st, const app_opts_t *base)
                 (unsigned)ra_trans_count(RA_TR_OUT_LOW_LEAD));
 }
 
-/* ---- F10: pages fill by line ------------------------------------------ */
+/* ---- F12: the vertical scrolling reader -------------------------------- */
 
-/* Every page of the chapter on screen fills to the strip: it ends early
- * only when the next item's first line (with its padding and gap) or a
- * whole figure/image row cannot fit. Returns the worst distance from a
- * page's last text line to the strip top (pages followed by text only). */
-static int f10_fill_scan(st_t *st, app_t *app, const char *what, int *pages_out, int *splits_out)
+static int32_t s_sc_lead = -1;
+static int32_t sc_test_lead(void) { return s_sc_lead; }
+
+/* Advance the virtual clock with the pool bound checked at every frame. */
+static int sc_advance(st_t *st, app_t *app, int ms, int *live_max)
 {
-    ra_ui_t *ui = ui_of(app);
-    const ra_chapter_t *ch = ch_of(app);
-    ra_loaded_chapter_t *lc = app_loaded(app);
-    int worst = 0, splits = 0, bad = 0;
-    if(!ui || !ch || !lc) return -1;
-    int home = ra_ui_built_page(ui);
-    int lh = lv_font_get_line_height(ra_font_body), pitch = lh + RA_UI_TEXT_LINE_SPACE;
-    for(int page = 0; page < ch->page_count; page++) {
-        ra_ui_browse(ui, page - ra_ui_built_page(ui));
-        lv_timer_handler();
-        if(!st_check(st, ra_ui_built_page(ui) == page && ra_ui_layout_overflow_px(ui) == 0,
-                     "%s p%d: built and inside the column (overflow %d px)", what, page + 1, ra_ui_layout_overflow_px(ui))) bad++;
-        int first = ra_chapter_first_sentence_on_page(ch, page), last = ra_chapter_last_sentence_on_page(ch, page);
-        int bottom = 0, line_bottom = 0;
-        lv_obj_t *area = NULL;
-        for(int s = first; s >= 0 && s <= last; s++) {
-            lv_obj_t *w = ra_ui_sentence_widget(ui, s);
-            if(!w) { st_check(st, 0, "%s p%d: sentence %d has no row", what, page + 1, s); bad++; continue; }
-            area = lv_obj_get_parent(w);
-            lv_area_t a;
-            lv_obj_get_coords(w, &a);
-            if(a.y2 + 1 > bottom) bottom = a.y2 + 1;
-            int text_row = ra_ui_figure_slot(ui, s) < 0 && ra_ui_inline_slot(ui, s) < 0;
-            if(text_row && a.y2 + 1 - RA_UI_SENT_PAD_V > line_bottom) line_bottom = a.y2 + 1 - RA_UI_SENT_PAD_V;
-        }
-        if(page + 1 >= ch->page_count || !area) continue;
-        lv_area_t c;
-        lv_obj_get_coords(area, &c);
-        int col_end = c.y2 + 1 - RA_UI_COL_PAD_V;
-        int next = ra_chapter_first_sentence_on_page(ch, page + 1);
-        int para = lc->para_start[next] != 0;
-        int need, whole = 0;
-        if(ch->page_offset[page + 1]) { need = pitch; splits++; }
-        else if(ra_ui_figure_slot(ui, next) >= 0) { need = RA_UI_SENT_GAP + RA_UI_FIG_ROW_H; whole = 1; }
-        else if(ra_ui_inline_slot(ui, next) >= 0) { need = RA_UI_SENT_GAP + 1; whole = 1; }   /* a whole image row: any size */
-        else need = RA_UI_SENT_GAP + lh + 2 * RA_UI_SENT_PAD_V + (para ? RA_UI_PARA_EXTRA : 0);
-        int free_px = col_end - bottom;
-        if(!whole && !st_check(st, free_px >= 0 && free_px < need,
-                               "%s p%d: %d px left under the last row, the next line needs %d (fills to the strip)",
-                               what, page + 1, free_px, need)) bad++;
-        if(!whole && line_bottom > 0 && RA_UI_STRIP_Y - line_bottom > worst) worst = RA_UI_STRIP_Y - line_bottom;
+    int bad = 0;
+    for(int t = 0; t < ms; t += 10) {
+        advance_ms(st, app, 10);
+        ra_ui_t *ui = ui_of(app);
+        if(ui == NULL) continue;
+        int lr = ra_ui_live_rows(ui);
+        if(lr > *live_max) *live_max = lr;
+        if(ra_ui_row_objects(ui) > RA_UI_MAX_LIVE_ROWS) bad++;
     }
-    ra_ui_browse(ui, home - ra_ui_built_page(ui));
-    lv_timer_handler();
-    if(pages_out) *pages_out = ch->page_count;
-    if(splits_out) *splits_out = splits;
-    st_out(st, "    %s: %d pages, %d continue a sentence, last line <= %d px above the strip (line pitch %d)%s",
-           what, ch->page_count, splits, worst, pitch, bad ? " FAIL" : "");
-    return worst;
+    return bad;
 }
 
-/* Centre y of sentence s's row on the built page, or -1. */
-static int f10_row_y(ra_ui_t *ui, int s)
-{
-    lv_obj_t *w = ra_ui_sentence_widget(ui, s);
-    if(!w) return -1;
-    lv_obj_update_layout(w);
-    lv_area_t a;
-    lv_obj_get_coords(w, &a);
-    return (a.y1 + a.y2) / 2;
-}
-
-static void step_fill_pages(st_t *st, const app_opts_t *base)
+static void step_scroll(st_t *st, const app_opts_t *base)
 {
     const char *id = "28";
-    int fb = st_step_begin(st, id, "F10 pages fill by line (to the strip, both fonts and themes; split sentence: highlight over the turn, seek and bookmark on both parts)");
+    int fb = st_step_begin(st, id, "F12 vertical scrolling reader (real pointer drags: slow drag, fling, catch, overscroll bounce, low-lead guard, auto-follow, Now reading, glide back, edge drags; pool bound; goldens light + dark)");
     char root[1400], statep[1500];
-    snprintf(root, sizeof(root), "%s/f10", st->sandbox);
+    snprintf(root, sizeof(root), "%s/f12", st->sandbox);
     st_rm_rf_sandbox(root);
     mkdir(root, 0755);
-    snprintf(statep, sizeof(statep), "%s/f10.state", root);
+    snprintf(statep, sizeof(statep), "%s/f12.state", root);
     app_opts_t ao = *base;
     ao.state_path = statep;
     ao.fresh = 1;
     ao.start_playing = 0;
     ao.headless = st->o->use_window ? 0 : 1;
+    ao.theme = APP_THEME_LIGHT;
     char err[512];
     err[0] = '\0';
     app_t *app = app_create(&ao, err, sizeof(err));
-    if(!st_check(st, app != NULL, "F10 app failed: %s", err)) return;
+    if(!st_check(st, app != NULL, "F12 app failed: %s", err)) return;
     lv_timer_handler();
     ptr_attach();
     ra_ui_t *ui = ui_of(app);
-
-    /* 1. Every page of every chapter, Vibes Mono and Inter, light and dark. */
-    int worst = 0, splits_all = 0;
-    for(int fam = 0; fam < 2; fam++) {
-        for(int th = 0; th < 2; th++) {
-            ra_font_family_set(fam ? RA_FONT_INTER : RA_FONT_VIBES);
-            ra_theme_set(th ? RA_THEME_DARK : RA_THEME_LIGHT);
-            ra_ui_refresh(ui);
-            advance_ms(st, app, 40);
-            int nch = app_manifest(app) ? app_manifest(app)->chapter_count : 1;
-            for(int c = 0; c < nch; c++) {
-                if(app_chapter_index(app) != c) {
-                    app_switch_chapter(app, c);
-                    advance_ms(st, app, 100);
-                }
-                char what[64];
-                snprintf(what, sizeof what, "%s %s ch%d", fam ? "inter" : "vibes", th ? "dark" : "light", c + 1);
-                int pages = 0, splits = 0;
-                int w = f10_fill_scan(st, app, what, &pages, &splits);
-                if(w > worst) worst = w;
-                splits_all += splits;
-                pol_column_scan(st, ui, what);
-            }
-            if(app_chapter_index(app) != 0) {
-                app_switch_chapter(app, 0);
-                advance_ms(st, app, 100);
-            }
-        }
-    }
-    ra_theme_set(RA_THEME_LIGHT);
-    st_check(st, splits_all > 0, "the fixture has sentences that continue on the next page (%d)", splits_all);
-
-    /* 2. A sentence split over pages, narrated: the highlight stays on it
-     *    and the page turns when the spoken part reaches the next page.
-     *    ch01 splits one in Inter (Vibes splits one in ch02). */
-    const ra_chapter_t *ch = NULL;
-    int q = -1, s = -1, fam_split = -1;
-    for(int fam = 0; fam < 2 && q < 0; fam++) {
-        ra_font_family_set(fam ? RA_FONT_INTER : RA_FONT_VIBES);
-        ra_ui_refresh(ui);
-        advance_ms(st, app, 40);
-        ch = ch_of(app);
-        for(int p = 1; ch && p < ch->page_count && q < 0; p++) {
-            int f = ra_chapter_first_sentence_on_page(ch, p);
-            if(ch->page_offset[p] && f >= 0 && ch->sentence_cue[f] >= 0) { q = p; s = f; fam_split = fam; }
-        }
-    }
-    if(st_check(st, q > 0, "ch01 has a narrated sentence split over pages (font %s)", fam_split ? "Inter" : "Vibes Mono")) {
-        int32_t start = (int32_t)ch->cues[ch->sentence_cue[s]].start_ms;
-        int32_t turn = st_turn_ms(ch, q);
-        st_check(st, turn > start, "sentence %d (cue at %d ms) turns to p%d part-way, at %d ms", s, (int)start, q + 1, (int)turn);
-        mock_backend_reanchor(app_backend(app), turn - 600);
-        app_poll_now(app);
-        ra_ui_follow(ui);
-        ra_ui_on_play_pause(ui);
-        advance_ms(st, app, 300);
-        st_check(st, ra_ui_built_page(ui) == q - 1 && ra_ui_highlighted_sentence(ui) == s,
-                 "before the turn: p%d shows sentence %d highlighted (page %d, highlight %d)", q, s,
-                 ra_ui_built_page(ui) + 1, ra_ui_highlighted_sentence(ui));
-        st_shot(st, app, "84_f10_split_before_turn_light");
-        advance_ms(st, app, 600);
-        st_check(st, ra_ui_built_page(ui) == q && ra_ui_highlighted_sentence(ui) == s && app_state(app)->follow,
-                 "after the turn: p%d shows the rest of sentence %d highlighted (page %d, highlight %d)", q + 1, s,
-                 ra_ui_built_page(ui) + 1, ra_ui_highlighted_sentence(ui));
-        ra_ui_on_play_pause(ui);
-        advance_ms(st, app, 40);
-        st_shot(st, app, "84_f10_split_after_turn_light");
-        ra_theme_set(RA_THEME_DARK);
-        ra_ui_refresh(ui);
-        advance_ms(st, app, 40);
-        st_shot(st, app, "84_f10_split_after_turn_dark");
-        ra_theme_set(RA_THEME_LIGHT);
-        ra_ui_refresh(ui);
-        advance_ms(st, app, 40);
-
-        /* "Now reading · p N" names the page of the spoken part. */
-        ra_ui_browse(ui, -q);
-        advance_ms(st, app, 40);
-        char want[32];
-        snprintf(want, sizeof want, "p %d", q + 1);
-        st_check(st, strstr(ra_ui_strip_text(ui), want) != NULL, "browsing away, the strip names the spoken part's page ('%s', want %s)",
-                 ra_ui_strip_text(ui), want);
-        ra_ui_follow(ui);
-        advance_ms(st, app, 40);
-        st_check(st, ra_ui_built_page(ui) == q, "Follow returns to the spoken part's page (p%d)", ra_ui_built_page(ui) + 1);
-
-        /* 3. A tap on either part seeks to the sentence (its cue start);
-         *    narration then shows the page the sentence starts on. */
-        for(int part = 1; part >= 0; part--) {
-            ra_ui_browse(ui, (q - 1 + part) - ra_ui_built_page(ui));
-            advance_ms(st, app, 40);
-            int y = f10_row_y(ui, s);
-            int32_t seeks = mock_backend_seek_count(app_backend(app));
-            ptr_tap(app, 120, y);
-            advance_ms(st, app, 60);
-            st_check(st, y > 0 && mock_backend_seek_count(app_backend(app)) == seeks + 1 &&
-                         mock_backend_last_seek_requested(app_backend(app)) == start,
-                     "a tap on the %s part (y %d) seeks to sentence %d at %d ms (requested %d)", part ? "second" : "first", y, s,
-                     (int)start, (int)mock_backend_last_seek_requested(app_backend(app)));
-            st_check(st, ra_ui_built_page(ui) == q - 1 && ra_ui_highlighted_sentence(ui) == s,
-                     "after the seek the page is where sentence %d starts (p%d, highlight %d)", s, ra_ui_built_page(ui) + 1,
-                     ra_ui_highlighted_sentence(ui));
-        }
-
-        /* 4. A hold on the second part bookmarks the sentence; a hold on the
-         *    first part says it is already bookmarked; the Contents row goes
-         *    back to the sentence's first page. */
-        int n0 = ra_ui_bookmark_count(ui);
-        ra_ui_browse(ui, q - ra_ui_built_page(ui));
-        advance_ms(st, app, 40);
-        pr_hold(app, 120, f10_row_y(ui, s), 700);
-        advance_ms(st, app, 40);
-        st_check(st, ra_ui_bookmark_count(ui) == n0 + 1 && ra_ui_bookmarks(ui)[n0].sentence == s &&
-                     ra_ui_bookmarks(ui)[n0].ms == start,
-                 "a hold on the second part bookmarks sentence %d at %d ms (%d bookmarks)", s, (int)start, ra_ui_bookmark_count(ui));
-        ra_ui_browse(ui, (q - 1) - ra_ui_built_page(ui));
-        advance_ms(st, app, 40);
-        pr_hold(app, 120, f10_row_y(ui, s), 700);
-        advance_ms(st, app, 40);
-        st_check(st, ra_ui_bookmark_count(ui) == n0 + 1 && strcmp(ra_ui_notice_text(ui), "Already bookmarked") == 0,
-                 "a hold on the first part says 'Already bookmarked' ('%s', %d bookmarks)", ra_ui_notice_text(ui), ra_ui_bookmark_count(ui));
-        st_shot(st, app, "84_f10_split_bookmarked_light");
-        ra_ui_browse(ui, (q + 1 < ch->page_count ? q + 1 : 0) - ra_ui_built_page(ui));
-        advance_ms(st, app, 40);
-        ra_ui_set_drawer_open(ui, 1);
-        advance_ms(st, app, 60);
-        lv_obj_t *row = ra_ui_button(ui, RA_UI_BTN_BOOKMARK_ROW0 + n0);
-        int32_t seeks = mock_backend_seek_count(app_backend(app));
-        st_check(st, row != NULL, "Contents lists the split sentence's bookmark");
-        if(row) {
-            lv_obj_scroll_to_view_recursive(row, LV_ANIM_OFF);
-            lv_obj_send_event(row, LV_EVENT_CLICKED, NULL);
-            advance_ms(st, app, 100);
-        }
-        st_check(st, mock_backend_seek_count(app_backend(app)) == seeks + 1 && mock_backend_last_seek_requested(app_backend(app)) == start &&
-                     ra_ui_built_page(ui) == q - 1,
-                 "the bookmark row seeks to %d ms and shows p%d (requested %d, page %d)", (int)start, q,
-                 (int)mock_backend_last_seek_requested(app_backend(app)), ra_ui_built_page(ui) + 1);
-        if(ra_ui_drawer_open(ui)) ra_ui_set_drawer_open(ui, 0);
-        advance_ms(st, app, 40);
-    }
-
-    ra_font_family_set(RA_FONT_VIBES);
+    const ra_chapter_t *ch = ch_of(app);
+    const ra_trans_env_t env0 = *ra_trans_env();
+    int live_max = 0, pool_bad = 0;
+    ra_ui_scroll_stats_t s0, s1;
+    if(!st_check(st, ui && ch, "F12 reader open")) goto done;
+    ra_font_family_set(RA_FONT_INTER);       /* the longer column of the two fonts */
     ra_ui_refresh(ui);
     advance_ms(st, app, 40);
+    int32_t max = ra_ui_scroll_max(ui);
+    st_out(st, "    column: %d rows, %d px, scroll max %d, %d row labels", ch->sentence_count, (int)ra_ui_column_h(ui), (int)max,
+           ra_ui_row_objects(ui));
+    st_check(st, max >= 150, "the fixture chapter scrolls (max %d)", (int)max);
+    st_check(st, lv_obj_is_visible(ra_ui_scrollbar(ui)), "the scroll position bar shows");
 
-    /* 5. Pages are worked out at chapter load and on a font change; a page
-     *    turn builds one page, and playing polls build nothing. */
-    ra_ui_follow(ui);
-    ra_ui_on_play_pause(ui);
-    advance_ms(st, app, 200);
-    ra_ui_reset_counters(ui);
-    int page0 = ra_ui_built_page(ui);
-    advance_ms(st, app, 1000);
-    st_check(st, ra_ui_built_page(ui) != page0 || ra_ui_lv_set_count(ui) <= 2u * ra_ui_refresh_count(ui),
-             "playing polls stay cheap (%u sets over %u refreshes)", (unsigned)ra_ui_lv_set_count(ui), (unsigned)ra_ui_refresh_count(ui));
-    ra_ui_on_play_pause(ui);
+    /* 1. Slow drag: the column tracks the finger read by read; the release
+     *    carries no speed, so it stops where the finger left it. */
+    ra_ui_scroll_stats(ui, &s0);
+    int32_t seeks = mock_backend_seek_count(app_backend(app));
+    {
+        int track_bad = 0;
+        int32_t y0 = ra_ui_scroll_y(ui), anchor = -1;
+        ptr_step(app, 120, 320, 1, 0);
+        lv_timer_handler();
+        for(int i = 1; i <= 20; i++) {
+            int y = 320 - 5 * i;
+            ptr_step(app, 120, y, 1, 20);
+            lv_timer_handler();
+            if(ra_ui_scroll_dragging(ui)) {
+                if(anchor < 0) anchor = y + (int)(ra_ui_scroll_y(ui) - y0);
+                if(ra_ui_scroll_y(ui) != y0 + (anchor - y)) track_bad++;
+            }
+        }
+        for(int t = 0; t < 120; t += 20) { ptr_step(app, 120, 220, 1, 20); lv_timer_handler(); }
+        ptr_step(app, 120, 220, 0, 10);
+        lv_timer_handler();
+        st_check(st, anchor >= 0 && track_bad == 0, "slow drag: the column moves with the finger on every read (%d off)", track_bad);
+        st_check(st, ra_ui_scroll_y(ui) >= y0 + 80 && ra_ui_scroll_y(ui) <= y0 + 100 && !ra_ui_scroll_moving(ui),
+                 "slow drag: 100 px up scrolls %d px and stops there", (int)(ra_ui_scroll_y(ui) - y0));
+        st_check(st, mock_backend_seek_count(app_backend(app)) == seeks, "a drag never seeks");
+        st_shot(st, app, "95_scroll_dragged_light");
+    }
+
+    /* 2. Fling: a quick flick keeps going, slows and stops by itself. */
+    ra_ui_scroll_to(ui, 0);
     advance_ms(st, app, 40);
+    {
+        SWIPE_FAST(app, 120, 300, 120, 240);
+        int mv = ra_ui_scroll_moving(ui);
+        int32_t at_release = ra_ui_scroll_y(ui);
+        pool_bad += sc_advance(st, app, 2000, &live_max);
+        ra_ui_scroll_stats(ui, &s1);
+        st_check(st, mv == 1 || (mv == 2 && ra_ui_scroll_y(ui) == max), "fling: the column keeps moving after the release (%d)", mv);
+        st_check(st, s1.flings > s0.flings && ra_ui_scroll_y(ui) > at_release && !ra_ui_scroll_moving(ui),
+                 "fling: momentum carries it on and stops (%d -> %d, flings %u)", (int)at_release, (int)ra_ui_scroll_y(ui),
+                 (unsigned)s1.flings);
+        st_check(st, ra_ui_scroll_y(ui) >= 0 && ra_ui_scroll_y(ui) <= max, "fling: stops inside the column (%d of %d)",
+                 (int)ra_ui_scroll_y(ui), (int)max);
+        st_out(st, "    fling: %d frames, %u ms, worst frame %u ms", (int)s1.frames, (unsigned)s1.ms, (unsigned)s1.worst_ms);
+    }
+
+    /* 3. Momentum stop: a finger on the moving column stops it, and that
+     *    press is no tap (no seek). */
+    ra_ui_scroll_to(ui, 0);
+    advance_ms(st, app, 40);
+    {
+        ra_ui_scroll_stats(ui, &s0);
+        SWIPE_FAST(app, 120, 300, 120, 240);
+        advance_ms(st, app, 20);
+        int mv = ra_ui_scroll_moving(ui);
+        seeks = mock_backend_seek_count(app_backend(app));
+        ptr_step(app, 120, 200, 1, 0);
+        lv_timer_handler();
+        int32_t caught = ra_ui_scroll_y(ui);
+        int still = !ra_ui_scroll_moving(ui);
+        ptr_step(app, 120, 200, 1, 40);
+        lv_timer_handler();
+        ptr_step(app, 120, 200, 0, 10);
+        lv_timer_handler();
+        advance_ms(st, app, 200);
+        ra_ui_scroll_stats(ui, &s1);
+        st_check(st, mv != 0 && still && ra_ui_scroll_y(ui) == caught && s1.catches == s0.catches + 1,
+                 "momentum stop: a press catches the moving column where it is (%d, catches %u -> %u)", (int)caught,
+                 (unsigned)s0.catches, (unsigned)s1.catches);
+        st_check(st, mock_backend_seek_count(app_backend(app)) == seeks,
+                 "a tap that stopped the column seeks nothing (seeks %d -> %d)", (int)seeks,
+                 (int)mock_backend_seek_count(app_backend(app)));
+        /* Positive control: the next tap seeks. */
+        int s = ra_ui_first_visible(ui) + 1;
+        if(s < ch->sentence_count && ch->sentence_cue[s] >= 0 && ra_ui_row_in_view(ui, s)) {
+            int y = RA_UI_TEXT_COL_Y + (int)(ra_ui_row_top(ui, s) - ra_ui_scroll_y(ui)) + ra_ui_row_height(ui, s) / 2;
+            ptr_tap(app, 120, y);
+            advance_ms(st, app, 60);
+            st_check(st, mock_backend_seek_count(app_backend(app)) == seeks + 1,
+                     "the next tap on a still column seeks its sentence (%d)", s);
+        }
+        ui_settle(st, app);
+    }
+
+    /* 4. Overscroll: past the top the column follows the finger with
+     *    resistance (at most RA_UI_OVERSCROLL_MAX) and bounces back. */
+    ra_ui_scroll_to(ui, 0);
+    advance_ms(st, app, 40);
+    {
+        ra_ui_scroll_stats(ui, &s0);
+        int32_t lowest = 0;
+        ptr_step(app, 120, 120, 1, 0);
+        lv_timer_handler();
+        for(int i = 1; i <= 10; i++) {
+            ptr_step(app, 120, 120 + 15 * i, 1, 30);
+            lv_timer_handler();
+            if(ra_ui_scroll_y(ui) < lowest) lowest = ra_ui_scroll_y(ui);
+        }
+        st_shot(st, app, "96_overscroll_light");
+        ptr_step(app, 120, 270, 0, 30);
+        lv_timer_handler();
+        int mv = ra_ui_scroll_moving(ui);
+        pool_bad += sc_advance(st, app, 600, &live_max);
+        ra_ui_scroll_stats(ui, &s1);
+        st_check(st, lowest < -10 && lowest >= -RA_UI_OVERSCROLL_MAX, "overscroll: 150 px past the top shows %d px (resisted)", (int)-lowest);
+        st_check(st, mv == 2 && ra_ui_scroll_y(ui) == 0 && s1.bounces == s0.bounces + 1 && s1.max_overscroll <= RA_UI_OVERSCROLL_MAX,
+                 "overscroll: the release bounces back to the top (moving %d, y %d, bounces %u)", mv, (int)ra_ui_scroll_y(ui),
+                 (unsigned)s1.bounces);
+        /* And past the end. */
+        ra_ui_scroll_to(ui, max);
+        advance_ms(st, app, 40);
+        ptr_drag_hold(app, 120, 300, 120, 180, 8, 30, 0);
+        pool_bad += sc_advance(st, app, 600, &live_max);
+        st_check(st, ra_ui_scroll_y(ui) == max, "overscroll past the end bounces back to the end (%d of %d)", (int)ra_ui_scroll_y(ui),
+                 (int)max);
+    }
+
+    /* 5. Low audio lead: no rubber band and no bounce, a glide jumps. */
+    {
+        ra_trans_env_t env = env0;
+        env.lead_ms = sc_test_lead;
+        ra_trans_set_env(&env);
+        s_sc_lead = RA_TR_MIN_LEAD_MS - 1;
+        ra_ui_scroll_to(ui, 0);
+        advance_ms(st, app, 40);
+        ra_ui_scroll_stats(ui, &s0);
+        int32_t lowest = 0;
+        ptr_step(app, 120, 120, 1, 0);
+        lv_timer_handler();
+        for(int i = 1; i <= 10; i++) {
+            ptr_step(app, 120, 120 + 15 * i, 1, 30);
+            lv_timer_handler();
+            if(ra_ui_scroll_y(ui) < lowest) lowest = ra_ui_scroll_y(ui);
+        }
+        ptr_step(app, 120, 270, 0, 30);
+        lv_timer_handler();
+        ra_ui_scroll_stats(ui, &s1);
+        st_check(st, lowest == 0 && !ra_ui_scroll_moving(ui) && s1.bounces == s0.bounces,
+                 "low lead: no overscroll and no bounce (lowest %d, moving %d)", (int)lowest, ra_ui_scroll_moving(ui));
+        ra_ui_scroll_to(ui, max);
+        advance_ms(st, app, 40);
+        ra_ui_follow(ui);
+        ra_ui_scroll_stats(ui, &s1);
+        st_check(st, !ra_ui_scroll_moving(ui) && s1.jumps > s0.jumps && ra_ui_row_in_view(ui, ra_ui_highlighted_sentence(ui) >= 0 ? ra_ui_highlighted_sentence(ui) : 0),
+                 "low lead: Follow jumps instead of gliding (moving %d, jumps %u -> %u)", ra_ui_scroll_moving(ui),
+                 (unsigned)s0.jumps, (unsigned)s1.jumps);
+        s_sc_lead = -1;
+        ra_trans_set_env(&env0);
+    }
+
+    /* 6. Auto-follow while narration plays: the spoken sentence stays in
+     *    view (glides keep it in the upper third). */
+    {
+        ra_ui_follow(ui);
+        ui_settle(st, app);
+        ra_ui_scroll_stats(ui, &s0);
+        if(!app_state(app)->playing) ra_ui_on_play_pause(ui);
+        int out_of_view = 0, checks = 0;
+        int32_t end = (int32_t)ch->end_ms;
+        for(int t = 0; t < 120000 && app_state(app)->media_ms < end - 500 && !app_state(app)->chapter_ended; t += 100) {
+            pool_bad += sc_advance(st, app, 100, &live_max);
+            const ra_state_t *s = app_state(app);
+            if(s->active_sentence >= 0 && !ra_ui_scroll_moving(ui)) {
+                checks++;
+                if(!ra_ui_row_in_view(ui, s->active_sentence)) out_of_view++;
+            }
+        }
+        ra_ui_scroll_stats(ui, &s1);
+        st_check(st, checks > 20 && out_of_view == 0, "auto-follow: the spoken sentence was in view at %d of %d still frames",
+                 checks - out_of_view, checks);
+        st_check(st, s1.glides > s0.glides && ra_ui_scroll_y(ui) > 0, "auto-follow glided the column on (%u glides, y %d)",
+                 (unsigned)(s1.glides - s0.glides), (int)ra_ui_scroll_y(ui));
+        st_check(st, s1.min_lead_ever_ms != 0, "RASCRLD: the glides recorded the audio lead (%d)", (int)s1.min_lead_ever_ms);
+        st_out(st, "    auto-follow: %u glides, %u frames total, worst frame %u ms", (unsigned)(s1.glides - s0.glides),
+               (unsigned)s1.total_frames, (unsigned)s1.worst_ever_ms);
+    }
+
+    /* 7. A manual scroll during playback pauses follow: narration goes on,
+     *    the text stays where the reader put it, strip B reads "Now
+     *    reading" with a chevron; its tap glides back. */
+    {
+        mock_backend_reanchor(app_backend(app), 0);
+        app_poll_now(app);
+        if(!app_state(app)->playing) ra_ui_on_play_pause(ui);
+        ra_ui_follow(ui);
+        ui_settle(st, app);
+        pool_bad += sc_advance(st, app, 1000, &live_max);
+        ui_settle(st, app);
+        seeks = mock_backend_seek_count(app_backend(app));
+        ptr_drag_hold(app, 120, 340, 120, 220, 12, 16, 120);
+        ui_settle(st, app);
+        int32_t placed = ra_ui_scroll_y(ui);
+        st_check(st, app_state(app)->follow == 0 && ra_ui_strip_state(ui) == RA_UI_STRIP_BROWSING &&
+                     strstr(ra_ui_strip_text(ui), "Now reading") != NULL,
+                 "a drag while playing pauses follow; strip B reads 'Now reading' (is '%s')", ra_ui_strip_text(ui));
+        st_shot(st, app, "97_now_reading_light");
+        int a0 = app_state(app)->active_sentence;
+        pool_bad += sc_advance(st, app, 2500, &live_max);
+        st_check(st, ra_ui_scroll_y(ui) == placed && app_state(app)->playing && app_state(app)->follow == 0,
+                 "follow paused: narration goes on (sentence %d -> %d), the text stays put (%d -> %d)", a0,
+                 (int)app_state(app)->active_sentence, (int)placed, (int)ra_ui_scroll_y(ui));
+        ra_ui_scroll_stats(ui, &s0);
+        ptr_tap(app, RA_UI_W - 40, RA_UI_H - 20);
+        lv_timer_handler();
+        int mv = ra_ui_scroll_moving(ui);
+        ui_settle(st, app);
+        ra_ui_scroll_stats(ui, &s1);
+        int sp = app_state(app)->active_sentence;
+        st_check(st, app_state(app)->follow == 1 && (mv == 2 || s1.jumps > s0.jumps) && ra_ui_row_in_view(ui, sp) &&
+                     mock_backend_seek_count(app_backend(app)) == seeks,
+                 "strip tap: glides back to the spoken sentence %d (moving %d), no seek", sp, mv);
+        st_check(st, ra_ui_strip_state(ui) != RA_UI_STRIP_BROWSING, "back on the narration: the strip shows its status");
+    }
+
+    /* 8. Edge drags from the bars still open Contents and Settings; the
+     *    left edge still goes to the Library. The column never moves. */
+    {
+        ui_settle(st, app);
+        int32_t y0 = ra_ui_scroll_y(ui);
+        SWIPE_FAST(app, 120, RA_UI_H - 4, 120, 300);
+        advance_ms(st, app, 260);
+        st_check(st, ra_ui_drawer_open(ui), "edge drag up from the strip opens Contents");
+        ra_ui_set_drawer_open(ui, 0);
+        advance_ms(st, app, 260);
+        SWIPE_FAST(app, 130, 4, 130, 140);
+        advance_ms(st, app, 260);
+        st_check(st, ra_ui_settings_open(ui), "edge drag down from the top bar opens Settings");
+        ra_ui_set_settings_open(ui, 0);
+        advance_ms(st, app, 260);
+        st_check(st, app_state(app)->follow == 1, "edge drags never pause follow");
+        /* A vertical drag that starts in the text opens neither. */
+        ptr_drag_hold(app, 120, 100, 120, 300, 10, 16, 60);
+        ui_settle(st, app);
+        st_check(st, !ra_ui_drawer_open(ui) && !ra_ui_settings_open(ui), "a drag inside the text opens nothing");
+        ra_ui_follow(ui);
+        ui_settle(st, app);
+        (void)y0;
+        /* The left edge still means the Library (this app opened a lone
+         * package, so it has none to go to: the swipe is what is checked). */
+        ra_ui_swipe_stats_t sw0, sw1;
+        ra_ui_swipe_stats(ui, &sw0);
+        int32_t ye = ra_ui_scroll_y(ui);
+        SWIPE_FAST(app, 4, 200, 140, 204);
+        ra_ui_swipe_stats(ui, &sw1);
+        st_check(st, sw1.last_action == RA_UI_SWIPE_LIBRARY && sw1.by_gesture + sw1.by_delta + sw1.by_slide >
+                     sw0.by_gesture + sw0.by_delta + sw0.by_slide && ra_ui_scroll_y(ui) == ye,
+                 "the left-edge swipe still means the Library and scrolls nothing (action %d)", sw1.last_action);
+        advance_ms(st, app, 300);
+    }
+    if(ui == NULL) goto done;
+
+    /* 9. Pool bound across a full scroll of the column; goldens. */
+    {
+        ra_ui_on_play_pause(ui);
+        advance_ms(st, app, 40);
+        if(app_state(app)->playing) ra_ui_on_play_pause(ui);
+        for(int32_t y = 0; y <= ra_ui_scroll_max(ui); y += 37) {
+            ra_ui_scroll_to(ui, y);
+            lv_timer_handler();
+            if(ra_ui_live_rows(ui) > live_max) live_max = ra_ui_live_rows(ui);
+            if(ra_ui_row_objects(ui) > RA_UI_MAX_LIVE_ROWS) pool_bad++;
+        }
+        ra_ui_scroll_stats(ui, &s1);
+        st_check(st, pool_bad == 0 && ra_ui_row_objects(ui) <= RA_UI_MAX_LIVE_ROWS && ra_ui_live_rows_max(ui) <= RA_UI_MAX_LIVE_ROWS &&
+                     s1.pool_full == 0,
+                 "memory: at most %d row labels (made %d, most bound at once %d, pool full %u)", RA_UI_MAX_LIVE_ROWS,
+                 ra_ui_row_objects(ui), ra_ui_live_rows_max(ui), (unsigned)s1.pool_full);
+        st_check(st, s1.episodes > 0 && s1.total_frames > 0 && s1.worst_ever_ms <= 40,
+                 "RASCROLL: %u episodes, %u frames, worst frame %u ms (<= 40 on the virtual clock)", (unsigned)s1.episodes,
+                 (unsigned)s1.total_frames, (unsigned)s1.worst_ever_ms);
+        st_out(st, "    pool: %d labels, %d bound at most (frames seen %d)", ra_ui_row_objects(ui), ra_ui_live_rows_max(ui), live_max);
+        for(int th = 0; th < 2; th++) {
+            ra_theme_set(th ? RA_THEME_DARK : RA_THEME_LIGHT);
+            ra_ui_refresh(ui);
+            ra_ui_scroll_to(ui, ra_ui_scroll_max(ui) / 2);
+            advance_ms(st, app, 40);
+            st_shot(st, app, th ? "98_scroll_mid_dark" : "98_scroll_mid_light");
+            ra_ui_follow(ui);
+            ui_settle(st, app);
+            st_shot(st, app, th ? "99_follow_dark" : "99_follow_light");
+        }
+        ra_theme_set(RA_THEME_LIGHT);
+        ra_font_family_set(RA_FONT_VIBES);
+        ra_ui_refresh(ui);
+        advance_ms(st, app, 40);
+    }
+
+done:
     ptr_detach();
-    app_destroy(app);
-    st_step_end(st, id, fb, NULL, "pages fill to the strip in both fonts and themes (last line <= %d px above it), %d sentences continue over a page; "
-                "split sentence followed over the turn, seek and bookmark on both parts", worst, splits_all);
+    if(app) app_destroy(app);
+    st_step_end(st, id, fb, NULL, "drag, fling, catch, bounce, low-lead guard, follow and its pause, edge drags; row pool bounded");
 }
 
 int selftest_run(const selftest_opts_t *opts)
@@ -6885,8 +7001,8 @@ int selftest_run(const selftest_opts_t *opts)
     /* ---------------- Phase Q: F11 interactive transitions ---------------- */
     step_transitions(&st, &base);
 
-    /* ---------------- Phase R: F10 line-filled pages ---------------- */
-    step_fill_pages(&st, &base);
+    /* ---------------- Phase R: F12 vertical scrolling reader ---------------- */
+    step_scroll(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);

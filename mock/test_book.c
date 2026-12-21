@@ -100,81 +100,81 @@ static int step(void)
     return rc;
 }
 
-/* Following one cue per sentence misses continuation and unspoken pages.
- * Visit every page and reconstruct the original strings from visible rows
- * (a sentence split over pages, F10, from both of its parts). */
-static int check_pages(ra_ui_t *ui, chapter_view_t *v)
+/* F12: scroll the whole column of the chapter, half a view at a time, and
+ * check every row comes into view bound to a label with its whole text
+ * (figure rows "Figure N", image rows no words), the bound labels never
+ * overflow, and the row pool stays within RA_UI_MAX_LIVE_ROWS. */
+static int max_live;
+
+static int check_column(ra_ui_t *ui, chapter_view_t *v)
 {
     ra_chapter_t *ch = &v->chapter;
-    const char *cursor[RA_MAX_SENTENCES];
-    /* Figure rows are whole rows with their own words (checked below). */
-    for (int i = 0; i < ch->sentence_count; i++) cursor[i] = v->lines[i];
+    static uint8_t seen[RA_MAX_SENTENCES];
+    memset(seen, 0, sizeof seen);
     show_chapter(ui, v, ch->start_ms);
-    REQUIRE(ch->page_count > 0);
-    for (int page = 0; page < ch->page_count; ++page) {
-        if (ra_ui_built_page(ui) != page) ra_ui_browse(ui, page - ra_ui_built_page(ui));
-        int first = ra_ui_first_sentence_on_page(ch, page);
-        int end = first + ra_ui_sentence_widget_count(ui);
-        REQUIRE(first >= 0 && end > first && end <= ch->sentence_count);
+    REQUIRE(ch->page_count > 0 && ra_ui_column_h(ui) > 0);
+    int32_t step_px = RA_UI_TEXT_COL_H / 2, max = ra_ui_scroll_max(ui);
+    for (int32_t y = 0;; y += step_px) {
+        if (y > max) y = max;
+        ra_ui_scroll_to(ui, y);
+        REQUIRE(ra_ui_scroll_y(ui) == y);
         if (ra_ui_layout_overflow_px(ui)) {
-            fprintf(stderr, "DBG overflow ch=%d page=%d/%d first=%d end=%d over=%d off=%u\n", current + 1, page + 1,
-                    ch->page_count, first, end, ra_ui_layout_overflow_px(ui), (unsigned)ch->page_offset[page]);
-            for (int i = first; i < end; ++i)
-                fprintf(stderr, "  s%d fig=%d inl=%d para=%d h=%d '%.60s'\n", i, v->fig_slot[i], ra_ui_inline_slot(ui, i), v->para[i],
-                        (int)lv_obj_get_height(ra_ui_sentence_widget(ui, i)), v->lines[i]);
+            fprintf(stderr, "DBG overflow ch=%d y=%d over=%d\n", current + 1, (int)y, ra_ui_layout_overflow_px(ui));
+            REQUIRE(0);
         }
-        REQUIRE(ra_ui_built_page(ui) == page && !ra_ui_layout_overflow_px(ui));
-        for (int i = first; i < end; ++i) {
+        REQUIRE(ra_ui_row_objects(ui) <= RA_UI_MAX_LIVE_ROWS);
+        if (ra_ui_live_rows(ui) > max_live) max_live = ra_ui_live_rows(ui);
+        for (int i = ra_ui_first_visible(ui); i >= 0 && i < ch->sentence_count &&
+                                               ra_ui_row_top(ui, i) - ra_ui_scroll_y(ui) < RA_UI_TEXT_COL_H; ++i) {
+            if (ra_ui_row_top(ui, i) + ra_ui_row_height(ui, i) <= ra_ui_scroll_y(ui)) continue;   /* above the view */
             lv_obj_t *label = ra_ui_sentence_widget(ui, i);
-            REQUIRE(label && lv_obj_is_visible(label));
+            REQUIRE(label && !lv_obj_has_flag(label, LV_OBJ_FLAG_HIDDEN));
+            REQUIRE(lv_obj_get_height(label) == ra_ui_row_height(ui, i));
             if (v->fig_slot[i]) {
                 lv_obj_t *icon = lv_obj_get_child(label, 0);
-                REQUIRE(icon && lv_obj_is_visible(icon));
+                REQUIRE(icon && !lv_obj_has_flag(icon, LV_OBJ_FLAG_HIDDEN));
                 REQUIRE(lv_image_get_src(icon) == ra_icon(RA_ICON_FIGURE, 16));
                 REQUIRE(ra_ui_figure_slot(ui, i) == v->fig_slot[i] - 1);
+                REQUIRE(!strncmp(lv_label_get_text(label), "Figure ", 7));
             }
-            else REQUIRE(ra_ui_figure_slot(ui, i) == -1);
-            const char *part = lv_label_get_text(label);
-            size_t bytes = strlen(part);
-            if (ra_ui_inline_slot(ui, i) >= 0) {   /* an image row: no words */
-                cursor[i] = "";
-                continue;
+            else {
+                REQUIRE(ra_ui_figure_slot(ui, i) == -1);
+                if (ra_ui_inline_slot(ui, i) < 0) REQUIRE(!strcmp(lv_label_get_text(label), v->lines[i]));
             }
-            if (v->fig_slot[i]) {
-                /* A figure row is one whole row: "Figure N", with " · caption"
-                 * cut to one line when no caption line follows (7.1). */
-                REQUIRE(!strncmp(part, "Figure ", 7));
-                cursor[i] = "";
-                continue;
-            }
-            REQUIRE((bytes || (v->fig_slot[i] && !*cursor[i])) && !strncmp(cursor[i], part, bytes));
-            cursor[i] += bytes;
+            seen[i] = 1;
         }
+        if (y == max) break;
     }
-    for (int i = 0; i < ch->sentence_count; ++i) REQUIRE(!*cursor[i]);
-    return ch->page_count;
+    for (int i = 0; i < ch->sentence_count; ++i) {
+        if (!seen[i]) fprintf(stderr, "DBG unseen ch=%d s=%d/%d h=%d top=%d max=%d fig=%d inl=%d '%.40s'\n", current + 1, i,
+                              ch->sentence_count, ra_ui_row_height(ui, i), (int)ra_ui_row_top(ui, i), (int)max, v->fig_slot[i],
+                              ra_ui_inline_slot(ui, i), v->lines[i]);
+        REQUIRE(seen[i]);
+    }
+    return ch->sentence_count;
 }
 
 static void visit_book(const ra_ui_callbacks_t *callbacks)
 {
     chapter_view_t *views[] = {&primary, hb_os_alloc(sizeof primary)};
     REQUIRE(views[1]);
-    puts("font,figures,chapters,pages");
+    puts("font,figures,chapters,rows,max_live_rows");
     for (int font = RA_FONT_VIBES; font <= RA_FONT_INTER; ++font) {
         ra_font_family_set(font);
         for (int figures = 0; figures <= 1; ++figures) {
             current = 0;
             ra_ui_t *ui = ra_ui_create(lv_screen_active(), callbacks);
             REQUIRE(ui);
-            int pages = 0;
+            int rows = 0;
+            max_live = 0;
             for (; current < book.chapter_count; ++current) {
                 chapter_view_t *v = views[current % 2];
                 chapter_begin(&load, v, &book.chapters[current]);
                 load.figures_on = figures;
                 while (load.phase != CH_READY) REQUIRE(step() >= 0);
-                pages += check_pages(ui, v);
+                rows += check_column(ui, v);
             }
-            printf("%d,%d,%d,%d\n", font, figures, book.chapter_count, pages);
+            printf("%d,%d,%d,%d,%d\n", font, figures, book.chapter_count, rows, max_live);
             ra_ui_destroy(ui);
         }
     }
@@ -264,6 +264,7 @@ int main(int argc, char **argv)
             last_poll = elapsed;
             polls++;
             ra_ui_update(ui, book.files[0].id, st.pos_ms, st.playing);
+            REQUIRE(ra_ui_row_objects(ui) <= RA_UI_MAX_LIVE_ROWS);
             int page = ra_ui_built_page(ui);
             if (page != last_page) {
                 turns++;

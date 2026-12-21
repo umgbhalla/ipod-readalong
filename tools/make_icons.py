@@ -63,6 +63,8 @@ ICONS = [
     ("zoom_out", (24,)),
     ("zoom_in", (24,)),
     ("fit", (24,)),
+    ("chevron_down", (20,)),
+    ("chevron_up", (20,)),
 ]
 
 NUM = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")

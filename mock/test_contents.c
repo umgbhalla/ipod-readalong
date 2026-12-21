@@ -86,19 +86,17 @@ static void check_book(int n)
     ra_ui_destroy(ui);
 }
 
-static int taps, tapped_ms, row_deleted, figures;
+static int taps, tapped_ms, figures;
 static void seek(void *ctx, int32_t ms) { (void)ctx; taps++; tapped_ms = ms; }
-static void deleted(lv_event_t *e) { (void)e; row_deleted++; }
 static void open_figure(void *ctx, int slot, int sentence)
 {
     assert(slot == 2 && sentence == (ctx ? 0 : 1));
     figures++;
 }
 
-static void check_pages(void)
+static void check_rows(void)
 {
     const char *text[] = {"One.", "Two.", "Three.", "Four.", "Five."};
-    const uint16_t pages[] = {0, 2, 3};
     const uint8_t para[] = {0, 0, 1, 0, 0};
     ra_ui_callbacks_t callbacks = {.seek = seek, .open_figure = open_figure};
     ra_ui_open_opts_t opts = {
@@ -111,82 +109,85 @@ static void check_pages(void)
         assert(ra_chapter_add_cue(&chapter, chapter.text_id[i], 1000*i, 1000*(i+1), RA_CUE_TEXT) == i);
     }
     assert(!ra_chapter_finish(&chapter));
-    assert(!ra_chapter_set_pages(&chapter, pages, 3));
+    /* No layout pass by the host: the reader measures the rows itself. */
     ra_ui_t *ui = ra_ui_create(lv_screen_active(), &callbacks);
     assert(ui);
     ra_ui_open_chapter(ui, &chapter, text, para, &opts);
-    lv_obj_t *first = ra_ui_sentence_widget(ui, 0);
-    lv_obj_t *second = ra_ui_sentence_widget(ui, 1);
-    assert(first && second);
+    assert(ra_ui_sentence_widget_count(ui) == 5 && ra_ui_scroll_max(ui) == 0);
+    lv_obj_t *w[5];
+    for(int s = 0; s < 5; s++) {
+        w[s] = ra_ui_sentence_widget(ui, s);
+        assert(w[s]);
+        lv_obj_update_layout(w[s]);
+        assert(lv_obj_is_visible(w[s]) && !strcmp(lv_label_get_text(w[s]), text[s]));
+        lv_area_t a;
+        lv_obj_get_coords(w[s], &a);
+        assert(a.y1 == RA_UI_TEXT_COL_Y + ra_ui_row_top(ui, s) && lv_obj_get_height(w[s]) == ra_ui_row_height(ui, s));
+        if(s) assert(ra_ui_row_top(ui, s) == ra_ui_row_top(ui, s - 1) + ra_ui_row_height(ui, s - 1) + RA_UI_SENT_GAP);
+    }
+    assert(lv_obj_get_style_pad_top(w[2], 0) == RA_UI_SENT_PAD_V + RA_UI_PARA_EXTRA);
+    assert(lv_obj_get_style_pad_top(w[1], 0) == RA_UI_SENT_PAD_V);
     for(int i = 0; i < 20; ++i) {
         ra_ui_update(ui, "main", 2100, 1);
-        assert(ra_ui_sentence_widget_count(ui) == 1);
-        assert(ra_ui_sentence_widget(ui, 2) == first);
-        assert(!ra_ui_sentence_widget(ui, 1) && !lv_obj_is_visible(second));
-        assert(lv_obj_get_style_pad_top(first, 0) == RA_UI_SENT_PAD_V + RA_UI_PARA_EXTRA);
+        assert(ra_ui_highlighted_sentence(ui) == 2 && ra_ui_sentence_widget(ui, 2) == w[2]);
         ra_theme_set(i % 2 ? RA_THEME_LIGHT : RA_THEME_DARK);
         ra_ui_refresh(ui);
         ra_ui_update(ui, "main", 3100, 1);
-        assert(ra_ui_sentence_widget(ui, 4) == second && lv_obj_is_visible(second));
-        assert(!strcmp(lv_label_get_text(second), text[4]));
-        assert(lv_color_eq(lv_obj_get_style_text_color(second, 0), lv_color_hex(ra_theme()->ink_body)));
-        assert(lv_obj_get_style_pad_top(first, 0) == RA_UI_SENT_PAD_V);
+        assert(ra_ui_sentence_widget(ui, 4) == w[4] && ra_ui_highlighted_sentence(ui) == 3);
+        assert(lv_color_eq(lv_obj_get_style_text_color(w[4], 0), lv_color_hex(ra_theme()->ink_body)));
+        assert(lv_color_eq(lv_obj_get_style_text_color(w[3], 0), lv_color_hex(ra_theme()->mark_ink)));
         assert(!ra_ui_layout_overflow_px(ui));
-        lv_obj_send_event(second, LV_EVENT_CLICKED, NULL);
+        lv_obj_send_event(w[4], LV_EVENT_CLICKED, NULL);
         assert(taps == i+1 && tapped_ms == 4000);
         ra_ui_update(ui, "main", 0, 1);
-        assert(ra_ui_sentence_widget(ui, 0) == first);
+        assert(ra_ui_sentence_widget(ui, 0) == w[0] && ra_ui_scroll_y(ui) == 0);
     }
-    /* A release on the old page must never seek a newly bound row. */
-    lv_obj_add_event_cb(first, deleted, LV_EVENT_DELETE, NULL);
-    lv_obj_add_state(first, LV_STATE_PRESSED);
-    ra_ui_update(ui, "main", 2100, 1);
-    assert(row_deleted == 1 && taps == 20);
+    assert(ra_ui_row_objects(ui) == 5);
     /* A marker row (figure icon) has its own action, even at the same index. */
     const uint8_t markers[] = {0, 3, 0, 0, 0};
     opts.figure_slot = markers;
-    ra_ui_open_chapter(ui, &chapter, text, para, &opts);
-    second = ra_ui_sentence_widget(ui, 1);
-    assert(second && lv_obj_get_child_count(second) == 2);   /* the figure icon and chevron */
-    first = ra_ui_sentence_widget(ui, 0);
-    lv_obj_add_event_cb(first, deleted, LV_EVENT_DELETE, NULL);
-    lv_obj_add_event_cb(second, deleted, LV_EVENT_DELETE, NULL);
     for(int i = 0; i < 12; ++i) {
-        assert(lv_obj_get_style_pad_left(second, 0) == RA_UI_SENT_PAD_H + RA_UI_FIG_ICON_W);
-        assert(lv_color_eq(lv_obj_get_style_text_color(second, 0), lv_color_hex(ra_theme()->accent)));
+        opts.figure_slot = i % 2 ? NULL : markers;
+        assert(!ra_ui_paginate_with_figures(&chapter, text, para, opts.figure_slot, NULL));   /* as a host does */
+        ra_ui_open_chapter(ui, &chapter, text, para, &opts);
+        lv_obj_t *second = ra_ui_sentence_widget(ui, 1);
+        assert(second && ra_ui_row_objects(ui) == 5);
         if(i % 2) {
-            /* A short page leaves the marker hidden until a later page
-             * needs that row for ordinary text. */
-            ra_ui_update(ui, "main", 2100, 1);
-            assert(!lv_obj_is_visible(second) && ra_ui_sentence_widget(ui, 2) == first);
+            assert(!lv_obj_get_child_count(second) && lv_obj_get_style_pad_left(second, 0) == RA_UI_SENT_PAD_H);
+            assert(lv_color_eq(lv_obj_get_style_text_color(second, 0), lv_color_hex(ra_theme()->ink_body)));
+            assert(!strcmp(lv_label_get_text(second), text[1]));
         }
-        ra_ui_update(ui, "main", 3100, 1);
-        assert(row_deleted == 1 && ra_ui_sentence_widget(ui, 3) == first);
-        assert(ra_ui_sentence_widget(ui, 4) == second && !lv_obj_get_child_count(second));
-        assert(lv_obj_get_style_pad_left(second, 0) == RA_UI_SENT_PAD_H);
-        assert(lv_color_eq(lv_obj_get_style_text_color(second, 0), lv_color_hex(ra_theme()->ink_body)));
+        else {
+            assert(lv_obj_get_child_count(second) == 2 && ra_ui_row_height(ui, 1) == RA_UI_FIG_ROW_H);
+            assert(lv_obj_get_style_pad_left(second, 0) == RA_UI_SENT_PAD_H + RA_UI_FIG_ICON_W);
+            assert(lv_color_eq(lv_obj_get_style_text_color(second, 0), lv_color_hex(ra_theme()->accent)));
+            assert(lv_color_eq(lv_obj_get_style_image_recolor(lv_obj_get_child(second, 0), 0),
+                               lv_color_hex(ra_theme()->accent)));
+        }
+        assert(!ra_ui_layout_overflow_px(ui));
         ra_theme_set(i % 2 ? RA_THEME_LIGHT : RA_THEME_DARK);
-        ra_ui_update(ui, "main", 0, 1);
-        assert(row_deleted == 1 && ra_ui_sentence_widget(ui, 1) == second);
-        assert(lv_obj_get_child_count(second) == 2 && !ra_ui_layout_overflow_px(ui));
-        assert(lv_color_eq(lv_obj_get_style_image_recolor(lv_obj_get_child(second, 0), 0),
-                           lv_color_hex(ra_theme()->accent)));
+        ra_ui_refresh(ui);
     }
-    lv_obj_send_event(second, LV_EVENT_CLICKED, NULL);
+    opts.figure_slot = markers;
+    assert(!ra_ui_paginate_with_figures(&chapter, text, para, markers, NULL));
+    ra_ui_open_chapter(ui, &chapter, text, para, &opts);
+    lv_obj_send_event(ra_ui_sentence_widget(ui, 1), LV_EVENT_CLICKED, NULL);
     assert(figures == 1 && taps == 20);
     opts.figure_slot = NULL;
+    assert(!ra_ui_paginate(&chapter, text, para, NULL));
     ra_ui_open_chapter(ui, &chapter, text, para, &opts);
-    second = ra_ui_sentence_widget(ui, 1);
+    lv_obj_t *second = ra_ui_sentence_widget(ui, 1);
     assert(second && lv_obj_get_child_count(second) == 0);
     lv_obj_send_event(second, LV_EVENT_CLICKED, NULL);
     assert(figures == 1 && taps == 21 && tapped_ms == 1000);
+    ra_theme_set(RA_THEME_LIGHT);
     ra_ui_destroy(ui);
 }
 
-/* A registered figure is one 44 px row on one page: icon, "Figure 5 · "
- * and as much of a long caption as fits one line, then a chevron. A literal
- * prefix in a sentence has neither the icon nor a figure tap, and its long
- * text continues over pages. */
+/* A registered figure is one 44 px row: icon, "Figure 5 · " and as much
+ * of a long caption as fits one line, then a chevron. A literal prefix in
+ * a sentence has neither the icon nor a figure tap; its long text is one
+ * tall row the column scrolls through. */
 static void check_caption(int family, int illustrated)
 {
     ra_font_family_set(family);
@@ -223,61 +224,18 @@ static void check_caption(int family, int illustrated)
         ra_ui_destroy(ui);
         return;
     }
-    /* F10: "End." follows the tall sentence's last part on its page. */
-    int parts = chapter.page_count;
-    assert(parts > 5 && chapter.sentence_page[1] == parts - 1);
-    const char *cursor = illustrated ? tall + strlen("[Figure 5] ") : tall;
-    for(int page = 0; page < parts; ++page) {
-        ra_ui_browse(ui, page - ra_ui_built_page(ui));
+    /* One tall row, whole text, scrolled through a screen at a time. */
+    int h = ra_ui_row_height(ui, 0);
+    assert(h > 5 * RA_UI_TEXT_COL_H && ra_ui_scroll_max(ui) > 4 * RA_UI_TEXT_COL_H);
+    int screens = 0;
+    while(ra_ui_scroll_y(ui) + RA_UI_TEXT_COL_H < h) {
         lv_obj_t *label = ra_ui_sentence_widget(ui, 0);
-        assert(label && !ra_ui_layout_overflow_px(ui));
-        const char *part = lv_label_get_text(label);
-        assert(*part && !strncmp(cursor, part, strlen(part)));
-        cursor += strlen(part);
-        if(!illustrated) {
-            assert(!lv_obj_get_child_count(label));
-            continue;
-        }
-        lv_obj_t *icon = lv_obj_get_child(label, 0);
-        assert(icon && lv_obj_is_visible(icon) && lv_image_get_src(icon) == ra_icon(RA_ICON_FIGURE, 16));
-        int before = figures;
-        lv_obj_send_event(label, LV_EVENT_CLICKED, NULL);
-        assert(figures == before + 1);
+        assert(label && !strcmp(lv_label_get_text(label), tall) && !lv_obj_get_child_count(label));
+        assert(ra_ui_live_rows(ui) == 1 && !ra_ui_layout_overflow_px(ui));
+        assert(ra_ui_browse(ui, 1));
+        screens++;
     }
-    assert(!*cursor);
-    ra_ui_destroy(ui);
-}
-
-/* At the Inter line width the last comma fits next to the following
- * digit, but would wrap if the label stopped just after the comma. */
-static void check_cut_kerning(void)
-{
-    ra_font_family_set(RA_FONT_INTER);
-    int pitch = lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE;
-    int fit = (RA_UI_PAGE_BUDGET - 2 * RA_UI_SENT_PAD_V + RA_UI_TEXT_LINE_SPACE) / pitch;
-    char item[512] = "";
-    for(int i = 1; i < fit; ++i) strcat(item, "A\n");
-    strcat(item, "Ai ");
-    for(int i = 0; i < 30; ++i) strcat(item, "1,");
-    const char *text[] = { item };
-    assert(!ra_chapter_init(&chapter, "ch1", "Title", "main", 1000, 0, 1000));
-    assert(ra_chapter_add_sentence(&chapter, item) == 0);
-    assert(!ra_chapter_finish(&chapter));
-    assert(!ra_ui_paginate(&chapter, text, NULL, NULL));
-    assert(chapter.page_count == 2);
-    ra_ui_open_opts_t opts = {.book_title = "Book", .chapter_id = "ch1", .audio_id = "main"};
-    ra_ui_callbacks_t callbacks = {0};
-    ra_ui_t *ui = ra_ui_create(lv_screen_active(), &callbacks);
-    ra_ui_open_chapter(ui, &chapter, text, NULL, &opts);
-    const char *cursor = item;
-    for(int page = 0; page < 2; ++page) {
-        if(page) ra_ui_browse(ui, 1);
-        assert(!ra_ui_layout_overflow_px(ui));
-        const char *part = lv_label_get_text(ra_ui_sentence_widget(ui, 0));
-        assert(*part && !strncmp(part, cursor, strlen(part)));
-        cursor += strlen(part);
-    }
-    assert(!*cursor);
+    assert(screens > 4 && ra_ui_sentence_widget(ui, 1));
     ra_ui_destroy(ui);
 }
 
@@ -297,7 +255,6 @@ static void check_line_count(int family)
     const char *cases[] = {"A", "B\n", "C\r", "D\n\nE", "Wide W / slim i", long_item};
     int pitch = lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE;
     int padding = 2 * RA_UI_SENT_PAD_V;
-    int fit = (RA_UI_PAGE_BUDGET - padding + RA_UI_TEXT_LINE_SPACE) / pitch;
     assert(!ra_chapter_init(&chapter, "ch1", "Title", "main", 1000, 0, 1000));
     assert(ra_chapter_add_sentence(&chapter, "A") == 0);
     ra_w_set_yield(count_yield);
@@ -309,8 +266,10 @@ static void check_line_count(int family)
         int height = 0;
         yields = 0;
         assert(!ra_ui_paginate(&chapter, &cases[i], NULL, &height));
-        assert(chapter.page_count == (rows + fit - 1) / fit);
-        assert(height == (rows < fit ? rows : fit) * pitch - RA_UI_TEXT_LINE_SPACE + padding);
+        /* F12: one row of the item's whole height, on one page chunk. */
+        int want = rows * pitch - RA_UI_TEXT_LINE_SPACE + padding;
+        assert(chapter.page_count == 1 && chapter.sentence_h[0] == (uint32_t)want);
+        assert(height == want);
         if(cases[i] != long_item) {
             assert(yields == 0);
             continue;
@@ -333,33 +292,11 @@ static void check_line_count(int family)
     ra_w_set_yield(NULL);
 }
 
-/* Bottom of the last text line of the built page, and the column end
- * the page may fill to (F10). */
-static void page_bottom(ra_ui_t *ui, int *line_bottom, int *col_end)
-{
-    lv_obj_t *area = NULL;
-    *line_bottom = 0;
-    for(int s = 0; s < chapter.sentence_count; s++) {
-        lv_obj_t *w = ra_ui_sentence_widget(ui, s);
-        if(!w) continue;
-        area = lv_obj_get_parent(w);
-        lv_obj_update_layout(w);
-        lv_area_t a;
-        lv_obj_get_coords(w, &a);
-        int b = a.y2 + 1 - lv_obj_get_style_pad_bottom(w, 0);
-        if(b > *line_bottom) *line_bottom = b;
-    }
-    assert(area);
-    lv_area_t c;
-    lv_obj_get_coords(area, &c);
-    *col_end = c.y2 + 1 - RA_UI_COL_PAD_V;
-}
-
-/* F10: a sentence taller than the rest of a page continues on the next
- * page at a line boundary, so pages fill to the strip. Both parts are one
- * sentence: one highlight that follows the spoken part over the page turn,
- * one seek target, one bookmark. */
-static void check_continuations(int family)
+/* F12: a sentence taller than the view is one row. Follow tracks its
+ * spoken line (its cue's elapsed share of the row) in the upper part of
+ * the view; it is hit, highlighted, seeks to its start and bookmarks once
+ * wherever it is scrolled; a font change keeps the reader on it. */
+static void check_tall(int family)
 {
     ra_font_family_set(family);
     char tall[4096] = "", solid[1201];
@@ -374,86 +311,64 @@ static void check_continuations(int family)
         assert(ra_chapter_add_cue(&chapter, chapter.text_id[i], i*1000, (i+1)*1000, RA_CUE_TEXT) == i);
     }
     assert(!ra_chapter_finish(&chapter));
-    int used = 0;
-    assert(!ra_ui_paginate(&chapter, text, para, &used) && used <= RA_UI_PAGE_BUDGET);
-    /* "Before." and the start of the tall sentence share page 1. */
-    assert(chapter.sentence_page[0] == 0 && chapter.sentence_page[1] == 0 && chapter.page_offset[1] > 0);
+    assert(!ra_ui_paginate(&chapter, text, para, NULL));
     ra_ui_callbacks_t cb = {.seek = seek};
     ra_ui_open_opts_t opts = {
         .book_title = "Book", .chapter_id = "ch1", .audio_id = "main",
         .playing = 1, .start_following = 1
     };
     ra_ui_t *ui = ra_ui_create(lv_screen_active(), &cb);
+    ra_settings_t set;
+    ra_settings_defaults(&set);
+    set.theme = ra_theme_get();
+    set.font = family;
+    set.transitions = RA_TRANS_INSTANT;     /* follow jumps: no timers in this test */
+    ra_ui_set_settings(ui, &set);
     ra_ui_open_chapter(ui, &chapter, text, para, &opts);
     for(int s = 1; s <= 2; s++) {
-        int start = chapter.sentence_page[s], end = start;
-        while(end + 1 < chapter.page_count && ra_ui_first_sentence_on_page(&chapter, end + 1) == s &&
-              chapter.page_offset[end + 1])
-            end++;
-        assert(end - start >= 2);
-        /* Follow: the page turns when the spoken share of the sentence's
-         * cue reaches the share of its bytes before the page break. */
+        int h = ra_ui_row_height(ui, s);
+        assert(h > RA_UI_TEXT_COL_H);
         ra_ui_update(ui, "main", s*1000 + 1, 1);
-        ra_ui_follow(ui);
-        assert(ra_ui_built_page(ui) == start && ra_ui_highlighted_sentence(ui) == s);
-        for(int q = start + 1; q <= end; q++) {
-            int32_t turn = s*1000 + (int32_t)(((int64_t)chapter.page_frac[q] * 1000 + 65535) / 65536);
-            assert(turn > s*1000 && turn < (s+1)*1000);
-            ra_ui_update(ui, "main", turn - 2, 1);
-            assert(ra_ui_built_page(ui) == q - 1 && ra_ui_highlighted_sentence(ui) == s);
-            ra_ui_update(ui, "main", turn + 1, 1);
-            assert(ra_ui_built_page(ui) == q && ra_ui_highlighted_sentence(ui) == s);
-            assert(ra_chapter_page_at(&chapter, s, turn + 1) == q);
+        assert(ra_ui_highlighted_sentence(ui) == s);
+        int32_t prev = ra_ui_scroll_y(ui);
+        assert(ra_ui_row_top(ui, s) - prev >= 0 && ra_ui_row_top(ui, s) - prev <= RA_UI_FOLLOW_ZONE);
+        for(int ms = 50; ms < 1000; ms += 50) {
+            ra_ui_update(ui, "main", s*1000 + ms, 1);
+            int32_t y = ra_ui_scroll_y(ui);
+            int32_t line = ra_ui_row_top(ui, s) + (int32_t)((int64_t)h * ms / 1000) - y;
+            assert(y >= prev && ra_ui_highlighted_sentence(ui) == s);
+            /* The spoken line in view: in its upper two thirds, unless the
+             * column is at its end. */
+            assert(line >= 0 && (line <= 2 * RA_UI_TEXT_COL_H / 3 || (y == ra_ui_scroll_max(ui) && line < RA_UI_TEXT_COL_H)));
+            prev = y;
         }
-        /* The parts join to the sentence; each part is highlighted, hit by
-         * the column and seeks to the sentence's start, back on its first page. */
-        const char *cursor = text[s];
-        for(int page = start; page <= end; page++) {
-            ra_ui_update(ui, "main", s*1000 + 500, 1);
-            ra_ui_browse(ui, page - ra_ui_built_page(ui));
-            assert(ra_ui_built_page(ui) == page && !ra_ui_layout_overflow_px(ui));
-            assert(ra_ui_first_sentence_on_page(&chapter, page) <= s && ra_ui_last_sentence_on_page(&chapter, page) >= s);
-            assert(ra_ui_highlighted_sentence(ui) == s);
+        assert(prev > ra_ui_row_top(ui, s));
+        /* Hit anywhere in view, seek to the start, one bookmark. */
+        for(int k = 0; k < 3; k++) {
+            ra_ui_scroll_to(ui, ra_ui_row_top(ui, s) + k * (h - RA_UI_TEXT_COL_H) / 2);
             lv_obj_t *row = ra_ui_sentence_widget(ui, s);
-            assert(row && lv_obj_is_visible(row));
-            const char *fragment = lv_label_get_text(row);
-            assert(*fragment && !strncmp(cursor, fragment, strlen(fragment)));
-            cursor += strlen(fragment);
-            /* A continued part carries no paragraph space. */
-            if(page > start) assert(lv_obj_get_style_pad_top(row, 0) == RA_UI_SENT_PAD_V);
-            lv_area_t a;
-            lv_obj_get_coords(row, &a);
-            assert(ra_ui_column_hit(ui, (a.y1 + a.y2) / 2) == s);
+            assert(row);
+            lv_obj_update_layout(row);
+            assert(lv_obj_is_visible(row) && !strcmp(lv_label_get_text(row), text[s]));
+            assert(!ra_ui_layout_overflow_px(ui) && ra_ui_highlighted_sentence(ui) == s);
+            int y = RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H / 2;
+            assert(ra_ui_column_hit(ui, y) == s);
             int before = taps;
-            assert(ra_ui_on_column_tap(ui, (a.y1 + a.y2) / 2) == s);
+            assert(ra_ui_on_column_tap(ui, y) == s);
             assert(taps == before + 1 && tapped_ms == s*1000);
-            assert(ra_ui_built_page(ui) == start);
-            /* Pages run to the strip: only the chapter's last page ends early. */
-            if(page < chapter.page_count - 1) {
-                int bottom, col_end;
-                ra_ui_browse(ui, page - ra_ui_built_page(ui));
-                page_bottom(ui, &bottom, &col_end);
-                int pitch = lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE;
-                assert(bottom <= col_end && col_end - bottom < pitch + 2 * RA_UI_SENT_PAD_V + RA_UI_SENT_GAP + RA_UI_PARA_EXTRA);
-            }
+            int marks = ra_ui_bookmark_count(ui);
+            ra_ui_on_hold_sentence(ui, s);
+            assert(ra_ui_bookmark_count(ui) == (k ? marks : marks + 1));
         }
-        assert(!*cursor);
-        /* A hold on either part bookmarks the sentence once. */
-        int marks = ra_ui_bookmark_count(ui);
-        ra_ui_browse(ui, end - ra_ui_built_page(ui));
-        ra_ui_on_hold_sentence(ui, s);
-        assert(ra_ui_bookmark_count(ui) == marks + 1 && ra_ui_bookmarks(ui)[marks].sentence == s);
-        assert(ra_ui_bookmarks(ui)[marks].ms == s*1000);
-        ra_ui_browse(ui, start - ra_ui_built_page(ui));
-        ra_ui_on_hold_sentence(ui, s);
-        assert(ra_ui_bookmark_count(ui) == marks + 1);
         ra_ui_follow(ui);
     }
     ra_ui_update(ui, "main", 3200, 1);
-    assert(ra_ui_built_page(ui) == chapter.page_count - 1);
+    assert(ra_ui_highlighted_sentence(ui) == 3 && ra_ui_scroll_y(ui) == ra_ui_scroll_max(ui));
     assert(!strcmp(lv_label_get_text(ra_ui_sentence_widget(ui, 3)), text[3]));
     ra_ui_browse(ui, -1);
     assert(ra_ui_sentence_widget(ui, 2) && !ra_ui_layout_overflow_px(ui));
+    int anchor = ra_ui_first_visible(ui);
+    int32_t rel = ra_ui_row_top(ui, anchor) - ra_ui_scroll_y(ui);
     lv_display_t *display = lv_display_get_default();
     assert(lv_display_is_invalidation_enabled(display));
     if(family == RA_FONT_INTER) lv_display_enable_invalidation(display, false);
@@ -464,15 +379,21 @@ static void check_continuations(int family)
         lv_display_enable_invalidation(display, true);
     }
     assert(lv_display_is_invalidation_enabled(display));
+    /* The first sentence in view stays at its offset (unless the new
+     * column's end clamps it). */
+    int32_t now_y = ra_ui_scroll_y(ui);
+    if(now_y < ra_ui_scroll_max(ui)) assert(ra_ui_first_visible(ui) == anchor && ra_ui_row_top(ui, anchor) - now_y == rel);
+    else assert(ra_ui_row_in_view(ui, anchor) || ra_ui_row_top(ui, anchor) < now_y);
     assert(ra_ui_sentence_widget(ui, 2) && !ra_ui_layout_overflow_px(ui));
     ra_ui_destroy(ui);
 }
 
-/* F10: ordinary prose fills every page to the strip in both fonts and
- * themes: a page ends early only when the next item's first line (or a
- * whole figure row) cannot fit, every sentence reads whole across its
- * parts, and nothing overflows. A figure row is never split. */
-static void check_fill(int family, int theme)
+/* F12: a long chapter is one column. Scrolled through end to end in both
+ * fonts and themes, exactly the rows in view are bound (never more than
+ * RA_UI_MAX_LIVE_ROWS labels), each at its measured top with the whole
+ * sentence, rows abut with one gap, nothing overflows, a figure row stays
+ * 44 px, and the position bar and percent track the scroll. */
+static void check_column(int family, int theme)
 {
     ra_font_family_set(family);
     ra_theme_set(theme);
@@ -485,9 +406,9 @@ static void check_fill(int family, int theme)
         "Nobody answered.",
         "Far out, a single boat was turning for home, its lantern swinging low over the black water.",
     };
-    enum { N = 48 };
-    const char *text[N];
-    uint8_t para[N], figs[N];
+    enum { N = 300 };
+    static const char *text[N];
+    static uint8_t para[N], figs[N];
     char figtext[] = "[Figure 1] The tower at dusk.";
     assert(!ra_chapter_init(&chapter, "ch1", "Title", "main", N * 1000, 0, N * 1000));
     for(int i = 0; i < N; i++) {
@@ -503,50 +424,57 @@ static void check_fill(int family, int theme)
     for(int i = 0; i < N; i++)
         if(!figs[i]) assert(ra_chapter_add_cue(&chapter, chapter.text_id[i], i*1000, (i+1)*1000, RA_CUE_TEXT) >= 0);
     assert(!ra_chapter_finish(&chapter));
-    int used = 0;
-    assert(!ra_ui_paginate_with_figures(&chapter, text, para, figs, &used) && used <= RA_UI_PAGE_BUDGET);
+    assert(!ra_ui_paginate_with_figures(&chapter, text, para, figs, NULL));
     assert(chapter.page_count >= 3);
     ra_ui_callbacks_t cb = {.seek = seek, .open_figure = open_figure};
     ra_ui_open_opts_t opts = {.book_title = "Book", .chapter_id = "ch1", .audio_id = "main", .figure_slot = figs};
     ra_ui_t *ui = ra_ui_create(lv_screen_active(), &cb);
     ra_ui_open_chapter(ui, &chapter, text, para, &opts);
-    static char joined[N][512];
-    memset(joined, 0, sizeof joined);
-    int lh = lv_font_get_line_height(ra_font_body), pitch = lh + RA_UI_TEXT_LINE_SPACE, worst = 0, splits = 0;
-    for(int page = 0; page < chapter.page_count; page++) {
-        ra_ui_browse(ui, page - ra_ui_built_page(ui));
-        assert(ra_ui_built_page(ui) == page && !ra_ui_layout_overflow_px(ui));
-        int first = ra_ui_first_sentence_on_page(&chapter, page), last = ra_ui_last_sentence_on_page(&chapter, page);
-        assert(first >= 0 && last >= first && ra_ui_sentence_widget_count(ui) == last - first + 1);
-        for(int s = first; s <= last; s++) {
+    assert(ra_ui_row_height(ui, 20) == RA_UI_FIG_ROW_H);
+    for(int s = 1; s < N; s++)
+        assert(ra_ui_row_top(ui, s) == ra_ui_row_top(ui, s - 1) + ra_ui_row_height(ui, s - 1) + RA_UI_SENT_GAP);
+    assert(ra_ui_column_h(ui) == ra_ui_row_top(ui, N - 1) + ra_ui_row_height(ui, N - 1) + RA_UI_COL_PAD_V);
+    static int seen[N];
+    memset(seen, 0, sizeof seen);
+    int steps = 0, last_pct = -1;
+    lv_obj_t *bar = ra_ui_scrollbar(ui);
+    int32_t bar_y = -1;
+    for(int32_t y = 0;; y += 97) {
+        ra_ui_scroll_to(ui, y);
+        int32_t top = ra_ui_scroll_y(ui);
+        int bound = 0;
+        for(int s = 0; s < N; s++) {
+            int32_t r0 = ra_ui_row_top(ui, s) - top, r1 = r0 + ra_ui_row_height(ui, s);
+            int vis = r1 > 0 && r0 < RA_UI_TEXT_COL_H;
             lv_obj_t *w = ra_ui_sentence_widget(ui, s);
-            assert(w);
-            if(figs[s]) {
-                assert(first < s || !chapter.page_offset[page]);
-                lv_obj_update_layout(w);
-                assert(lv_obj_get_height(w) == RA_UI_FIG_ROW_H);
-                continue;
-            }
-            strcat(joined[s], lv_label_get_text(w));
+            assert(!vis == !w);
+            if(!w) continue;
+            bound++;
+            seen[s] = 1;
+            lv_obj_update_layout(w);
+            lv_area_t a;
+            lv_obj_get_coords(w, &a);
+            assert(a.y1 == RA_UI_TEXT_COL_Y + r0 && lv_obj_get_height(w) == ra_ui_row_height(ui, s));
+            if(!figs[s]) assert(!strcmp(lv_label_get_text(w), text[s]));
         }
-        if(page + 1 >= chapter.page_count) continue;
-        int bottom, col_end;
-        page_bottom(ui, &bottom, &col_end);
-        int next = ra_ui_first_sentence_on_page(&chapter, page + 1);
-        int need;
-        if(chapter.page_offset[page + 1]) { need = pitch; splits++; }
-        else if(figs[next]) need = RA_UI_SENT_GAP + RA_UI_FIG_ROW_H;
-        else need = RA_UI_SENT_GAP + lh + 2 * RA_UI_SENT_PAD_V + (para[next] ? RA_UI_PARA_EXTRA : 0);
-        /* The bottom padding of the last box sits under its line. */
-        int free_px = col_end - (bottom + RA_UI_SENT_PAD_V);
-        assert(bottom <= col_end && free_px >= 0 && free_px < need);
-        if(!figs[next] && RA_UI_STRIP_Y - bottom > worst) worst = RA_UI_STRIP_Y - bottom;
+        assert(bound == ra_ui_live_rows(ui) && bound <= RA_UI_MAX_LIVE_ROWS && bound >= 3);
+        assert(!ra_ui_layout_overflow_px(ui));
+        int pct = ra_ui_scroll_percent(ui);
+        assert(pct >= last_pct && strstr(ra_ui_position_text(ui), "%"));
+        last_pct = pct;
+        lv_obj_update_layout(bar);
+        assert(lv_obj_is_visible(bar) && lv_obj_get_y(bar) >= bar_y);
+        bar_y = lv_obj_get_y(bar);
+        steps++;
+        if(top >= ra_ui_scroll_max(ui)) break;
     }
-    for(int s = 0; s < N; s++) assert(figs[s] || !strcmp(joined[s], text[s]));
-    assert(splits >= 1);
-    printf("fill %s %s: %d pages, %d split sentences, last line <= %d px above the strip (line %d px)\n",
+    for(int s = 0; s < N; s++) assert(seen[s]);
+    assert(last_pct == 100 && ra_ui_live_rows_max(ui) <= RA_UI_MAX_LIVE_ROWS);
+    assert(ra_ui_row_objects(ui) <= RA_UI_MAX_LIVE_ROWS);
+    assert(bar_y + lv_obj_get_height(bar) == RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H);
+    printf("column %s %s: %d rows, %d px, %d positions, at most %d row labels (pool %d)\n",
            family == RA_FONT_VIBES ? "vibes" : "inter", theme == RA_THEME_DARK ? "dark" : "light",
-           chapter.page_count, splits, worst, pitch);
+           N, (int)ra_ui_column_h(ui), steps, ra_ui_live_rows_max(ui), ra_ui_row_objects(ui));
     ra_ui_destroy(ui);
     ra_theme_set(RA_THEME_LIGHT);
 }
@@ -704,17 +632,16 @@ int main(void)
     check_book(12);
     check_book(128);
     check_book(2);
-    check_pages();
+    check_rows();
     check_library_playback(display);
     check_library_settings();
     check_line_count(RA_FONT_VIBES);
     check_line_count(RA_FONT_INTER);
-    check_continuations(RA_FONT_VIBES);
-    check_continuations(RA_FONT_INTER);
-    check_cut_kerning();
+    check_tall(RA_FONT_VIBES);
+    check_tall(RA_FONT_INTER);
     for(int theme = 0; theme < 2; theme++) {
-        check_fill(RA_FONT_VIBES, theme ? RA_THEME_DARK : RA_THEME_LIGHT);
-        check_fill(RA_FONT_INTER, theme ? RA_THEME_DARK : RA_THEME_LIGHT);
+        check_column(RA_FONT_VIBES, theme ? RA_THEME_DARK : RA_THEME_LIGHT);
+        check_column(RA_FONT_INTER, theme ? RA_THEME_DARK : RA_THEME_LIGHT);
     }
     for(int illustrated = 0; illustrated <= 1; illustrated++) {
         check_caption(RA_FONT_VIBES, illustrated);
@@ -723,8 +650,8 @@ int main(void)
     lv_display_delete(display);
     lv_deinit();
     puts("Contents passed at 1, 11, 12, 128 and 2 chapters");
-    puts("Reader rows passed page, theme, tap, held press and marker changes");
-    puts("Oversized sentences passed both fonts, exact text, highlight, seek and reflow");
-    puts("Line-filled pages passed both fonts and themes: split sentences, follow, seek, bookmarks, figure rows");
+    puts("Reader rows passed layout, theme, tap and marker changes");
+    puts("Tall sentences passed both fonts: one row, spoken-line follow, hit, seek, bookmark, reflow anchor");
+    puts("Scrolling column passed both fonts and themes: virtualized rows, exact tops, whole text, bar, percent");
     return 0;
 }

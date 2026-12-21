@@ -33,6 +33,7 @@ function parseArgs(argv) {
     else if (k === '--play-s') a.playS = Number(v());
     else if (k === '--ring-every') a.ringEvery = Number(v());
     else if (k === '--pause-test') a.pauseTest = true;
+    else if (k === '--scroll-test') a.scrollTest = true;
     else if (k === '--help' || k === '-h') a.help = true;
     else throw Error('unknown argument ' + k);
   }
@@ -73,7 +74,7 @@ const hex8 = v => '0x' + (v >>> 0).toString(16).padStart(8, '0');
 async function main() {
   const a = parseArgs(process.argv.slice(2));
   if (a.help || !a.kit || !a.run || !a.out) {
-    console.log('usage: node emu_audio_check.cjs --kit KIT --run RUN --out OUT --pcm PCM [--play-s 20] [--pause-test]');
+    console.log('usage: node emu_audio_check.cjs --kit KIT --run RUN --out OUT --pcm PCM [--play-s 20] [--pause-test] [--scroll-test]');
     process.exit(a.help ? 0 : 2);
   }
   const { connect, sleep } = require(path.join(path.resolve(a.kit), 'nano.cjs'));
@@ -178,9 +179,26 @@ async function main() {
   const playMs = a.playS * 1000;
   const tPlay = Date.now();
   let nextRing = Date.now() + a.ringEvery * 1000;
+  // F12 --scroll-test: real touch drags on the reader while narration plays
+  // (slow drags, flings, a catch, overscroll at the top, the strip tap that
+  // glides back). The trace ring carries RASCROLL/RASCRLD for the report.
+  const scrollPlan = a.scrollTest ? [
+    [3, async () => { for (let i = 0; i < 3; i++) { await q.swipe(120, 330, 120, 150, 700); await sleep(300); } }, 'scroll_slow'],
+    [7, async () => { await q.swipe(120, 330, 120, 200, 110); await sleep(150); await q.tap(120, 250, 80); }, 'scroll_fling_catch'],
+    [10, async () => { await q.swipe(120, 330, 120, 160, 120); await sleep(1500); await q.swipe(120, 160, 120, 330, 120); }, 'scroll_fling_both'],
+    [14, async () => { for (let i = 0; i < 4; i++) { await q.swipe(120, 140, 120, 360, 150); await sleep(200); } }, 'scroll_overscroll_top'],
+    [17, async () => { await q.tap(180, 410, 120); }, 'scroll_follow_tap'],
+  ] : [];
+  let planAt = 0;
   while (Date.now() - tPlay < playMs) {
     await sleep(1000);
     await event('sample');
+    while (planAt < scrollPlan.length && Date.now() - tPlay >= scrollPlan[planAt][0] * 1000) {
+      const [, fn, name] = scrollPlan[planAt++];
+      await event(name + '_begin');
+      await fn();
+      await event(name + '_end');
+    }
     if (Date.now() >= nextRing) { await pollRing('play'); nextRing = Date.now() + a.ringEvery * 1000; }
   }
   await event('play_end');

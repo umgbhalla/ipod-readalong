@@ -32,8 +32,9 @@ extern "C" {
  *                        (panel titles elsewhere: centred on the screen in 64..176)
  *   text        52..376  ONE target 0..240 wide: taps resolve by y alone
  *                        (sentences own the full width); text is set in
- *                        16..224 (16 px side margins, 208 px column). Pages
- *                        turn by swipe only (no tap margins).
+ *                        16..224 (16 px side margins, 208 px column). F12:
+ *                        a viewport on the chapter's continuous column,
+ *                        scrolled vertically by the finger.
  *   status strip 384..432 two fixed targets: A play/pause 0..48, B slot 56..240
  * Every tappable control is at least 44 x 44 with 8 px between neighbours;
  * list rows are the stated exception. */
@@ -66,9 +67,10 @@ extern "C" {
  *   RA_UI_TAP_SLOP .. RA_UI_SWIPE_MIN_PX                    nothing at all
  *   >= RA_UI_SWIPE_MIN_PX within RA_UI_SWIPE_MAX_MS          swipe (dominant axis)
  * A right swipe that starts at x < RA_UI_EDGE_PX and travels at least
- * RA_UI_EDGE_TRAVEL opens the Library (or closes a panel); a shorter one is
- * "previous page". A swipe up that starts on the strip opens Contents, a
- * swipe down that starts on the top bar opens Settings. */
+ * RA_UI_EDGE_TRAVEL opens the Library (or closes a panel). A swipe up that
+ * starts on the strip opens Contents, a swipe down that starts on the top
+ * bar opens Settings. F12: there are no sideways pages; an up or down drag
+ * that starts on the text scrolls the column (below). */
 #define RA_UI_TAP_SLOP          10
 #define RA_UI_SWIPE_MIN_PX      40
 #define RA_UI_EDGE_PX           16
@@ -82,10 +84,49 @@ extern "C" {
 #define RA_UI_BACK_TO_MS        5000
 #define RA_UI_RESUMED_MS        3000
 #define RA_UI_COL_PAD_V         2
-/* Pages fill by line from the top bar to the strip (F10): the whole column
- * less its 2 px pads. A sentence that does not fit continues on the next
- * page at a line boundary; image and figure rows stay whole. */
+/* The core's page map groups whole items into chunks of this height (F12:
+ * only follow bookkeeping and positions use pages; nothing is split). */
 #define RA_UI_PAGE_BUDGET       (RA_UI_TEXT_COL_H - 2 * RA_UI_COL_PAD_V)
+
+/* F12 vertical scrolling reader. The chapter is one continuous column of
+ * rows (sentences, figure rows, inline image rows) at the heights the
+ * layout pass measured. Only rows in view own a label: at most
+ * RA_UI_MAX_LIVE_ROWS pooled labels exist whatever the chapter length.
+ *  - drag: the column tracks the finger after RA_UI_TAP_SLOP (vertical);
+ *    past either end it rubber-bands up to RA_UI_OVERSCROLL_MAX;
+ *  - release: a flick (>= RA_UI_FLING_MIN_PX_S) flies on with friction
+ *    RA_UI_SCROLL_FRICTION per mille per ms, an overscroll springs back in
+ *    RA_UI_BOUNCE_MS; a finger on a moving column stops it (no tap);
+ *  - follow keeps the spoken sentence's top in the upper third
+ *    (RA_UI_FOLLOW_ZONE): when it leaves, a RA_UI_GLIDE_MS ease-out puts it
+ *    RA_UI_FOLLOW_TOP below the top bar (a long sentence follows its
+ *    spoken line); far moves, the Instant setting and a low audio lead
+ *    jump;
+ *  - a drag pauses follow; strip B then reads "Now reading" with a chevron
+ *    toward the spoken sentence and a tap glides back. A drag that leaves
+ *    the spoken sentence in full view keeps following;
+ *  - no motion past an end (no bounce) and no glides while the audio lead
+ *    (ra_trans_env lead_ms) is below RA_TR_MIN_LEAD_MS.
+ * Every scroll episode ends with the env trace
+ *   RASCROLL a = frames | worst frame gap ms << 16, b = ms | kind << 28
+ *   RASCRLD  a = lowest audio lead ms (0xffffffff none), b = distance px
+ * (kind RA_UI_SCROLL_FINGER or RA_UI_SCROLL_GLIDE). */
+#define RA_UI_MAX_LIVE_ROWS     24
+#define RA_UI_FOLLOW_TOP        24
+#define RA_UI_FOLLOW_ZONE       (RA_UI_TEXT_COL_H / 3)
+#define RA_UI_GLIDE_MS          240
+#define RA_UI_BOUNCE_MS         260
+#define RA_UI_OVERSCROLL_MAX    64
+#define RA_UI_FLING_MIN_PX_S    150
+#define RA_UI_FLING_MAX_PX_S    6000
+#define RA_UI_SCROLL_STOP_PX_S  20
+#define RA_UI_BOUNCE_V          120
+#define RA_UI_SCROLL_FRICTION   2
+#define RA_UI_SCROLLBAR_X       236
+#define RA_UI_SCROLLBAR_W       3
+#define RA_UI_SCROLLBAR_MIN_H   24
+#define RA_UI_SCROLL_FINGER     1
+#define RA_UI_SCROLL_GLIDE      2
 #define RA_UI_SENT_PAD_H        6
 #define RA_UI_SENT_PAD_V        4
 #define RA_UI_SENT_TEXT_W       (RA_UI_TEXT_COL_W - 2 * RA_UI_SENT_PAD_H)
@@ -295,10 +336,47 @@ void ra_ui_open_chapter(ra_ui_t *ui, ra_chapter_t *ch,
 uint32_t ra_ui_update(ra_ui_t *ui, const char *audio_id, int32_t media_ms,
                       int playing);
 
-/* Browse pages (does not seek). Returns RA_CHANGE_* mask. */
+/* Scroll the column by delta screens (one view less a line each), without
+ * motion; pauses follow like a drag (does not seek). Returns RA_CHANGE_*. */
 uint32_t ra_ui_browse(ra_ui_t *ui, int delta);
-/* Return to the playhead page and re-enable follow (no-op under wrong audio). */
+/* Glide back to the spoken sentence and re-enable follow (no-op under
+ * wrong audio). */
 uint32_t ra_ui_follow(ra_ui_t *ui);
+
+/* ---- F12 column ---------------------------------------------------------- */
+/* Jump the column to offset y (clamped), as a drag that ends there. */
+uint32_t ra_ui_scroll_to(ra_ui_t *ui, int32_t y);
+/* Jump so the sentence's row starts at the top of the view. */
+uint32_t ra_ui_scroll_to_sentence(ra_ui_t *ui, int sentence);
+int32_t ra_ui_scroll_y(const ra_ui_t *ui);       /* view top in the column (px) */
+int32_t ra_ui_scroll_max(const ra_ui_t *ui);
+int32_t ra_ui_column_h(const ra_ui_t *ui);
+int ra_ui_scroll_moving(const ra_ui_t *ui);      /* 0 still, 1 fling, 2 glide/bounce */
+int ra_ui_scroll_dragging(const ra_ui_t *ui);
+int ra_ui_scroll_percent(const ra_ui_t *ui);     /* the top bar's percent */
+/* Row of a sentence in the column (screen y = RA_UI_TEXT_COL_Y + top - scroll). */
+int32_t ra_ui_row_top(const ra_ui_t *ui, int sentence);
+int ra_ui_row_height(const ra_ui_t *ui, int sentence);
+int ra_ui_row_in_view(const ra_ui_t *ui, int sentence);
+int ra_ui_first_visible(const ra_ui_t *ui);
+int ra_ui_live_rows(const ra_ui_t *ui);          /* rows bound now */
+int ra_ui_live_rows_max(const ra_ui_t *ui);      /* most ever bound at once */
+int ra_ui_row_objects(const ra_ui_t *ui);        /* row labels created (pool) */
+lv_obj_t *ra_ui_scrollbar(const ra_ui_t *ui);
+lv_obj_t *ra_ui_mark_bar(const ra_ui_t *ui);
+typedef struct {
+    uint32_t episodes;      /* scroll episodes ended (RASCROLL traces) */
+    int kind;               /* last episode: RA_UI_SCROLL_* */
+    uint32_t frames, ms, worst_ms;   /* last episode */
+    int32_t min_lead_ms;    /* last episode, -1 no audio */
+    uint32_t total_frames, worst_ever_ms;
+    int32_t min_lead_ever_ms;
+    uint32_t drags, flings, bounces, glides, jumps, catches, follow_pauses;
+    int max_overscroll;     /* px past an end, ever */
+    uint32_t binds;         /* rows bound to labels */
+    uint32_t pool_full;     /* rows left unbound for want of a label (never) */
+} ra_ui_scroll_stats_t;
+void ra_ui_scroll_stats(const ra_ui_t *ui, ra_ui_scroll_stats_t *out);
 
 /* Semantic handlers — the same code paths the LVGL widget events call. */
 void ra_ui_on_tap_sentence(ra_ui_t *ui, int sentence);
@@ -382,10 +460,10 @@ const char *ra_ui_strip_text(const ra_ui_t *ui);
 /* Icon id shown in B (ra_icons.h) or -1, and in A. */
 int ra_ui_strip_icon(const ra_ui_t *ui);
 int ra_ui_strip_a_icon(const ra_ui_t *ui);
-/* 1 while B's tap navigates back to the spoken page (state BROWSING). */
+/* 1 while B's tap glides back to the spoken sentence (state BROWSING). */
 int ra_ui_strip_follow(const ra_ui_t *ui);
-/* Top bar Contents label ("Ch 1 · p 2/3", or a shorter form that fits 80 px
- * on every page of the chapter, so a page turn never changes the form). */
+/* Top bar Contents label ("Ch 1 · 42%", how far the view is through the
+ * chapter; a shorter form when "Ch N · 100%" does not fit 80 px). */
 const char *ra_ui_position_text(const ra_ui_t *ui);
 /* Contents bookmark row whose remove prompt is shown, or -1. */
 int ra_ui_bookmark_prompt(const ra_ui_t *ui);
@@ -437,7 +515,7 @@ void ra_ui_refresh(ra_ui_t *ui);
 const ra_state_t *ra_ui_state(const ra_ui_t *ui);
 /* Offscreen chapter rows outside the reusable window return NULL. */
 lv_obj_t *ra_ui_button(ra_ui_t *ui, int button_id);
-/* Widget for sentence `sentence` if it is on the currently built page. */
+/* Label for sentence `sentence` while its row is in view (bound), else NULL. */
 lv_obj_t *ra_ui_sentence_widget(ra_ui_t *ui, int sentence);
 int ra_ui_sentence_widget_count(const ra_ui_t *ui);
 int ra_ui_page_sentence_count(const ra_ui_t *ui);
@@ -447,7 +525,8 @@ int ra_ui_highlighted_sentence(const ra_ui_t *ui);
 /* Follow affordance is visible and following is actually enabled. */
 int ra_ui_follow_enabled_ui(const ra_ui_t *ui);
 int ra_ui_wrong_audio_ui(const ra_ui_t *ui);
-/* >0 if any label of the built page extends below the text area budget. */
+/* Tests: worst px difference between a bound row's measured height and the
+ * label's own content height (0 when the layout pass matches LVGL). */
 int ra_ui_layout_overflow_px(const ra_ui_t *ui);
 const char *ra_ui_status_text(const ra_ui_t *ui);
 const char *ra_ui_notice_text(const ra_ui_t *ui);
