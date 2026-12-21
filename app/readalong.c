@@ -64,6 +64,7 @@ static inline int hb_speech_book(hb_speech_book_t *m) { (void)m; return 0; }
 #include "ra_transition.h"
 #include "ra_present.h"
 #include "ra_orient.h"
+#include "ra_shot.h"
 #include "hb_heap.h"
 #if defined(__has_include)
 #if __has_include("hb_home.h")
@@ -2063,6 +2064,7 @@ static void measure_display(lv_event_t *e)
         const lv_area_t *area = lv_event_get_param(e);
         if (!area) return;
         draw.flushed = 1;
+        ra_shot_changed();
         if (area->x1 == 0 && area->y1 == 0 && area->x2 == 239 && area->y2 == 431)
             draw.full_area = 1;
     } else if (code == LV_EVENT_REFR_READY && draw.flushed) {
@@ -2080,6 +2082,250 @@ static void measure_display(lv_event_t *e)
 #endif
 }
 
+/* ---- Screen capture (ra_shot, docs/device-debugging.md) -------------------
+ * The panel buffer (LVGL display user data: the resident's framebuffer,
+ * portrait 240x432 in every layout) is copied in the post hook, after
+ * transitions and direct blits, and written to /Data/ReadAlong/shots. */
+#define SHOTS_DIR PKG_ROOT "/shots"
+#ifndef RA_APP_SHA
+#define RA_APP_SHA "unknown"
+#endif
+static ra_setpanel_t *s_lib_set;
+static int s_shot_claim;
+static int clock_hour(void);
+static void tr_trace(const char *tag, uint32_t a, uint32_t b);
+
+static void *shot_alloc(uint32_t n) { return hb_os_alloc(n); }
+static void shot_free(void *p) { hb_os_free(p); }
+static int shot_busy(void) { return ra_trans_active(); }
+static uint32_t shot_now_ms(void) { return hb_time_uptime_ms(); }
+static uint32_t shot_now_us(void) { return hb_time_uptime_us(); }
+static int shot_open(const char *path) { return hb_fs_stream_open(path); }
+static int shot_write(const void *p, uint32_t n) { return hb_fs_stream_write(p, n); }
+static int shot_close(void) { return hb_fs_stream_close(); }
+static int shot_save(const char *path, const void *p, uint32_t n) { return hb_fs_write(path, p, n); }
+static void shot_mkdir(const char *path) { hb_fs_mkdir(path); }
+
+static const uint32_t *shot_panel(int *w, int *h, int *rot)
+{
+    lv_display_t *d = lv_display_get_default();
+    if (!d) return NULL;
+    const uint32_t *fb = (const uint32_t *)lv_display_get_user_data(d);
+    if (!fb) fb = (const uint32_t *)hb_lv_framebuffer();
+    if (lv_display_get_horizontal_resolution(d) * lv_display_get_vertical_resolution(d) != 240 * 432) return NULL;
+    *w = 240;
+    *h = 432;
+    *rot = s_layout == RA_LAYOUT_LANDSCAPE ? RA_ORIENT_LAND_ANGLE : 0;
+    return fb;
+}
+
+static int shot_last_index(const char *dir)
+{
+    hb_dir_t d;
+    char name[64];
+    bool is_dir;
+    int best = -1;
+    if (!hb_fs_dir_open(&d, dir, false)) return -1;
+    while (hb_fs_dir_next(&d, name, sizeof name, &is_dir)) {
+        const char *b = name;
+        for (const char *q = name; *q; q++) if (*q == '/') b = q + 1;
+        int v = 0, k = 0;
+        while (k < 4 && b[k] >= '0' && b[k] <= '9') v = v * 10 + (b[k++] - '0');
+        if (!is_dir && k == 4 && b[4] == '.' && v > best) best = v;
+    }
+    hb_fs_dir_close(&d);
+    return best;
+}
+
+typedef struct { char *p; int n, cap; } shot_sb_t;
+static void shot_s(shot_sb_t *b, const char *s) { while (s && *s && b->n < b->cap - 1) b->p[b->n++] = *s++; b->p[b->n] = 0; }
+static void shot_u(shot_sb_t *b, uint32_t v, int width)
+{
+    char t[11];
+    int i = 0;
+    do { t[i++] = (char)('0' + v % 10u); v /= 10u; } while (v || i < width);
+    while (i && b->n < b->cap - 1) b->p[b->n++] = t[--i];
+    b->p[b->n] = 0;
+}
+static void shot_x(shot_sb_t *b, uint32_t v)
+{
+    for (int s = 28; s >= 0 && b->n < b->cap - 1; s -= 4) b->p[b->n++] = "0123456789abcdef"[(v >> s) & 15u];
+    b->p[b->n] = 0;
+}
+static void shot_kv(shot_sb_t *b, const char *k, const char *v) { shot_s(b, k); shot_s(b, "="); shot_s(b, v); shot_s(b, "\n"); }
+
+static int shot_describe(char *out, int cap)
+{
+    shot_sb_t b = {out, 0, cap};
+    const char *screen = "library";
+    if (s_fig) screen = "figure";
+    else if (s_ui && !s_lib_narrating && !lv_obj_has_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN)) {
+        screen = ra_ui_settings_open(s_ui) ? "settings" : ra_ui_drawer_open(s_ui) ? "contents" : "reader";
+    } else if (s_lib_set && ra_setpanel_is_open(s_lib_set)) screen = "library-settings";
+    shot_kv(&b, "screen", screen);
+    shot_kv(&b, "state", s_was_playing ? "playing" : "paused");
+    if (s_current_book >= 0 && s_current_book < s_book_count) {
+        shot_kv(&b, "book", s_books[s_current_book].id);
+        shot_s(&b, "chapter="); shot_u(&b, (uint32_t)(s_chapter_index < 0 ? 0 : s_chapter_index), 1); shot_s(&b, "\n");
+    }
+    shot_kv(&b, "layout", s_layout == RA_LAYOUT_LANDSCAPE ? "landscape" : "portrait");
+    shot_kv(&b, "theme", ra_theme_name(s_cfg.theme));
+    shot_kv(&b, "theme_shown", ra_theme_name(ra_theme_resolve(s_cfg.theme, clock_hour())));
+    shot_kv(&b, "accent", ra_accent_name(ra_theme_accent()));
+    hb_rtc_time_t t;
+    memset(&t, 0, sizeof t);
+    hb_rtc_read(&t);
+    shot_s(&b, "clock=");
+    shot_u(&b, t.year, 4); shot_s(&b, "-"); shot_u(&b, t.month, 2); shot_s(&b, "-"); shot_u(&b, t.day_of_month, 2);
+    shot_s(&b, " ");
+    shot_u(&b, t.hours, 2); shot_s(&b, ":"); shot_u(&b, t.minutes, 2); shot_s(&b, ":"); shot_u(&b, t.seconds, 2);
+    shot_s(&b, "\n");
+    shot_s(&b, "heap_free="); shot_u(&b, hb_os_heap_free(), 1); shot_s(&b, "\n");
+    shot_s(&b, "shared=0x"); shot_x(&b, (uint32_t)(uintptr_t)hb_shared); shot_s(&b, "\n");
+    return b.n;
+}
+
+/* The resident owns the trace ring (hb_trace.c layout: 16-byte header
+ * magic 'HBTR', write_idx, count, seq; 256 entries of tag[8], v1, v2) and
+ * apps only forward to it. Find it once: log a marker, then look for the
+ * ring whose newest entry is that marker. */
+#define SHOT_RING_MAGIC 0x48425452u
+#define SHOT_RING_N     256u
+static const volatile uint32_t *s_shot_ring;
+
+static int shot_ring_has(const volatile uint32_t *h, uint32_t nonce)
+{
+    if (h[0] != SHOT_RING_MAGIC || h[1] >= SHOT_RING_N || !h[2] || h[2] % SHOT_RING_N != h[1]) return 0;
+    const volatile uint32_t *e = h + 4 + ((h[1] + SHOT_RING_N - 1u) % SHOT_RING_N) * 4u;
+    const volatile char *tag = (const volatile char *)e;
+    static const char want[8] = {'R', 'A', 'S', 'H', 'O', 'T', 'M', 'K'};
+    for (int i = 0; i < 8; i++) if (tag[i] != want[i]) return 0;
+    return e[2] == nonce;
+}
+
+static int shot_trace_tail(char *out, int cap, int lines)
+{
+    shot_sb_t b = {out, 0, cap};
+#if defined(__arm__)
+    uint32_t nonce = hb_time_uptime_us() ^ 0x5A17C0DEu;
+    hb_trace_log("RASHOTMK", nonce, 0);
+    if (!s_shot_ring || !shot_ring_has(s_shot_ring, nonce)) {
+        /* The resident's image sits in the OS heap at an 8-byte aligned
+         * arena, so its ring is word aligned at best: the SDK's heap range
+         * first, then the rest of SDRAM below it. Once per session. */
+        /* hb_shared is a static of the same resident image: look outward
+         * from it first (the two are a few KB apart), then everywhere. */
+        uint32_t near = (uint32_t)(uintptr_t)hb_shared & ~3u, headers = 0;
+        s_shot_ring = NULL;
+        for (uint32_t d = 0; d < 0x200000u && !s_shot_ring; d += 4u) {
+            for (int side = 0; side < 2; side++) {
+                uint32_t a = side ? near - d : near + d;
+                if (a < 0x08000000u || a + 16u + 16u * SHOT_RING_N > 0x0A000000u) continue;
+                const volatile uint32_t *h = (const volatile uint32_t *)(uintptr_t)a;
+                if (h[0] != SHOT_RING_MAGIC) continue;
+                headers++;
+                if (shot_ring_has(h, nonce)) { s_shot_ring = h; break; }
+            }
+        }
+        for (uintptr_t a = 0x08000000u; !s_shot_ring && a + 16u + 16u * SHOT_RING_N <= 0x0A000000u; a += 4u) {
+            const volatile uint32_t *h = (const volatile uint32_t *)a;
+            if (h[0] != SHOT_RING_MAGIC) continue;
+            headers++;
+            if (shot_ring_has(h, nonce)) s_shot_ring = h;
+        }
+        if (!s_shot_ring) {
+            shot_s(&b, "(trace ring not found: "); shot_u(&b, headers, 1); shot_s(&b, " HBTR headers)\n");
+            return b.n;
+        }
+    }
+    const volatile uint32_t *h = s_shot_ring;
+    uint32_t count = h[2], widx = h[1];
+    uint32_t n = count < SHOT_RING_N ? count : SHOT_RING_N;
+    if (n > (uint32_t)lines) n = (uint32_t)lines;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t slot = (widx + SHOT_RING_N - n + i) % SHOT_RING_N;
+        const volatile uint32_t *e = h + 4 + slot * 4u;
+        char tag[9];
+        for (int k = 0; k < 8; k++) {
+            char c = ((const volatile char *)e)[k];
+            tag[k] = (c >= 32 && c < 127) ? c : '?';
+        }
+        tag[8] = 0;
+        shot_u(&b, count - n + i, 1); shot_s(&b, " ");
+        shot_s(&b, tag); shot_s(&b, " ");
+        shot_x(&b, e[2]); shot_s(&b, " ");
+        shot_x(&b, e[3]); shot_s(&b, "\n");
+    }
+#else
+    (void)lines;
+    shot_s(&b, "(no trace ring on this host)\n");
+#endif
+    return b.n;
+}
+
+static void shot_diag(int action)
+{
+    if (action == RA_SETPANEL_DIAG_SHOT) ra_shot_request(3000);
+    else ra_shot_burst(RA_SHOT_BURST_MS, RA_SHOT_BURST_MAX);
+}
+
+static void shot_env(void)
+{
+    ra_shot_env_t e;
+    memset(&e, 0, sizeof e);
+    e.alloc = shot_alloc;
+    e.free = shot_free;
+    e.heap_largest = hb_os_heap_largest;
+    e.lead_ms = tr_lead_ms;
+    e.busy = shot_busy;
+    e.now_ms = shot_now_ms;
+    e.now_us = shot_now_us;
+    e.panel = shot_panel;
+    e.open = shot_open;
+    e.write = shot_write;
+    e.close = shot_close;
+    e.save = shot_save;
+    e.mkdir = shot_mkdir;
+    e.last_index = shot_last_index;
+    e.describe = shot_describe;
+    e.trace_tail = shot_trace_tail;
+    e.trace = tr_trace;
+    e.dir = SHOTS_DIR;
+    e.app_sha = RA_APP_SHA;
+    ra_shot_init(&e);
+    ra_setpanel_set_diag(shot_diag);
+}
+
+/* Per frame, before LVGL: Vol+ and Vol- held together, or two fingers held
+ * still (not in the figure viewer, where two fingers pinch). Once two
+ * still fingers own the gesture, LVGL's press is dropped until release. */
+static void shot_input(void)
+{
+    ra_shot_keys(hb_button_pressed(HB_BTN_VOL_UP), hb_button_pressed(HB_BTN_VOL_DOWN));
+    if (s_fig || !hb_shared || hb_shared->touch_snap.magic != HB_TOUCH_SNAP_MAGIC) return;
+    volatile hb_touch_snap_t *ts = &hb_shared->touch_snap;
+    uint32_t seq = ts->seq;
+    int n = 0;
+    int32_t xy[4] = {0, 0, 0, 0};
+    for (int q = 0; q < 8; q++) {
+        int32_t st = ts->finger[q][1], x = ts->finger[q][2], y = ts->finger[q][3];
+        if (st != 0 && st != 2) continue;          /* snapshot: 0 down, 2 move (1 up) */
+        if ((uint32_t)x >= 240u || (uint32_t)y >= 432u) continue;
+        if (n < 2) { xy[n * 2] = x; xy[n * 2 + 1] = y; }
+        n++;
+    }
+    if (ts->seq != seq) return;                    /* torn copy: next frame */
+    int claim = ra_shot_fingers(n, xy);
+    if (claim && !s_shot_claim) {
+        lv_indev_t *in = lv_indev_get_next(NULL);
+        if (in && lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER) {
+            lv_indev_reset(in, NULL);
+            lv_indev_wait_release(in);
+        }
+    }
+    s_shot_claim = claim;
+}
+
 static void after_frame(void)
 {
     ra_present_finish();
@@ -2093,6 +2339,8 @@ static void after_frame(void)
 #else
     ra_trans_present();
 #endif
+    if (ra_trans_active()) ra_shot_changed();   /* a slide frame drawn on the surface */
+    ra_shot_after_frame();                       /* last: the exact pixels of this frame */
     draw.last_us = hb_time_uptime_us() - draw.frame_start;
     if (s_rot_draw) {                    /* F13: the one full redraw after a rotation */
         s_rot_draw = 0;
@@ -2221,6 +2469,7 @@ static void on_frame(void)
             if (read) lv_timer_ready(read);
         }
     }
+    shot_input();
     on_frame_work();
     orient_frame();
     /* F11/F11b: no file streams while a slide's frames are being drawn. */
@@ -2699,6 +2948,7 @@ static void tr_trace(const char *tag, uint32_t a, uint32_t b)
 
 static void free_app_buffers(void)
 {
+    ra_shot_stop();                         /* closes a partial .raw, frees its block */
     ra_trans_unload();
     home_snapshot_free();
     fig_free_all();
@@ -3094,6 +3344,7 @@ HB_APP_ENTRY(payload_entry)
     s_last_autosave_ms = s_last_poll_ms;
     lv_display_add_event_cb(lv_display_get_default(), measure_display, LV_EVENT_ALL, NULL);
     transitions_env();
+    shot_env();
     hb_lv_set_frame_cb(on_frame);
     hb_lv_set_post_cb(after_frame);
     hb_speech_book_t live_voice = {.voice = {.op = HB_SAY_ATTACH}};

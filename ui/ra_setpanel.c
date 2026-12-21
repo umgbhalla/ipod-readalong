@@ -18,6 +18,7 @@ struct ra_setpanel {
     lv_obj_t *speed_label;
     int pause_hint;
     lv_obj_t *seg[RA_SETPANEL_SEGS];
+    lv_obj_t *diag[2], *diag_heading;
     lv_obj_t *header, *thumb, *edges;
     /* landscape-spec 7.2: the rows scroll under the fixed bar, by the finger
      * only (no momentum, no elastic). body is the clip, content moves. */
@@ -75,6 +76,22 @@ static void seg_cb(lv_event_t *e)
         if(p->cbs.chose) p->cbs.chose(p->cbs.ctx, k_choice[k].what, k_choice[k].value);
         return;
     }
+}
+
+static void (*s_diag)(int action);
+void ra_setpanel_set_diag(void (*fn)(int action)) { s_diag = fn; }
+
+static void diag_cb(lv_event_t *e)
+{
+    ra_setpanel_t *p = lv_event_get_user_data(e);
+    lv_obj_t *t = lv_event_get_current_target(e);
+    if(take_long_tap(p)) return;
+    int action = t == p->diag[0] ? RA_SETPANEL_DIAG_SHOT : RA_SETPANEL_DIAG_BURST;
+    if(s_diag) s_diag(action);
+    if(p->diag_heading)
+        lv_label_set_text_static(p->diag_heading, !s_diag ? "Diagnostics \xC2\xB7 unavailable" :
+                                 action == RA_SETPANEL_DIAG_SHOT ? "Diagnostics \xC2\xB7 capture in 3 s" :
+                                 "Diagnostics \xC2\xB7 capturing 60 s");
 }
 
 static void back_cb(lv_event_t *e)
@@ -272,6 +289,15 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
         }
         y += RA_COMP_SEG_PITCH;
     }
+    {
+        /* Diagnostics: two actions, never a selection (ra_shot). */
+        static const char *const diag_labels[2] = { "After 3 s", "Changes 60 s" };
+        lv_obj_t *grp = ra_comp_segmented(p->content, 16, y, W - 32, 20, "Diagnostics \xC2\xB7 Capture screen",
+                                          diag_labels, 2, NULL, p->diag, &p->diag_heading);
+        bubble(grp);
+        for(int i = 0; i < 2; i++) lv_obj_add_event_cb(p->diag[i], diag_cb, LV_EVENT_CLICKED, p);
+        y += RA_COMP_SEG_PITCH;
+    }
     int content_h = y + 40 - 16;               /* room for the bottom fade */
     if(content_h < H - top) content_h = H - top;
     lv_obj_set_height(p->content, content_h);
@@ -310,6 +336,7 @@ void ra_setpanel_show(ra_setpanel_t *p, int open)
     p->open = open;
     if(open) {
         ra_setpanel_scroll_to(p, 0);   /* opens at its top */
+        if(p->diag_heading) lv_label_set_text_static(p->diag_heading, "Diagnostics \xC2\xB7 Capture screen");
         lv_obj_remove_flag(p->root, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_to_index(p->root, -1);
     }
@@ -363,6 +390,11 @@ void ra_setpanel_apply_fonts(ra_setpanel_t *p)
 
 lv_obj_t *ra_setpanel_root(const ra_setpanel_t *p) { return p ? p->root : NULL; }
 lv_obj_t *ra_setpanel_back(const ra_setpanel_t *p) { return p ? p->back : NULL; }
+lv_obj_t *ra_setpanel_diag(const ra_setpanel_t *p, int i)
+{
+    return (p && i >= 0 && i < 2) ? p->diag[i] : NULL;
+}
+
 lv_obj_t *ra_setpanel_segment(const ra_setpanel_t *p, int k)
 {
     return (p && k >= 0 && k < RA_SETPANEL_SEGS) ? p->seg[k] : NULL;

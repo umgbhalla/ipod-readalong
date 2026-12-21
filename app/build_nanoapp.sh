@@ -35,6 +35,7 @@ cp "$REPO/ui/ra_widgets.c" "$REPO/ui/ra_widgets.h" "$TARGET/"
 cp "$REPO/ui/ra_setpanel.c" "$REPO/ui/ra_setpanel.h" "$TARGET/"
 cp "$REPO/ui/ra_transition.c" "$REPO/ui/ra_transition.h" "$TARGET/"
 cp "$REPO/ui/ra_present.c" "$REPO/ui/ra_present.h" "$TARGET/"
+cp "$REPO/ui/ra_shot.c" "$REPO/ui/ra_shot.h" "$TARGET/"
 cp "$REPO/ui/ra_comp.c" "$REPO/ui/ra_comp.h" "$TARGET/"
 cp "$REPO/ui/ra_depth.c" "$REPO/ui/ra_depth.h" "$REPO/ui/ra_depth_assets.c" "$REPO/ui/ra_depth_assets.h" "$TARGET/"
 cp "$REPO/ui/ra_search.c" "$REPO/ui/ra_search.h" "$REPO/ui/ra_search_idx.c" "$REPO/ui/ra_search_idx.h" "$TARGET/"
@@ -44,9 +45,12 @@ cp "$REPO/ui/ra_skin.c" "$REPO/ui/ra_skin.h" "$TARGET/"
 cp "$REPO/ui/classic/ra_classic_assets.c" "$REPO/ui/classic/ra_classic_assets.h" "$TARGET/"
 cp "$REPO/core/readalong.c" "$TARGET/readalong_core.c"
 cp "$REPO/core/readalong.h" "$REPO/core/readalong_player.h" "$TARGET/"
+# The commit goes into each screen capture's sidecar (docs/device-debugging.md).
+RA_APP_SHA=$(git -C "$REPO" rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
+git -C "$REPO" diff --quiet HEAD -- 2>/dev/null || RA_APP_SHA="$RA_APP_SHA+dirty"
 # JOBS=1 on a shared machine (default 2).
 make -j"${JOBS:-2}" -C "$TARGET" clean
-make -j"${JOBS:-2}" -C "$TARGET" all
+make -j"${JOBS:-2}" -C "$TARGET" all RA_APP_SHA="$RA_APP_SHA"
 # Launch budget. The resident loads an app only when the OS heap's largest
 # free block holds span (code + data + .bss) + alignment + 256 KB
 # (hb_reloc_file.c HB_RELOC_HEAP_MARGIN, logged HEAVYNO when it refuses).

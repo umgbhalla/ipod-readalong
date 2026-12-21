@@ -4,6 +4,9 @@
 #include "lvgl_private.h"
 
 static lv_display_t *pending;
+static int held;
+
+void ra_present_hold(int on) { held = on ? 1 : 0; }
 
 static bool rotated(lv_display_t *d)
 {
@@ -13,7 +16,7 @@ static bool rotated(lv_display_t *d)
 
 lv_draw_buf_t *ra_present_buffer(lv_display_t *d, void *surface)
 {
-    if(!surface || !d || d->rendering_in_progress || !lv_display_is_invalidation_enabled(d) ||
+    if(held || !surface || !d || d->rendering_in_progress || !lv_display_is_invalidation_enabled(d) ||
        lv_display_get_render_mode(d) != LV_DISPLAY_RENDER_MODE_DIRECT ||
        lv_display_is_double_buffered(d) ||
        lv_display_get_color_format(d) != LV_COLOR_FORMAT_XRGB8888) return NULL;

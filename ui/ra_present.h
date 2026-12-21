@@ -37,6 +37,10 @@ void ra_present_finish(void);
  * copied and LVGL redraws the container. */
 bool ra_present_scrolled(lv_obj_t *obj, int32_t dy, void *surface);
 
+/* While on, ra_present_buffer gives NULL: every move falls back to LVGL.
+ * For a stationary overlay over everything (the ra_shot "Captured" pill). */
+void ra_present_hold(int on);
+
 /* Before deleting a display that saw ra_present_scrolled. */
 void ra_present_forget(lv_display_t *display);
 

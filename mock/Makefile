@@ -149,6 +149,10 @@ $(OBJ)/ui_ra_setpanel.o: $(REPO_DIR)/ui/ra_setpanel.c $(REPO_DIR)/ui/ra_setpanel
 	@mkdir -p $(dir $@) $(DEPS)
 	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_setpanel.d -c $< -o $@
 
+$(OBJ)/ui_ra_shot.o: $(REPO_DIR)/ui/ra_shot.c $(REPO_DIR)/ui/ra_shot.h $(REPO_DIR)/ui/ra_present.h $(MOCK_DIR)/lv_conf.h
+	@mkdir -p $(dir $@) $(DEPS)
+	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_shot.d -c $< -o $@
+
 $(OBJ)/ui_ra_present.o: $(REPO_DIR)/ui/ra_present.c $(REPO_DIR)/ui/ra_present.h $(MOCK_DIR)/lv_conf.h
 	@mkdir -p $(dir $@) $(DEPS)
 	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_present.d -c $< -o $@
@@ -210,6 +214,9 @@ $(BUILD)/test-contents: $(OBJ)/test_contents.o $(CORE_OBJS) $(UI_OBJS) $(LVLIB)
 $(BUILD)/test-transition: $(OBJ)/test_transition.o $(OBJ)/ui_ra_transition.o $(OBJ)/ui_ra_present.o $(OBJ)/ui_ra_depth.o $(OBJ)/ui_ra_depth_assets.o $(LVLIB)
 	$(CC) $^ -lm -o $@
 
+$(BUILD)/test-shots: $(OBJ)/test_shots.o $(OBJ)/ui_ra_shot.o $(UI_OBJS) $(CORE_OBJS) $(LVLIB)
+	$(CC) $^ -lm -o $@
+
 $(BUILD)/test-slides: $(OBJ)/test_slides.o $(OBJ)/ui_ra_transition.o $(OBJ)/ui_ra_present.o $(OBJ)/ui_ra_depth.o $(OBJ)/ui_ra_depth_assets.o $(LVLIB)
 	$(CC) $^ -lm -o $@
 
@@ -239,11 +246,12 @@ test-present: $(BUILD)/test-transition $(BUILD)/test-slides
 	$(BUILD)/test-transition
 	$(BUILD)/test-slides
 
-selftest: $(BIN) $(BUILD)/test-contents $(BUILD)/test-transition $(BUILD)/test-slides
+selftest: $(BIN) $(BUILD)/test-contents $(BUILD)/test-transition $(BUILD)/test-slides $(BUILD)/test-shots
 	$(BUILD)/test-contents
 	$(BUILD)/test-transition
 	$(BUILD)/test-slides
 	@mkdir -p "$(SANDBOX)" "$(MOCK_DIR)/evidence/raw"
+	$(BUILD)/test-shots "$(SANDBOX)/shots"
 	$(BIN) --selftest --package "$(PKG)" --figures-package "$(FIGPKG)" --inline-package "$(INLPKG)" --rich-package "$(RICHPKG)" --home-snapshot "$(HOME565)" --evidence-dir "$(MOCK_DIR)/evidence/raw" --sandbox "$(SANDBOX)"
 
 clean:

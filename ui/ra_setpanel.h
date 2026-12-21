@@ -15,6 +15,8 @@
  *   Words      On 84..154 | Off 162..232                      y 428..472
  *   Orientation (label 482..500, F13)
  *              Auto 16..64 | Portrait 72..144 | Landscape 152..232  y 504..548
+ *   Diagnostics · Capture screen: After 3 s | Changes 60 s (ra_shot; two
+ *              actions, never selected; the host's ra_setpanel_set_diag hook)
  *
  * Rows are 10 px apart, segments 8 px apart, 14 px of paper under the last.
  * The rows overflow the panel, so they scroll under the fixed top bar
@@ -79,6 +81,11 @@ void ra_setpanel_segment_choice(int k, int *what, int *value);
 void ra_setpanel_scroll_to(ra_setpanel_t *p, int32_t y);
 int32_t ra_setpanel_scroll_y(const ra_setpanel_t *p);
 int32_t ra_setpanel_scroll_max(const ra_setpanel_t *p);
+/* Diagnostics row (docs/device-debugging.md). One hook for every panel. */
+#define RA_SETPANEL_DIAG_SHOT  1   /* capture the screen after 3 s           */
+#define RA_SETPANEL_DIAG_BURST 2   /* capture every change for 60 s (burst)  */
+void ra_setpanel_set_diag(void (*fn)(int action));
+lv_obj_t *ra_setpanel_diag(const ra_setpanel_t *p, int i);   /* i 0, 1 */
 /* Pure swipe test: 1 when a move from (x0, y0) by (dx, dy) closes the panel. */
 int ra_setpanel_closes(int x0, int y0, int dx, int dy);
 
