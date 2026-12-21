@@ -429,13 +429,11 @@ static bool build_step(slot_t *b)
     return true;
 }
 
-/* Render a whole block synchronously (only when starting/resuming, where
- * there is no lead time to spread the work over). */
+/* Finish a free or partially built slot at startup. A short pull marks
+ * EOF, so at most one block of full pulls is needed. */
 static bool build_now(slot_t *b)
 {
-    b->fill = 0;
-    b->state = SLOT_FREE;
-    for (int guard = 0; guard < 64; guard++) {
+    for (unsigned i = 0; i < BLOCK_FRAMES; i += CHUNK_FRAMES) {
         if (build_step(b)) return true;
         if (s_source_done) break;
     }
@@ -923,15 +921,15 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
         return 1;
     }
 
-    /* At 2x a pull can use the whole tick budget. Split the next block
-     * across the first play call so its second half doesn't delay sound.
+    /* Protect the first long screen draw. At 2x, split the work across
+     * play. At 1x and below, start sound before pulling any more PCM.
      * Never wait for an additional slot or extend a playing seek. */
     int prime = -1;
-    if ((flags & RA_OUT_PRIME_NEXT) && !replacing && !g_quiet_armed && !s_source_done) {
+    if (g_mono && !replacing && !g_quiet_armed && !s_source_done) {
         for (int i = 0; i < SLOTS; ++i) {
             if (g_slot[i].state == SLOT_FREE && g_slot[i].pcm) {
                 prime = i;
-                build_step(&g_slot[i]);
+                if (flags & RA_OUT_PRIME_NEXT) build_step(&g_slot[i]);
                 break;
             }
         }
@@ -988,7 +986,7 @@ int ra_out_start(uint32_t sample_rate, ra_out_pull_fn pull, void *ctx,
     }
     /* A slow first decode or a mixer that hasn't taken the voice yet
      * leaves the successor READY. The worker rechecks the head first. */
-    if (prime >= 0 && build_step(&g_slot[prime]) && ra_out_confirmed_lead() >= CHUNK_FRAMES)
+    if (prime >= 0 && build_now(&g_slot[prime]) && ra_out_confirmed_lead() >= CHUNK_FRAMES)
         chain_slot(prime);
     if (replacing) RA_TRACE("RAHAND", left, hb_time_uptime_us() - unlink_us);
     return 1;

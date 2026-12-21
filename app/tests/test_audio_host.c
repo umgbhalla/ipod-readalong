@@ -1179,8 +1179,8 @@ static void t_cadence(const pkg_t *pk)
 
 static void t_speed(const pkg_t *pk)
 {
-    printf("[speed] speech at half and double rate, transitions behind queued audio\n");
-    for (unsigned percent = 50; percent <= 200; percent *= 4) {
+    printf("[speed] cold starts at all rates, transitions behind queued audio\n");
+    for (unsigned percent = 50; percent <= 200; percent *= 2) {
         sim_reset();
         CHECK(!ra_audio_set_speed(percent), "reject closed player");
         CHECK(ra_audio_open(pk->root, &pk->info), "speed open");
@@ -1190,16 +1190,16 @@ static void t_speed(const pkg_t *pk)
         run_begin(&r, 0, 0);
         r.percent = percent;
         CHECK(ra_audio_start_at(0), "speed start");
-        if (percent == 200) {
+        {
             ra_out_stats_t primed = ostats();
             CHECK(primed.queued == 2 && primed.links == 1 && !primed.unknown_links,
-                  "cold double speed: %u queued, %u/%u unconfirmed",
-                  primed.queued, primed.unknown_links, primed.links);
+                  "cold start %u%%: %u queued, %u/%u unconfirmed",
+                  percent, primed.queued, primed.unknown_links, primed.links);
             /* The first real draw can delay the worker past the 320 ms
              * boundary. The mixer must already have its successor. */
             sim_advance(340000u);
             CHECK(g_plays == 1 && ra_out_confirmed_lead() > 0,
-                  "cold double speed ran out during first draw");
+                  "cold start %u%% ran out during first draw", percent);
         }
         drive_t d = drive_default();
         d.stall_us = 150000;

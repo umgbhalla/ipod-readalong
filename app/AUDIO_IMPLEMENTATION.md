@@ -376,8 +376,10 @@ No new voice, decoder seek or wall clock is needed. Up to six pulls fit in
 the three slots. The eight mapping entries cover those pulls, the audible
 speed and a pending change. Repeated requests at one boundary replace
 the last one. Seeking or restarting clears the old windows and mappings.
-At 2x, prepare half the successor on cold start. Start the voice before
-finishing that block. If at least one slice of the first block remains
+On a cold start with 22050 Hz mono audio, reserve a free slot for a
+second block. At 2x prepare its first half before starting the voice.
+At 1x and 0.5x start the voice first. Finish the second block before
+returning to the UI. If at least one slice of the first block remains
 at a verified mixer position, link the successor immediately. Otherwise
 leave it ready for the worker's normal queue check. A playing seek still
 stages only the first replacement block. A resume uses the quiet handoff.
