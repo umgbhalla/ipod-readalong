@@ -11468,6 +11468,540 @@ static void step_scroll_px(st_t *st, const app_opts_t *base)
     st_step_end(st, id, fb, NULL, "scroll frames == fresh render on the device framebuffer");
 }
 
+
+/* ======================================================================== *
+ *  landtour: every reader state, menu and mid-slide frame, shot as the     *
+ *  user sees the panel (RA_SELFTEST_ONLY=landtour). Two poses: portrait,   *
+ *  and the device held at 270 (Home on the left) through ui/ra_rotate.c    *
+ *  in device render mode, the panel turned into the user's view whatever   *
+ *  layout the app chose. Evidence only: land_<state>_<theme>.bmp and       *
+ *  port_<state>_<theme>.bmp.                                               *
+ * ======================================================================== */
+static int lt_land;
+static const char *lt_tn = "light";
+static int lt_shots;
+
+static void lt_tick(st_t *st, app_t *app, int ms)
+{
+    (void)st;
+    for(int t = 0; t < ms; t += 5) {
+        lv_tick_inc(5);
+        app_tick(app, 5);
+        lv_timer_handler();
+        app_frame_done(app);
+    }
+}
+
+static int lt_w(void) { return (int)lv_display_get_horizontal_resolution(lv_display_get_default()); }
+static int lt_h(void) { return (int)lv_display_get_vertical_resolution(lv_display_get_default()); }
+
+static void lt_snap(st_t *st, app_t *app, const char *state, int mid)
+{
+    if(st->o->evidence_dir == NULL || app == NULL) return;
+    if(!mid) {
+        for(int i = 0; i < 80 && ra_trans_active() && !ra_trans_dragging(); i++) lt_tick(st, app, 10);
+        lv_refr_now(NULL);
+        app_frame_done(app);
+    }
+    const uint32_t *p = app_panel_raw(app);
+    if(p == NULL) { st_check(st, 0, "landtour: no panel for %s", state); return; }
+    int W = lt_land ? RA_UI_H : RA_UI_W, H = lt_land ? RA_UI_W : RA_UI_H;
+    static uint32_t out[RA_UI_W * RA_UI_H];
+    for(int y = 0; y < H; y++)
+        for(int x = 0; x < W; x++)
+            /* held at 270: what the user sees at (x, y) is panel (y, 431 - x) */
+            out[y * W + x] = lt_land ? p[(RA_UI_H - 1 - x) * RA_UI_W + y] : p[y * RA_UI_W + x];
+    char path[1400];
+    snprintf(path, sizeof(path), "%s/%s_%s_%s.bmp", st->o->evidence_dir, lt_land ? "land" : "port", state, lt_tn);
+    FILE *f = fopen(path, "wb");
+    if(f == NULL) { st_check(st, 0, "landtour: cannot write %s", path); return; }
+    uint32_t bytes = (uint32_t)W * (uint32_t)H * 4u;
+    unsigned char hdr[54];
+    memset(hdr, 0, sizeof(hdr));
+    hdr[0] = 'B'; hdr[1] = 'M';
+    uint32_t v[6] = { 54u + bytes, 54u, 40u, (uint32_t)W, (uint32_t)(-(int32_t)H), bytes };
+    int at[6] = { 2, 10, 14, 18, 22, 34 };
+    for(int k = 0; k < 6; k++) for(int b = 0; b < 4; b++) hdr[at[k] + b] = (unsigned char)(v[k] >> (8 * b));
+    hdr[26] = 1; hdr[28] = 32;
+    fwrite(hdr, 1, 54, f);
+    fwrite(out, 4, (size_t)W * H, f);
+    fclose(f);
+    lt_shots++;
+    st->evidence_count++;
+    ra_ui_t *ui = app_ui_mut(app);
+    st_out(st, "    landtour %-34s layout=%s trans=%d notice='%s'", path + strlen(st->o->evidence_dir) + 1,
+           app_layout(app) == RA_LAYOUT_LANDSCAPE ? "landscape" : "portrait", ra_trans_active(),
+           ui && !app_library_in_library(app) ? ra_ui_notice_text(ui) : "-");
+}
+
+/* A finger drag in the current layout's logical points; mid frames at 25,
+ * 50 and 75 % of the travel while the finger is still down. */
+static void lt_drag(st_t *st, app_t *app, int x0, int y0, int x1, int y1, const char *mid, int hold_ms)
+{
+    ptr_step(app, x0, y0, 1, 0);
+    lv_timer_handler();
+    app_frame_done(app);
+    const int n = 24;
+    for(int i = 1; i <= n; i++) {
+        ptr_step(app, x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, 1, 16);
+        lv_timer_handler();
+        app_frame_done(app);
+        if(mid && (i == 6 || i == 12 || i == 18)) {
+            char s[96];
+            snprintf(s, sizeof(s), "%s_mid%d", mid, i * 100 / n);
+            lt_snap(st, app, s, 1);
+        }
+    }
+    for(int t = 0; t < hold_ms; t += 20) {
+        ptr_step(app, x1, y1, 1, 20);
+        lv_timer_handler();
+        app_frame_done(app);
+    }
+    ptr_step(app, x1, y1, 0, 10);
+    lv_timer_handler();
+    app_frame_done(app);
+}
+
+/* After a tap that plays a slide: frames at 25 / 50 / 75 % of its travel. */
+static void lt_catch(st_t *st, app_t *app, const char *state)
+{
+    int shots = 0, start = -1;
+    for(int t = 0; t < 800 && ra_trans_active(); t += 2) {
+        int D = ra_trans_distance(ra_trans_kind());
+        int off = ra_trans_offset();
+        if(start < 0) start = off;
+        int prog = D > 0 ? (off > start ? off - start : start - off) * 100 / D : 0;
+        while(shots < 3 && prog >= 25 * (shots + 1)) {
+            char s[96];
+            snprintf(s, sizeof(s), "%s_mid%d", state, 25 * (shots + 1));
+            lt_snap(st, app, s, 1);
+            shots++;
+        }
+        lt_tick(st, app, 2);
+    }
+    if(shots == 0) st_out(st, "    landtour %s: no slide played (cut or instant)", state);
+}
+
+static void lt_tap(st_t *st, app_t *app, int x, int y)
+{
+    ptr_step(app, x, y, 1, 0);
+    lv_timer_handler();
+    ptr_step(app, x, y, 1, 40);
+    lv_timer_handler();
+    ptr_step(app, x, y, 0, 40);
+    lv_timer_handler();
+    app_frame_done(app);
+    (void)st;
+}
+
+static void lt_tap_obj(st_t *st, app_t *app, lv_obj_t *o, const char *what)
+{
+    if(!st_check(st, o != NULL, "landtour: %s not found", what)) return;
+    lv_area_t a;
+    lv_obj_update_layout(o);
+    lv_obj_get_coords(o, &a);
+    lt_tap(st, app, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
+}
+
+/* The state bar (portrait: the 8 px ledge at the bottom) or the rail
+ * (landscape: x 408..432). */
+static void lt_tap_bar(st_t *st, app_t *app)
+{
+    if(app_layout(app) == RA_LAYOUT_LANDSCAPE) lt_tap(st, app, lt_w() - 10, lt_h() / 2);
+    else lt_tap(st, app, lt_w() / 2, lt_h() - 4);
+}
+
+static void lt_hold(st_t *st, app_t *app, int x, int y)
+{
+    ptr_step(app, x, y, 1, 0);
+    lv_timer_handler();
+    for(int t = 0; t < 900; t += 20) { ptr_step(app, x, y, 1, 20); lv_timer_handler(); app_frame_done(app); }
+    ptr_step(app, x, y, 0, 10);
+    lv_timer_handler();
+    app_frame_done(app);
+    (void)st;
+}
+
+/* Back to the reader with the device's pose applied. */
+static void lt_settle(st_t *st, app_t *app) { lt_tick(st, app, 1600); }
+
+static int lt_open_fig_book(st_t *st, app_t *app)
+{
+    for(int i = 0; i < app_library_book_count(app); i++) {
+        if(i > 0) { app_show_library(app); lt_tick(st, app, 300); app_open_library_book(app, i); lt_tick(st, app, 600); }
+        if(fg_find_marker(app, NULL) >= 0) return i;
+    }
+    return -1;
+}
+
+static void lt_scroll_settings_to(st_t *st, app_t *app, ra_setpanel_t *p, lv_obj_t *o)
+{
+    if(p == NULL || o == NULL) return;
+    for(int y = 0; y < 2000; y += 20) {
+        ra_setpanel_scroll_to(p, y);
+        lt_tick(st, app, 20);
+        lv_obj_update_layout(lv_screen_active());
+        lv_area_t a;
+        lv_obj_get_coords(o, &a);
+        if(a.y1 >= lt_h() / 3 || a.y2 < 0) { if(a.y1 >= 0 && a.y2 < lt_h()) return; }
+        if(a.y1 >= 60 && a.y2 < lt_h() - 20) return;
+    }
+}
+
+
+/* What the user's four edge gestures do, held at 270, on each screen: the
+ * finger moves in the user's frame; on a screen shown in portrait the panel
+ * reads it turned (user (x, y) is panel (y, 431 - x)). */
+static const char *lt_screen(app_t *app)
+{
+    if(app_library_in_library(app)) return "Library";
+    if(app_figure(app)) return "Figure";
+    ra_ui_t *ui = app_ui_mut(app);
+    if(ui == NULL) return "?";
+    if(ra_ui_search(ui)) return "Search";
+    if(ra_ui_settings_open(ui)) return "Settings";
+    if(ra_ui_drawer_open(ui)) return "Contents";
+    if(ra_ui_sheet_open(ui)) return "Drawer";
+    return "Reader";
+}
+static void lt_user_drag(st_t *st, app_t *app, int x0, int y0, int x1, int y1)
+{
+    int port = app_layout(app) != RA_LAYOUT_LANDSCAPE;
+    int ax = port ? y0 : x0, ay = port ? RA_UI_H - 1 - x0 : y0;
+    int bx = port ? y1 : x1, by = port ? RA_UI_H - 1 - x1 : y1;
+    lt_drag(st, app, ax, ay, bx, by, NULL, 0);
+    lt_tick(st, app, 700);
+}
+static void lt_reset(st_t *st, app_t *app)
+{
+    if(app_figure(app)) app_close_figure(app);
+    if(app_library_in_library(app)) { app_open_library_book(app, 0); lt_tick(st, app, 400); }
+    ra_ui_t *ui = app_ui_mut(app);
+    if(ui) {
+        if(ra_ui_search(ui)) ra_ui_close_search(ui);
+        ra_ui_set_settings_open(ui, 0);
+        ra_ui_set_drawer_open(ui, 0);
+        ra_ui_set_sheet_open(ui, 0);
+    }
+    lt_tick(st, app, 1600);
+}
+static void lt_open(st_t *st, app_t *app, const char *what)
+{
+    lt_reset(st, app);
+    ra_ui_t *ui = app_ui_mut(app);
+    if(!ui) return;
+    if(!strcmp(what, "Drawer")) ra_ui_set_sheet_open(ui, 1);
+    else if(!strcmp(what, "Settings")) ra_ui_set_settings_open(ui, 1);
+    else if(!strcmp(what, "Contents")) ra_ui_set_drawer_open(ui, 1);
+    else if(!strcmp(what, "Search")) ra_ui_open_search(ui);
+    else if(!strcmp(what, "Library")) app_show_library(app);
+    else if(!strcmp(what, "Figure")) { fg_open_marker(st, app, "probe figure"); fg_wait_loaded(st, app, 3000); }
+    lt_tick(st, app, 500);
+}
+static void lt_probe(st_t *st, app_t *app)
+{
+    static const char *screens[] = { "Reader", "Drawer", "Settings", "Contents", "Search", "Library" };
+    static const struct { const char *name; int x0, y0, x1, y1; } g[] = {
+        { "swipe right from the left edge", 2, 120, 300, 120 },
+        { "pull down from the top edge", 216, 2, 216, 200 },
+        { "drag left from the right edge", 429, 120, 150, 120 },
+        { "drag up from the bottom edge", 216, 237, 216, 40 },
+    };
+    for(int s = 0; s < 6; s++)
+        for(int k = 0; k < 4; k++) {
+            lt_open(st, app, screens[s]);
+            const char *before = lt_screen(app);
+            const char *lay = app_layout(app) == RA_LAYOUT_LANDSCAPE ? "landscape" : "portrait";
+            lt_user_drag(st, app, g[k].x0, g[k].y0, g[k].x1, g[k].y1);
+            st_out(st, "    PROBE held-270 on %-8s (%s layout): %-32s -> %s", before, lay, g[k].name, lt_screen(app));
+        }
+    lt_reset(st, app);
+}
+
+static void lt_run(st_t *st, const app_opts_t *base, int land, int dark)
+{
+    lt_land = land;
+    lt_tn = dark ? "dark" : "light";
+    char root[1400], books[1500], statedir[1500], cmd[3400];
+    snprintf(root, sizeof(root), "%s/landtour", st->sandbox);
+    snprintf(books, sizeof(books), "%s/books", root);
+    snprintf(statedir, sizeof(statedir), "%s/state", root);
+    st_rm_rf_sandbox(root);
+    mkdir(root, 0755);
+    mkdir(books, 0755);
+    mkdir(statedir, 0755);
+    snprintf(cmd, sizeof(cmd), "cp -RL '%s' '%s/' && cp -RL '%s' '%s/'", st->o->figures_package_dir, books,
+             base->package_dir, books);
+    if(!st_check(st, system(cmd) == 0, "landtour: stage the library")) return;
+    app_opts_t ao = *base;
+    ao.package_dir = NULL;
+    ao.library_dir = books;
+    ao.state_dir = statedir;
+    ao.state_path = NULL;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.headless = 1;
+    ao.direct = 1;
+    ao.hints = 1;
+    ao.home_snapshot = st->o->home_snapshot;
+    ao.theme = dark ? APP_THEME_DARK : APP_THEME_LIGHT;
+    char err[512] = "";
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "landtour app: %s", err)) return;
+    ptr_attach();
+    lv_timer_handler();
+    if(land) app_set_tilt(app, 270);
+    lt_settle(st, app);
+    ra_ui_t *ui = NULL;
+    int W, H;
+
+    /* 1. Library, then a book opens (the first-launch hints) */
+    lt_snap(st, app, "library", 0);
+    lt_tap_obj(st, app, app_library_row(app, 0), "Library row 0");
+    lt_catch(st, app, "library_open_book");
+    lt_tick(st, app, 600);
+    if(lt_open_fig_book(st, app) < 0) st_check(st, 0, "landtour: no illustrated book");
+    ui = app_ui_mut(app);
+    if(!st_check(st, ui != NULL, "landtour: a book opened")) goto done;
+    lt_tick(st, app, 400);
+    lt_snap(st, app, "hint_overlay", 0);
+    lt_settle(st, app);
+    lt_snap(st, app, "hint_overlay_settled", 0);
+    W = lt_w(); H = lt_h();
+    lt_tap(st, app, W / 2, H / 2);              /* any touch dismisses the hints */
+    lt_settle(st, app);
+    lt_snap(st, app, "reader_paused", 0);
+    /* the hint toast: a tap where no sentence is (the top margin) */
+    lt_tap(st, app, lt_w() / 2, 30);
+    lt_tick(st, app, 300);
+    lt_snap(st, app, "hint_toast", 0);
+    lt_tick(st, app, 3000);
+
+    /* 2. Play with the key, browse away, glide back */
+    app_key_press(app, APP_KEY_TOGGLE, 0);
+    lt_tick(st, app, 300);
+    lt_snap(st, app, "reader_just_played", 0);
+    lt_tick(st, app, 4000);
+    lt_snap(st, app, "reader_playing", 0);
+    W = lt_w(); H = lt_h();
+    lt_drag(st, app, W / 2, H * 3 / 4, W / 2, H / 5, NULL, 200);
+    lt_tick(st, app, 600);
+    lt_snap(st, app, "reader_browsing", 0);
+    lt_tap_bar(st, app);
+    lt_tick(st, app, 120);
+    lt_snap(st, app, "reader_glide_mid", 1);
+    lt_tick(st, app, 800);
+    lt_snap(st, app, "reader_glided_back", 0);
+
+    /* 3. The drawer: first touch on the bar / rail, then a drag */
+    lt_tick(st, app, 1200);
+    lt_tap_bar(st, app);
+    lt_catch(st, app, "drawer_tap");
+    lt_tick(st, app, 300);
+    lt_snap(st, app, "drawer", 0);
+    W = lt_w(); H = lt_h();
+    lt_tap(st, app, W / 2, 30);                 /* the dimmed page closes it */
+    lt_catch(st, app, "drawer_close");
+    lt_settle(st, app);
+    lt_snap(st, app, "drawer_closed", 0);
+    W = lt_w(); H = lt_h();
+    if(app_layout(app) == RA_LAYOUT_LANDSCAPE) lt_drag(st, app, W - 6, H / 2, W - 6 - 300, H / 2, "drawer_drag", 120);
+    else lt_drag(st, app, W / 2, H - 4, W / 2, H - 4 - 300, "drawer_drag", 120);
+    lt_tick(st, app, 400);
+    lt_snap(st, app, "drawer_dragged", 0);
+    lt_tick(st, app, 6800);                     /* idle close */
+    lt_snap(st, app, "drawer_idle_closed", 0);
+    lt_settle(st, app);
+
+    /* 4. Settings: pull down from the top, scroll, Orientation, Diagnostics */
+    W = lt_w(); H = lt_h();
+    lt_drag(st, app, W / 2, 4, W / 2, H - 20, "settings_pull", 120);
+    lt_tick(st, app, 500);
+    lt_snap(st, app, "settings", 0);
+    {
+        ra_setpanel_t *p = ra_ui_settings_panel(ui);
+        lt_scroll_settings_to(st, app, p, ra_ui_button(ui, RA_UI_BTN_SET_ORIENT_AUTO));
+        lt_snap(st, app, "settings_orientation", 0);
+        if(p) { ra_setpanel_scroll_to(p, 10000); lt_tick(st, app, 100); }
+        lt_snap(st, app, "settings_end_diagnostics", 0);
+    }
+    W = lt_w(); H = lt_h();
+    lt_drag(st, app, 2, H / 2, W - 20, H / 2, "settings_close_edge", 120);
+    lt_settle(st, app);
+    lt_snap(st, app, "settings_closed", 0);
+
+    /* 5. Settings from the drawer */
+    lt_tap_bar(st, app);
+    lt_tick(st, app, 400);
+    lt_tap_obj(st, app, ra_ui_button(ui, RA_UI_BTN_SETTINGS), "drawer Settings row");
+    lt_catch(st, app, "settings_from_drawer");
+    lt_snap(st, app, "settings_from_drawer", 0);
+    ra_ui_set_settings_open(ui, 0);
+    lt_settle(st, app);
+
+    /* 6. Library from the left edge, then back to the book */
+    W = lt_w(); H = lt_h();
+    lt_drag(st, app, 2, H / 2, W * 2 / 3, H / 2, "library_edge", 120);
+    lt_tick(st, app, 600);
+    lt_snap(st, app, "library_from_reader", 0);
+    if(app_library_in_library(app)) {
+        int idx = -1;
+        for(int i = 0; i < app_library_book_count(app) && idx < 0; i++) {
+            app_open_library_book(app, i);
+            lt_tick(st, app, 400);
+            if(fg_find_marker(app, NULL) >= 0) idx = i;
+            else { app_show_library(app); lt_tick(st, app, 200); }
+        }
+    }
+    ui = app_ui_mut(app);
+    if(!st_check(st, ui != NULL, "landtour: back in the book")) goto done;
+    lt_tick(st, app, 100);
+    lt_snap(st, app, "reader_reopened_resumed", 0);
+    lt_settle(st, app);
+    lt_snap(st, app, "reader_reopened_settled", 0);
+    if(!mock_backend_playing(app_backend(app))) app_key_press(app, APP_KEY_TOGGLE, 0);
+    lt_tick(st, app, 3000);
+
+    /* 7. Contents from the drawer */
+    lt_tap_bar(st, app);
+    lt_tick(st, app, 400);
+    lt_tap_obj(st, app, ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE), "drawer Contents row");
+    lt_catch(st, app, "contents");
+    lt_snap(st, app, "contents", 0);
+    ra_ui_set_drawer_open(ui, 0);
+    lt_settle(st, app);
+
+    /* 8. Bookmarks: hold adds, hold removes (Undo), Undo; the list */
+    {
+        int s = ra_ui_highlighted_sentence(ui), x = lt_w() / 2, y = lt_h() / 2;
+        if(s < 0) s = ra_ui_first_visible(ui);
+        st_sentence_xy(ui, s, &x, &y);
+        lt_hold(st, app, x, y);
+        lt_tick(st, app, 100);
+        lt_snap(st, app, "toast_bookmark_added", 0);
+        lt_tick(st, app, RA_UI_NOTICE_MS + 300);
+        st_sentence_xy(ui, s, &x, &y);
+        lt_hold(st, app, x, y);
+        lt_tick(st, app, 100);
+        lt_snap(st, app, "toast_bookmark_removed_undo", 0);
+        lv_obj_t *u = ra_ui_toast_undo(ui);
+        if(u) lt_tap_obj(st, app, u, "Undo");
+        lt_tick(st, app, 100);
+        lt_snap(st, app, "toast_after_undo", 0);
+        lt_tick(st, app, RA_UI_UNDO_MS + 300);
+    }
+    lt_tap_bar(st, app);
+    lt_tick(st, app, 400);
+    lt_tap_obj(st, app, ra_ui_button(ui, RA_UI_BTN_BOOKMARK_LIST), "drawer Bookmarks row");
+    lt_catch(st, app, "bookmarks");
+    lt_snap(st, app, "bookmarks", 0);
+    ra_ui_set_drawer_open(ui, 0);
+    lt_settle(st, app);
+
+    /* 9. Search: empty, typing, results */
+    lt_tap_bar(st, app);
+    lt_tick(st, app, 400);
+    lt_tap_obj(st, app, ra_ui_button(ui, RA_UI_BTN_SEARCH), "drawer Search row");
+    lt_catch(st, app, "search");
+    lt_tick(st, app, 300);
+    lt_snap(st, app, "search_empty", 0);
+    {
+        ra_search_t *s = ra_ui_search(ui);
+        const char *q = "lamp";
+        for(int i = 0; s && q[i]; i++) {
+            lt_tap_obj(st, app, ra_search_key(s, q[i]), "search key");
+            lt_tick(st, app, 80);
+            if(i == 1) lt_snap(st, app, "search_typing", 0);
+        }
+        if(s) { ra_search_flush(s); lt_tick(st, app, 600); }
+        lt_snap(st, app, "search_results", 0);
+        if(s) { ra_search_show_keyboard(s, 0); lt_tick(st, app, 200); }
+        lt_snap(st, app, "search_results_nokeyboard", 0);
+    }
+    ra_ui_close_search(ui);
+    lt_settle(st, app);
+
+    /* 10. A figure: tap its row, then the edge swipe back */
+    {
+        int ms = fg_find_marker(app, NULL);
+        lv_obj_t *w = ms >= 0 ? fg_show_sentence(st, app, ms) : NULL;
+        lt_tick(st, app, 200);
+        lt_snap(st, app, "reader_figure_row", 0);
+        if(w) {
+            lt_tap_obj(st, app, w, "figure row");
+            lt_catch(st, app, "figure_open");
+            fg_wait_loaded(st, app, 3000);
+            lt_tick(st, app, 600);
+            lt_snap(st, app, "figure", 0);
+            W = lt_w(); H = lt_h();
+            lt_drag(st, app, 2, H / 2, W - 20, H / 2, "figure_back", 120);
+            lt_tick(st, app, 600);
+            if(app_figure(app)) app_close_figure(app);
+            lt_settle(st, app);
+        }
+        ra_ui_follow(ui);
+        lt_tick(st, app, 800);
+    }
+
+    /* 11. Back to where I was: a chapter jump from Contents */
+    lt_tap_bar(st, app);
+    lt_tick(st, app, 400);
+    lt_tap_obj(st, app, ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE), "drawer Contents row");
+    lt_tick(st, app, 500);
+    {
+        lv_obj_t *row = ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE + 1);
+        if(row) lt_tap_obj(st, app, row, "chapter 2 row");
+        lt_tick(st, app, 900);
+        ui = app_ui_mut(app);
+        lt_snap(st, app, "toast_back_to", 0);
+        lt_settle(st, app);
+        lt_snap(st, app, "toast_back_to_settled", 0);
+    }
+    /* 12. Resumed */
+    ra_ui_show_resumed(ui);
+    lt_tick(st, app, 60);
+    lt_snap(st, app, "toast_resumed", 0);
+    lt_tick(st, app, 3000);
+
+    /* 13. Sleep timer: the pause notice */
+    ra_ui_choose_setting(ui, RA_UI_SET_SLEEP, 15);
+    ra_ui_set_sleep_test_ms(ui, 1500);
+    if(!mock_backend_playing(app_backend(app))) app_key_press(app, APP_KEY_TOGGLE, 0);
+    lt_tick(st, app, 2600);
+    lt_snap(st, app, "toast_sleep_timer", 0);
+    ra_ui_choose_setting(ui, RA_UI_SET_SLEEP, 0);
+    lt_tick(st, app, 3000);
+
+    /* 14. The error band, then the error state */
+    ra_ui_set_error(ui, "Audio doesn't match", "Text only, no sound");
+    lt_tick(st, app, 100);
+    lt_snap(st, app, "error_band", 0);
+    lt_tick(st, app, 4500);
+    lt_snap(st, app, "error_state", 0);
+    ra_ui_set_error(ui, NULL, NULL);
+    lt_tick(st, app, 300);
+    if(land && !dark && getenv("RA_LANDTOUR_PROBE")) lt_probe(st, app);
+
+done:
+    ptr_detach();
+    app_destroy(app);
+    ra_theme_set(RA_THEME_LIGHT);
+}
+
+static void step_landtour(st_t *st, const app_opts_t *base)
+{
+    const char *id = "landtour";
+    int fb = st_step_begin(st, id, "landscape tour: every state and mid-slide frame, portrait and held at 270, light + dark (evidence only)");
+    if(st->o->figures_package_dir == NULL || access(st->o->figures_package_dir, F_OK) != 0) {
+        st_check(st, 0, "landtour: figures fixture missing");
+        return;
+    }
+    lt_shots = 0;
+    for(int land = 0; land < 2; land++)
+        for(int dark = 0; dark < 2; dark++) lt_run(st, base, land, dark);
+    st_step_end(st, id, fb, NULL, "%d shots", lt_shots);
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -11558,6 +12092,13 @@ int selftest_run(const selftest_opts_t *opts)
     /* RA_SELFTEST_ONLY=voice runs just the Vocalizer step (iteration). */
     if(only != NULL && strcmp(only, "voice") == 0) {
         step_vocalizer(&st, &base);
+        st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps, only %s)", st.failures ? "FAIL" : "PASS", st.checks,
+               st.failures, st.steps, only);
+        return st.failures ? 1 : 0;
+    }
+    /* RA_SELFTEST_ONLY=landtour: the landscape tour shots (evidence only). */
+    if(only != NULL && strcmp(only, "landtour") == 0) {
+        step_landtour(&st, &base);
         st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps, only %s)", st.failures ? "FAIL" : "PASS", st.checks,
                st.failures, st.steps, only);
         return st.failures ? 1 : 0;
