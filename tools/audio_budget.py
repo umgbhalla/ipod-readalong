@@ -168,29 +168,48 @@ def read_events(path):
 
 
 def heap(entries):
-    sample = {}
+    """Check every visible report for the last open, including a partial ring."""
+    order = ("RAHEAP", "RAHEXT", "RAHFREE", "RAHSPAN")
+    series = []
     for tag, a, b in entries:
-        if tag == "RAOPEN":
-            sample = {}
-        elif tag == "RAHEAP":
-            sample = {tag: (a, b)}
-        elif tag in ("RAHEXT", "RAHSPAN", "RAHFREE") and sample:
-            sample[tag] = (a, b)
-    if set(sample) != {"RAHEAP", "RAHEXT", "RAHSPAN", "RAHFREE"}:
+        # Returning from Library to the same reader keeps the audio owner.
+        if tag == "RAOPEN" and b != 0x80000000:
+            series.clear()
+        # A ring may begin part way through the previous four-tag report.
+        elif tag == "RAHEAP" or (series and tag in order):
+            series.append((tag, a, b))
+    if not series or len(series) % len(order):
         return {"errors": ["missing complete heap report"]}
-    first, last = sample["RAHEAP"]
-    low, high = sample["RAHEXT"]
-    elapsed, sampled = sample["RAHSPAN"]
-    errors = []
-    if sampled < 7_210_000 or sampled > elapsed:
-        errors.append("less than two hours of valid measurements after warmup")
-    if not first or not first == low == high == last:
-        errors.append("largest free block did not stay flat")
-    if any(free < largest for free, largest in zip(sample["RAHFREE"], (first, last))):
-        errors.append("total free smaller than largest block")
-    return dict(errors=errors, elapsed_ms=elapsed, sampled_ms=sampled,
+    if any(tag != order[i % len(order)] for i, (tag, _, _) in enumerate(series)):
+        return {"errors": ["out-of-order heap report"]}
+    first, free = series[0][1], series[2][1]
+    errors = set()
+    elapsed = sampled = 0
+    low = high = first
+    total_low = total_high = free
+    for i in range(0, len(series), len(order)):
+        report = series[i:i+len(order)]
+        (_, base, last), (_, minimum, maximum), (_, initial, current), (_, now, at) = report
+        low = min(low, minimum, base, last)
+        high = max(high, maximum, base, last)
+        total_low = min(total_low, current)
+        total_high = max(total_high, current)
+        if not first or not first == base == minimum == maximum == last:
+            errors.add("largest free block did not stay flat")
+        if initial != free:
+            errors.add("total free baseline changed during playback")
+        if initial < base or current < last:
+            errors.add("total free smaller than largest block")
+        if at <= sampled or now <= elapsed or at > now:
+            errors.add("inconsistent heap sample clock")
+        elapsed, sampled = now, at
+    if sampled < 7_210_000:
+        errors.add("less than two hours of valid measurements after warmup")
+    return dict(errors=sorted(errors), reports=len(series) // len(order),
+                elapsed_ms=elapsed, sampled_ms=sampled,
                 largest_first=first, largest_last=last, low=low, high=high,
-                total_first=sample["RAHFREE"][0], total_last=sample["RAHFREE"][1])
+                total_first=free, total_last=current,
+                total_low=total_low, total_high=total_high)
 
 
 def main():
@@ -198,7 +217,7 @@ def main():
     parser.add_argument("trace", type=Path)
     kind = parser.add_mutually_exclusive_group()
     kind.add_argument("--steady-only", action="store_true", help="omit startup check for older traces")
-    kind.add_argument("--heap", action="store_true", help="grade the last rolling two-hour heap sample")
+    kind.add_argument("--heap", action="store_true", help="grade heap reports since the last audio open")
     kind.add_argument("--seek-events", type=Path, metavar="CSV",
                       help="grade playing seek handoffs against the guest SFX event CSV")
     args = parser.parse_args()

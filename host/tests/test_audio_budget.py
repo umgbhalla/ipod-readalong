@@ -107,3 +107,26 @@ class BudgetTests(unittest.TestCase):
                      good + [("RAHSPAN", 7900000, 7209999)],
                      good + [("RAHSPAN", 1, 7210000)]):
             self.assertTrue(ab.heap(rows)["errors"])
+
+    def test_heap_keeps_earlier_extrema_through_library_return(self):
+        early = [("RAHEAP", 123, 123), ("RAHEXT", 111, 123),
+                 ("RAHFREE", 234, 234), ("RAHSPAN", 10000, 10000)]
+        late = [("RAHEAP", 123, 123), ("RAHEXT", 123, 123),
+                ("RAHFREE", 234, 225), ("RAHSPAN", 7210001, 7210000)]
+        damaged = ab.heap(early + [("RAOPEN", 0, 0x80000000)] + late)
+        self.assertTrue(damaged["errors"])
+        self.assertEqual((damaged["reports"], damaged["low"]), (2, 111))
+        # Only a new playback session can establish a fresh baseline.
+        self.assertEqual(ab.heap(early + [("RAOPEN", 1, 0)] + late), ab.heap(late))
+        self.assertEqual(ab.heap(early[1:] + late), ab.heap(late))
+        early[1] = ("RAHEXT", 123, 123)
+        early[2] = ("RAHFREE", 234, 202)
+        flat = ab.heap(early + late)
+        self.assertEqual(flat["errors"], [])
+        self.assertEqual((flat["total_low"], flat["total_high"], flat["total_last"]),
+                         (202, 234, 225))
+        for altered in (early[:-1], early[:1] + early[2:3] + early[1:2] + early[3:],
+                        early[:2] + [("RAHFREE", 242, 234)] + early[3:],
+                        early[:3] + [("RAHSPAN", 10000, 10001)], late):
+            with self.subTest(altered=altered):
+                self.assertTrue(ab.heap(altered + late)["errors"])
