@@ -148,6 +148,37 @@ class AddBookTest(unittest.TestCase):
         finally:
             ab.subprocess.run, ab._MOCK_FRESH = real_run, real_fresh
 
+    @unittest.skipUnless(HAVE_MOCK, "needs the mock reader")
+    def test_preview_page1_has_no_resumed_pill(self):
+        """Regression: the preview opened the chapter at its first cue; when
+        that is past the chapter start (Art of Doing Science: PREFACE at 15:11)
+        the one-shot 'Resumed' pill covered the last lines of page 1."""
+        pkg = self.td / "late" / "the-lantern-keeper"
+        shutil.copytree(ROOT / "fixture" / "dist" / "the-lantern-keeper", pkg)
+        cues = pkg / "chapters" / "ch01.cues"
+        rows = cues.read_text().splitlines()
+        f = rows[0].split("\t")
+        self.assertEqual(f[1], "0")
+        rows[0] = "\t".join([f[0], "3000"] + f[2:])  # the first sentence starts after a gap
+        cues.write_text("\n".join(rows) + "\n")
+        shots = ab.render_preview(pkg, self.td / "prev", pages=1)
+        # Page 1 is exactly what a fresh open of the book shows.
+        bmp, png = self.td / "fresh.bmp", self.td / "fresh.png"
+        import subprocess
+        r = subprocess.run([str(ab.MOCK), "--headless", "--paused", "--fresh", "--theme", "light",
+                            "--state", str(self.td / "none.pos"), "--package", str(pkg),
+                            "--screenshot", str(bmp), "--browse", "0"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout[-400:])
+        self.assertNotIn("Resumed pill shown", r.stdout)
+        subprocess.run(["sips", "-s", "format", "png", str(bmp), "--out", str(png)], capture_output=True, check=True)
+        self.assertEqual(Path(shots[0]).read_bytes(), png.read_bytes())
+        # The guard itself: a saved position past the start does show the pill.
+        st = self.td / "late.pos"
+        st.write_text("book=the-lantern-keeper\nchapter=ch01\ntext=%s\naudio=main\nmedia_ms=3000\n" % f[0])
+        r = subprocess.run([str(ab.MOCK), "--headless", "--paused", "--state", str(st), "--package", str(pkg),
+                            "--screenshot", str(bmp), "--browse", "0"], capture_output=True, text=True)
+        self.assertIn("Resumed pill shown", r.stdout)
+
     def test_preview_skips_front_matter(self):
         """Regression: a list of other books (Thinking in Systems page 1) is not prose."""
         books = ["OTHER BOOKS BY DONELLA H. MEADOWS:"] + [

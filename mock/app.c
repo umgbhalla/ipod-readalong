@@ -1427,7 +1427,10 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
     app_log(a, "state file: %s", a->state_path);
     mock_load_bookmarks(a);
     /* Opened at a saved position: say where for 3 s (goals F9, strip 5). */
-    if(a->restored && start_pos > (int32_t)cm->start_ms) ra_ui_show_resumed(a->ui);
+    if(a->restored && start_pos > (int32_t)cm->start_ms) {
+        ra_ui_show_resumed(a->ui);
+        app_log(a, "ui: Resumed pill shown (restored %d ms past the chapter start)", (int)(start_pos - (int32_t)cm->start_ms));
+    }
     return 0;
 }
 

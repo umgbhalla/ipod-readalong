@@ -402,16 +402,22 @@ def render_preview(pkg: Path, out_dir: Path, pages: int = PREVIEW_PAGES, theme: 
         def shoot(ci: int, k: int) -> bytes:
             ch, first = man["chapters"][ci], firsts[ci]
             if first:
+                # Open the chapter at its start, as a reader turning to it
+                # does: a saved position past the start (the first cue of a
+                # chapter that opens with a gap) shows the one-shot
+                # "Resumed" pill, which covers the last lines of page 1.
                 state.write_text(f"book={man['book']['id']}\nchapter={ch['id']}\ntext={first[0]}\n"
-                                 f"audio={ch['audio_id']}\nmedia_ms={first[1]}\n", encoding="utf-8")
+                                 f"audio={ch['audio_id']}\nmedia_ms={ch['start_ms']}\n", encoding="utf-8")
             bmp = Path(td) / "shot.bmp"
             bmp.unlink(missing_ok=True)
-            r = subprocess.run(["nice", "-n", "15", str(MOCK), "--headless", "--quiet", "--paused",
+            r = subprocess.run(["nice", "-n", "15", str(MOCK), "--headless", "--paused",
                                 "--theme", theme, "--state", str(state),
                                 "--package", str(pkg), "--screenshot", str(bmp), "--browse", str(k)],
                                capture_output=True, text=True, timeout=120)
             if r.returncode or not bmp.is_file():
                 raise AddBookError("preview render failed: " + (r.stderr or r.stdout)[-400:])
+            if "Resumed pill shown" in r.stdout:
+                raise AddBookError(f"preview of {ch['id']} shows the Resumed pill over the page")
             return bmp.read_bytes()
 
         for ci in order:
