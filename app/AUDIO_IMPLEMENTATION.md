@@ -40,6 +40,19 @@ the stream to the local worker at that time. Reopen the book at 1x to
 use the service again. See [the P8 replay](../docs/research/P8.md)
 for the tested versions, compatibility limits and failure controls.
 
+Starting with 041bae9, ReadAlong can sample the cached battery value
+while attached to P8. The first playing position save starts a new
+interval. Further saves sample after at least 30 s and on a transition
+to a held or ended position. A new attachment or resumed playback
+starts over. The app adds no timer and takes no readings after Home.
+The RC3.1 release predates these two tags.
+
+Use `python3 tools/audio_budget.py --power TRACE` to read the latest
+interval. For P8 this gives the time between foreground readings.
+The local worker separately reports active playback time and its own
+occupancy. Only the local path supplies cumulative worker counters.
+Read [G8](../docs/research/G8.md) before comparing recordings.
+
 ## Local thread ownership
 
 The local backend uses `ra_refill.h`. It starts one joinable RetailOS
@@ -422,6 +435,9 @@ stages only the first replacement block. A resume uses the quiet handoff.
 | `RAHSPAN` | active ms | last sample at active ms |
 | `RABATT` | first cached battery sample | latest sample, each packed as mV in bits 31..16, level 0..15 in 15..8 and raw charger state in 7..0, zero if unavailable |
 | `RACUM` | cumulative ms inside playing worker ticks including preemption | cumulative playing worker ticks, absent on UI fallback |
+| `P8BTIME` | first playing checkpoint uptime ms | elapsed ms at this foreground reading |
+| `P8BATT` | first cached battery sample for this interval | current value using the RABATT packing |
+| `RACHWAIT` | chapter index awaiting hidden layout | current media position ms |
 | `RAUI` | maximum app frame us | mean app frame us |
 | `RACAD` | app frames | elapsed us |
 | `RADRAW` / `RAFLUSH` | full draw peak us / count | partial draw peak us / count |
