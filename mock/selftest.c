@@ -6568,6 +6568,13 @@ static void pr_contents(st_t *st, const app_opts_t *base)
     char path[1400];
     snprintf(path, sizeof(path), "%s/press-contents.state", st->sandbox);
     remove(path);
+    {
+        /* and its bookmarks: a hold now toggles, so ones left by an earlier
+         * run were removed here instead of added */
+        char bmp[1420];
+        snprintf(bmp, sizeof(bmp), "%s.bm", path);
+        remove(bmp);
+    }
     app_opts_t ao = *base;
     ao.state_path = path;
     ao.fresh = 1;
