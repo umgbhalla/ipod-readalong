@@ -36,6 +36,17 @@ class PCMCheckTests(unittest.TestCase):
             check(clean, 0)
             check(clean[:-4], 2)
             check(clean + bytes(4), 2)
+            # The guest can stop in the middle of a 2x upsampling pair.
+            prefix = clean[:9325 * 4]
+            opts = ("--mono", "--prefix-frames", "9325")
+            check(prefix, 0, *opts)
+            check(prefix[:-4], 2, *opts)
+            check(clean, 2, *opts)
+            check(clean + bytes(4), 2, "--prefix-frames", str(len(clean) // 4 + 1))
+            for invalid in ("", "0", "-1", "1.2", "9325x", "4294967296"):
+                check(prefix, 2, "--prefix-frames", invalid)
+            prefix[-1] = 1
+            self.assertIn(b"first mismatch at 9324", check(prefix, 1, *opts))
             clean[4 * 9325 + 3] = 1
             self.assertIn(b"first mismatch at 9325", check(clean, 1))
             clean[4 * 9325 + 3] = 0
@@ -53,6 +64,7 @@ class PCMCheckTests(unittest.TestCase):
                 self.assertIn(b"first mismatch", check(scaled, 1, *opts))
             check(clean, 2, "--speed", "150")
             check(bytes(3168 * 8), 0, "--at", "1152", "200")
+            check(bytes(5101 * 4), 0, "--prefix-frames", "5101", "--at", "1152", "200")
             check(clean, 2, "--at", "99999", "50")
             check(clean, 2, "--at", "50", "200", "--at", "30", "100")
             second.write_bytes(bytes(156) + frame * 6)
