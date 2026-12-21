@@ -411,13 +411,20 @@ def spoken_list_items(sentences, printed, spoken):
     return confirmed
 
 
-def repeated_readings(sentences, repeated, spoken, windows, pairs):
-    """Require each repeat to touch a known neighbour at its own location."""
+def repeated_readings(sentences, repeated, spoken, windows, pairs, english):
+    """One-word repeats and list numbers need both neighbours to identify them."""
     ranges = {i: (a, b) for i, a, b, _ in pairs}
     used = {j for a, b in ranges.values() for j in range(a, b+1)}
     found = {}
-    for i, words in repeated.items():
-        neighbours = set()
+    for i, sentence in enumerate(sentences):
+        if i in ranges:
+            continue
+        words = repeated.get(i)
+        if not words and english and re.fullmatch(r"[0-9]{1,3}\.", sentence.text):
+            words = spoken_words(sentence.text)
+        if not words:
+            continue
+        neighbours = defaultdict(list)
         for k in (i - 1, i + 1):
             if k in ranges and sentences[k].chapter_idx == sentences[i].chapter_idx:
                 a, b = ranges[k]
@@ -425,9 +432,10 @@ def repeated_readings(sentences, repeated, spoken, windows, pairs):
                 if 0 <= j < len(windows):
                     gap = (windows[j].start_ms - windows[b].end_ms if k < i else
                            windows[a].start_ms - windows[j].end_ms)
-                    if gap <= hp.PAUSE_SPLIT_MS:
-                        neighbours.add(j)
-        matches = [j for j in neighbours if j not in used and spoken[j] == words]
+                    neighbours[j].append(gap)
+        matches = [j for j, gaps in neighbours.items() if j not in used and spoken[j] == words
+                   and ((len(gaps) == 2 and max(gaps) <= 2000)
+                        or (i in repeated and len(words) >= 2 and min(gaps) <= hp.PAUSE_SPLIT_MS))]
         if len(matches) == 1:
             found[i] = matches[0]
     claims = Counter(found.values())
@@ -476,9 +484,8 @@ def align(book, windows):
         words = [] if reason else spoken_words(text, english)
         if not reason and seen[s.text_id] > 1:
             reason = "repeated_text"
-            if len(words) >= 2:
-                repeated[s.index] = words
-            else:
+            repeated[s.index] = words
+            if len(words) < 2:
                 words = []
         if reason:
             reasons[s.text_id] = reason
@@ -510,7 +517,7 @@ def align(book, windows):
     pairs = sorted(pairs + list(between_anchors(sentences, printed, spoken, windows, pairs, english)))
     asides = list(exact_asides(sentences, printed, spoken, pairs, windows))
     pairs.extend(asides)
-    pairs.extend(list(repeated_readings(sentences, repeated, spoken, windows, pairs)))
+    pairs.extend(list(repeated_readings(sentences, repeated, spoken, windows, pairs, english)))
     pairs.extend(list(moved_prose(sentences, printed, spoken, windows, pairs, english)))
     starts = {i: a for i, a, _, _ in pairs}
     used = {j for _, a, b, _ in pairs for j in range(a, b+1)}
