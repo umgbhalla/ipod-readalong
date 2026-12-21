@@ -6,6 +6,7 @@ import argparse
 from bisect import bisect_left
 from collections import Counter
 from dataclasses import replace
+from difflib import SequenceMatcher
 import hashlib
 import json
 from pathlib import Path
@@ -118,6 +119,50 @@ def exact_asides(sentences, printed, spoken, pairs):
             i = remaining.get(key)
             if i is not None and readings[key] == 1 and sentences[i].chapter_idx == chapter:
                 yield (i, j, j, 1.0)
+
+
+def between_anchors(sentences, printed, spoken, windows, pairs, numbers):
+    """Bound a second look at fragmented or differently spelled narration."""
+    for left, right in zip(pairs, pairs[1:]):
+        if (left[0] + 1 >= right[0] or left[2] + 1 >= right[1]
+                or sentences[left[0]].chapter_idx != sentences[right[0]].chapter_idx):
+            continue
+        options = []
+        for i in range(left[0] + 1, right[0]):
+            target = printed[i]
+            if not target:
+                continue
+            letters = "".join(target)
+            quantities = numbers(target)
+            for a in range(left[2] + 1, right[1]):
+                words = []
+                for b in range(a, right[1]):
+                    if not spoken[b] or (b > a and
+                            windows[b].start_ms - windows[b-1].end_ms >= hp.PAUSE_SPLIT_MS):
+                        break
+                    words.extend(spoken[b])
+                    heard = "".join(words)
+                    if len(heard) > 1.36 * len(letters):
+                        break
+                    if len(letters) > 1.36 * len(heard) or numbers(words) != quantities:
+                        continue
+                    # Word boundaries are unreliable for compounds and
+                    # contractions. Compare spelling too, only in this gap.
+                    if (len(letters) < 10 or len(target) < 2) and letters != heard:
+                        continue
+                    score = SequenceMatcher(None, letters, heard, autojunk=False).ratio()
+                    if score >= .85 and (score >= .95 or hp._pair_score(target, words)):
+                        options.append((score, i, a, b))
+        chosen = []
+        for score, i, a, b in sorted(options, reverse=True):
+            if any(not ((i < x and b < y) or (i > x and a > z)) for x, y, z in chosen):
+                continue
+            if any(abs(score - other) < .05 and
+                   ((i == x and (b < y or a > z)) or (i != x and a <= z and b >= y))
+                   for other, x, y, z in options):
+                continue
+            chosen.append((i, a, b))
+            yield (i, a, b, score)
 
 
 def phrase_index(rows, length=5):
@@ -256,6 +301,7 @@ def align(book, windows):
     anchors = Counter(sentences[i].chapter_idx for i, *_ in pairs)
     pairs = [p for p in pairs if len(printed[p[0]]) >= 3
              or anchors[sentences[p[0]].chapter_idx] > 1 or len(book.chapters) == 1]
+    pairs = sorted(pairs + list(between_anchors(sentences, printed, spoken, windows, pairs, numbers)))
     asides = list(exact_asides(sentences, printed, spoken, pairs))
     pairs.extend(asides)
     alignment, stats = hp.alignment_from_pairs(book, sentences, windows, pairs)
