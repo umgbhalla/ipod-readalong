@@ -10892,7 +10892,43 @@ typedef struct {
     const void *ctx;
     int32_t lo, hi;      /* the positions seen */
     int change_hour;     /* cross a theme boundary during a drag */
+    int check_library, revealed, stale_library;
 } sp_run_t;
+
+/* A fresh draw of the transition overlay alone would trust its saved
+ * destination. Draw the hidden Library independently as RGB565 and check
+ * every exposed pixel through parallax, dimming and the moving shadow. */
+static int sp_library_diff(app_t *app, int d)
+{
+    lv_obj_t *row = app_library_row(app, 0);
+    if(!row) return -1;
+    lv_obj_t *list = lv_obj_get_parent(row), *root = lv_obj_get_parent(list);
+    if(!th_bg_is(root, ra_theme()->paper) || !th_bg_is(list, ra_theme()->paper)) return -1;
+    lv_draw_buf_t *image = lv_snapshot_take(root, LV_COLOR_FORMAT_RGB565);
+    if(!image) return -1;
+    lv_draw_buf_t *shown = lv_display_get_buf_active(lv_display_get_default());
+    int plen, bad = 0;
+    const uint8_t *shadow = ra_depth_profile(RA_DEPTH_LEFT, ra_depth_set(), &plen);
+    int lag = (RA_UI_W - d) / RA_TR_PARALLAX_DIV;
+    int dim = RA_TR_DIM_MAX_OPA * (RA_UI_W - d) / RA_UI_W;
+    if(image->header.w != RA_UI_W || image->header.h != RA_UI_H || d > RA_UI_W) bad = -1;
+    else for(int x = 0; x < d; x++) {
+        int k = 256 - dim * 256 / 255;
+        int edge = d - 1 - x;
+        if(edge < plen && edge < RA_TR_SHADOW_PX) k = k * (255 - shadow[edge]) / 255;
+        for(int y = 0; y < RA_UI_H; y++) {
+            uint16_t c = ((const uint16_t *)(image->data + y * image->header.stride))[x + lag];
+            int red = c >> 11, green = (c >> 5) & 63, blue = c & 31;
+            uint32_t want = ((8 * red + red / 4) * k / 256) << 16 |
+                            ((4 * green + green / 16) * k / 256) << 8 |
+                            ((8 * blue + blue / 4) * k / 256);
+            uint32_t got = ((const uint32_t *)(shown->data + y * shown->header.stride))[x];
+            if((got & 0xffffffu) != want) bad++;
+        }
+    }
+    lv_draw_buf_destroy(image);
+    return bad;
+}
 
 static void sp_frame(st_t *st, app_t *app, sp_run_t *r)
 {
@@ -10906,6 +10942,15 @@ static void sp_frame(st_t *st, app_t *app, sp_run_t *r)
     }
     lv_area_t b = {0};
     int n = app_fb_diff(app, &b);
+    if(r->check_library && ra_trans_kind() == RA_TR_LIBRARY && ra_trans_offset() > 0) {
+        r->revealed++;
+        int bad = sp_library_diff(app, ra_trans_offset());
+        if(bad) {
+            if(!r->stale_library)
+                st_out(st, "    %s: Library slide mismatch at frame %d, %d pixels", r->tag, r->frames, bad);
+            r->stale_library++;
+        }
+    }
     if(n == 0) return;
     r->bad++;
     if(n > r->worst) { r->worst = n; r->box = b; }
@@ -11134,7 +11179,7 @@ static void sp_play(st_t *st, app_t *app, const char *name)
  * overlay must agree through release, spring-back, teardown and relaunch. */
 static void sp_returns(st_t *st, app_t *app, const char *tag)
 {
-    sp_run_t r = { .tag = tag };
+    sp_run_t r = { .tag = tag, .check_library = 1 };
     int original = ra_theme_get();
     /* The hidden Library still has the previous palette when the swipe
      * starts. Exercise both a cancelled and committed destination. */
@@ -11142,9 +11187,12 @@ static void sp_returns(st_t *st, app_t *app, const char *tag)
     app_choose_setting(app, RA_UI_SET_ACCENT, RA_ACCENT_COUNT - 1);
     sp_wait(st, app, &r, 64);
     sp_drag(st, app, &r, 2, 198, 43, 198, 35, 8, 100, 400);
-    st_check(st, !app_library_in_library(app), "%s: short swipe sprang back", tag);
+    st_check(st, r.revealed && !app_library_in_library(app), "%s: short swipe sprang back", tag);
+    int previous = r.revealed;
     sp_drag(st, app, &r, 2, 218, 228, 218, 36, 8, 0, 640);
-    if(!st_check(st, app_library_in_library(app), "%s: edge swipe returned to Library", tag)) return;
+    r.check_library = 0;
+    if(!st_check(st, r.revealed > previous && app_library_in_library(app), "%s: edge swipe returned to Library", tag)) return;
+    previous = r.revealed;
     st_check(st, app_open_library_book(app, 0) == 0, "%s: reopened", tag);
     sp_wait(st, app, &r, 440);
     ra_ui_t *ui = app_ui_mut(app);
@@ -11155,7 +11203,12 @@ static void sp_returns(st_t *st, app_t *app, const char *tag)
     if(!mock_backend_playing(app_backend(app))) ra_ui_on_play_pause(ui);
     sp_wait(st, app, &r, 320);
     st_check(st, ra_theme_get() != original, "%s: Auto starts on the other side of the boundary", tag);
+    r.check_library = 1;
     sp_drag(st, app, &r, 2, 200, 225, 200, 30, 8, 0, 640);
+    r.check_library = 0;
+    st_check(st, r.revealed > previous && !r.stale_library, "%s: %d stale destination frames in %d reveals",
+             tag, r.stale_library, r.revealed);
+    st_out(st, "    %s: %d Library reveals, %d different from live destination", tag, r.revealed, r.stale_library);
     if(!st_check(st, app_library_in_library(app) && mock_backend_playing(app_backend(app)),
                  "%s: narration survived the edge swipe", tag)) return;
     st_check(st, !r.change_hour && ra_theme_get() == original, "%s: Auto reached the live Library", tag);

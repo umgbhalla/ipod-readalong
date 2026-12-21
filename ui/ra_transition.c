@@ -1236,7 +1236,24 @@ int ra_trans_sheet(int open, lv_obj_t *screen, ra_trans_switch_fn sw, void *ctx)
 
 void ra_trans_raise(void)
 {
-    if(s.ov) lv_obj_move_foreground(s.ov);
+    if(!s.ov) return;
+    lv_obj_move_foreground(s.ov);
+    /* A drag starts with a preview. Committing it can replace the
+     * destination rows (saved progress, playback state or a new layout).
+     * Reuse the same buffer for the live result before the first settling
+     * frame. Never write to a borrowed Home image. */
+    if(!s.settling || !s_st.committed || s_st.play || s.dst_borrowed || !s.dst) return;
+    if(!lead_ok()) {
+        teardown(RA_TR_OUT_SNAP_LEAD);
+        return;
+    }
+    uint32_t start = now_us();
+    lv_obj_add_flag(s.ov, LV_OBJ_FLAG_HIDDEN);
+    int ok = render_screen(lv_obj_get_screen(s.ov), s.dst);
+    lv_obj_remove_flag(s.ov, LV_OBJ_FLAG_HIDDEN);
+    s_st.snap_us += now_us() - start;
+    s.presented = -1;
+    if(!ok || !lead_ok()) teardown(ok ? RA_TR_OUT_SNAP_LEAD : RA_TR_OUT_ABORT);
 }
 
 void ra_trans_abort(void)

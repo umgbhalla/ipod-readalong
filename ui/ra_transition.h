@@ -296,7 +296,8 @@ int ra_trans_release_home(ra_trans_home_fn request, void *ctx);
 /* 1 while a committed Home slide holds the Home picture on screen. */
 int ra_trans_parked(void);
 
-/* Keep the overlay above whatever the switch showed. */
+/* After a committed drag, refresh the preview from the live destination
+ * and keep the moving layer above it. */
 void ra_trans_raise(void);
 
 /* Tear down at once (no animation). Safe when idle. */
