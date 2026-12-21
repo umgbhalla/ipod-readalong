@@ -10,6 +10,18 @@ APP = HERE.parents[1] / "app"
 
 
 class OutputTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("NANOAPPS_PLATFORM"), "requires P8 SDK checkout")
+    def test_background_audio(self):
+        sdk = pathlib.Path(os.environ["NANOAPPS_PLATFORM"]) / "sdk"
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = pathlib.Path(tmp) / "background"
+            subprocess.run([
+                "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+                "-I", APP, "-I", APP.parent / "core", "-I", sdk,
+                APP / "tests/test_background.c", APP / "ra_background.c", "-o", exe,
+            ], check=True)
+            subprocess.run([exe], check=True, timeout=5)
+
     @unittest.skipUnless(os.environ.get("NANOAPPS_PLATFORM"), "requires P2 SDK checkout")
     def test_p2_interop(self):
         platform = pathlib.Path(os.environ["NANOAPPS_PLATFORM"])

@@ -1,0 +1,186 @@
+/* Real SDK call wrappers with a controllable single-owner service. */
+#include "ra_background.h"
+#include "ra_refill.h"
+#include "ra_keys.h"
+#include "hb_background.h"
+#include "hb_position.h"
+#include "hb_resume.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static hb_shared_t shared;
+hb_shared_t *hb_shared = &shared;
+static package_t book;
+static char root[] = "/Data/ReadAlong/books/lantern";
+static uint32_t track, owner;
+static hb_audio_state_t voice;
+static int local, held, unavailable, cached, local_fail;
+static unsigned opens, seeks, starts, pauses, closes, jack, saves, published;
+static int32_t saved;
+static char edition[65];
+
+void hb_trace_log(const char *tag, uint32_t a, uint32_t b)
+{ (void)tag; (void)a; (void)b; }
+
+int ra_refill_open(const char *path, const ra_stream_info_t *stream)
+{
+    assert(!owner && !local && !strcmp(root, path) && stream == &book.files[0].stream);
+    local = !local_fail;
+    return local;
+}
+void ra_refill_close(void) { assert(local); local = 0; }
+int ra_refill_seek(int32_t ms) { assert(local); held = ms; return 1; }
+int ra_refill_start_at(int32_t ms) { assert(local && ms == held); return 1; }
+int ra_refill_pause(void) { assert(local); return 1; }
+int ra_refill_get_state(ra_audio_state_t *out)
+{
+    assert(local);
+    *out = (ra_audio_state_t){.audio_ok = 1, .pos_ms = held, .paused = 1, .speed_pct = 200};
+    return 1;
+}
+
+static int background(hb_bg_message_t *m)
+{
+    assert(!local);
+    if (m->op != HB_BG_STATUS && m->op != HB_BG_OPEN)
+        assert(owner == RA_KEYS_APP_ID && track == m->track);
+    switch (m->op) {
+    case HB_BG_OPEN:
+        assert(!owner && !strcmp(m->root, root));
+        assert(!memcmp(m->stream, &book.files[0].stream, sizeof *m->stream));
+        if (unavailable) return 0;
+        owner = shared.foreground;
+        track = m->track;
+        voice = (hb_audio_state_t){.audio_ok = 1, .paused = 1, .duration_ms = 48692};
+        ++opens;
+        break;
+    case HB_BG_JACK: assert(m->ms == 1); ++jack; break;
+    case HB_BG_STATUS: break;
+    case HB_BG_SEEK: voice.pos_ms = m->ms; ++seeks; break;
+    case HB_BG_PLAY: voice.playing = 1; voice.paused = 0; ++starts; break;
+    case HB_BG_PAUSE: voice.playing = 0; voice.paused = 1; ++pauses; break;
+    case HB_BG_CLOSE: track = owner = 0; ++closes; break;
+    default: assert(0);
+    }
+    m->owner = owner;
+    m->track = track;
+    m->state = voice;
+    return m->op != HB_BG_STATUS || !cached;
+}
+
+static int directory(uint32_t id, void *msg, uint32_t bytes)
+{
+    if (id == HB_POSITION_V1) {
+        hb_position_t *p = msg;
+        assert(bytes == sizeof *p && p->op == HB_POSITION_SAVE);
+        assert(p->track == ra_recording_id(&book) && p->ms == voice.pos_ms);
+        ++published;
+        return 1;
+    }
+    hb_resume_t *m = msg;
+    assert(id == HB_RESUME_V1 && bytes == sizeof *m && m->duration_ms == 48692);
+    assert(!strcmp(m->book, "lantern") && !strcmp(m->edition, book.files[0].sha256));
+    if (m->op == HB_RESUME_LOAD) {
+        if (!saves || strcmp(edition, m->edition)) return 0;
+        m->ms = saved;
+    } else {
+        assert(m->op == HB_RESUME_SAVE);
+        strcpy(edition, m->edition);
+        saved = m->ms;
+        ++saves;
+    }
+    m->seq = saves;
+    return 1;
+}
+
+static int open_book(ra_open_source_t source, unsigned speed, int32_t ms)
+{
+    return ra_playback_open(&book, root, &book.files[0], source, speed, ms);
+}
+
+static void check_local(unsigned speed)
+{
+    ra_audio_state_t a;
+    assert(open_book(RA_OPEN_LOCAL, speed, 111) && local && !ra_playback_background());
+    assert(ra_playback_play(111) && ra_playback_seek(222) && ra_playback_pause());
+    assert(ra_playback_state(&a) && a.pos_ms == 222 && a.speed_pct == 200);
+    ra_playback_close();
+}
+
+int main(void)
+{
+    strcpy(book.book_id, "lantern");
+    book.file_count = book.chapter_count = 1;
+    book.chapters[0].audio_id = "main";
+    audio_file_t *file = &book.files[0];
+    strcpy(file->id, "main");
+    file->stream.present = 1;
+    file->stream.duration_ms = 48692;
+    memset(file->sha256, 'a', 64);
+    shared.foreground = RA_KEYS_APP_ID;
+    shared.services = HB_SERVICE_AUDIO | HB_SERVICE_DIRECTORY;
+    shared.background = background;
+    shared.service = directory;
+    int32_t ms = 301;
+    /* Old runtime, missing service, unsupported rates and figure I/O. */
+    check_local(100);
+    shared.platform = HB_PLATFORM;
+    unavailable = 1; check_local(100); unavailable = 0;
+    check_local(50); check_local(200);
+    book.chapters[0].figs = "a.figs"; check_local(100); book.chapters[0].figs = "";
+    file->sha256[0] = 0; check_local(100); file->sha256[0] = 'a';
+    book.file_count = 2; check_local(100); book.file_count = 1;
+    assert(!opens && !ra_live_recording());
+    assert(ra_playback_lookup(&book, &ms) == RA_OPEN_LOCAL && ms == 301);
+    assert(open_book(RA_OPEN_LOCAL, 100, ms) && ra_playback_background());
+    assert(track && track == ra_recording_id(&book) && opens == 1 && jack == 1 && seeks == 1);
+    assert(ra_playback_play(ms) && starts == 1 && seeks == 1);
+    assert(!ra_playback_local_when_held(&book, root) && !local && !closes);
+    voice.pos_ms = 5000;
+    ra_audio_state_t a;
+    assert(ra_playback_state(&a) && a.speed_pct == 100 && a.playing);
+    ra_playback_save(&book, &a);
+    assert(saves == 1 && published == 1 && saved == 5000);
+
+    /* Home leaves the owner, worker and held data alone. No implicit
+     * seek or PLAY on re-entry. A cached poll never becomes an anchor. */
+    voice.pos_ms = 34920;
+    cached = 1;
+    assert(!ra_playback_state(&a) && !ra_playback_play(301));
+    assert(ra_playback_lookup(&book, &ms) == RA_OPEN_RETRY && ms == 301);
+    cached = 0;
+    assert(ra_live_recording() == track);
+    assert(ra_playback_lookup(&book, &ms) == RA_OPEN_LIVE && ms == 34920);
+    assert(open_book(RA_OPEN_LIVE, 100, ms));
+    assert(opens == 1 && starts == 1 && seeks == 1 && !pauses && !closes);
+    assert(ra_playback_seek(35400) && ra_playback_pause());
+    assert(ra_playback_state(&a) && a.paused && a.pos_ms == 35400);
+    ra_playback_save(&book, &a);
+    ra_playback_close();
+    assert(!owner && closes == 1);
+    assert(ra_playback_lookup(&book, &ms) == RA_OPEN_SAVED && ms == 35400);
+    assert(open_book(RA_OPEN_SAVED, 100, ms) && voice.paused && voice.pos_ms == ms);
+    assert(starts == 1 && published == 2 && saves == 2);
+    local_fail = 1;
+    assert(!ra_playback_local_when_held(&book, root) && voice.paused && voice.pos_ms == ms);
+    local_fail = 0;
+    assert(ra_playback_local_when_held(&book, root) && local && !owner && held == ms);
+    ra_playback_close();
+    file->sha256[0] = 'b';
+    assert(ra_playback_lookup(&book, &ms) == RA_OPEN_LOCAL);
+
+    /* An ownership change between lookup and open, or during playback,
+     * must not steal, seek, stop or replace the other stream. */
+    owner = 42; track = ra_recording_id(&book);
+    assert(!ra_live_recording() && ra_playback_lookup(&book, &ms) == RA_OPEN_BUSY);
+    assert(!open_book(RA_OPEN_LOCAL, 100, 0) && !open_book(RA_OPEN_LIVE, 100, 0));
+    owner = RA_KEYS_APP_ID;
+    assert(open_book(RA_OPEN_LIVE, 100, 0));
+    ++track;
+    assert(!ra_playback_state(&a) && !a.audio_ok && !ra_playback_pause());
+    assert(!ra_playback_seek(22) && !ra_playback_play(0));
+    ra_playback_close();
+    assert(owner && !local && opens == 3 && closes == 3);
+    puts("P8 owner, service fallback, live attach, pause, checkpoint and cold restore passed");
+}

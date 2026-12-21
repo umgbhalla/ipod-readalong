@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build ReadAlong as a NanoApps .nanoapp using a local NanoApps checkout.
 # Usage: app/build_nanoapp.sh [NANOAPPS_DIR]
+# Pass the P8 fork for Home playback, or the original SDK for local playback.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
@@ -8,6 +9,11 @@ NANOAPPS=${1:-${NANOAPPS:-/Users/zeus/hub/ipod-nano7-repos/nfzerox__NanoApps}}
 TARGET="$NANOAPPS/apps/readalong"
 [ -f "$NANOAPPS/start" ] || { echo "NanoApps checkout not found: $NANOAPPS" >&2; exit 1; }
 [ -f "$REPO/ui/ra_ui.c" ] || { echo "shared UI missing: $REPO/ui/ra_ui.c" >&2; exit 1; }
+if [ -f "$NANOAPPS/sdk/hb_resume.h" ] && [ -f "$NANOAPPS/sdk/hb_background.h" ]; then
+    echo "Audio support includes the P8 service and local playback"
+else
+    echo "Local playback only. For Home playback build with the P8 SDK."
+fi
 mkdir -p "$TARGET"
 cp "$HERE/readalong.c" "$HERE/ra_keys.h" "$HERE/Info.plist" "$HERE/Makefile" "$TARGET/"
 cp "$HERE/ra_key_nav.h" "$TARGET/"
@@ -15,6 +21,7 @@ cp "$HERE/ra_manifest.c" "$HERE/ra_manifest.h" "$TARGET/"
 cp "$HERE/ra_chapter.c" "$HERE/ra_chapter.h" "$TARGET/"
 cp "$HERE/ra_audio.c" "$HERE/ra_audio.h" "$HERE/ra_audio_out.c" "$HERE/ra_audio_out.h" "$HERE/ra_refill.h" "$TARGET/"
 cp "$HERE/ra_refill.c" "$TARGET/"
+cp "$HERE/ra_background.c" "$HERE/ra_background.h" "$TARGET/"
 cp "$HERE/ra_tempo.c" "$HERE/ra_tempo.h" "$TARGET/"
 cp "$HERE/minimp3_impl.c" "$REPO/third_party/minimp3.h" "$TARGET/"
 cp "$REPO/ui/ra_ui.c" "$REPO/ui/ra_ui.h" "$TARGET/"
@@ -28,7 +35,8 @@ cp "$REPO/ui/ra_setpanel.c" "$REPO/ui/ra_setpanel.h" "$TARGET/"
 cp "$REPO/ui/icons/ra_icons.c" "$REPO/ui/icons/ra_icons.h" "$TARGET/"
 cp "$REPO/core/readalong.c" "$TARGET/readalong_core.c"
 cp "$REPO/core/readalong.h" "$REPO/core/readalong_player.h" "$TARGET/"
-make -C "$TARGET" clean all
+make -j2 -C "$TARGET" clean
+make -j2 -C "$TARGET" all
 mkdir -p "$REPO/dist"
 ( cd "$NANOAPPS" && python3 ./start package readalong --output "$REPO/dist/ReadAlong.zip" )
 echo "Built: $REPO/dist/ReadAlong.zip"
