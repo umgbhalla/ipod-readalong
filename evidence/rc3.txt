@@ -1,0 +1,17 @@
+RC3 release candidate
+source: main a203e12 (claude/work rebased, nothing pending)
+app: NANOAPPS=/Users/zeus/hub/ipod-nano7-repos/nfzerox__NanoApps app/build_nanoapp.sh
+  dist/ReadAlong.zip sha256 dd05923d7903b998fb4336bb398bfe61b8fa8c5177597d7a8c530764e9878dc8
+  app.hbapp          sha256 f5279beff174ce7f26bc1a2dc5fd92eb2424bb31363c6cdc466708b29b7142cc (same as a203e12; zip differs only in timestamps)
+  icon.bin           sha256 419c58742003578eba76b0f8273f536bc4035107d3757f9c589ec35d291f6825
+  manifest.napp      sha256 cc3f8268b2bc3545835e2151bef73a031811fc5645b5defc4014de5edca351bd
+tests: core 893 checks PASS; host 131 tests OK (1 skipped); mock selftest PASS (2333 checks, 24 steps, 186 shots)
+ui-grid: selftest + --wrong-audio shots regenerated in both themes; all 82 screens (45 light, 37 dark)
+  pixel-identical to the committed goldens; grid-light.png and grid-dark.png rebuilt with
+  tools/ui_grid.py --cols 6 --scale 0.75 are byte-identical to the committed grids.
+gate: trochia run r966794 tools/gate -> PASS (slow-jittery-fat, sleep-mid-load, low-heap, tap-storm,
+  pinch-storm, home-mid-play, wav 2147328 frames 0 different, trace_check, pcm_order, eof) 54.91 s
+open defects (not fixed in RC3):
+  ui/ra_ui.c:2649 contents_closes reads scroll_y at release, so a downward drag that scrolled the list closes Contents (spec 13).
+  ui/ra_figure.c:416 body_input_cb counts a still 600 ms hold as a tap; hold + quick tap zooms Fit to 2x (spec 13).
+  ui/ra_figure.h:60 RA_FIG_DRAG_SLOP is 6 px vs the 10 px tap slop; 6..9 px jitter breaks double tap zoom (spec 13).
