@@ -1,4 +1,4 @@
-"""Audit caption joins and recover only exact, independently timed sentences."""
+"""Audit captions and recover only exact, independently timed sentences."""
 from __future__ import annotations
 
 from collections import Counter, defaultdict
@@ -125,6 +125,37 @@ def _corrected_join(s, text, captions, origins, caption):
     return None
 
 
+def _caption_start(s, nxt, text, captions, origins, cues):
+    """Locate an exact sentence at the head of the next sentence's caption."""
+    # Require at least eight consecutive words inside this one caption,
+    # including five or more from the immediately following sentence.
+    end = max(s.start + 8, s.end + 5)
+    if (s.end - s.start < 2 or s.end != nxt.start or end > nxt.end or
+            not s.paragraph <= nxt.paragraph <= s.paragraph + 1):
+        return None
+    phrase = text.tokens[s.start:end]
+    i = captions.unique(phrase)
+    if i is None or text.unique(phrase) != s.start:
+        return None
+    source = origins[i]
+    if (i and origins[i-1] == source) or origins[i+len(phrase)-1] != source:
+        return None
+    c = cues[source]
+    if c.get("kind") == "match" and c.get("p") == nxt.paragraph:
+        return round(1000 * c["t"]), round(1000 * c["end"])
+    return None
+
+
+def _insert(rows, index, part, reviewed, recovered):
+    additions = []
+    for s in part:
+        cut = reviewed[s.tid]
+        additions.append(dict(ci=s.chapter, text_id=s.tid, kind="text",
+                              start=cut.start, end=cut.end, dkind="reviewed"))
+        recovered.append(dict(tid=s.tid, start_ms=cut.start, end_ms=cut.end))
+    rows[index:index] = additions
+
+
 def _windows(spans, reviewed):
     """Group consecutive reviews. Keep reporting individual unchecked candidates."""
     i = 1
@@ -140,7 +171,7 @@ def _windows(spans, reviewed):
 
 
 def scan(paragraphs, para_info, cues, chapters, reviewed):
-    """Leave every caption as is unless an exact join was also reviewed."""
+    """Leave every row as is unless a listener supplied a verified cut."""
     book, spans, spoken, origins = [], [], [], []
     for p, info in para_info.items():
         start = len(book)
@@ -191,6 +222,27 @@ def scan(paragraphs, para_info, cues, chapters, reviewed):
         heard = review.heard if review else None
         if len(part) > 1 and any(reviewed[t.tid].heard for t in part):
             raise ValueError("a reviewed group needs an exact caption match")
+        rows = chapters[s.chapter]["rows"]
+        if heard and words(heard) != book[s.start:s.end]:
+            raise ValueError(f"transcript differs from printed sentence for {s.tid}")
+        if heard and not review.caption and s.tid not in single_joins:
+            # A listener verified the very first sample boundary too. Take
+            # time only from the head of the successor, never from a gap,
+            # an unmatched row or the tail of the preceding sentence.
+            head = _caption_start(s, nxt, text, captions, origins, cues)
+            if (head is None or prev.tid not in covered or nxt.tid not in covered
+                    or seen[nxt.tid] != 1 or head[0] != review.start or review.end + 120 > head[1]):
+                continue
+            matches = [j for j, row in enumerate(rows) if row["kind"] == "text"
+                       and row["text_id"] == nxt.tid and row["start"] == review.start
+                       and row["end"] >= head[1]]
+            if len(matches) != 1:
+                continue
+            j = matches[0]
+            rows[j]["start"] = review.end
+            _insert(rows, j, part, reviewed, recovered)
+            recovered[-1]["caption_start"] = True
+            continue
         margin = 6 if heard else 2
         if s.start < margin or last.end + margin > len(book):
             continue
@@ -202,7 +254,7 @@ def scan(paragraphs, para_info, cues, chapters, reviewed):
             # Check the original caption separately, including both flanks.
             pair = (_corrected_join(s, text, captions, origins, words(review.caption))
                     if review.caption else single_joins.get(s.tid))
-            if pair is None or words(heard) != book[s.start:s.end]:
+            if pair is None:
                 raise ValueError(f"no matching reviewed join for {s.tid}")
             left, right = pair
             context = cues[left:right+1]
@@ -243,7 +295,6 @@ def scan(paragraphs, para_info, cues, chapters, reviewed):
                     gap_endpoints = stop, lo
         if prev.tid not in covered or nxt.tid not in covered:
             continue
-        rows = chapters[s.chapter]["rows"]
         joined = [(j, a, b) for j, (a, b) in enumerate(zip(rows, rows[1:]))
                   if a["kind"] == b["kind"] == "text"
                   and (a["text_id"], b["text_id"]) == (prev.tid, nxt.tid)
@@ -292,13 +343,7 @@ def scan(paragraphs, para_info, cues, chapters, reviewed):
         # Shorten neighbours only. A positive gap is never assigned to text.
         a["end"] = min(start, a["end"])
         b["start"] = max(end, b["start"])
-        additions = []
-        for t in part:
-            cut = reviewed[t.tid]
-            additions.append(dict(ci=s.chapter, text_id=t.tid, kind="text",
-                                  start=cut.start, end=cut.end, dkind="reviewed"))
-            recovered.append(dict(tid=t.tid, start_ms=cut.start, end_ms=cut.end))
-        rows[j+1:j+1] = additions
+        _insert(rows, j + 1, part, reviewed, recovered)
         if heard:
             recovered[-1]["corrected_caption" if review.caption else "uncaptioned"] = True
     unused = set(reviewed) - {r["tid"] for r in recovered}

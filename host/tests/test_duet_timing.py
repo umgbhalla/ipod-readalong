@@ -222,6 +222,60 @@ class DuetTimingTests(unittest.TestCase):
             dict(tid=self.target, start_ms=2800, end_ms=4200, uncaptioned=True)
         ])
 
+    def test_heard_prefix_keeps_unmatched_audio_and_silence(self):
+        left, right = self.duet["cues"]
+        left.update(text=self.first, end=2)
+        right.update(text=f"{self.mid} {self.last}")
+        self.duet["cues"].insert(1, dict(t=2, end=3, text="Unrelated aside.", kind="audio"))
+        before, rows = self.pack()
+        self.assertEqual(rows[1], ["-", "2000", "3000", "unmatched"])
+        self.assertEqual(before["recovered"], [])
+        review = self.reviewed()
+        cut = review["intervals"][0]
+        cut.update(start_ms=4000, end_ms=5000)
+        with self.assertRaises(SystemExit):
+            self.pack(review)  # no listener transcript at this boundary
+        cut["heard"] = self.mid
+        report, after = self.pack(review)
+        self.assertEqual(after, rows[:2] + [[self.target, "4000", "5000", "text"],
+                                            [rows[2][0], "5000", "8000", "text"]])
+        self.assertEqual(report["recovered"], [
+            dict(tid=self.target, start_ms=4000, end_ms=5000, caption_start=True)
+        ])
+        self.assertEqual(self.pack(), (before, rows))
+
+    def test_heard_prefix_needs_the_exact_start_and_the_next_sentence_in_one_caption(self):
+        original = self.duet
+        for bad in ("early", "late", "tail", "leading", "near", "changed", "repeat",
+                    "two cues", "preceding row", "wrong transcript"):
+            with self.subTest(bad=bad):
+                self.duet = json.loads(json.dumps(original))
+                left, right = self.duet["cues"]
+                left.update(text=self.first)
+                right.update(text=f"{self.mid} {self.last}")
+                if bad == "leading":
+                    right["text"] = "Well. " + right["text"]
+                elif bad == "near":
+                    right["kind"] = "near"
+                elif bad == "changed":
+                    right["text"] = right["text"].replace("again", "today")
+                elif bad == "repeat":
+                    left["text"] += " " + right["text"]
+                elif bad == "two cues":
+                    right.update(text=self.mid + " Mountain winds", end=6)
+                    self.duet["cues"].append({**right, "text": "bend the trees again.", "t": 6, "end": 8})
+                elif bad == "preceding row":
+                    # The first part of this same successor row is already spoken.
+                    left.update(end=3)
+                    self.duet["cues"].insert(1, {**right, "text": "Mountain.", "t": 3, "end": 4})
+                review = self.reviewed()
+                review["intervals"][0].update(
+                    heard="Home sail." if bad == "wrong transcript" else self.mid,
+                    start_ms={"early": 3999, "late": 4001}.get(bad, 4000),
+                    end_ms=7881 if bad == "tail" else 5000)
+                with self.assertRaises(SystemExit):
+                    self.pack(review)
+
     def test_heard_requires_exact_words_and_a_straddled_boundary(self):
         self.duet["cues"][0]["text"] = self.first
         for changes in (dict(heard=None), dict(heard=True), dict(heard="..."),
