@@ -2013,6 +2013,17 @@ static void after_frame(void)
     /* Keep lifetime maxima and counts visible after trace wrap. */
     hb_trace_log("RADRAW", draw.max_full, draw.max_part);
     hb_trace_log("RAFLUSH", draw.full, draw.part);
+    if (s_ui) {
+        /* Word underline placements (lifetime): count, then the worst and
+         * mean device cost of one move in us (16 bits each, saturating). */
+        ra_ui_word_stats_t ws;
+        ra_ui_word_stats(s_ui, &ws);
+        if (ws.moves) {
+            uint32_t mean = ws.us_total / ws.moves;
+            hb_trace_log("RAWORD", ws.moves, (ws.us_max > 0xffffu ? 0xffffu : ws.us_max) << 16 |
+                                             (mean > 0xffffu ? 0xffffu : mean));
+        }
+    }
     draw.frames = 0;
 }
 

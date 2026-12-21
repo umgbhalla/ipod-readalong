@@ -74,6 +74,38 @@ class WordsTests(unittest.TestCase):
         self.assertTrue(6130 < st[3] < st[4] == 6400)
         self.assertIsNone(rp.cue_word_starts(line, 5000, 9000, [("unrelated", 5600, 5700)]))
 
+    def test_a_sentence_spoken_past_its_cue_is_not_confirmed(self):
+        # Thinking in Systems ch07: the cue ends at 1631380 but the sentence is
+        # heard until about 1632660. Clamping "old collection of things." to the
+        # cue end swept the underline over them in 20 ms; such a row is left to
+        # the device's share by length.
+        line = "A system isn't just any old collection of things."
+        timed = [("A", 1629600, 1629700), ("system", 1629700, 1630100), ("isn't", 1630100, 1630400),
+                 ("just", 1630400, 1630700), ("any", 1631000, 1631300), ("old", 1631500, 1631800),
+                 ("collection", 1631800, 1632300), ("of", 1632300, 1632400), ("things.", 1632400, 1632660)]
+        self.assertIsNone(rp.cue_word_starts(line, 1629530, 1631380, timed))
+        # The same speech inside a cue that covers it is confirmed and spread out.
+        st = rp.cue_word_starts(line, 1629530, 1632700, timed)
+        self.assertIsNotNone(st)
+        self.assertEqual(st[5], 1631500)
+        # One stray match after the end (a word of the next sentence) is dropped.
+        stray = timed[:5] + [("things.", 1631400, 1631500)]
+        st = rp.cue_word_starts(line, 1629530, 1631380, stray)
+        self.assertIsNotNone(st)
+        self.assertLess(max(st), 1631380)
+
+    def test_no_stored_row_sweeps_words(self):
+        # The last heard word sits at the cue end: the words after it would
+        # share 30 ms, so the row is not stored.
+        line = "one two three four five six"
+        timed = [("one", 1000, 1300), ("two", 1400, 1800), ("three", 2370, 2390)]
+        self.assertIsNone(rp.cue_word_starts(line, 1000, 2400, timed))
+        # With room after it the row is stored and no two words in a row sweep.
+        st = rp.cue_word_starts(line, 1000, 3400, timed)
+        self.assertIsNotNone(st)
+        spans = [b - a for a, b in zip(st, st[1:] + [3400])]
+        self.assertFalse(any(a < rp.WORD_SWEEP_MS and b < rp.WORD_SWEEP_MS for a, b in zip(spans, spans[1:])))
+
     def test_rows_are_hex_and_stay_inside_the_cue(self):
         self.assertEqual(rp.format_words_row(1000, 2000, [1000, 1200, 1210, 1600]), "1000\t000a0014")
         row = rp.format_words_row(0, 20000, [0, 9000])

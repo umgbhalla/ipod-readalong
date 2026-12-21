@@ -39,6 +39,10 @@ no stalls, no underruns):
                      v2 = slowest OS call (0.1 ms units) << 16 | total OS ms
                      (kind 5: v2 = OS heap largest block, bytes)
               RAUND  v1 = underruns, v2 = starves << 16 | position s
+  frames    RACAD (v1 frames, v2 us per 5 s window while playing) gives fps;
+            RAUI (v1 worst, v2 mean frame us) the frame cost. Reported.
+  words     RAWORD v1 = word underline moves, v2 = worst us << 16 | mean us
+            (lifetime); a worst move above --max-word-us (default 2000) fails.
 
 Exit status: 0 pass, 1 fail, 2 unreadable trace or not enough data.
 Stdlib only.
@@ -86,6 +90,17 @@ def unpack_raseg(v1, v2):
     else:
         out.update({"max_call_ms": (v2 >> 16) / 10.0, "total_ms": v2 & 0xFFFF})
     return out
+
+
+# One word underline move redraws two 2 px strips (ui/ra_ui.c word_sync);
+# its device cost must stay far inside a 16 ms frame.
+MAX_WORD_US = 2000
+
+
+def unpack_raword(v1, v2):
+    """RAWORD (app/readalong.c after_frame, lifetime): v1 = underline moves,
+    v2 = worst move us << 16 | mean move us (each saturating at 0xffff)."""
+    return {"moves": v1, "max_us": v2 >> 16, "mean_us": v2 & 0xFFFF}
 
 
 def unpack_raund(v1, v2):
@@ -211,7 +226,8 @@ def ratick_runs(entries):
 
 def grade(entries, *, cadence_ms=1000, slack_ms=100, tol=0.05, min_samples=5,
           warmup=1, repeat=2, require_perf=False, require_hwpos=False,
-          strict_cadence=False, max_loop_ms=None, min_lead_ms=None):
+          strict_cadence=False, max_loop_ms=None, min_lead_ms=None,
+          max_word_us=MAX_WORD_US):
     """Grade decoded trace entries [(tag, v1, v2)]. Returns a report dict with
     'status' in {'pass', 'fail', 'nodata'}, 'failures' and 'warnings'."""
     failures, warnings, notes = [], [], []
@@ -425,6 +441,26 @@ def grade(entries, *, cadence_ms=1000, slack_ms=100, tol=0.05, min_samples=5,
         if blocking:
             warnings.append("RASEG: %d blocking segment read(s) during playback (S2 not effective)" % blocking)
 
+    # ---- frames and the word underline (UI cost while playing) ------------
+    racad = [(v1, v2) for (t, v1, v2) in entries if t == "RACAD" and v2]
+    raui = [(v1, v2) for (t, v1, v2) in entries if t == "RAUI"]
+    if racad:
+        fps = [f * 1e6 / span for f, span in racad]
+        rep["frames"] = {"windows": len(racad), "fps_min": round(min(fps), 2),
+                         "fps_mean": round(sum(f for f, _ in racad) * 1e6 / sum(s for _, s in racad), 2),
+                         "fps_max": round(max(fps), 2)}
+        if raui:
+            rep["frames"].update({"worst_frame_us": max(m for m, _ in raui),
+                                  "mean_frame_us": round(sum(a for _, a in raui) / len(raui))})
+    raword = [unpack_raword(v1, v2) for (t, v1, v2) in entries if t == "RAWORD"]
+    if raword:
+        last = raword[-1]
+        rep["words"] = {"samples": len(raword), "moves": last["moves"],
+                        "worst_move_us": max(w["max_us"] for w in raword), "mean_move_us": last["mean_us"]}
+        if max_word_us is not None and rep["words"]["worst_move_us"] > max_word_us:
+            failures.append("RAWORD: a word underline move cost %d us > budget %d us"
+                            % (rep["words"]["worst_move_us"], max_word_us))
+
     if nodata and not failures:
         rep["status"] = "nodata"
         failures.append("not enough playing RAPOS samples (%d interval(s), need %d)" % (intervals, min_samples))
@@ -474,6 +510,15 @@ def format_report(rep, name="trace"):
             out.append("  RASEG (%d): kinds %s" % (s["samples"], s["by_kind"]))
     else:
         out.append("  RASEG: absent")
+    if "frames" in rep:
+        f = rep["frames"]
+        out.append("  frames (%d windows): %.2f fps mean, %.2f..%.2f; worst frame %s us, mean %s us"
+                   % (f["windows"], f["fps_mean"], f["fps_min"], f["fps_max"],
+                      f.get("worst_frame_us", "?"), f.get("mean_frame_us", "?")))
+    if "words" in rep:
+        w = rep["words"]
+        out.append("  RAWORD (%d): %d underline moves, worst %d us, mean %d us"
+                   % (w["samples"], w["moves"], w["worst_move_us"], w["mean_move_us"]))
     for w in rep["warnings"]:
         out.append("  WARN  " + w)
     for f in rep["failures"]:
@@ -498,6 +543,8 @@ def main(argv=None):
                     help="fail when the cadence-inferred grade is inconclusive")
     ap.add_argument("--max-loop-ms", type=int, default=None, help="fail when RAPERF max loop exceeds this")
     ap.add_argument("--min-lead-ms", type=int, default=None, help="fail when RAPERF min lead drops below this")
+    ap.add_argument("--max-word-us", type=int, default=MAX_WORD_US,
+                    help="fail when one RAWORD underline move costs more (default %d us)" % MAX_WORD_US)
     args = ap.parse_args(argv)
     try:
         entries, header, skipped = load(args.trace)
@@ -511,7 +558,7 @@ def main(argv=None):
                 min_samples=args.min_samples, warmup=args.warmup, repeat=args.repeat,
                 require_perf=args.require_perf, require_hwpos=args.require_hwpos,
                 strict_cadence=args.strict_cadence, max_loop_ms=args.max_loop_ms,
-                min_lead_ms=args.min_lead_ms)
+                min_lead_ms=args.min_lead_ms, max_word_us=args.max_word_us)
     rep["header"] = header
     rep["skipped_lines"] = skipped
     if header and "lost" in header:

@@ -1,0 +1,23 @@
+{
+  "sha256": "450826184517de07f44972eb5cfdc2acf9f4953dd17cda16baf47585085c2dfb",
+  "checks": {
+    "slow-jittery-fat": true,
+    "sleep-mid-load": true,
+    "low-heap": true,
+    "tap-storm": true,
+    "pinch-storm": true,
+    "home-mid-play": true,
+    "wav": true,
+    "trace_check": true,
+    "pcm_order": true,
+    "eof": true
+  },
+  "evidence": {
+    "storage": "/Users/zeus/hub/NanoEmu-codex/runs/ra-xtmpupof",
+    "pressure": "/Users/zeus/hub/NanoEmu-codex/runs/ra-rr95ybwo",
+    "controls": "/Users/zeus/hub/NanoEmu-codex/runs/ra-n90dpl7n",
+    "audio": "/Users/zeus/hub/NanoEmu-codex/runs/ra-gate-az61mhqp-audio"
+  },
+  "seconds": 80.21,
+  "passed": true
+}

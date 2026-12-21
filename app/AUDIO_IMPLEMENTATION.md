@@ -457,6 +457,7 @@ stages only the first replacement block. A resume uses the quiet handoff.
 | `RAUI` | maximum app frame us | mean app frame us |
 | `RACAD` | app frames | elapsed us |
 | `RADRAW` / `RAFLUSH` | full draw peak us / count | partial draw peak us / count |
+| `RAWORD` | word underline moves since launch | worst move us << 16 \| mean move us (each saturating at 0xffff) |
 | `RAOPEN` | segment_count | total_frames (MP3 frames) |
 | `RASTART` / `RARESUM` | requested ms | target PCM frame |
 | `RASEEK` | requested ms | target PCM frame |

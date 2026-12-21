@@ -428,7 +428,11 @@ before them), matches each text cue's words to the transcript words around
 the cue (normalized tokens, longest matching blocks), keeps the matches as
 anchors, shares the spans between anchors by word length, spreads runs of
 words stamped with one time, and writes a row only when the transcript
-confirms at least half of the sentence's words. It rewrites the package in
+confirms at least half of the sentence's words. A word heard after its cue
+has ended confirms nothing: one such match is dropped, two or more mean the
+sentence runs on past its cue and the row is not written. No row is written
+in which two words in a row would each be underlined for less than 40 ms
+(the device shares such a cue by word length instead). It rewrites the package in
 place and validates it; `--dry-run` reports only.
 ## Voice editions (`"narration": "vocalizer"`)
 
