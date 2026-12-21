@@ -90,6 +90,10 @@ static int s_failed_follow = -1;
 static uint32_t s_stage_max_us;
 static package_t s_pkg;
 static int s_chapter_index = -1;
+/* Voice books: the sentence of s_chapter_index the iPod voice is on, or was
+ * on when it stopped. Saved as the book's position (no media clock). */
+static int s_voice_at;
+#define RA_VOICE_POLL_MS 125u
 static char s_root[96] = PKG_ROOT;
 static ra_ui_t *s_ui;
 static ra_library_t *s_lib;
@@ -1189,11 +1193,48 @@ static void flush_slide_save(void)
     s_slide_save.bytes = 0;
 }
 
+/* Voice books keep their own position too (spec: each book keeps its
+ * own). No MP3 time or recording digest: the same first five lines, with
+ * the sentence index of the chapter where media time would be, an empty
+ * text id and a progress over chapters and sentences. */
+static void save_voice_position(void)
+{
+    book_entry_t *be = &s_books[s_current_book];
+    int count = s_view ? s_view->chapter.sentence_count : 0;
+    int at = s_voice_at < 0 ? 0 : (count > 0 && s_voice_at >= count ? count - 1 : s_voice_at);
+    int chapters = s_pkg.chapter_count > 0 ? s_pkg.chapter_count : 1;
+    int64_t p = (int64_t)s_chapter_index * 1000 + (count > 0 ? (int64_t)at * 1000 / count : 0);
+    int pct = (int)(p / chapters);
+    if (pct > 999) pct = 999;
+    if (be->finished) pct = 1000;
+    be->saved_ms = at;
+    be->progress = pct;
+    char buf[160];
+    int n = 0;
+    const char *parts[2] = {be->id, s_pkg.chapters[s_chapter_index].id};
+    for (int k = 0; k < 2; ++k) {
+        for (const char *c = parts[k]; *c && n < (int)sizeof buf - 40; c++) buf[n++] = *c;
+        buf[n++] = '\n';
+    }
+    buf[n++] = '\n';
+    int32_t nums[2] = {at, pct};
+    for (int k = 0; k < 2; ++k) {
+        char d[12]; int j = 0; int32_t v = nums[k];
+        do { d[j++] = (char)('0' + v % 10); v /= 10; } while (v > 0 && j < 11);
+        while (j > 0) buf[n++] = d[--j];
+        buf[n++] = '\n';
+    }
+    char path[128];
+    state_path_for(be->id, path, sizeof path);
+    int ok = hb_fs_write(path, buf, (uint32_t)n);
+    hb_trace_log("P5SAVE", (uint32_t)s_chapter_index, ok ? (uint32_t)at : 0xffffffffu);
+}
+
 static void save_position_file(const char *reason)
 {
     flush_slide_save();
-    if (s_pkg.vocalizer) return; /* no MP3 time or recording checkpoint */
     if (!s_ui || s_chapter_index < 0 || s_current_book < 0 || s_current_book >= s_book_count) return;
+    if (s_pkg.vocalizer) { save_voice_position(); return; }
     ra_position_t pos;
     if (ra_state_position(ra_ui_state(s_ui), &pos) < 0) return;
     ra_audio_state_t audio = {0};
@@ -1556,6 +1597,7 @@ static void speech_show(hb_speech_t *m)
     speech = *m;
     speech.lines = NULL;
     if (!changed) return;
+    if (m->state != HB_SAY_IDLE && m->state != HB_SAY_FAILED) s_voice_at = (int)m->index;
     int speaking = m->state == HB_SAY_PLAYING;
     int preparing = m->state == HB_SAY_PREPARING;
     int visible = speaking || (m->state == HB_SAY_HELD && m->elapsed_ms);
@@ -1575,6 +1617,7 @@ static void speech_start(void *ctx, int sentence)
     hb_speech_book_t b = {.voice = {.op = HB_SAY_BOOK, .lines = paths,
         .count = s_pkg.chapter_count, .index = sentence}, .chapter = s_chapter_index};
     strcpy(b.book, s_pkg.book_id);
+    s_voice_at = sentence;
     if (!hb_speech_book(&b)) {
         speech_stop();
         ra_ui_speech(s_ui, -1, 0, 0, 0);
@@ -1587,15 +1630,16 @@ static void speech_start(void *ctx, int sentence)
 static void speech_poll(void)
 {
     if (!speech.state || speech.state == HB_SAY_ENDED || speech.state == HB_SAY_FAILED) return;
-    /* A held voice changes only on a key at Home: poll it at 4 Hz, not
-     * every frame. Speaking or preparing, every frame keeps the highlight
-     * within a frame of the hardware playhead. */
-    static uint32_t held_poll_ms;
-    if (speech.state == HB_SAY_HELD) {
-        uint32_t now = hb_time_uptime_ms();
-        if (now - held_poll_ms < 250) return;
-        held_poll_ms = now;
-    }
+    /* Each status call takes the speech service's refill gate (speechd
+     * speech_lock), the same gate its pump needs to keep the mixer fed.
+     * Polling every frame contended with synthesis and starved the output
+     * (NanoEmu r7bd13d: 6 empty, 5 gaps). A sentence highlight needs no
+     * frame accuracy: 8 Hz while speaking or preparing, 4 Hz when held
+     * (a held voice changes only on a key at Home). */
+    static uint32_t last_poll_ms;
+    uint32_t now = hb_time_uptime_ms();
+    if (now - last_poll_ms < (speech.state == HB_SAY_HELD ? 250u : RA_VOICE_POLL_MS)) return;
+    last_poll_ms = now;
     hb_speech_book_t b = {.voice = {.op = HB_SAY_BOOK_STATUS}};
     if (!hb_speech_book(&b)) return;
     if (b.chapter != (unsigned)s_chapter_index) {
@@ -1617,10 +1661,14 @@ static void cb_set_playing(void *ctx, int playing)
     (void)ctx;
     s_key_nav.batch.count = 0;
     if (s_pkg.vocalizer) {
-        if (playing && speech.state != HB_SAY_HELD) speech_start(NULL, 0);
+        /* Play starts where the voice was in this chapter (a reopened book
+         * resumes at its saved sentence); after the book ended, from the top. */
+        if (playing && speech.state != HB_SAY_HELD)
+            speech_start(NULL, speech.state == HB_SAY_ENDED ? 0 : s_voice_at);
         else {
             hb_speech_t m = {.op = playing ? HB_SAY_RESUME : HB_SAY_PAUSE};
             if (hb_speech(&m)) speech_show(&m);
+            if (!playing) save_position_file("pause");
         }
         return;
     }
@@ -1716,9 +1764,19 @@ static void cb_switch_chapter(void *ctx, int index)
         ra_playback_state(&after);
         playing = after.playing;
     }
-    if (s_pkg.vocalizer && !speech_following) speech_stop();
+    /* A chapter chosen in Contents while the voice speaks: it reads on from
+     * the top of that chapter, like an audiobook seek while playing. Held or
+     * idle, the old chapter's voice is dropped and Play starts the new one. */
+    int voice_on = s_pkg.vocalizer && !speech_following &&
+                   (speech.state == HB_SAY_PLAYING || speech.state == HB_SAY_PREPARING);
+    if (s_pkg.vocalizer && !speech_following && !voice_on) speech_stop();
+    if (s_pkg.vocalizer) s_voice_at = 0;    /* a new chapter starts at its top */
     use_prepared_chapter();
     open_ui_for_chapter(index, start_ms, playing, 1);
+    if (voice_on) {
+        hb_trace_log("P5JUMP", (uint32_t)index, 0);
+        speech_start(NULL, 0);
+    }
     save_position_file("chapter_change");
 }
 
@@ -2521,6 +2579,7 @@ static void free_app_buffers(void)
     fig_free_all();
     flush_slide_save();
     flush_export();                         /* Home or unload: the reader goes */
+    if (s_pkg.vocalizer && s_current_book >= 0) save_position_file("home");
 }
 
 /* Queued lead in ms while our own voice plays, else -1 (nothing to guard). */
@@ -2740,6 +2799,10 @@ static void open_book_index(int i, int auto_start)
     strcpy(saved_ch, "");
     int32_t saved_ms = 0;
     int has_saved = load_position_file_for(be->id, saved_ch, sizeof saved_ch, &saved_ms, NULL);
+    /* A voice book saves a sentence index where media time would be. */
+    int32_t voice_saved = 0;
+    s_voice_at = 0;
+    if (s_pkg.vocalizer && has_saved) { voice_saved = saved_ms; saved_ms = 0; }
     hb_speech_book_t live_voice = {.voice = {.op = HB_SAY_ATTACH}};
     int speaking = s_pkg.vocalizer && hb_speech_book(&live_voice) &&
                    !strcmp(live_voice.book, s_pkg.book_id) &&
@@ -2840,6 +2903,13 @@ static void open_book_index(int i, int auto_start)
     ra_media_claim(1);   /* the open book owns the media key even if audio failed */
     if (s_ui) ra_ui_set_mock_badge(s_ui, s_be.mock);
     open_ui_for_chapter(start, start_pos, playing, 1);
+    if (s_pkg.vocalizer && !speaking && has_saved) {
+        int count = s_view->chapter.sentence_count;
+        s_voice_at = voice_saved < count ? (int)voice_saved : count - 1;
+        if (s_voice_at < 0) s_voice_at = 0;
+        hb_trace_log("P5RESUME", (uint32_t)start, (uint32_t)s_voice_at);
+        if (s_voice_at > 0) ra_ui_speech(s_ui, s_voice_at, 0, 0, 0);   /* the page it stopped on */
+    }
     if (speaking) {
         hb_trace_log("P5ATTACH", live_voice.chapter, live_voice.voice.index);
         speech_show(&live_voice.voice);
