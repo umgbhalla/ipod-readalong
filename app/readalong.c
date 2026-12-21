@@ -892,8 +892,26 @@ static int load_position_file_for(const char *want_book, char *chapter_id, int c
     return 1;
 }
 
+/* Keep one complete position record while the reader settles over the
+ * Library. The paths and chapters are mutable, so retain the exact bytes
+ * for this book and flush before another save or a confirmed unload. */
+static struct {
+    char path[128], data[384];
+    uint32_t bytes, since_ms;
+} s_slide_save;
+
+static void flush_slide_save(void)
+{
+    if (!s_slide_save.bytes) return;
+    uint32_t wait = hb_time_uptime_ms() - s_slide_save.since_ms;
+    int ok = hb_fs_write(s_slide_save.path, s_slide_save.data, s_slide_save.bytes);
+    hb_trace_log("RATRPOS", s_slide_save.bytes, ok ? wait : 0xffffffffu);
+    s_slide_save.bytes = 0;
+}
+
 static void save_position_file(const char *reason)
 {
+    flush_slide_save();
     if (!s_ui || s_chapter_index < 0 || s_current_book < 0 || s_current_book >= s_book_count) return;
     ra_position_t pos;
     if (ra_state_position(ra_ui_state(s_ui), &pos) < 0) return;
@@ -936,9 +954,16 @@ static void save_position_file(const char *reason)
 #undef APPEND_LINE
     char path[128];
     state_path_for(be->id, path, sizeof path);
-    hb_fs_write(path, buf, (uint32_t)n);
+    if (reason && !strcmp(reason, "library") && fresh && audio.playing &&
+        ra_trans_kind() == RA_TR_LIBRARY && !ra_trans_dragging()) {
+        memcpy(s_slide_save.path, path, strlen(path) + 1);
+        memcpy(s_slide_save.data, buf, (size_t)n);
+        s_slide_save.bytes = (uint32_t)n;
+        s_slide_save.since_ms = hb_time_uptime_ms();
+    } else {
+        hb_fs_write(path, buf, (uint32_t)n);
+    }
     if (fresh && audio.audio_ok) ra_playback_save(&s_pkg, &audio);
-    (void)reason;
 }
 
 /* ---- library scan -------------------------------------------------------- */
@@ -1569,6 +1594,9 @@ static void on_frame(void)
 static void on_frame_work(void)
 {
     uint32_t now = hb_time_uptime_ms();
+    if (s_slide_save.bytes && (!ra_trans_active() ||
+            now - s_slide_save.since_ms >= RA_TR_SETTLE_MAX_MS))
+        flush_slide_save();
 
     if (s_retry_book >= 0) {
         int index = s_retry_book;
@@ -1636,7 +1664,10 @@ static void on_frame_work(void)
         if (s_was_playing && a.paused) save_position_file("unplug");
     }
     s_was_playing = a.playing;
-    if (a.playing && now - s_last_autosave_ms >= 5000u) {
+    /* An automatic write can use most of a refresh. Bound the deferral
+     * even when the finger stays down. Explicit saves still take priority. */
+    uint32_t age = now - s_last_autosave_ms;
+    if (a.playing && age >= 5000u && (!ra_trans_active() || age >= 6000u)) {
         s_last_autosave_ms = now;
         save_position_file("auto");
     }
@@ -1976,6 +2007,7 @@ static void free_app_buffers(void)
 {
     ra_trans_unload();
     fig_free_all();
+    flush_slide_save();
 }
 
 /* Queued lead in ms while our own voice plays, else -1 (nothing to guard). */
