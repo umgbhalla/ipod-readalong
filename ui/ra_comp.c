@@ -337,7 +337,11 @@ static void body_cb(lv_event_t *e)
     lv_obj_get_coords(o, &a);
     int sunk = is_sunk(o);
     int on = lv_obj_has_state(o, LV_STATE_CHECKED);
-    if((flags & RA_B_SELECT) && !on) {
+    if((flags & RA_B_SELECT) && ra_theme_get() == RA_THEME_CLASSIC &&
+       ra_depth_skin(l, &a, on ? (sunk ? RA_DK_SEG_ACCENT_DOWN : RA_DK_SEG_ACCENT) : sunk ? RA_DK_SEG_PRESS : RA_DK_SEG_RAISED)) {
+        /* F6 Classic: every segment is a silver button, the chosen one blue */
+    }
+    else if((flags & RA_B_SELECT) && !on) {
         /* an unselected segment: only the pressed patch (well 8 % toward ink) */
         if(sunk) ra_comp_draw_round(l, &a, r, PAL->ink, 20);
     }

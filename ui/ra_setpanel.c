@@ -240,12 +240,12 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
     static const struct { const char *heading; int n; int k[4]; } groups[] = {
         { "Theme",          4, { 0, 1, RA_SETPANEL_SEG_AUTO, RA_SETPANEL_SEG_CLASSIC } },
         { "Accent",         3, { RA_SETPANEL_SEG_ACCENT0, RA_SETPANEL_SEG_ACCENT0 + 1, RA_SETPANEL_SEG_ACCENT0 + 2 } },
-        { "Book font",      2, { 11, 12 } },
+        { "Font",           2, { 11, 12 } },
         { "Speed",          3, { 2, 3, 4 } },
-        { "Sleep timer",    4, { 5, 6, 7, 8 } },
+        { "Sleep",          4, { 5, 6, 7, 8 } },
         { "Figures",        2, { 9, 10 } },
-        { "Transitions",    2, { 13, 14 } },
-        { "Word underline", 2, { 15, 16 } },
+        { "Motion",         2, { 13, 14 } },
+        { "Words",          2, { 15, 16 } },
         { "Orientation",    3, { RA_SETPANEL_SEG_ORIENT, RA_SETPANEL_SEG_ORIENT + 1, RA_SETPANEL_SEG_ORIENT + 2 } },
     };
     uint32_t swatch[3];

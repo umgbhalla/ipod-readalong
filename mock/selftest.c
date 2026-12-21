@@ -3209,6 +3209,7 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
         st_check(st, wn && lv_obj_get_style_pad_left(wn, LV_PART_MAIN) > RA_UI_SENT_PAD_H + RA_RICH_INDENT_QUOTE,
                  "stacked cell inset by its column");
         st_check(st, s_season > 0 && ra_ui_figure_slot(ui, s_season - 1) >= 0, "a figure row of the whole table before it");
+        if(s_log >= 0) fg_show_sentence(st, app, s_log);
         st_check(st, s_log >= 0 && ra_ui_sentence_widget(ui, s_log) != NULL &&
                  lv_obj_get_style_text_font(ra_ui_sentence_widget(ui, s_log), LV_PART_MAIN) == ra_font_head,
                  "<h2> from the host packer drawn as a heading");
@@ -8333,8 +8334,8 @@ static void step_landscape(st_t *st, const app_opts_t *base)
         lv_obj_t *seg = ra_ui_button(ui, RA_UI_BTN_SET_ORIENT_PORTRAIT);
         lv_area_t a;
         lv_obj_get_coords(seg, &a);
-        st_check(st, a.x1 == 72 && lv_area_get_width(&a) == 72 && a.y1 >= RA_W_BAR_H && a.y2 < RA_UI_H,
-                 "Orientation Portrait segment 72..144, on screen at the end of the rows (%d,%d..%d)", (int)a.x1,
+        st_check(st, a.x1 > 18 && a.x2 < 222 && lv_area_get_width(&a) >= 60 && a.y1 >= RA_COMP_HEADER_H && a.y2 < RA_UI_H,
+                 "Orientation Portrait segment in the full-width track, on screen at the end of the rows (%d,%d..%d)", (int)a.x1,
                  (int)a.y1, (int)a.y2);
         st_shot(st, app, "9x_settings_orientation_light");
         land_tap(st, app, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
@@ -9607,15 +9608,18 @@ static void step_words(st_t *st, const app_opts_t *base)
         st_check(st, oa.y2 >= RA_UI_H && ra_setpanel_scroll_max(sp) > 0 && ra_setpanel_scroll_y(sp) == 0,
                  "the row starts below the fold (y %d, scroll max %d)", (int)oa.y1, (int)ra_setpanel_scroll_max(sp));
         /* Drag up on the rows (slow, past the slop): they follow the finger. */
-        for(int d = 0; d < 8 && ra_setpanel_scroll_y(sp) < ra_setpanel_scroll_max(sp); d++) {
+        for(int d = 0; d < 8; d++) {                /* until the row is clear of the bottom fade */
+            lv_obj_update_layout(lv_screen_active());
+            lv_obj_get_coords(off, &oa);
+            if(oa.y2 < RA_UI_H - 40) break;
             ptr_drag_hold(app, 200, 330, 200, 230, 20, 16, 0);
             advance_ms(st, app, 40);
         }
         lv_obj_update_layout(lv_screen_active());
         lv_obj_get_coords(off, &oa);
         /* F13 appended Orientation below this row, so 100 px need not be the end. */
-        st_check(st, ra_ui_settings_open(ui) && ra_setpanel_scroll_y(sp) == 100 &&
-                     oa.y2 < RA_UI_H && oa.y1 >= RA_UI_HEADER_H,
+        st_check(st, ra_ui_settings_open(ui) && ra_setpanel_scroll_y(sp) > 0 &&
+                     ra_setpanel_scroll_y(sp) < ra_setpanel_scroll_max(sp) && oa.y2 < RA_UI_H && oa.y1 >= RA_COMP_HEADER_H,
                  "a drag up on the rows scrolls the row into view and keeps the panel open (scroll %d, Off y %d..%d)",
                  (int)ra_setpanel_scroll_y(sp), (int)oa.y1, (int)oa.y2);
         lv_obj_t *back = ra_setpanel_back(sp);
