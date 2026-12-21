@@ -302,7 +302,7 @@ def phrase_index(rows, length, *, agree_on_breaks=False):
             if not agree_on_breaks or any((prev+k in boundaries) != (i+k in boundaries)
                                           for k in range(length+1)):
                 unique[phrase] = None
-    return unique, boundaries
+    return unique, boundaries, text
 
 
 def split_at(window, tokens, cuts, english):
@@ -344,13 +344,33 @@ def split_at(window, tokens, cuts, english):
 def sentence_windows(printed, windows, spoken, english):
     """Transfer breaks only when all printed occurrences agree on their position."""
     width = 5
-    book, boundaries = phrase_index(printed, width, agree_on_breaks=True)
+    book, boundaries, text = phrase_index(printed, width, agree_on_breaks=True)
     speech, edges = word_stream(spoken)
     cuts, joins = set(), set()
+    previous = None
     for j in range(len(speech) - width + 1):
         i = book.get(tuple(speech[j:j+width]))
         if i is None:
             continue
+        # Short recognition errors can hide the break between two matched
+        # phrases. Use equal offsets for substitutions. After an insertion
+        # or omission, transfer only the breaks touching matching words.
+        if previous:
+            prev_i, prev_j = previous
+            p0, s0 = prev_i + width, prev_j + width
+            if (0 < i-p0 <= 12 and 0 < j-s0 <= 12 and
+                    None not in text[p0:i] and None not in speech[s0:j]):
+                if i-p0 == j-s0 <= 3:
+                    blocks = [(0, 0, i-p0)]
+                else:
+                    blocks = SequenceMatcher(None, text[p0:i], speech[s0:j]).get_matching_blocks()[:-1]
+                for x, y, size in blocks:
+                    for k in range(size + 1):
+                        if p0+x+k in boundaries:
+                            cuts.add(s0+y+k)
+                        elif 0 < k < size and s0+y+k in edges:
+                            joins.add(s0+y+k)
+        previous = i, j
         for k in range(width + 1):
             if i + k in boundaries:
                 cuts.add(j + k)
@@ -382,7 +402,7 @@ def spoken_list_items(sentences, printed, spoken):
         labels[i] = spoken_words(s.text)
     if not labels:
         return {}
-    index, _ = phrase_index(spoken, 4)
+    index, _, _ = phrase_index(spoken, 4)
     confirmed = {}
     for i, words in labels.items():
         if index.get(tuple((words + printed[i+1])[:4])) is not None:
