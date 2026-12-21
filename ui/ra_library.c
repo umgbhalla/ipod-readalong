@@ -12,6 +12,7 @@
 #include "ra_fonts.h"
 #include "ra_icons.h"
 #include "ra_widgets.h"
+#include "ra_transition.h"
 
 #define PAL               (ra_theme())
 #define COL_PAPER         (PAL->paper)
@@ -114,6 +115,7 @@ typedef struct {
 
 struct ra_library {
     ra_library_cbs_t cbs;
+    int tr_arg;                 /* F11b: the book a played open switches to */
     const ra_palette_t *pal;
     int fam;
 
@@ -484,6 +486,40 @@ static void marquee_start(ra_library_t *ui, lv_obj_t *label, const char *full)
 
 /* ---- Event callbacks ------------------------------------------------------- */
 
+/* F11b: the reader slides in from the right over the Library (the reverse
+ * of the left-edge swipe back), through ra_trans_play: the open runs between
+ * the two snapshots and only the pixels settle. A failed open leaves the
+ * Library showing: nothing animates. Instant or a low lead: at once. */
+static int lib_sw_open(void *ctx)
+{
+    ra_library_t *ui = ctx;
+    ui->cbs.open_book(ui->cbs.ctx, ui->tr_arg);
+    return lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN);
+}
+
+static int lib_sw_resume(void *ctx)
+{
+    ra_library_t *ui = ctx;
+    ui->cbs.resume_reader(ui->cbs.ctx);
+    return lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN);
+}
+
+static int lib_sw_settings(void *ctx)
+{
+    ra_library_t *ui = ctx;
+    ui->cbs.open_settings(ui->cbs.ctx);
+    return 1;
+}
+
+static void library_play(ra_library_t *ui, ra_trans_switch_fn sw)
+{
+    if(lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN)) {
+        sw(ui);
+        return;
+    }
+    ra_trans_play(RA_TR_LIBRARY, RA_TR_PLAY_PUSH, lv_obj_get_screen(ui->root), sw, ui);
+}
+
 static void library_open_book(ra_library_t *ui, int i)
 {
     if(ui == NULL) return;
@@ -496,7 +532,8 @@ static void library_open_book(ra_library_t *ui, int i)
     if(ui->cbs.open_book != NULL) {
         marquee_stop(ui);
         library_status(ui, "open book");
-        ui->cbs.open_book(ui->cbs.ctx, i);
+        ui->tr_arg = i;
+        library_play(ui, lib_sw_open);
     }
 }
 
@@ -557,7 +594,7 @@ static void row_event_cb(lv_event_t *e)
             /* The Now reading row returns to the reader without reloading. */
             library_status(ui, "now reading: back to the reader");
             marquee_stop(ui);
-            ui->cbs.resume_reader(ui->cbs.ctx);
+            library_play(ui, lib_sw_resume);
             return;
         }
         library_open_book(ui, r->index);
@@ -573,7 +610,8 @@ static void gear_cb(lv_event_t *e)
         return;
     }
     library_status(ui, "settings");
-    ui->cbs.open_settings(ui->cbs.ctx);
+    /* F11b: the Library slides down over Settings (the reader's gear). */
+    ra_trans_play(RA_TR_SETTINGS, RA_TR_PLAY_BACK, lv_obj_get_screen(ui->root), lib_sw_settings, ui);
 }
 
 /* While the toast shows, the list ends 8 px above it, so a tap on the toast

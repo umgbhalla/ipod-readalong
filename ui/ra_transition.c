@@ -21,6 +21,8 @@ static struct {
     lv_obj_t *ov;
     int offset;
     int dragging, settling, target;
+    int busy;                /* a played switch runs between the snapshots */
+    lv_area_t zoom;          /* RA_TR_ZOOM: the row the viewer grows from */
     /* release speed: the last few (time, travel) samples */
     uint32_t t[8];
     int p[8];
@@ -35,6 +37,10 @@ static struct {
 
 static ra_trans_stats_t s_last, s_st;
 static uint32_t s_counts[8];
+static int s_enabled = 1;
+
+void ra_trans_set_enabled(int on) { s_enabled = on ? 1 : 0; }
+int ra_trans_enabled(void) { return s_enabled; }
 
 void ra_trans_set_env(const ra_trans_env_t *env)
 {
@@ -74,7 +80,7 @@ static int lead_ok(void)
 
 int ra_trans_distance(int kind)
 {
-    return kind == RA_TR_LIBRARY ? RA_TR_W : RA_TR_H;
+    return kind == RA_TR_LIBRARY || kind == RA_TR_ZOOM ? RA_TR_W : RA_TR_H;
 }
 
 static void trace(const char *tag, uint32_t a, uint32_t b)
@@ -88,7 +94,7 @@ static void publish(void)
     if(s_st.outcome >= 0 && s_st.outcome < 8) s_counts[s_st.outcome]++;
     uint32_t snap_ms = (s_st.snap_us + 500u) / 1000u;
     if(snap_ms > 0xffffu) snap_ms = 0xffffu;
-    trace("RATRANS", (uint32_t)s_st.kind | ((uint32_t)s_st.outcome << 4) | (snap_ms << 16),
+    trace("RATRANS", (uint32_t)s_st.kind | ((uint32_t)s_st.outcome << 4) | ((uint32_t)s_st.play << 8) | (snap_ms << 16),
           s_st.min_lead_ms < 0 ? 0xffffffffu : (uint32_t)s_st.min_lead_ms);
     if(s_st.frames) {
         uint32_t gap = s_st.worst_gap_ms > 0xffffu ? 0xffffu : s_st.worst_gap_ms;
@@ -100,6 +106,7 @@ static void publish(void)
         if(s_st.frames > s_st.settle_frames) trace("RATRDRAG", s.first_us, s.last_drag_us);
     }
     if(s_st.bytes) trace("RATRHEAP", s_st.heap_before, s_st.heap_after);
+    if(s_st.play && s_st.bytes) trace("RATRSW", (uint32_t)s_st.kind | ((uint32_t)s_st.play << 8), s_st.switch_us);
 }
 
 static void free_buffers(void)
@@ -418,6 +425,89 @@ static void draw_direct(lv_layer_t *layer, lv_area_t base, int previous)
     }
 }
 
+/* ---- F11b zoom: the top screen scaled into a rect between the full
+ * screen and the row, the other one under it dimmed while it is covered.
+ * As for a slide, offset 0 shows the top screen in full and offset dist
+ * has it gone (here: shrunk into the row): PUSH settles dist -> 0 (the
+ * viewer grows out of its row), BACK 0 -> dist (it shrinks back in). */
+static void zoom_rect(lv_area_t *r, const lv_area_t *base)
+{
+    int D = s.dist, e = s.dist - s.offset;     /* e: 0 in the row .. D full */
+    r->x1 = base->x1 + s.zoom.x1 - s.zoom.x1 * e / D;
+    r->y1 = base->y1 + s.zoom.y1 - s.zoom.y1 * e / D;
+    r->x2 = base->x1 + s.zoom.x2 + (RA_TR_W - 1 - s.zoom.x2) * e / D;
+    r->y2 = base->y1 + s.zoom.y2 + (RA_TR_H - 1 - s.zoom.y2) * e / D;
+}
+
+static int zoom_dim(void)
+{
+    return RA_TR_DIM_MAX_OPA * (s.dist - s.offset) / s.dist;
+}
+
+static void draw_zoom_direct(lv_layer_t *layer, lv_area_t base)
+{
+    const lv_area_t *clip = &layer->_clip_area;
+    uint32_t kd = 256u - (uint32_t)zoom_dim() * 256u / 255u;
+    lv_area_t r, b;
+    zoom_rect(&r, &base);
+    /* Under it: the bands above, below, left and right of the rect. */
+    b = base; b.y2 = r.y1 - 1;
+    if(b.y2 >= b.y1) blit_rect(layer, clip, &b, s.dst, base.x1, base.y1, kd);
+    b = base; b.y1 = r.y2 + 1;
+    if(b.y2 >= b.y1) blit_rect(layer, clip, &b, s.dst, base.x1, base.y1, kd);
+    b = r; b.x1 = base.x1; b.x2 = r.x1 - 1;
+    if(b.x2 >= b.x1) blit_rect(layer, clip, &b, s.dst, base.x1, base.y1, kd);
+    b = r; b.x1 = r.x2 + 1; b.x2 = base.x2;
+    if(b.x2 >= b.x1) blit_rect(layer, clip, &b, s.dst, base.x1, base.y1, kd);
+    /* The rect: nearest-neighbour scaled, one column map per frame. */
+    lv_area_t a;
+    if(!lv_area_intersect(&a, &r, clip)) return;
+    make_lut(256u);
+    static uint16_t xmap[RA_TR_W];
+    int rw = lv_area_get_width(&r), rh = lv_area_get_height(&r);
+    int w = lv_area_get_width(&a);
+    for(int i = 0; i < w; i++) xmap[i] = (uint16_t)((a.x1 + i - r.x1) * RA_TR_W / rw);
+    lv_draw_buf_t *db = layer->draw_buf;
+    int stride = db->header.stride / 4;
+    const uint16_t *src = (const uint16_t *)s.cur;
+    for(int y = a.y1; y <= a.y2; y++) {
+        uint32_t *out = (uint32_t *)db->data + (y - layer->buf_area.y1) * stride + (a.x1 - layer->buf_area.x1);
+        const uint16_t *row = src + ((y - r.y1) * RA_TR_H / rh) * RA_TR_W;
+        if(rw == RA_TR_W) blit_line(out, row + xmap[0], w);
+        else for(int i = 0; i < w; i++) out[i] = expand565(row[xmap[i]]);
+    }
+}
+
+static void draw_zoom_lvgl(lv_layer_t *layer, lv_area_t base)
+{
+    lv_area_t r, area;
+    zoom_rect(&r, &base);
+    sub_image(&s.img_dst, s.dst, 0, RA_TR_H);
+    lv_draw_image_dsc_t id;
+    lv_draw_image_dsc_init(&id);
+    id.src = &s.img_dst;
+    lv_draw_image(layer, &id, &base);
+    int dim = zoom_dim();
+    if(dim > 0) {
+        lv_draw_rect_dsc_t rd;
+        lv_draw_rect_dsc_init(&rd);
+        rd.bg_color = lv_color_black();
+        rd.bg_opa = (lv_opa_t)dim;
+        lv_draw_rect(layer, &rd, &base);
+    }
+    /* The top screen through the rect, unscaled (a widening window): this
+     * path only runs on a display the direct blit cannot write, and an
+     * LVGL-scaled copy of a full screen per frame is no fallback. */
+    lv_area_t old = layer->_clip_area;
+    if(!lv_area_intersect(&area, &old, &r)) return;
+    layer->_clip_area = area;
+    sub_image(&s.img_cur, s.cur, 0, RA_TR_H);
+    lv_draw_image_dsc_init(&id);
+    id.src = &s.img_cur;
+    lv_draw_image(layer, &id, &base);
+    layer->_clip_area = old;
+}
+
 static void draw_frame(lv_layer_t *layer)
 {
     lv_area_t base, area;
@@ -513,9 +603,11 @@ static void ov_event_cb(lv_event_t *e)
     lv_obj_get_coords(s.ov, &ov);
     uint32_t t0 = now_us();
     if(direct_ok(layer)) {
-        draw_direct(layer, ov, -1);
+        if(s.kind == RA_TR_ZOOM) draw_zoom_direct(layer, ov);
+        else draw_direct(layer, ov, -1);
         s_st.direct_parts++;
     }
+    else if(s.kind == RA_TR_ZOOM) draw_zoom_lvgl(layer, ov);
     else draw_frame(layer);
     uint32_t dt = now_us() - t0;
     s_st.blit_us_sum += dt;
@@ -554,7 +646,8 @@ void ra_trans_present(void)
     lv_layer_t layer = { .draw_buf = lv_display_get_buf_active(s.surface_display),
                          .buf_area = full, ._clip_area = full };
     uint32_t t = now_us();
-    draw_direct(&layer, full, s.presented);
+    if(s.kind == RA_TR_ZOOM) draw_zoom_direct(&layer, full);
+    else draw_direct(&layer, full, s.presented);
     uint32_t dt = now_us() - t;
     s_st.blit_us_sum += dt;
     if(dt > s_st.blit_us_max) s_st.blit_us_max = dt;
@@ -585,8 +678,60 @@ static void refuse(int kind, int outcome)
     publish();
 }
 
+static void init_kind(int kind)
+{
+    s.kind = kind;
+    s.axis = kind == RA_TR_LIBRARY ? 0 : 1;
+    s.sign = kind == RA_TR_CONTENTS ? -1 : 1;
+    s.dist = ra_trans_distance(kind);
+}
+
+/* Both snapshots (and the shadow strip for slides), or refuse. */
+static int alloc_snaps(int kind)
+{
+    s.shadow_bytes = kind == RA_TR_ZOOM ? 0u : (uint32_t)RA_TR_SHADOW_PX * (s.axis == 0 ? RA_TR_H : RA_TR_W);
+    s_st.heap_before = heap_free();
+    s.cur = s_env.alloc(TR_ALLOC);
+    s.dst = s.cur ? s_env.alloc(TR_ALLOC) : NULL;
+    s.shadow = s.dst && s.shadow_bytes ? s_env.alloc(s.shadow_bytes) : NULL;
+    if(s.dst == NULL || (s.shadow_bytes && s.shadow == NULL)) {
+        free_buffers();
+        s.kind = RA_TR_NONE;
+        refuse(kind, RA_TR_OUT_NO_MEM);
+        return 0;
+    }
+    s_st.bytes = 2u * TR_ALLOC + s.shadow_bytes;
+    s_st.heap_during = heap_free();
+    return 1;
+}
+
+/* The overlay on top of screen; the surface is taken when it can be. */
+static int make_overlay(int kind, lv_obj_t *screen)
+{
+    if(s.shadow) build_shadow();
+    s.ov = lv_obj_create(screen);
+    if(s.ov == NULL) {
+        free_buffers();
+        s.kind = RA_TR_NONE;
+        refuse(kind, RA_TR_OUT_NO_MEM);
+        return 0;
+    }
+    lv_obj_remove_style_all(s.ov);
+    lv_obj_set_pos(s.ov, 0, 0);
+    lv_obj_set_size(s.ov, RA_TR_W, RA_TR_H);
+    lv_obj_remove_flag(s.ov, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s.ov, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s.ov, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+    lv_obj_add_flag(s.ov, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_add_event_cb(s.ov, ov_event_cb, LV_EVENT_ALL, NULL);
+    take_surface(lv_obj_get_display(screen));
+    if(!s.surface_display) lv_obj_invalidate(s.ov);
+    return 1;
+}
+
 int ra_trans_begin(int kind, lv_obj_t *screen, ra_trans_dest_fn dest, void *ctx)
 {
+    if(s.busy) return 0;
     if(s.ov || s.cur) ra_trans_abort();
     lv_memzero(&s_st, sizeof(s_st));
     s_st.kind = kind;
@@ -597,24 +742,8 @@ int ra_trans_begin(int kind, lv_obj_t *screen, ra_trans_dest_fn dest, void *ctx)
         return 0;
     }
     lv_memzero(&s, sizeof(s));
-    s.kind = kind;
-    s.axis = kind == RA_TR_LIBRARY ? 0 : 1;
-    s.sign = kind == RA_TR_CONTENTS ? -1 : 1;
-    s.dist = ra_trans_distance(kind);
-    s.shadow_bytes = (uint32_t)RA_TR_SHADOW_PX * (s.axis == 0 ? RA_TR_H : RA_TR_W);
-
-    s_st.heap_before = heap_free();
-    s.cur = s_env.alloc(TR_ALLOC);
-    s.dst = s.cur ? s_env.alloc(TR_ALLOC) : NULL;
-    s.shadow = s.dst ? s_env.alloc(s.shadow_bytes) : NULL;
-    if(s.shadow == NULL) {
-        free_buffers();
-        s.kind = RA_TR_NONE;
-        refuse(kind, RA_TR_OUT_NO_MEM);
-        return 0;
-    }
-    s_st.bytes = 2u * TR_ALLOC + s.shadow_bytes;
-    s_st.heap_during = heap_free();
+    init_kind(kind);
+    if(!alloc_snaps(kind)) return 0;
 
     uint32_t t0 = now_us();
     int ok = render_screen(screen, s.cur);
@@ -632,28 +761,9 @@ int ra_trans_begin(int kind, lv_obj_t *screen, ra_trans_dest_fn dest, void *ctx)
         refuse(kind, RA_TR_OUT_ABORT);
         return 0;
     }
-    build_shadow();
-
-    s.ov = lv_obj_create(screen);
-    if(s.ov == NULL) {
-        free_buffers();
-        s.kind = RA_TR_NONE;
-        refuse(kind, RA_TR_OUT_NO_MEM);
-        return 0;
-    }
-    lv_obj_remove_style_all(s.ov);
-    lv_obj_set_pos(s.ov, 0, 0);
-    lv_obj_set_size(s.ov, RA_TR_W, RA_TR_H);
-    lv_obj_remove_flag(s.ov, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(s.ov, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(s.ov, LV_OBJ_FLAG_CLICK_FOCUSABLE);
-    lv_obj_add_flag(s.ov, LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_add_event_cb(s.ov, ov_event_cb, LV_EVENT_ALL, NULL);
     s.dragging = 1;
     s.offset = 0;
-    take_surface(lv_obj_get_display(screen));
-    if(!s.surface_display) lv_obj_invalidate(s.ov);
-    return 1;
+    return make_overlay(kind, screen);
 }
 
 void ra_trans_drag(int travel)
@@ -722,20 +832,14 @@ static void anim_ready(lv_anim_t *a)
     teardown(s_st.committed ? RA_TR_OUT_DONE : RA_TR_OUT_SPRING);
 }
 
-int ra_trans_release(void)
+/* Ease out from the current offset to target over at most
+ * RA_TR_SETTLE_MAX_MS (scaled by the distance left). 0: nothing to run. */
+static int settle_to(int target)
 {
-    if(!s.dragging || s.ov == NULL) return -1;
-    int speed = release_speed();
-    int commit = ra_trans_commits(s.kind, s.offset, speed);
-    s.dragging = 0;
-    s_st.committed = commit;
-    s.target = commit ? s.dist : 0;
+    s.target = target;
     int remaining = s.target - s.offset;
     if(remaining < 0) remaining = -remaining;
-    if(remaining == 0) {
-        teardown(commit ? RA_TR_OUT_DONE : RA_TR_OUT_SPRING);
-        return commit;
-    }
+    if(remaining == 0) return 0;
     uint32_t ms = (uint32_t)(RA_TR_SETTLE_MAX_MS * remaining / s.dist);
     if(ms < RA_TR_SETTLE_MIN_MS) ms = RA_TR_SETTLE_MIN_MS;
     if(ms > RA_TR_SETTLE_MAX_MS) ms = RA_TR_SETTLE_MAX_MS;
@@ -756,9 +860,111 @@ int ra_trans_release(void)
     }
     if(lv_anim_start(&s.anim) == NULL) {
         s.settling = 0;
-        teardown(commit ? RA_TR_OUT_DONE : RA_TR_OUT_SPRING);
+        return 0;
     }
+    return 1;
+}
+
+int ra_trans_release(void)
+{
+    if(!s.dragging || s.ov == NULL) return -1;
+    int speed = release_speed();
+    int commit = ra_trans_commits(s.kind, s.offset, speed);
+    s.dragging = 0;
+    s_st.committed = commit;
+    if(!settle_to(commit ? s.dist : 0)) teardown(commit ? RA_TR_OUT_DONE : RA_TR_OUT_SPRING);
     return commit;
+}
+
+/* ---- F11b played transitions --------------------------------------------- */
+
+static int play(int kind, int push, const lv_area_t *row, lv_obj_t *screen, ra_trans_switch_fn sw, void *ctx)
+{
+    if(sw == NULL) return 0;
+    if(s.busy) {                       /* a switch inside a switch: just do it */
+        sw(ctx);
+        return 0;
+    }
+    if(s.ov || s.cur) ra_trans_abort();
+    if(!s_enabled || screen == NULL || kind < RA_TR_LIBRARY || kind > RA_TR_ZOOM) {
+        sw(ctx);
+        return 0;
+    }
+    lv_memzero(&s_st, sizeof(s_st));
+    s_st.kind = kind;
+    s_st.min_lead_ms = -1;
+    s_st.play = push ? 2 : 1;
+    if(!lead_ok()) {
+        refuse(kind, RA_TR_OUT_LOW_LEAD);
+        sw(ctx);
+        return 0;
+    }
+    lv_memzero(&s, sizeof(s));
+    init_kind(kind);
+    if(row) {
+        lv_area_t r = *row;
+        if(!lv_area_intersect(&s.zoom, &r, &full)) s.zoom = full;
+    }
+    if(!alloc_snaps(kind)) {
+        sw(ctx);
+        return 0;
+    }
+    uint8_t *before = s.cur, *after = s.dst;
+    uint32_t t0 = now_us();
+    int ok = render_screen(screen, before);
+    uint32_t t1 = now_us();
+    s.busy = 1;
+    int changed = sw(ctx);
+    s.busy = 0;
+    uint32_t t2 = now_us();
+    s_st.switch_us = t2 - t1;
+    if(ok && changed) {
+        lv_obj_update_layout(screen);
+        ok = render_screen(screen, after);
+    }
+    s_st.snap_us = (t1 - t0) + (now_us() - t2);
+    /* The switch may have restarted the audio (a chapter, a book): the
+     * guard holds for the first frame as much as for the rest. */
+    int lead = ok && changed ? lead_ok() : 1;
+    if(!ok || !changed || !lead) {
+        /* Nothing to show (or no snapshot, or no lead left): the switch
+         * stands as it is. */
+        free_buffers();
+        s.kind = RA_TR_NONE;
+        if(changed) {
+            s_st.heap_after = heap_free();
+            refuse(kind, !lead ? RA_TR_OUT_LOW_LEAD : RA_TR_OUT_ABORT);
+        }
+        return 0;
+    }
+    /* The top layer is the screen that moves: the old one going away
+     * (BACK), the new one coming in (PUSH). */
+    if(push) {
+        s.cur = after;
+        s.dst = before;
+    }
+    if(!make_overlay(kind, screen)) return 0;
+    s_st.committed = 1;
+    s.offset = push ? s.dist : 0;
+    s_st.max_offset = s.offset;
+    if(!settle_to(push ? 0 : s.dist)) {
+        teardown(RA_TR_OUT_DONE);
+        return 0;
+    }
+    return 1;
+}
+
+int ra_trans_play(int kind, int push, lv_obj_t *screen, ra_trans_switch_fn sw, void *ctx)
+{
+    if(kind == RA_TR_ZOOM) kind = RA_TR_LIBRARY;
+    return play(kind, push, NULL, screen, sw, ctx);
+}
+
+int ra_trans_zoom(int push, const lv_area_t *row, lv_obj_t *screen, ra_trans_switch_fn sw, void *ctx)
+{
+    if(row == NULL || row->x2 < row->x1 || row->y2 < row->y1) return play(RA_TR_LIBRARY, push, NULL, screen, sw, ctx);
+    /* BACK runs the same picture in reverse: 0 = in the row. */
+    return play(RA_TR_ZOOM, push, row, screen, sw, ctx);
 }
 
 void ra_trans_raise(void)
@@ -768,13 +974,14 @@ void ra_trans_raise(void)
 
 void ra_trans_abort(void)
 {
-    if(s.ov == NULL && s.cur == NULL) return;
+    if(s.busy || (s.ov == NULL && s.cur == NULL)) return;
     teardown(RA_TR_OUT_ABORT);
 }
 
 int ra_trans_active(void) { return s.ov != NULL; }
 int ra_trans_dragging(void) { return s.ov != NULL && s.dragging; }
 int ra_trans_kind(void) { return s.ov ? s.kind : RA_TR_NONE; }
+int ra_trans_switching(void) { return s.busy ? s.kind : RA_TR_NONE; }
 int ra_trans_offset(void) { return s.ov ? s.offset : 0; }
 lv_obj_t *ra_trans_overlay(void) { return s.ov; }
 const ra_trans_stats_t *ra_trans_last(void) { return &s_last; }

@@ -1013,9 +1013,20 @@ static void fig_close_now(app_t *a)
     app_log(a, "figure: closed, pixels freed (live %zu B)", a->fig_live_bytes);
 }
 
+static int fig_close_sw(void *p)
+{
+    app_t *a = (app_t *)p;
+    int had = a->fig != NULL;
+    fig_close_now(a);
+    return had;
+}
+
+/* F11b: Back zooms the viewer into its row (or slides it off). */
 static void fig_close_async(void *p)
 {
-    fig_close_now((app_t *)p);
+    app_t *a = (app_t *)p;
+    if(a->fig == NULL) return;
+    ra_ui_close_figure(a->ui, fig_close_sw, a);
 }
 
 static void fig_cb_close(void *ctx)
@@ -1337,6 +1348,7 @@ static void mock_load_theme(app_t *a)
         a->figures_on = s.figures_on;
         a->speed = s.speed;
         a->sleep_min = s.sleep_min;
+        ra_trans_set_enabled(s.transitions == RA_TRANS_SLIDE);
     }
     if(a->opts.theme == APP_THEME_DARK) theme = RA_THEME_DARK;
     else if(a->opts.theme == APP_THEME_LIGHT) theme = RA_THEME_LIGHT;
@@ -1360,7 +1372,7 @@ static void lib_set_chose(void *ctx, int what, int value)
         case RA_UI_SET_SLEEP: s.sleep_min = value; break;
         case RA_UI_SET_FIGURES: s.figures_on = value ? 1 : 0; break;
         case RA_UI_SET_FONT: s.font = value; ra_font_family_set(value); break;
-        case RA_UI_SET_TRANS: s.transitions = value; break;
+        case RA_UI_SET_TRANS: s.transitions = value; ra_trans_set_enabled(value == RA_TRANS_SLIDE); break;
         default: return;
     }
     a->cfg = s;
@@ -1386,12 +1398,19 @@ static void lib_set_chose(void *ctx, int what, int value)
             a->settings_path, ok ? "saved" : "SAVE FAILED");
 }
 
-static void lib_set_close(void *ctx)
+static int lib_set_close_now(void *ctx)
 {
     app_t *a = (app_t *)ctx;
     if(a && a->lib_set) ra_setpanel_show(a->lib_set, 0);
     if(a && a->lib) ra_library_set_covered(a->lib, 0);
     if(a) app_log(a, "library settings closed");
+    return 1;
+}
+
+/* F11b: the Library comes back up over the panel (a played slide). */
+static void lib_set_close(void *ctx)
+{
+    ra_trans_play(RA_TR_SETTINGS, RA_TR_PLAY_PUSH, lv_screen_active(), lib_set_close_now, ctx);
 }
 
 static void lib_cb_open_settings(void *ctx)

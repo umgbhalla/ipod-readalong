@@ -51,6 +51,7 @@ typedef struct {
     char path_a[1200];   /* state file for phase A -> relaunch */
     char path_c[1200];   /* state file for wrong-audio phase */
     char path_d[1200];   /* state file for chapter-switch / not-narrated phase */
+    int shot_mid;        /* F11b: st_shot of a frame mid-transition on purpose */
 } st_t;
 
 /* ---- small utilities ------------------------------------------------------ */
@@ -128,9 +129,14 @@ static void st_step_end(st_t *st, const char *id, int fail_before, const app_t *
            detail, state);
 }
 
+static void advance_ms(st_t *st, app_t *app, int total_ms);
+
 static void st_shot(st_t *st, app_t *app, const char *name)
 {
     if(st->o->evidence_dir == NULL || app == NULL) return;
+    /* F11b: evidence shows screens at rest; a played slide settles first
+     * (a finger drag or an on-purpose mid-flight golden is shot as is). */
+    for(int i = 0; !st->shot_mid && i < 30 && ra_trans_active() && !ra_trans_dragging(); i++) advance_ms(st, app, 10);
     char path[1400];
     snprintf(path, sizeof(path), "%s/%s.bmp", st->o->evidence_dir, name);
     if(app_screenshot(app, path) == 0) {
@@ -6059,7 +6065,7 @@ static ra_ui_t *tr_back_to_reader(st_t *st, app_t *app)
     ra_ui_t *ui = ui_of(app);
     if(app_library_in_library(app) && (ui == NULL || lv_obj_has_flag(ra_ui_root(ui), LV_OBJ_FLAG_HIDDEN))) {
         sw_open_book(st, app);
-        advance_ms(st, app, 100);
+        advance_ms(st, app, 260);   /* F11b: the open slide settles */
         ui = ui_of(app);
     }
     if(ui && ra_ui_drawer_open(ui)) ra_ui_set_drawer_open(ui, 0);
@@ -6520,6 +6526,538 @@ static void step_transitions(st_t *st, const app_opts_t *base)
                 (unsigned)ra_trans_count(RA_TR_OUT_DONE), (unsigned)ra_trans_count(RA_TR_OUT_SPRING),
                 (unsigned)ra_trans_count(RA_TR_OUT_SNAP_LEAD), (unsigned)ra_trans_count(RA_TR_OUT_NO_MEM),
                 (unsigned)ra_trans_count(RA_TR_OUT_LOW_LEAD));
+}
+
+/* ========================================================================
+ *  Phase S: F11b slides everywhere (played transitions)
+ *
+ *  Real taps (LVGL pointer reads) on: a Library row (the reader slides in
+ *  from the right), the reader's Back (it slides off to the right), the
+ *  Contents button and its Back, a chapter row, the gear and Settings
+ *  Back, the Library gear and its Back, a Contents figure row (the viewer
+ *  in from the right) and its Back, and the in-text figure row (the viewer
+ *  zooms out of the row and back into it). Each one is caught mid-flight,
+ *  checked pixel by pixel against the two screens at rest (moving screen,
+ *  parallax + dim under it, or the zoom rect over the dimmed reader), kept
+ *  as a golden in light and dark, and must settle within 200 ms with
+ *  nothing held. Instant and a low lead switch at once.
+ * ======================================================================== */
+
+typedef struct {
+    int kind, push;
+    char before[1600], mid[1600], after[1600];
+    lv_area_t row;           /* zoom: the row */
+    int d;                   /* offset when mid was shot */
+} sb_shot_t;
+
+static void sb_path(st_t *st, char *out, size_t cap, const char *name)
+{
+    snprintf(out, cap, "%s/f11b_%s.bmp", st->sandbox, name);
+}
+
+/* After a tap that should play: catch it mid-flight, shoot, let it settle. */
+static int sb_catch(st_t *st, app_t *app, sb_shot_t *s, const char *gname, const char *what)
+{
+    int ok = st_check(st, ra_trans_active() && !ra_trans_dragging() && ra_trans_kind() == s->kind,
+                      "%s: the tap plays a transition (kind %d, want %d)", what, ra_trans_kind(), s->kind);
+    if(!ok) {
+        advance_ms(st, app, 260);
+        return 0;
+    }
+    int D = ra_trans_distance(s->kind);
+    int d0 = ra_trans_offset();
+    st_check(st, d0 == (s->push ? D : 0), "%s: starts with the %s screen in place (offset %d)", what,
+             s->push ? "old" : "moving", d0);
+    advance_ms(st, app, 40);
+    s->d = ra_trans_offset();
+    st_check(st, s->d > 0 && s->d < D, "%s: mid-flight at %d of %d px", what, s->d, D);
+    st_check(st, ra_trans_bytes_held() > 0, "%s: snapshots held only while it plays (%u bytes)", what,
+             (unsigned)ra_trans_bytes_held());
+    app_screenshot(app, s->mid);
+    st->shot_mid = 1;
+    st_shot(st, app, gname);
+    st->shot_mid = 0;
+    advance_ms(st, app, 180);
+    const ra_trans_stats_t *ls = ra_trans_last();
+    st_check(st, !ra_trans_active() && ls->outcome == RA_TR_OUT_DONE && ls->play == (s->push ? 2 : 1) &&
+                 ls->kind == s->kind && ra_trans_bytes_held() == 0,
+             "%s: settled within 220 ms and freed (outcome %d, play %d)", what, ls->outcome, ls->play);
+    st_check(st, ls->frames >= 3 && ls->settle_frames == ls->frames,
+             "%s: %u frames, all played (no finger)", what, (unsigned)ls->frames);
+    st_check(st, lv_anim_count_running() == 0 || s->kind == RA_TR_LIBRARY, "%s: no animation left", what);
+    app_screenshot(app, s->after);
+    return 1;
+}
+
+/* A played slide frame: the moving screen (after for PUSH, before for BACK)
+ * displaced by d, the other one under it with parallax and dim. Rows
+ * y >= ymax of the moving screen are not compared (the viewer's figure
+ * streams in after its snapshot). */
+static void sb_check_slide(st_t *st, const sb_shot_t *s, int ymax, const char *what)
+{
+    const char *moving = s->push ? s->after : s->before;
+    const char *under = s->push ? s->before : s->after;
+    int kind = s->kind, d = s->d;
+    int D = ra_trans_distance(kind), lag = (D - d) / RA_TR_PARALLAX_DIV;
+    int dim = RA_TR_DIM_MAX_OPA * (D - d) / D;
+    int bad = 0, n_mov = 0, n_dst = 0;
+    for(int y = 6; y < RA_UI_H; y += 23) {
+        for(int x = 5; x < RA_UI_W; x += 19) {
+            int a = kind == RA_TR_LIBRARY ? x : y;
+            int sx = x, sy = y, mov, near_edge;
+            if(kind == RA_TR_CONTENTS) {
+                mov = a < D - d;
+                near_edge = a >= D - d && a < D - d + RA_TR_SHADOW_PX + 2;
+            }
+            else {
+                mov = a >= d;
+                near_edge = a < d && a >= d - RA_TR_SHADOW_PX - 2;
+            }
+            if(near_edge) continue;
+            uint32_t got = ep_pixel(s->mid, x, y), want;
+            if(mov) {
+                int src = kind == RA_TR_CONTENTS ? a + d : a - d;
+                if(kind == RA_TR_LIBRARY) sx = src; else sy = src;
+                if(sy >= ymax) continue;
+                want = ep_pixel(moving, sx, sy);
+                n_mov++;
+            }
+            else {
+                int src = kind == RA_TR_CONTENTS ? a - lag : a + lag;
+                if(kind == RA_TR_LIBRARY) sx = src; else sy = src;
+                uint32_t c = ep_pixel(under, sx, sy);
+                want = 0;
+                for(int k = 0; k < 3; k++)
+                    want |= ((((c >> (8 * k)) & 255) * (uint32_t)(255 - dim) / 255) << (8 * k));
+                n_dst++;
+            }
+            if(!ep_near(got, want, 14)) {
+                if(bad < 3) st_out(st, "    %s: (%d,%d) %s got %06x want %06x", what, x, y, mov ? "moving" : "under",
+                                   (unsigned)got, (unsigned)want);
+                bad++;
+            }
+        }
+    }
+    st_check(st, bad == 0 && n_mov > 0 && n_dst > 0,
+             "%s: %s screen at %d px and the dimmed parallax one under it match the screens at rest (%d off of %d/%d)", what,
+             s->push ? "incoming" : "outgoing", d, bad, n_mov, n_dst);
+}
+
+/* A zoom frame: inside the rect between the row and the full screen, the
+ * viewer scaled (nearest); outside it, the reader dimmed by the progress. */
+static void sb_check_zoom(st_t *st, const sb_shot_t *s, int viewer_ymax, const char *what)
+{
+    const char *viewer = s->push ? s->after : s->before;
+    const char *reader = s->push ? s->before : s->after;
+    /* e: how far the viewer has grown out of its row (0 .. D = full);
+     * offset 0 is the top screen in full, as for a slide. */
+    int D = ra_trans_distance(RA_TR_ZOOM), e = D - s->d;
+    lv_area_t z = s->row, r;
+    r.x1 = z.x1 - z.x1 * e / D;
+    r.y1 = z.y1 - z.y1 * e / D;
+    r.x2 = z.x2 + (RA_UI_W - 1 - z.x2) * e / D;
+    r.y2 = z.y2 + (RA_UI_H - 1 - z.y2) * e / D;
+    int rw = r.x2 - r.x1 + 1, rh = r.y2 - r.y1 + 1;
+    int dim = RA_TR_DIM_MAX_OPA * e / D;
+    int bad = 0, n_in = 0, n_out = 0;
+    for(int y = 3; y < RA_UI_H; y += 13) {
+        for(int x = 2; x < RA_UI_W; x += 11) {
+            uint32_t got = ep_pixel(s->mid, x, y), want;
+            int in = x >= r.x1 && x <= r.x2 && y >= r.y1 && y <= r.y2;
+            if(in) {
+                int sx = (x - r.x1) * RA_UI_W / rw, sy = (y - r.y1) * RA_UI_H / rh;
+                if(sy >= viewer_ymax) continue;
+                want = ep_pixel(viewer, sx, sy);
+                n_in++;
+            }
+            else {
+                uint32_t c = ep_pixel(reader, x, y);
+                want = 0;
+                for(int k = 0; k < 3; k++)
+                    want |= ((((c >> (8 * k)) & 255) * (uint32_t)(255 - dim) / 255) << (8 * k));
+                n_out++;
+            }
+            if(!ep_near(got, want, 14)) {
+                if(bad < 3) st_out(st, "    %s: (%d,%d) %s got %06x want %06x", what, x, y, in ? "viewer" : "reader",
+                                   (unsigned)got, (unsigned)want);
+                bad++;
+            }
+        }
+    }
+    st_check(st, bad == 0 && n_in > 0 && n_out > 0,
+             "%s: rect %d,%d..%d,%d holds the scaled viewer, the reader dimmed %d around it (%d off of %d/%d)", what,
+             (int)r.x1, (int)r.y1, (int)r.x2, (int)r.y2, dim, bad, n_in, n_out);
+}
+
+static void sb_tap(app_t *app, lv_obj_t *o) { if(o) cf_tap_obj(app, o, -1); }
+
+static void step_slides_everywhere(st_t *st, const app_opts_t *base)
+{
+    const char *id = "29";
+    int fb = st_step_begin(st, id, "F11b slides everywhere: Library open, Back, Contents, chapter, Settings, Library Settings, Contents figure, figure zoom (real taps, mid-flight goldens light + dark, Instant, low lead)");
+    if(st->o->figures_package_dir == NULL || access(st->o->figures_package_dir, F_OK) != 0) {
+        st_check(st, 0, "figures fixture missing for F11b");
+        st_step_end(st, id, fb, NULL, "no figures fixture");
+        return;
+    }
+    char root[1400], books[1500], statedir[1500], cmd[3400];
+    snprintf(root, sizeof(root), "%s/f11b", st->sandbox);
+    snprintf(books, sizeof(books), "%s/books", root);
+    snprintf(statedir, sizeof(statedir), "%s/state", root);
+    st_rm_rf_sandbox(root);
+    mkdir(root, 0755);
+    mkdir(books, 0755);
+    mkdir(statedir, 0755);
+    snprintf(cmd, sizeof(cmd), "cp -RL '%s' '%s/'", st->o->figures_package_dir, books);
+    st_check(st, system(cmd) == 0, "could not stage the F11b library");
+    app_opts_t ao = *base;
+    ao.package_dir = NULL;
+    ao.library_dir = books;
+    ao.state_dir = statedir;
+    ao.state_path = NULL;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.theme = APP_THEME_LIGHT;
+    ao.headless = st->o->use_window ? 0 : 1;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "F11b app failed: %s", err)) {
+        st_step_end(st, id, fb, NULL, "no app");
+        return;
+    }
+    const ra_trans_env_t env0 = *ra_trans_env();
+    lv_timer_handler();
+    ptr_attach();
+    advance_ms(st, app, 40);
+    sb_shot_t s;
+    char what[96], g[96];
+    int timers0 = -1;
+    int kinds_done[5] = { 0 };
+    ra_trans_set_enabled(1);
+    int timers_round[2] = { -1, -1 };
+
+    for(int t = 0; t < 2; t++) {
+        const char *tn = t ? "dark" : "light";
+        ra_ui_t *ui;
+
+        /* 1. Library -> reader: the reader comes in from the right. */
+        memset(&s, 0, sizeof(s));
+        s.kind = RA_TR_LIBRARY;
+        s.push = 1;
+        sb_path(st, s.before, sizeof(s.before), "lib_rest");
+        sb_path(st, s.mid, sizeof(s.mid), "mid");
+        sb_path(st, s.after, sizeof(s.after), "after");
+        app_screenshot(app, s.before);
+        sb_tap(app, app_library_row(app, 0));
+        snprintf(what, sizeof(what), "%s Library -> reader", tn);
+        snprintf(g, sizeof(g), "a1_f11b_open_mid_%s", tn);
+        if(sb_catch(st, app, &s, g, what)) { sb_check_slide(st, &s, RA_UI_H, what); kinds_done[1]++; }
+        ui = ui_of(app);
+        if(!st_check(st, ui != NULL && !app_library_in_library(app), "%s: the reader is open", what)) break;
+        if(t == 0) timers0 = tr_timer_count();
+        if(t == 1 && ra_ui_settings(ui)->theme != RA_THEME_DARK) {
+            ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
+            advance_ms(st, app, 40);
+        }
+
+        /* 2. Contents button: the reader slides up off Contents. */
+        memset(&s, 0, sizeof(s));
+        s.kind = RA_TR_CONTENTS;
+        s.push = 0;
+        sb_path(st, s.before, sizeof(s.before), "reader_rest");
+        sb_path(st, s.mid, sizeof(s.mid), "mid");
+        sb_path(st, s.after, sizeof(s.after), "after");
+        app_screenshot(app, s.before);
+        sb_tap(app, ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE));
+        snprintf(what, sizeof(what), "%s Contents open", tn);
+        st_check(st, ra_ui_drawer_open(ui), "%s: Contents is open at once (state), pixels settle", what);
+        snprintf(g, sizeof(g), "a2_f11b_contents_open_mid_%s", tn);
+        if(sb_catch(st, app, &s, g, what)) { sb_check_slide(st, &s, RA_UI_H, what); kinds_done[2]++; }
+
+        /* 3. Contents Back: the reader comes back down. */
+        char contents_rest[1600];
+        sb_path(st, contents_rest, sizeof(contents_rest), "contents_rest");
+        app_screenshot(app, contents_rest);
+        memset(&s, 0, sizeof(s));
+        s.kind = RA_TR_CONTENTS;
+        s.push = 1;
+        snprintf(s.before, sizeof(s.before), "%s", contents_rest);
+        sb_path(st, s.mid, sizeof(s.mid), "mid");
+        sb_path(st, s.after, sizeof(s.after), "after");
+        sb_tap(app, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE));
+        snprintf(what, sizeof(what), "%s Contents Back", tn);
+        st_check(st, !ra_ui_drawer_open(ui), "%s: Contents closed at once", what);
+        snprintf(g, sizeof(g), "a3_f11b_contents_back_mid_%s", tn);
+        if(sb_catch(st, app, &s, g, what)) sb_check_slide(st, &s, RA_UI_H, what);
+
+        /* 4. A chapter row: the reader comes down on the new chapter. */
+        sb_tap(app, ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE));
+        advance_ms(st, app, 260);
+        int ch0 = app_chapter_index(app);
+        int want_ch = ch0 == 0 ? 1 : 0;
+        lv_obj_t *crow = ra_ui_button(ui, RA_UI_BTN_CHAPTER_BASE + want_ch);
+        if(crow) {
+            lv_obj_scroll_to_view(crow, LV_ANIM_OFF);
+            advance_ms(st, app, 20);
+        }
+        memset(&s, 0, sizeof(s));
+        s.kind = RA_TR_CONTENTS;
+        s.push = 1;
+        sb_path(st, s.before, sizeof(s.before), "contents_rest");
+        sb_path(st, s.mid, sizeof(s.mid), "mid");
+        sb_path(st, s.after, sizeof(s.after), "after");
+        app_screenshot(app, s.before);
+        sb_tap(app, crow);
+        snprintf(what, sizeof(what), "%s chapter %d from Contents", tn, want_ch + 1);
+        st_check(st, app_chapter_index(app) == want_ch && !ra_ui_drawer_open(ui), "%s: the chapter switched and Contents closed at once", what);
+        snprintf(g, sizeof(g), "a4_f11b_chapter_mid_%s", tn);
+        if(sb_catch(st, app, &s, g, what)) sb_check_slide(st, &s, RA_UI_H, what);
+
+        /* 5. Gear: the reader slides down off Settings; Settings Back. */
+        memset(&s, 0, sizeof(s));
+        s.kind = RA_TR_SETTINGS;
+        s.push = 0;
+        sb_path(st, s.before, sizeof(s.before), "reader_rest");
+        sb_path(st, s.mid, sizeof(s.mid), "mid");
+        sb_path(st, s.after, sizeof(s.after), "after");
+        app_screenshot(app, s.before);
+        sb_tap(app, ra_ui_button(ui, RA_UI_BTN_SETTINGS));
+        snprintf(what, sizeof(what), "%s Settings open", tn);
+        st_check(st, ra_ui_settings_open(ui), "%s: Settings open at once", what);
+        snprintf(g, sizeof(g), "a5_f11b_settings_open_mid_%s", tn);
+        if(sb_catch(st, app, &s, g, what)) { sb_check_slide(st, &s, RA_UI_H, what); kinds_done[3]++; }
+        memset(&s, 0, sizeof(s));
+        s.kind = RA_TR_SETTINGS;
+        s.push = 1;
+        sb_path(st, s.before, sizeof(s.before), "settings_rest");
+        sb_path(st, s.mid, sizeof(s.mid), "mid");
+        sb_path(st, s.after, sizeof(s.after), "after");
+        app_screenshot(app, s.before);
+        sb_tap(app, ra_setpanel_back(ra_ui_settings_panel(ui)));
+        snprintf(what, sizeof(what), "%s Settings Back", tn);
+        st_check(st, !ra_ui_settings_open(ui), "%s: Settings closed at once", what);
+        snprintf(g, sizeof(g), "a6_f11b_settings_back_mid_%s", tn);
+        if(sb_catch(st, app, &s, g, what)) sb_check_slide(st, &s, RA_UI_H, what);
+
+        /* 6. In-text figure row: the viewer zooms out of it; Back zooms in. */
+        int slot = -1;
+        int ms = fg_find_marker(app, &slot);
+        if(ms >= 0) {
+            ra_ui_scroll_to_sentence(ui, ms);
+            advance_ms(st, app, 400);
+        }
+        memset(&s, 0, sizeof(s));
+        s.kind = RA_TR_ZOOM;
+        s.push = 1;
+        sb_path(st, s.before, sizeof(s.before), "reader_fig_rest");
+        sb_path(st, s.mid, sizeof(s.mid), "mid");
+        sb_path(st, s.after, sizeof(s.after), "viewer_rest");
+        snprintf(what, sizeof(what), "%s figure zoom from its row", tn);
+        if(st_check(st, ms >= 0 && ra_ui_figure_row_area(ui, ms, &s.row), "%s: the figure row is on screen", what)) {
+            app_screenshot(app, s.before);
+            ptr_tap(app, 120, (s.row.y1 + s.row.y2) / 2);
+            st_check(st, app_figure(app) != NULL && lv_obj_has_flag(ra_ui_root(ui), LV_OBJ_FLAG_HIDDEN), "%s: the viewer is open at once", what);
+            snprintf(g, sizeof(g), "a7_f11b_figure_zoom_mid_%s", tn);
+            /* Inside the rect only the viewer's bar is compared: the figure
+             * streams in after the snapshot. */
+            if(sb_catch(st, app, &s, g, what)) { sb_check_zoom(st, &s, RA_W_BAR_H - 2, what); kinds_done[4]++; }
+            fg_wait_loaded(st, app, 2000);
+            advance_ms(st, app, 40);
+            lv_area_t row = s.row;
+            memset(&s, 0, sizeof(s));
+            s.kind = RA_TR_ZOOM;
+            s.push = 0;
+            s.row = row;
+            sb_path(st, s.before, sizeof(s.before), "viewer_rest");
+            sb_path(st, s.mid, sizeof(s.mid), "mid");
+            sb_path(st, s.after, sizeof(s.after), "after");
+            app_screenshot(app, s.before);
+            ra_figure_t *fig = app_figure(app);
+            if(fig) cf_tap_obj(app, ra_figure_back_button(fig), -1);
+            lv_timer_handler();      /* the host closes on its async call */
+            snprintf(what, sizeof(what), "%s figure Back zooms into its row", tn);
+            st_check(st, app_figure(app) == NULL && !lv_obj_has_flag(ra_ui_root(ui), LV_OBJ_FLAG_HIDDEN), "%s: the viewer is closed at once", what);
+            snprintf(g, sizeof(g), "a8_f11b_figure_back_mid_%s", tn);
+            if(sb_catch(st, app, &s, g, what)) sb_check_zoom(st, &s, RA_UI_H, what);
+        }
+
+        /* 7. A Contents figure row: the viewer comes in from the right; its
+         * Back slides it off over Contents. */
+        sb_tap(app, ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE));
+        advance_ms(st, app, 260);
+        lv_obj_t *frow = ra_ui_button(ui, RA_UI_BTN_FIGURE_ROW0);
+        if(frow) {
+            lv_obj_scroll_to_view(frow, LV_ANIM_OFF);
+            advance_ms(st, app, 20);
+        }
+        memset(&s, 0, sizeof(s));
+        s.kind = RA_TR_LIBRARY;
+        s.push = 1;
+        sb_path(st, s.before, sizeof(s.before), "contents_rest");
+        sb_path(st, s.mid, sizeof(s.mid), "mid");
+        sb_path(st, s.after, sizeof(s.after), "viewer_rest");
+        app_screenshot(app, s.before);
+        sb_tap(app, frow);
+        snprintf(what, sizeof(what), "%s Contents figure", tn);
+        snprintf(g, sizeof(g), "a9_f11b_contents_figure_mid_%s", tn);
+        if(sb_catch(st, app, &s, g, what)) sb_check_slide(st, &s, RA_W_BAR_H - 2, what);
+        fg_wait_loaded(st, app, 2000);
+        advance_ms(st, app, 40);
+        memset(&s, 0, sizeof(s));
+        s.kind = RA_TR_LIBRARY;
+        s.push = 0;
+        sb_path(st, s.before, sizeof(s.before), "viewer_rest");
+        sb_path(st, s.mid, sizeof(s.mid), "mid");
+        sb_path(st, s.after, sizeof(s.after), "after");
+        app_screenshot(app, s.before);
+        {
+            ra_figure_t *fig = app_figure(app);
+            if(fig) cf_tap_obj(app, ra_figure_back_button(fig), -1);
+            lv_timer_handler();
+        }
+        snprintf(what, sizeof(what), "%s Contents figure Back", tn);
+        st_check(st, app_figure(app) == NULL && ra_ui_drawer_open(ui), "%s: back on Contents at once", what);
+        snprintf(g, sizeof(g), "aa_f11b_contents_figure_back_mid_%s", tn);
+        if(sb_catch(st, app, &s, g, what)) sb_check_slide(st, &s, RA_UI_H, what);
+        sb_tap(app, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE));
+        advance_ms(st, app, 260);
+
+        /* 8. Reader Back: it slides off to the right over the Library. */
+        memset(&s, 0, sizeof(s));
+        s.kind = RA_TR_LIBRARY;
+        s.push = 0;
+        sb_path(st, s.before, sizeof(s.before), "reader_rest");
+        sb_path(st, s.mid, sizeof(s.mid), "mid");
+        sb_path(st, s.after, sizeof(s.after), "lib_rest");
+        app_screenshot(app, s.before);
+        sb_tap(app, ra_ui_button(ui, RA_UI_BTN_LIBRARY));
+        snprintf(what, sizeof(what), "%s reader Back", tn);
+        st_check(st, app_library_in_library(app), "%s: the Library is back at once", what);
+        snprintf(g, sizeof(g), "ab_f11b_back_mid_%s", tn);
+        if(sb_catch(st, app, &s, g, what)) sb_check_slide(st, &s, RA_UI_H, what);
+
+        /* 9. Library gear and its Back. */
+        lv_obj_t *gear = app_library_settings_button(app);
+        memset(&s, 0, sizeof(s));
+        s.kind = RA_TR_SETTINGS;
+        s.push = 0;
+        sb_path(st, s.before, sizeof(s.before), "lib_rest");
+        sb_path(st, s.mid, sizeof(s.mid), "mid");
+        sb_path(st, s.after, sizeof(s.after), "libset_rest");
+        app_screenshot(app, s.before);
+        sb_tap(app, gear);
+        snprintf(what, sizeof(what), "%s Library Settings", tn);
+        snprintf(g, sizeof(g), "ac_f11b_library_settings_mid_%s", tn);
+        if(sb_catch(st, app, &s, g, what)) sb_check_slide(st, &s, RA_UI_H, what);
+        lv_obj_t *lsb = app_library_setpanel(app) ? ra_setpanel_back(app_library_setpanel(app)) : NULL;
+        memset(&s, 0, sizeof(s));
+        s.kind = RA_TR_SETTINGS;
+        s.push = 1;
+        sb_path(st, s.before, sizeof(s.before), "libset_rest");
+        sb_path(st, s.mid, sizeof(s.mid), "mid");
+        sb_path(st, s.after, sizeof(s.after), "after");
+        app_screenshot(app, s.before);
+        sb_tap(app, lsb);
+        snprintf(what, sizeof(what), "%s Library Settings Back", tn);
+        snprintf(g, sizeof(g), "ad_f11b_library_settings_back_mid_%s", tn);
+        if(sb_catch(st, app, &s, g, what)) sb_check_slide(st, &s, RA_UI_H, what);
+        if(t == 0 && gear) {
+            /* The dark pass: Dark chosen on the Library's own panel with real
+             * taps (Instant for this one round trip). */
+            ra_trans_set_enabled(0);
+            sb_tap(app, gear);
+            lv_obj_t *dk = app_library_setpanel(app) ?
+                ra_setpanel_segment(app_library_setpanel(app), RA_UI_BTN_SET_DARK - RA_UI_BTN_SET_LIGHT) : NULL;
+            sb_tap(app, dk);
+            sb_tap(app, lsb);
+            ra_trans_set_enabled(1);
+            advance_ms(st, app, 40);
+            st_check(st, ra_theme_get() == RA_THEME_DARK && !ra_trans_active(), "Dark chosen on the Library's panel");
+        }
+        advance_ms(st, app, 40);
+        timers_round[t] = tr_timer_count();
+    }
+    st_check(st, kinds_done[1] == 2 && kinds_done[2] == 2 && kinds_done[3] == 2 && kinds_done[4] == 2,
+             "every kind played in both themes (Library %d, Contents %d, Settings %d, Zoom %d)", kinds_done[1], kinds_done[2],
+             kinds_done[3], kinds_done[4]);
+    if(timers0 >= 0) st_out(st, "    timers: %d at the first open, %d now", timers0, tr_timer_count());
+    st_check(st, app_library_in_library(app) && timers_round[0] > 0 && timers_round[1] == timers_round[0] &&
+                     lv_anim_count_running() == 0,
+             "back in the Library after each full round: %d then %d timers, no animation left (%d)",
+             timers_round[0], timers_round[1], (int)lv_anim_count_running());
+
+    /* 10. Instant: no overlay anywhere, the same switches. */
+    {
+        ra_trans_set_enabled(0);
+        sb_tap(app, app_library_row(app, 0));
+        st_check(st, !ra_trans_active() && !app_library_in_library(app), "Instant: the Library row opens the reader with no overlay");
+        ra_ui_t *ui = ui_of(app);
+        if(ui) {
+            ra_ui_choose_setting(ui, RA_UI_SET_TRANS, RA_TRANS_INSTANT);
+            sb_tap(app, ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE));
+            st_check(st, !ra_trans_active() && ra_ui_drawer_open(ui), "Instant: Contents opens with no overlay");
+            sb_tap(app, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE));
+            st_check(st, !ra_trans_active() && !ra_ui_drawer_open(ui), "Instant: Contents Back with no overlay");
+            ra_ui_choose_setting(ui, RA_UI_SET_TRANS, RA_TRANS_SLIDE);
+            st_check(st, ra_trans_enabled(), "Slide again enables played transitions");
+        }
+    }
+
+    /* 11. The lead guard: refused at a low lead, snapped when it drops. */
+    {
+        ra_ui_t *ui = ui_of(app);
+        ra_trans_env_t env = env0;
+        env.lead_ms = tr_test_lead;
+        ra_trans_set_env(&env);
+        s_tr_lead = 120;
+        uint32_t low0 = ra_trans_count(RA_TR_OUT_LOW_LEAD);
+        if(ui) sb_tap(app, ra_ui_button(ui, RA_UI_BTN_SETTINGS));
+        st_check(st, ui && !ra_trans_active() && ra_ui_settings_open(ui) && ra_trans_count(RA_TR_OUT_LOW_LEAD) == low0 + 1,
+                 "low lead: the gear opens Settings at once, no overlay (refused)");
+        s_tr_lead = 2000;
+        if(ui) sb_tap(app, ra_setpanel_back(ra_ui_settings_panel(ui)));
+        st_check(st, ra_trans_active(), "healthy lead: Settings Back plays");
+        advance_ms(st, app, 40);
+        s_tr_lead = 150;
+        advance_ms(st, app, 20);
+        st_check(st, !ra_trans_active() && ra_trans_last()->outcome == RA_TR_OUT_SNAP_LEAD && ra_trans_bytes_held() == 0 &&
+                     ui && !ra_ui_settings_open(ui),
+                 "lead drop mid-flight: snapped to the end, freed (outcome %d)", ra_trans_last()->outcome);
+        ra_trans_set_env(&env0);
+        s_tr_lead = -1;
+    }
+
+    /* 12. Cost per kind on this machine (one of each, real clock). */
+    {
+        ra_ui_t *ui = ui_of(app);
+        ra_trans_env_t env = env0;
+        env.now_us = tr_real_us;
+        ra_trans_set_env(&env);
+        struct { const char *name; int btn; int back; } k[3] = {
+            { "contents", RA_UI_BTN_DRAWER_TOGGLE, RA_UI_BTN_DRAWER_DONE },
+            { "settings", RA_UI_BTN_SETTINGS, -1 },
+            { "library", RA_UI_BTN_LIBRARY, -1 },
+        };
+        for(int i = 0; ui && i < 3; i++) {
+            sb_tap(app, ra_ui_button(ui, k[i].btn));
+            advance_ms(st, app, 260);
+            const ra_trans_stats_t *ls = ra_trans_last();
+            st_out(st, "    F11b mock cost %s: snapshots %.2f ms, %u frames, blit avg %u us worst %u us", k[i].name,
+                   ls->snap_us / 1000.0, (unsigned)ls->frames, ls->blit_parts ? (unsigned)(ls->blit_us_sum / ls->blit_parts) : 0,
+                   (unsigned)ls->blit_us_max);
+            if(k[i].back >= 0) sb_tap(app, ra_ui_button(ui, k[i].back));
+            else if(k[i].btn == RA_UI_BTN_SETTINGS) sb_tap(app, ra_setpanel_back(ra_ui_settings_panel(ui)));
+            advance_ms(st, app, 260);
+        }
+        ra_trans_set_env(&env0);
+    }
+    ra_theme_set(RA_THEME_LIGHT);
+    ptr_detach();
+    app_destroy(app);
+    st_check(st, !ra_trans_active() && ra_trans_bytes_held() == 0, "nothing held after the app is gone");
+    st_step_end(st, id, fb, NULL, "played: %u done, %u snapped, %u refused (lead)", (unsigned)ra_trans_count(RA_TR_OUT_DONE),
+                (unsigned)ra_trans_count(RA_TR_OUT_SNAP_LEAD), (unsigned)ra_trans_count(RA_TR_OUT_LOW_LEAD));
 }
 
 /* ---- F12: the vertical scrolling reader -------------------------------- */
@@ -7003,6 +7541,9 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* ---------------- Phase R: F12 vertical scrolling reader ---------------- */
     step_scroll(&st, &base);
+
+    /* ---------------- Phase S: F11b slides everywhere ---------------- */
+    step_slides_everywhere(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);

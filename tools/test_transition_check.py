@@ -54,6 +54,36 @@ class TransitionCheckTests(unittest.TestCase):
             trace.write_text(trace.read_text().replace("0x190", "0x18f"))
             self.assertEqual(check.main(args), 1)
 
+    def test_played(self):
+        # F11b: a played zoom PUSH (bits 8..11 = 2), all settle frames, with
+        # its switch time; then a played Library BACK.
+        rows = [("RATRANS", 0x00140214, 640), ("RAFPS", 4, 50),
+                ("RAFPSA", (20 << 16) | 4, 60), ("RAFPSB", 7600, 10400),
+                ("RATRSW", 0x204, 8184),
+                ("RATRANS", 0x00110111, 650), ("RAFPS", 3, 34),
+                ("RAFPSA", (17 << 16) | 3, 40), ("RAFPSB", 3400, 4500),
+                ("RATRSW", 0x101, 3249)]
+        zoom, back = check.slides(rows)
+        self.assertEqual((zoom["kind"], zoom["play"], zoom["switch_us"]), (4, 2, 8184))
+        self.assertEqual(zoom["fps"], 60.0)
+        self.assertEqual((back["play"], back["switch_us"], back["drag_count"]), (1, 3249, 0))
+        bad = ([*rows[:4], *rows[5:]],                                  # no switch time
+               [*rows[:4], ("RATRSW", 0x104, 8184), *rows[5:]],         # wrong play
+               [("RATRANS", 0x00140224, 640), *rows[1:]],               # played spring
+               [("RATRANS", 0x00140014, 640), *rows[1:4], *rows[5:]],   # dragged zoom
+               [*rows[:5], ("RATRDRAG", 0, 1), *rows[5:]],              # drag on a played one
+               [("RATRANS", 0x00140314, 640), *rows[1:4], ("RATRSW", 0x304, 1), *rows[5:]],
+               [*sample(), ("RATRSW", 0x01, 1)])                        # switch on a drag
+        for r in bad:
+            with self.subTest(rows=r), self.assertRaises(ValueError):
+                check.slides(r)
+        with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()) as out:
+            trace = Path(td) / "trace"
+            trace.write_text("".join(f"{k} 0x{a:x} 0x{b:x}\n" for k, a, b in rows))
+            self.assertEqual(check.main([str(trace), "--silent", "--expect", "2"]), 0)
+        self.assertIn("Zoom     push", out.getvalue())
+        self.assertIn("Library  back", out.getvalue())
+
     def test_pixels(self):
         # Even an otherwise valid RGB565 pixel cannot change in the
         # translated reader. A dimmed white component cannot equal 255.

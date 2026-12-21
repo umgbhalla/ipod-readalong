@@ -437,6 +437,15 @@ typedef struct {
 } ra_ui_swipe_stats_t;
 /* F11: 1 while this reader's press drags an interactive transition. */
 int ra_ui_sliding(const ra_ui_t *ui);
+
+/* F11b: close the figure viewer with a played transition: zoom back into
+ * the row it opened from (when that row is on screen), else slide it off to
+ * the right. close(ctx) is the host's real close (returns 1 when a viewer
+ * closed); it always runs, at once with Instant, a low lead or no memory.
+ * Returns 1 while the overlay animates. */
+int ra_ui_close_figure(ra_ui_t *ui, int (*close)(void *ctx), void *ctx);
+/* F11b: the visible part of a column row on screen (the zoom's start). */
+int ra_ui_figure_row_area(const ra_ui_t *ui, int sentence, lv_area_t *out);
 void ra_ui_swipe_stats(const ra_ui_t *ui, ra_ui_swipe_stats_t *out);
 
 /* Contents Figures section: the host's list changed (more figures known).

@@ -31,8 +31,9 @@
  *
  * Trace (env trace) at the end of each transition that started or was
  * refused:
- *   RATRANS  a = kind | outcome << 4 | snapshot ms << 16, b = min lead ms
- *                (0xffffffff when no audio played)
+ *   RATRANS  a = kind | outcome << 4 | play << 8 | snapshot ms << 16,
+ *                b = min lead ms (0xffffffff when no audio played);
+ *                play 0 finger drag, 1 played BACK, 2 played PUSH (F11b)
  *   RAFPS    a = frames drawn, b = ms from the first to the last frame
  *   RAFPSA   a = settle frames | worst settle frame gap ms << 16, b = settle ms
  *   RAFPSB   a = average overlay draw us, b = slowest overlay draw us
@@ -43,6 +44,8 @@
  *   RATRFREE a = bytes released at unload, b = heap free after release
  *   RATRHEAP a = heap free before the snapshots, b = heap free after they
  *                were freed (env heap_free; 0 when unknown)
+ *   RATRSW   a = kind | play << 8, b = us the owner's switch took between
+ *                the two snapshots (played transitions only, F11b)
  *
  * Portability: lvgl.h + LVGL's private draw headers, no libc.
  */
@@ -75,6 +78,19 @@ extern "C" {
 #define RA_TR_LIBRARY   1   /* right from the left edge: reader slides right over the Library */
 #define RA_TR_CONTENTS  2   /* up from the bottom strip: reader slides up over Contents */
 #define RA_TR_SETTINGS  3   /* down from the top bar: reader slides down over Settings */
+#define RA_TR_ZOOM      4   /* F11b, played only: the figure viewer grows from its row */
+
+/* F11b played transitions (no finger): ra_trans_play / ra_trans_zoom.
+ *   RA_TR_PLAY_BACK  the current screen leaves along kind's direction and
+ *                    uncovers the new one underneath (the picture of a
+ *                    completed edge swipe: Back, Contents / Settings open);
+ *   RA_TR_PLAY_PUSH  the reverse: the new screen comes in over the current
+ *                    one (Library -> reader, Contents -> chapter, Done).
+ * For RA_TR_ZOOM, PUSH grows the new screen out of a rect (the row) and
+ * BACK shrinks the current one back into it. RATRANS a bits 8..11 carry
+ * 0 for a finger drag, 1 BACK, 2 PUSH. */
+#define RA_TR_PLAY_BACK 0
+#define RA_TR_PLAY_PUSH 1
 
 /* Outcomes (RATRANS a bits 4..7). */
 #define RA_TR_OUT_NONE       0
@@ -112,13 +128,15 @@ typedef struct {
     uint32_t settle_frames;  /* frames drawn while settling after the release */
     uint32_t settle_ms;
     uint32_t worst_gap_ms;   /* worst gap between settle frames */
-    uint32_t snap_us;        /* both snapshots rendered */
+    uint32_t snap_us;        /* both snapshots rendered (not the switch) */
     uint32_t heap_before;    /* env heap_free before the snapshots */
     uint32_t heap_during;    /* ... while they were held */
     uint32_t heap_after;     /* ... after they were freed */
     uint32_t bytes;          /* bytes held during the gesture */
     int32_t min_lead_ms;     /* lowest lead seen, -1 when no audio */
     int max_offset;          /* furthest the screen moved (px) */
+    int play;                /* 0 finger drag, 1 played BACK, 2 played PUSH */
+    uint32_t switch_us;      /* played: the owner's switch between the snapshots */
     uint32_t blit_parts;     /* overlay draws (a frame can be several parts) */
     uint32_t blit_us_sum;    /* time spent drawing them */
     uint32_t blit_us_max;    /* the slowest one */
@@ -156,6 +174,37 @@ int ra_trans_release(void);
 /* Pure decision used by ra_trans_release: completes when travel >= dist/3,
  * or when the forward speed is >= RA_TR_FLING_PX_S after RA_TR_FLING_MIN_PX. */
 int ra_trans_commits(int kind, int travel, int speed_px_s);
+
+/* F11b: the owner's real switch, run once inside a played transition between
+ * the two snapshots. Returns nonzero when the screen changed (0: nothing to
+ * animate, e.g. the book failed to open). It may destroy the caller's UI. */
+typedef int (*ra_trans_switch_fn)(void *ctx);
+
+/* Settings > Transitions: 1 Slide (default), 0 Instant. Played transitions
+ * then just switch. (Edge drags read the reader's own setting.) */
+void ra_trans_set_enabled(int on);
+int ra_trans_enabled(void);
+
+/* Play a slide of kind (RA_TR_LIBRARY / CONTENTS / SETTINGS) in direction
+ * push (RA_TR_PLAY_*): snapshot the screen, sw(ctx) (always called exactly
+ * once, also when refused), snapshot again, then settle over
+ * RA_TR_SETTLE_MAX_MS with the same blit, dim, shadow and lead guard as a
+ * drag. The lead is checked before the switch and again after it (a switch
+ * that restarts the audio leaves it instant). Returns 1 when the overlay
+ * animates, 0 when the switch was instant (disabled, low lead, no memory,
+ * nothing changed). A play inside a running switch just switches. */
+int ra_trans_play(int kind, int push, lv_obj_t *screen, ra_trans_switch_fn sw, void *ctx);
+
+/* The figure viewer zoom: push grows the new screen from row (screen
+ * coordinates) to full size over the dimmed current one; back shrinks the
+ * current screen into row over the new one. row NULL plays a Library-axis
+ * slide instead. Same return and guard as ra_trans_play. */
+int ra_trans_zoom(int push, const lv_area_t *row, lv_obj_t *screen, ra_trans_switch_fn sw, void *ctx);
+
+/* The kind of the played transition whose switch is running right now
+ * (between its two snapshots), else RA_TR_NONE. The owner can defer work
+ * that would only delay the first frame (a position write). */
+int ra_trans_switching(void);
 
 /* Keep the overlay above whatever the switch showed. */
 void ra_trans_raise(void);

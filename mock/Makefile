@@ -164,6 +164,9 @@ $(BUILD)/test-contents: $(OBJ)/test_contents.o $(CORE_OBJS) $(UI_OBJS) $(LVLIB)
 $(BUILD)/test-transition: $(OBJ)/test_transition.o $(OBJ)/ui_ra_transition.o $(LVLIB)
 	$(CC) $^ -lm -o $@
 
+$(BUILD)/test-slides: $(OBJ)/test_slides.o $(OBJ)/ui_ra_transition.o $(LVLIB)
+	$(CC) $^ -lm -o $@
+
 # Optional full-book replay. Use an existing segmented package, never a device.
 SPEED ?= 100
 APP_DIR := $(REPO_DIR)/app
@@ -185,9 +188,10 @@ book-soak: $(BUILD)/test-book
 book-pages: $(BUILD)/test-book
 	@cd "$(PKG)" && "$(BUILD)/test-book" pages
 
-selftest: $(BIN) $(BUILD)/test-contents $(BUILD)/test-transition
+selftest: $(BIN) $(BUILD)/test-contents $(BUILD)/test-transition $(BUILD)/test-slides
 	$(BUILD)/test-contents
 	$(BUILD)/test-transition
+	$(BUILD)/test-slides
 	@mkdir -p "$(SANDBOX)" "$(MOCK_DIR)/evidence/raw"
 	$(BIN) --selftest --package "$(PKG)" --figures-package "$(FIGPKG)" --inline-package "$(INLPKG)" --evidence-dir "$(MOCK_DIR)/evidence/raw" --sandbox "$(SANDBOX)"
 

@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
-"""Grade F11 slide completion times and the accompanying playback trace."""
+"""Grade F11 slide completion times and the accompanying playback trace.
+
+F11b adds played transitions (a button, not a finger): RATRANS a bits 8..11
+are 0 for a drag, 1 for a played BACK and 2 for a played PUSH, kind 4 is the
+figure viewer's zoom from its row (played only), and RATRSW (a = kind |
+play << 8, b = microseconds in the screen switch) follows each played one.
+A played transition always ends done (outcome 1).
+"""
 import argparse
 from pathlib import Path
 
 import trace_check
 
-KINDS = {1: "Library", 2: "Contents", 3: "Settings"}
+KINDS = {1: "Library", 2: "Contents", 3: "Settings", 4: "Zoom"}
 OUTCOMES = {1: "open", 2: "return", 3: "lead-drop", 4: "allocation",
             5: "low-lead", 6: "abort"}
-TIMINGS = {"RAFPS", "RAFPSA", "RAFPSB", "RAFPSC", "RAFPSD", "RATRDRAG"}
+PLAYS = {1: "back", 2: "push"}
+TIMINGS = {"RAFPS", "RAFPSA", "RAFPSB", "RAFPSC", "RAFPSD", "RATRDRAG", "RATRSW"}
 
 
 def rate(count, span_us):
@@ -22,8 +30,9 @@ def slides(entries):
         if tag == "RATRSTEP":
             steps.append((a, b & 0xffff, b >> 16))
         elif tag == "RATRANS":
-            groups.append(dict(kind=a & 15, outcome=(a >> 4) & 15, snap_ms=a >> 16,
-                               lead=None if b == 0xffffffff else b, steps=steps))
+            groups.append(dict(kind=a & 15, outcome=(a >> 4) & 15, play=(a >> 8) & 15,
+                               snap_ms=a >> 16, lead=None if b == 0xffffffff else b,
+                               steps=steps))
             steps = []
         elif tag in TIMINGS:
             if not groups or tag in groups[-1]:
@@ -36,6 +45,13 @@ def slides(entries):
     for g in groups:
         if g["kind"] not in KINDS or g["outcome"] not in (1, 2):
             raise ValueError(f"slide {g['kind']} ended with {OUTCOMES.get(g['outcome'], 'unknown')}")
+        if g["play"]:
+            if g["play"] not in PLAYS or g["outcome"] != 1 or "RATRDRAG" in g:
+                raise ValueError(f"played slide {g['kind']} not a finished push or back")
+            if g.get("RATRSW", (None,))[0] != g["kind"] | g["play"] << 8:
+                raise ValueError("played slide without its switch time")
+        elif g["kind"] == 4 or "RATRSW" in g:
+            raise ValueError("zoom or switch time on a dragged slide")
         if not {"RAFPS", "RAFPSA", "RAFPSB"} <= g.keys():
             raise ValueError("incomplete slide counters")
         n, ms = g["RAFPS"]
@@ -54,6 +70,7 @@ def slides(entries):
                                              or (settle > 1) != bool(settle_span)))):
             raise ValueError("inconsistent drag, settle or gap time")
         g.update(count=n, direct=direct, drag_count=n - settle, worst=worst,
+                 switch_us=g.get("RATRSW", (0, None))[1],
                  fps=rate(n, span), drag_fps=rate(n - settle, drag_span),
                  settle_fps=rate(settle, settle_span))
         if g["steps"]:
@@ -87,14 +104,16 @@ def main(argv=None):
         entries, header, _ = trace_check.load(args.trace)
         groups = slides(entries)
         print("Target   Action  Lead_ms Snap_ms Frames App_fps Drag_fps Settle_fps "
-              "Avg_us Max_us Gap_us")
+              "Avg_us Max_us Gap_us Switch_us")
         problems = []
         for g in groups:
             name = KINDS[g["kind"]]
             avg, peak = g["RAFPSB"]
-            print(f"{name:8} {OUTCOMES[g['outcome']]:6} {str(g['lead']):>8} {g['snap_ms']:7} "
+            action = PLAYS[g["play"]] if g["play"] else OUTCOMES[g["outcome"]]
+            switch = "-" if g["switch_us"] is None else str(g["switch_us"])
+            print(f"{name:8} {action:6} {str(g['lead']):>8} {g['snap_ms']:7} "
                   f"{g['count']:6} {g['fps']:7.2f} {show(g['drag_fps']):>8} "
-                  f"{show(g['settle_fps']):>10} {avg:6} {peak:6} {str(g['worst']):>6}")
+                  f"{show(g['settle_fps']):>10} {avg:6} {peak:6} {str(g['worst']):>6} {switch:>9}")
             if g["lead"] is None and not args.silent:
                 problems.append(f"{name} has no measured audio lead")
             if g["lead"] is not None and g["lead"] < 400:

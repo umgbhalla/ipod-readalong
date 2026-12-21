@@ -208,6 +208,7 @@ static uint32_t s_fig_max_us;
 static ra_figure_pace_t s_fig_pace;
 static int s_fig_pace_logged;      /* first skip of each kind traced per load */
 static uint32_t s_fig_refill_skips; /* frames skipped while the refill pump held the engine */
+static int s_fig_wait;              /* F11b: the first load waits for the slide's snapshots */
 
 typedef void (*fig_fobj_open_fn) (void *o, const char *path, int a2, int a3,
                                   uint32_t a4, uint32_t a5, void *a6);
@@ -430,6 +431,7 @@ static void fig_close_now(void)
     uint32_t held = s_fig_px_bytes + s_fig_need + (s_fig_view ? (uint32_t)RA_FIG_VIEW_BYTES : 0u);
     ra_figure_destroy(s_fig);            /* the image goes before its pixels */
     s_fig = 0;
+    s_fig_wait = 0;
     fig_free_all();
     s_fig_pinching = 0;
     memset(&s_fig_dsc, 0, sizeof s_fig_dsc);
@@ -437,13 +439,15 @@ static void fig_close_now(void)
     hb_trace_log("RAFIG", 0x05000000u | fig_kb(held), hb_os_heap_largest());
 }
 
-static void fig_close_async(void *p) { (void)p; fig_close_now(); }
+static int fig_close_sw(void *p) { (void)p; int had = s_fig != 0; fig_close_now(); return had; }
+/* F11b: Back zooms the viewer into its row (or slides it off). */
+static void fig_close_async(void *p) { (void)p; if (s_fig) ra_ui_close_figure(s_ui, fig_close_sw, NULL); }
 static void fig_cb_close(void *ctx) { (void)ctx; lv_async_call(fig_close_async, NULL); }
 
 static void fig_cb_want_detail(void *ctx)
 {
     (void)ctx;
-    if (!s_fig || !s_fig_cur.file2x[0] || s_fig_load) return;
+    if (!s_fig || !s_fig_cur.file2x[0] || s_fig_load || s_fig_wait) return;
     fig_start_load(s_fig_cur.file2x, s_fig_cur.w2, s_fig_cur.h2, 1);
 }
 
@@ -706,6 +710,14 @@ static void cb_open_book_figure(void *ctx, int index)
     open_fig_meta(&s_bfig[index].meta, s_bfig[index].number, index, -1);
 }
 
+/* The viewer's first (Fit) load; a failure shows in the viewer. */
+static void fig_load_first(void)
+{
+    int rc = fig_start_load(s_fig_cur.file, s_fig_cur.w, s_fig_cur.h, 0);
+    if (rc == -1) ra_figure_set_message(s_fig, "Not enough memory for this figure");
+    else if (rc != 0) ra_figure_set_message(s_fig, "Could not read this figure");
+}
+
 static void open_fig_meta(const fig_meta_t *meta, int number, int slot, int sentence)
 {
     if (s_fig) fig_close_now();
@@ -728,9 +740,11 @@ static void open_fig_meta(const fig_meta_t *meta, int number, int slot, int sent
     }
     if (s_ui) lv_obj_add_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN);
     hb_trace_log("RAFIG", 0x01000000u | ((uint32_t)slot << 16) | (uint32_t)(sentence & 0xffff), hb_os_heap_largest());
-    int rc = fig_start_load(s_fig_cur.file, s_fig_cur.w, s_fig_cur.h, 0);
-    if (rc == -1) ra_figure_set_message(s_fig, "Not enough memory for this figure");
-    else if (rc != 0) ra_figure_set_message(s_fig, "Could not read this figure");
+    /* F11b: opened inside a slide or zoom, its two snapshots are still
+     * held: the figure's block is taken (and its heap checked) once they
+     * are freed, and nothing streams under the moving frames. */
+    s_fig_wait = ra_trans_bytes_held() != 0;
+    if (!s_fig_wait) fig_load_first();
     s_fig_touch_seq = (hb_shared && hb_shared->touch_snap.magic == HB_TOUCH_SNAP_MAGIC) ? hb_shared->touch_snap.seq : 0;
     s_fig_pinching = 0;
     s_fig_touch_timer = lv_timer_create(fig_touch_cb, 33, NULL);
@@ -955,7 +969,8 @@ static void save_position_file(const char *reason)
     char path[128];
     state_path_for(be->id, path, sizeof path);
     if (reason && !strcmp(reason, "library") && fresh && audio.playing &&
-        ra_trans_kind() == RA_TR_LIBRARY && !ra_trans_dragging()) {
+        ((ra_trans_kind() == RA_TR_LIBRARY && !ra_trans_dragging()) ||
+         ra_trans_switching() == RA_TR_LIBRARY)) {
         memcpy(s_slide_save.path, path, strlen(path) + 1);
         memcpy(s_slide_save.data, buf, (size_t)n);
         s_slide_save.bytes = (uint32_t)n;
@@ -1587,6 +1602,13 @@ static void on_frame(void)
         }
     }
     on_frame_work();
+    /* F11/F11b: no file streams while a slide's frames are being drawn. */
+    if (ra_trans_active()) return;
+    if (s_fig_wait && s_fig && !ra_trans_bytes_held()) {
+        s_fig_wait = 0;
+        fig_load_first();                /* this frame's file work */
+        return;
+    }
     if (s_fig_load) fig_pump();          /* last: measured against this frame */
     else if (!s_fig) inl_pump();         /* inline images of the page, same pacing */
 }
@@ -1607,7 +1629,7 @@ static void on_frame_work(void)
         return;
     }
     key_frame();
-    book_figures_step();
+    if (!ra_trans_active()) book_figures_step();   /* F11b: one chapter's files, never under a slide */
 
     if (s_be.mock) {
         if (now - s_last_poll_ms < 100) return;
@@ -1802,6 +1824,7 @@ static void load_theme_setting(void)
     s_figures_on = s.figures_on;
     s_speed = s.speed;
     s_sleep_min = s.sleep_min;
+    ra_trans_set_enabled(s.transitions == RA_TRANS_SLIDE);
     hb_trace_log("RATHEME", (uint32_t)theme | ((uint32_t)!s_figures_on << 4), n);
 }
 
@@ -1892,7 +1915,7 @@ static void lib_set_chose(void *ctx, int what, int value)
     case RA_UI_SET_SLEEP: s.sleep_min = value; break;
     case RA_UI_SET_FIGURES: s.figures_on = value ? 1 : 0; break;
     case RA_UI_SET_FONT: s.font = value; ra_font_family_set(value); break;
-    case RA_UI_SET_TRANS: s.transitions = value; break;
+    case RA_UI_SET_TRANS: s.transitions = value; ra_trans_set_enabled(value == RA_TRANS_SLIDE); break;
     default: return;
     }
     s_cfg = s;
@@ -1922,11 +1945,18 @@ static void lib_set_chose(void *ctx, int what, int value)
     hb_trace_log("RALIBSET", (uint32_t)what | ((uint32_t)value << 8), (uint32_t)n);
 }
 
-static void lib_set_close(void *ctx)
+static int lib_set_close_now(void *ctx)
 {
     (void)ctx;
     if (s_lib_set) ra_setpanel_show(s_lib_set, 0);
     if (s_lib) ra_library_set_covered(s_lib, 0);
+    return 1;
+}
+
+/* F11b: the Library comes back up over the panel (a played slide). */
+static void lib_set_close(void *ctx)
+{
+    ra_trans_play(RA_TR_SETTINGS, RA_TR_PLAY_PUSH, lv_screen_active(), lib_set_close_now, ctx);
 }
 
 static void lib_open_settings(void *ctx)

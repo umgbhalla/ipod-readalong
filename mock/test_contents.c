@@ -1,5 +1,6 @@
 /* Exercise real LVGL layout, scrolling and clicks without an SDL window. */
 #include "ra_ui.h"
+#include "ra_transition.h"
 #include "ra_library.h"
 #include "ra_setpanel.h"
 #include "ra_theme.h"
@@ -514,6 +515,7 @@ static void check_library_settings(void)
 {
     lv_obj_t *screen = lv_screen_active();
     uint32_t children = lv_obj_get_child_count(screen);
+    ra_trans_set_enabled(0);   /* F11b: Instant here; mock --selftest plays the slides */
     ra_ui_callbacks_t cb = {0};
     ra_ui_t *ui = ra_ui_create(screen, &cb);
     lv_obj_t *reader = ra_ui_root(ui);
@@ -550,6 +552,7 @@ static void check_library_settings(void)
     ra_ui_show_library_settings(ui);
     ra_ui_destroy(ui);    /* Exit while the Library has the panel. */
     assert(lv_obj_get_child_count(screen) == children);
+    ra_trans_set_enabled(1);
 }
 
 static void check_library_playback(lv_display_t *display)

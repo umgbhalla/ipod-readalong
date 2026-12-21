@@ -24,6 +24,7 @@
 #include "ra_theme.h"
 #include "ra_fonts.h"
 #include "src/misc/lv_text_private.h"   /* same line breaks as lv_text_get_size */
+#include "src/misc/lv_area_private.h"   /* lv_area_intersect (F11b zoom rect) */
 #include "ra_icons.h"
 #include "ra_widgets.h"
 #include "ra_setpanel.h"
@@ -180,6 +181,8 @@ struct ra_ui {
     int settings_open;
     ra_settings_t set;
     int fam;
+    int tr_arg;                 /* F11b: the argument of the switch a played slide runs */
+    int fig_from;               /* F11b: the viewer opened from this row (zoom back), -2 Contents, -1 none */
 
     /* sleep timer */
     int sleep_running;
@@ -408,6 +411,10 @@ static void notice_timer_cb(lv_timer_t *t);
 static void back_timer_cb(lv_timer_t *t);
 static void resumed_timer_cb(lv_timer_t *t);
 static void bm_prompt_timer_cb(lv_timer_t *t);
+static int ui_play(ra_ui_t *ui, int kind, int push, ra_trans_switch_fn sw, int arg);
+static void set_pressed_sentence(ra_ui_t *ui, int s);
+static int ui_open_figure_row(ra_ui_t *ui, int slot, int sentence);
+static void on_bookmark_row(ra_ui_t *ui, int k);
 static void chapter_scroll_cb(lv_event_t *e);
 static void motion_stop(ra_ui_t *ui);
 static int32_t follow_target(const ra_ui_t *ui, int s, int force);
@@ -751,9 +758,12 @@ static void setp_chose(void *ctx, int what, int value)
     ra_ui_choose_setting(ui, what, value);
 }
 
+static int sw_settings(void *ctx);
+
 static void setp_close(void *ctx)
 {
-    ra_ui_set_settings_open((ra_ui_t *)ctx, 0);
+    ra_ui_t *ui = ctx;
+    if(ui->settings_open) ui_play(ui, RA_TR_SETTINGS, RA_TR_PLAY_PUSH, sw_settings, 0);
 }
 
 ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
@@ -774,6 +784,7 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     ui->scrolled_cur = -1;
     ui->chapter_btn_count = 0;
     ui->loading_ch = -1;
+    ui->fig_from = -1;
     ui->pal = ra_theme();
     ra_settings_defaults(&ui->set);
     ui->set.theme = ra_theme_get();
@@ -2649,7 +2660,7 @@ void ra_ui_on_tap_sentence(ra_ui_t *ui, int sentence)
     int slot = ra_ui_figure_slot(ui, sentence);
     if(slot >= 0) {
         ui_status(ui, "open figure");
-        if(ui->cbs.open_figure) ui->cbs.open_figure(ui->cbs.ctx, slot, sentence);
+        if(ui->cbs.open_figure) ui_open_figure_row(ui, slot, sentence);
         return;
     }
     if(!ui->st.audio_ok) {
@@ -2916,6 +2927,133 @@ static void jump_back(ra_ui_t *ui)
     jump_to(ui, ch, ms, 0);
 }
 
+/* ---- F11b played slides ---------------------------------------------------
+ * Taps that switch screens play the snapshot + blit of an edge drag
+ * (ra_trans_play): Back to the Library, Contents and Settings open and
+ * close, a chapter or bookmark chosen in Contents, a figure from its row
+ * (zoom) or from Contents (in from the right), and the viewer's Back.
+ * Instant, a low audio lead or no memory switch at once (ra_transition.c
+ * guards the lead for every frame). The switch runs inside ra_trans_play
+ * between the two snapshots; it may destroy ui (the Library). */
+
+static int ui_slides(const ra_ui_t *ui)
+{
+    return ui->set.transitions == RA_TRANS_SLIDE && ra_trans_enabled();
+}
+
+static int ui_play(ra_ui_t *ui, int kind, int push, ra_trans_switch_fn sw, int arg)
+{
+    ui->tr_arg = arg;
+    if(!ui_slides(ui) || ui->root == NULL || (lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN) && kind != RA_TR_SETTINGS)) {
+        sw(ui);
+        return 0;
+    }
+    set_pressed_sentence(ui, -1);                    /* the snapshot shows it at rest */
+    return ra_trans_play(kind, push, lv_obj_get_screen(ui->root), sw, ui);
+}
+
+static int sw_drawer(void *ctx)
+{
+    ra_ui_t *ui = ctx;
+    ra_ui_set_drawer_open(ui, ui->tr_arg);
+    return ui->drawer_open == (ui->tr_arg ? 1 : 0);
+}
+
+static int sw_settings(void *ctx)
+{
+    ra_ui_t *ui = ctx;
+    ra_ui_set_settings_open(ui, ui->tr_arg);
+    return ui->settings_open == (ui->tr_arg ? 1 : 0);
+}
+
+static int sw_chapter(void *ctx)
+{
+    ra_ui_t *ui = ctx;
+    ra_ui_on_chapter_button(ui, ui->tr_arg);
+    return !ui->drawer_open;
+}
+
+static int sw_bookmark(void *ctx)
+{
+    ra_ui_t *ui = ctx;
+    on_bookmark_row(ui, ui->tr_arg);
+    return !ui->drawer_open;
+}
+
+static int sw_library(void *ctx)
+{
+    ra_ui_t *ui = ctx;
+    ra_ui_callbacks_t cbs = ui->cbs;
+    if(ui->drawer_open) ra_ui_set_drawer_open(ui, 0);
+    if(ui->settings_open) ra_ui_set_settings_open(ui, 0);
+    ui_status(ui, "library");
+    if(cbs.exit_to_library) cbs.exit_to_library(cbs.ctx);     /* may destroy ui */
+    lv_obj_t *lib = cbs.library_root ? cbs.library_root(cbs.ctx) : NULL;
+    return lib != NULL && !lv_obj_has_flag(lib, LV_OBJ_FLAG_HIDDEN);
+}
+
+static int sw_book_figure(void *ctx)
+{
+    ra_ui_t *ui = ctx;
+    ui->fig_from = -2;
+    ui->cbs.open_book_figure(ui->cbs.ctx, ui->tr_arg);
+    return lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN);
+}
+
+static int sw_figure_row(void *ctx)
+{
+    ra_ui_t *ui = ctx;
+    int s = ui->tr_arg;
+    ui->fig_from = s;
+    ui->cbs.open_figure(ui->cbs.ctx, ra_ui_figure_slot(ui, s), s);
+    return lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* The visible part of sentence s's row on screen. 0 when it is not bound. */
+static int fig_row_area(const ra_ui_t *ui, int s, lv_area_t *out)
+{
+    int i = s >= 0 ? label_index_of(ui, s) : -1;
+    if(i < 0 || ui->page_labels[i].obj == NULL || ui->text_area == NULL) return 0;
+    lv_area_t row, view;
+    lv_obj_get_coords(ui->page_labels[i].obj, &row);
+    lv_obj_get_coords(ui->text_area, &view);
+    return lv_area_intersect(out, &row, &view);
+}
+
+int ra_ui_figure_row_area(const ra_ui_t *ui, int sentence, lv_area_t *out)
+{
+    return ui && out ? fig_row_area(ui, sentence, out) : 0;
+}
+
+static int ui_open_figure_row(ra_ui_t *ui, int slot, int sentence)
+{
+    (void)slot;
+    ui->tr_arg = sentence;
+    lv_area_t a;
+    if(!ui_slides(ui) || !fig_row_area(ui, sentence, &a)) {
+        sw_figure_row(ui);
+        return 0;
+    }
+    set_pressed_sentence(ui, -1);
+    return ra_trans_zoom(RA_TR_PLAY_PUSH, &a, lv_obj_get_screen(ui->root), sw_figure_row, ui);
+}
+
+int ra_ui_close_figure(ra_ui_t *ui, ra_trans_switch_fn close, void *ctx)
+{
+    if(close == NULL) return 0;
+    if(ui == NULL || ui->root == NULL || !ui_slides(ui)) {
+        if(ui) ui->fig_from = -1;
+        close(ctx);
+        return 0;
+    }
+    int from = ui->fig_from;
+    ui->fig_from = -1;
+    lv_obj_t *scr = lv_obj_get_screen(ui->root);
+    lv_area_t a;
+    if(from >= 0 && fig_row_area(ui, from, &a)) return ra_trans_zoom(RA_TR_PLAY_BACK, &a, scr, close, ctx);
+    return ra_trans_play(RA_TR_LIBRARY, RA_TR_PLAY_BACK, scr, close, ctx);
+}
+
 /* ---- Panels --------------------------------------------------------------- */
 
 void ra_ui_set_chrome_open(ra_ui_t *ui, int open)
@@ -3025,6 +3163,7 @@ void ra_ui_set_settings(ra_ui_t *ui, const ra_settings_t *s)
     if(!ra_settings_valid_sleep(ui->set.sleep_min)) ui->set.sleep_min = 0;
     ui->sleep_running = 0;
     ra_setpanel_sync(ui->setp, &ui->set);
+    ra_trans_set_enabled(ui->set.transitions == RA_TRANS_SLIDE);
 }
 
 const ra_settings_t *ra_ui_settings(const ra_ui_t *ui)
@@ -3065,6 +3204,7 @@ void ra_ui_choose_setting(ra_ui_t *ui, int what, int value)
             value = value == RA_TRANS_INSTANT ? RA_TRANS_INSTANT : RA_TRANS_SLIDE;
             if(s->transitions == value) return;
             s->transitions = value;
+            ra_trans_set_enabled(value == RA_TRANS_SLIDE);
             break;
         case RA_UI_SET_FONT:
             value = value == RA_FONT_INTER ? RA_FONT_INTER : RA_FONT_VIBES;
@@ -3137,7 +3277,7 @@ static void swipe_act(ra_ui_t *ui, int act, int path)
             break;
         case RA_UI_SWIPE_CLOSE:
             ui_status(ui, "swipe: close contents");
-            ra_ui_set_drawer_open(ui, 0);
+            ui_play(ui, RA_TR_CONTENTS, RA_TR_PLAY_PUSH, sw_drawer, 0);   /* F11b */
             break;
         case RA_UI_SWIPE_LIBRARY:
             ui_status(ui, "swipe: library");
@@ -3718,33 +3858,32 @@ static void btn_event_cb(lv_event_t *e)
     }
     if(ui->bm_prompt >= 0 && !(id >= RA_UI_BTN_BOOKMARK_ROW0 && id < RA_UI_BTN_FIGURE_ROW0)) set_bm_prompt(ui, -1);
     if(id >= RA_UI_BTN_CHAPTER_BASE) {
-        ra_ui_on_chapter_button(ui, id - RA_UI_BTN_CHAPTER_BASE);
+        if(ui->drawer_open) ui_play(ui, RA_TR_CONTENTS, RA_TR_PLAY_PUSH, sw_chapter, id - RA_UI_BTN_CHAPTER_BASE);
+        else ra_ui_on_chapter_button(ui, id - RA_UI_BTN_CHAPTER_BASE);
         return;
     }
     if(id >= RA_UI_BTN_FIGURE_ROW0) {
         int k = id - RA_UI_BTN_FIGURE_ROW0;
         ui_status(ui, "contents figure");
-        if(ui->cbs.open_book_figure) ui->cbs.open_book_figure(ui->cbs.ctx, k);
+        if(ui->cbs.open_book_figure) ui_play(ui, RA_TR_LIBRARY, RA_TR_PLAY_PUSH, sw_book_figure, k);
         return;
     }
     if(id >= RA_UI_BTN_BOOKMARK_ROW0) {
         int k = id - RA_UI_BTN_BOOKMARK_ROW0;
         if(ui->bm_prompt >= 0 && ui->bm_prompt != k) { set_bm_prompt(ui, -1); return; }
-        on_bookmark_row(ui, k);
+        if(ui->bm_prompt == k || !ui->drawer_open) on_bookmark_row(ui, k);   /* the delete stays put */
+        else ui_play(ui, RA_TR_CONTENTS, RA_TR_PLAY_PUSH, sw_bookmark, k);
         return;
     }
     switch(id) {
         case RA_UI_BTN_DRAWER_TOGGLE:
-            ra_ui_set_drawer_open(ui, !ui->drawer_open);
+            ui_play(ui, RA_TR_CONTENTS, ui->drawer_open ? RA_TR_PLAY_PUSH : RA_TR_PLAY_BACK, sw_drawer, !ui->drawer_open);
             break;
         case RA_UI_BTN_DRAWER_DONE:
-            ra_ui_set_drawer_open(ui, 0);
+            if(ui->drawer_open) ui_play(ui, RA_TR_CONTENTS, RA_TR_PLAY_PUSH, sw_drawer, 0);
             break;
         case RA_UI_BTN_LIBRARY:
-            if(ui->drawer_open) ra_ui_set_drawer_open(ui, 0);
-            if(ui->settings_open) ra_ui_set_settings_open(ui, 0);
-            ui_status(ui, "library");
-            if(ui->cbs.exit_to_library) ui->cbs.exit_to_library(ui->cbs.ctx);
+            ui_play(ui, RA_TR_LIBRARY, RA_TR_PLAY_BACK, sw_library, 0);   /* may destroy ui */
             break;
         case RA_UI_BTN_STRIP_A:
         case RA_UI_BTN_PLAY_PAUSE:
@@ -3773,10 +3912,10 @@ static void btn_event_cb(lv_event_t *e)
             break;
         }
         case RA_UI_BTN_SETTINGS:
-            ra_ui_set_settings_open(ui, 1);
+            if(!ui->settings_open) ui_play(ui, RA_TR_SETTINGS, RA_TR_PLAY_BACK, sw_settings, 1);
             break;
         case RA_UI_BTN_SETTINGS_DONE:
-            ra_ui_set_settings_open(ui, 0);
+            if(ui->settings_open) ui_play(ui, RA_TR_SETTINGS, RA_TR_PLAY_PUSH, sw_settings, 0);
             break;
         case RA_UI_BTN_REWIND15:
             ra_ui_on_rewind15(ui);
