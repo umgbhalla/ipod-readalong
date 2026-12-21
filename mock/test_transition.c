@@ -73,7 +73,12 @@ static void compare(int kind)
     }
     unsigned before = flushes;
     int max = ra_trans_distance(kind);
-    for(int d = 0; d <= max; d++) {
+    /* Move one pixel at a time in both directions, then jump between
+     * widely separated offsets with different word alignments. */
+    int jumps[] = { 41, 9, max - 3, max - 21, 5, max };
+    int positions = 2 * max + 1 + (int)(sizeof jumps / sizeof jumps[0]);
+    for(int i = 0; i < positions; i++) {
+        int d = i <= max ? i : i <= 2 * max ? 2 * max - i : jumps[i - 2 * max - 1];
         ra_trans_drag(d);
         ra_trans_present();
         ra_trans_present(); /* a stationary finger must cost no extra blit */
@@ -97,7 +102,7 @@ static void compare(int kind)
     }
     assert(flushes == before);
     assert(ra_trans_release() == 1);
-    assert(ra_trans_last()->surface_frames == (uint32_t)max + 1);
+    assert(ra_trans_last()->surface_frames == (uint32_t)positions);
     assert(!allocations && !ra_trans_active() && lv_display_is_invalidation_enabled(disp));
     lv_refr_now(disp);
     assert(flushes > before);
@@ -156,6 +161,6 @@ int main(void)
     ra_trans_set_env(NULL);
     lv_display_delete(disp);
     lv_deinit();
-    puts("Direct slides passed 1107 positions, lead drop, abort, delete and LVGL fallback");
+    puts("Direct slides passed 2229 positions, lead drop, abort, delete and LVGL fallback");
     return 0;
 }

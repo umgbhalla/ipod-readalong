@@ -38,6 +38,9 @@
  *   RAFPSB   a = average overlay draw us, b = slowest overlay draw us
  *   RAFPSC   a = direct surface frames, b = first to last completion us
  *   RAFPSD   a = longest interval us, b = first to last settle completion us
+ *   RATRDRAG a = first drag completion us, b = last drag completion us
+ *   RATRSTEP a = completion us, b = offset | settling << 16 (RA_TR_PROFILE only)
+ *   RATRFREE a = bytes released at unload, b = heap free after release
  *   RATRHEAP a = heap free before the snapshots, b = heap free after they
  *                were freed (env heap_free; 0 when unknown)
  *

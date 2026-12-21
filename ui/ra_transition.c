@@ -26,7 +26,7 @@ static struct {
     int p[8];
     int n;
     uint32_t first_us, last_us, settle_t0, settle_last_us;
-    uint32_t settle_first_us;
+    uint32_t last_drag_us, settle_first_us;
     lv_display_t *surface_display;
     int presented;
     lv_image_dsc_t img_dst, img_cur, img_shadow;
@@ -97,6 +97,7 @@ static void publish(void)
         trace("RAFPSB", s_st.blit_parts ? s_st.blit_us_sum / s_st.blit_parts : 0, s_st.blit_us_max);
         trace("RAFPSC", s_st.surface_frames, s_st.elapsed_us);
         trace("RAFPSD", s_st.worst_us, s_st.settle_span_us);
+        if(s_st.frames > s_st.settle_frames) trace("RATRDRAG", s.first_us, s.last_drag_us);
     }
     if(s_st.bytes) trace("RATRHEAP", s_st.heap_before, s_st.heap_after);
 }
@@ -336,7 +337,50 @@ static int direct_ok(const lv_layer_t *layer)
     return layer->color_format == LV_COLOR_FORMAT_XRGB8888 || layer->color_format == LV_COLOR_FORMAT_ARGB8888;
 }
 
-static void draw_direct(lv_layer_t *layer, lv_area_t base)
+/* The previous reader pixels already have the correct opaque color.
+ * Move them before drawing the changing background. Both ranges are
+ * in the same XRGB surface and can overlap by as little as one pixel.
+ * The SDK's memmove loops one byte at a time. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("O3")))
+#endif
+static void move_pixels(uint32_t *out, const uint32_t *in, int n)
+{
+    int backward = out > in;
+    while(n >= 8) {
+        uint32_t words[8];
+        int i = backward ? n - 8 : 0;
+        __builtin_memcpy(words, in + i, sizeof(words));
+        __builtin_memcpy(out + i, words, sizeof(words));
+        if(!backward) { in += 8; out += 8; }
+        n -= 8;
+    }
+    for(int j = 0; j < n; j++) {
+        int i = backward ? n - 1 - j : j;
+        out[i] = in[i];
+    }
+}
+
+/* Return the width/height we can reuse. Only a reversal uncovers new
+ * reader pixels. A vertical move is one contiguous run of whole rows. */
+static int shift_reader(uint32_t *pixels, int prev)
+{
+    int d = s.offset, D = s.dist;
+    int common = D - (prev > d ? prev : d);
+    if(common <= 0) return 0;
+    int from = s.sign > 0 ? prev : D - prev - common;
+    int to = s.sign > 0 ? d : D - d - common;
+    if(s.axis == 0) {
+        for(int y = 0; y < RA_TR_H; y++) {
+            uint32_t *row = pixels + y * RA_TR_W;
+            move_pixels(row + to, row + from, common);
+        }
+    }
+    else move_pixels(pixels + to * RA_TR_W, pixels + from * RA_TR_W, common * RA_TR_W);
+    return common;
+}
+
+static void draw_direct(lv_layer_t *layer, lv_area_t base, int previous)
 {
     lv_area_t r;
     const lv_area_t *clip = &layer->_clip_area;
@@ -344,6 +388,7 @@ static void draw_direct(lv_layer_t *layer, lv_area_t base)
     int lag = (D - d) / RA_TR_PARALLAX_DIV;
     uint32_t kd = 256u - (uint32_t)(RA_TR_DIM_MAX_OPA * (D - d) / D) * 256u / 255u;   /* dimmed */
     int ax = s.axis == 0;
+    int reused = previous < 0 ? 0 : shift_reader((uint32_t *)layer->draw_buf->data, previous);
     if(d > 0) {
         int a = s.sign > 0 ? 0 : D - d;                  /* destination span on screen */
         int org = s.sign > 0 ? -lag : lag;               /* buffer = screen - org */
@@ -365,10 +410,10 @@ static void draw_direct(lv_layer_t *layer, lv_area_t base)
             blit_rect(layer, clip, &r, s.dst, ox, oy, kd * (255u - sa) / 255u);
         }
     }
-    if(d < D) {
-        int a = s.sign > 0 ? d : 0;
+    if(d + reused < D) {
+        int a = s.sign > 0 ? d + reused : 0;
         int org = s.sign > 0 ? d : -d;
-        span_area(&r, &base, a, a + D - d);
+        span_area(&r, &base, a, a + D - d - reused);
         blit_rect(layer, clip, &r, s.cur, base.x1 + (ax ? org : 0), base.y1 + (ax ? 0 : org), 256u);
     }
 }
@@ -432,6 +477,7 @@ static void count_frame(void)
     s.last_us = t;
     s_st.elapsed_us = t - s.first_us;
     s_st.ms = s_st.elapsed_us / 1000u;
+    if(!s.settling) s.last_drag_us = t;
     if(s.settling) {
         if(s_st.settle_frames) {
             uint32_t gap = (t - s.settle_last_us + 500u) / 1000u;
@@ -467,7 +513,7 @@ static void ov_event_cb(lv_event_t *e)
     lv_obj_get_coords(s.ov, &ov);
     uint32_t t0 = now_us();
     if(direct_ok(layer)) {
-        draw_direct(layer, ov);
+        draw_direct(layer, ov, -1);
         s_st.direct_parts++;
     }
     else draw_frame(layer);
@@ -499,7 +545,7 @@ static void take_surface(lv_display_t *disp)
 
 void ra_trans_present(void)
 {
-    if(!s.surface_display) return;
+    if(!s.surface_display || !s.cur) return;
     if(!lead_ok()) {
         teardown(RA_TR_OUT_SNAP_LEAD);
         return;
@@ -508,7 +554,7 @@ void ra_trans_present(void)
     lv_layer_t layer = { .draw_buf = lv_display_get_buf_active(s.surface_display),
                          .buf_area = full, ._clip_area = full };
     uint32_t t = now_us();
-    draw_direct(&layer, full);
+    draw_direct(&layer, full, s.presented);
     uint32_t dt = now_us() - t;
     s_st.blit_us_sum += dt;
     if(dt > s_st.blit_us_max) s_st.blit_us_max = dt;
@@ -517,6 +563,9 @@ void ra_trans_present(void)
     s_st.surface_frames++;
     s.presented = s.offset;
     count_frame();
+#ifdef RA_TR_PROFILE
+    trace("RATRSTEP", s.last_us, (uint32_t)s.offset | ((uint32_t)s.settling << 16));
+#endif
 }
 
 static void set_offset(int v)

@@ -3,6 +3,10 @@ SRCS     := readalong.c ra_manifest.c ra_chapter.c ra_ui.c ra_library.c ra_theme
 LV_SURFACE := 1
 SRCS += ra_tempo.c ra_background.c
 EXTRA_CFLAGS += -DRA_REFILL_WORKER
+# One extra record per changed slide position, for short LCD audit runs.
+ifeq ($(RA_TR_PROFILE),1)
+EXTRA_CFLAGS += -DRA_TR_PROFILE
+endif
 # The device build runs from NanoApps/apps/readalong (see build_nanoapp.sh).
 # In this repo only the host test target is usable: make -C app test-host
 ifeq ($(filter test-host,$(MAKECMDGOALS)),)
