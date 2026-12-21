@@ -256,6 +256,25 @@ def sentence_windows(printed, windows, spoken, english):
     return [w for w, _ in result], [t for _, t in result]
 
 
+def spoken_list_items(sentences, printed, spoken):
+    """Split a spoken list number from the opening words of its item."""
+    labels = {}
+    for i, s in enumerate(sentences[:-1]):
+        if (not re.fullmatch(r"[0-9]{1,3}\.", s.text)
+                or sentences[i+1].chapter_idx != s.chapter_idx or len(printed[i+1]) < 3):
+            continue
+        labels[i] = spoken_words(s.text)
+    if not labels:
+        return {}
+    index, _ = phrase_index(spoken, 4)
+    confirmed = {}
+    for i, words in labels.items():
+        if index.get(tuple((words + printed[i+1])[:4])) is not None:
+            printed[i] = words
+            confirmed[i] = words
+    return confirmed
+
+
 def align(book, windows):
     sentences = hp.build_align_sentences(book)
     if not sentences:
@@ -270,7 +289,8 @@ def align(book, windows):
         if len(tokens) >= 12 and max(Counter(tokens).values()) * 2 > len(tokens):
             repeats += 1
             tokens = []
-        spoken.append([] if excluded(w.text, english) else tokens)
+        label = english and re.fullmatch(r"[0-9]{1,3}\.?", w.text)
+        spoken.append([] if not label and excluded(w.text, english) else tokens)
 
     spoken_labels = {(a, b) for words in spoken for a, b in zip(words, words[1:])
                      if a in ("figure", "figures", "fig", "figs", "table", "tables")}
@@ -281,7 +301,12 @@ def align(book, windows):
             reasons[s.text_id] = reason
         printed.append([] if reason else spoken_words(text, english))
 
+    labels = spoken_list_items(sentences, printed, spoken) if english else {}
     windows, spoken = sentence_windows(printed, windows, spoken, english)
+    # Keep detached numbers out of the global match. The same number may
+    # occur in different chapters or in unrelated technical prose.
+    for i in labels:
+        printed[i] = []
 
     def numbers(tokens):
         result = []
@@ -315,6 +340,14 @@ def align(book, windows):
     pairs = sorted(pairs + list(between_anchors(sentences, printed, spoken, windows, pairs, numbers)))
     asides = list(exact_asides(sentences, printed, spoken, pairs))
     pairs.extend(asides)
+    starts = {i: a for i, a, _, _ in pairs}
+    used = {j for _, a, b, _ in pairs for j in range(a, b+1)}
+    for i, words in labels.items():
+        j = starts.get(i+1, 0)
+        if (seen[sentences[i].text_id] == 1 and j > 0 and j-1 not in used
+                and windows[j].start_ms - windows[j-1].end_ms <= hp.PAUSE_SPLIT_MS
+                and spoken[j-1] == words and spoken[j][:3] == printed[i+1][:3]):
+            pairs.append((i, j-1, j-1, 1.))
     alignment, stats = hp.alignment_from_pairs(book, sentences, windows, pairs)
     stats["exact_recoveries"] = len(asides)
     for s in sentences:
