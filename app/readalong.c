@@ -6,13 +6,9 @@
  * frontend, and talks to audio through core/readalong_player.h.
  *
  * Audio policy:
- *   - Stock backend: the published NanoApps SDK e81e150 exposes only
- *     play/pause/next/prev. It has no documented track identity, authoritative
- *     media clock, or arbitrary seek. Unless/until a hardware probe verifies
- *     those calls, this backend reports RA_PLAYER_UNSUPPORTED: the reader still
- *     displays and lets you browse, but follow/tap-to-seek are disabled and the
- *     UI says why. We deliberately do not use a wall-clock timer as playhead
- *     and do not register a second Play/Pause handler.
+ *   - Use the P8 audio service for eligible books or our local refill
+ *     worker. Both report the position at the mixer. Only the service
+ *     continues after Home. Neither controls the stock Music player.
  *   - Demo clock backend (/Data/ReadAlong/.mock_clock present, for NanoEmu or
  *     UI review only): an in-app simulated media clock implementing the full
  *     player contract. It plays no sound and is labelled as a demo clock.
@@ -33,6 +29,7 @@
 #include "ra_setpanel.h"
 #include "ra_widgets.h"
 #include "ra_refill.h"
+#include "ra_background.h"
 #include "ra_theme.h"
 #include "ra_fonts.h"
 #include "ra_audio_out.h"
@@ -73,6 +70,7 @@ typedef struct {
     int chapter_count;
     int32_t duration_ms;
     int has_stream;
+    uint32_t recording;
     int32_t saved_ms;
     int progress;          /* 0..1000, -1 = never opened */
     int finished;
@@ -88,8 +86,16 @@ static int s_current_book = -1;
 static int s_lib_narrating;        /* Library shown while the current book narrates */
 static int s_lib_ended;            /* EOF of this pass, independent of saved completion */
 static int s_audio_active;      /* real PCM engine owns the book audio */
-static int s_pending_resume;    /* start audio after opening a new book? */
-static uint32_t s_audio_serial;
+static int s_retry_book = -1;
+static int s_was_playing;
+static int s_reattaching;
+static void open_book_index(int i, int auto_start);
+
+static void playback_checkpoint(void)
+{
+    if (s_reattaching || ra_playback_background()) ra_refill_service_checkpoint();
+    else ra_refill_checkpoint();
+}
 static uint8_t s_hero_px[120 * 168 * 2];
 static lv_image_dsc_t s_hero_dsc;
 static int s_hero_loaded_idx = -1;
@@ -537,7 +543,7 @@ static int prepare_chapter(int index, int synchronous)
         uint32_t cost = hb_time_uptime_us() - start;
         if (cost > s_stage_max_us) s_stage_max_us = cost;
         if (synchronous && !status && s_loading.phase == CH_PAGES)
-            ra_refill_checkpoint();
+            playback_checkpoint();
     } while (synchronous && status == 0);
     if (status) hb_trace_log(status < 0 ? "RACHERR" : "RACHRDY", index, s_stage_max_us);
     return status;
@@ -614,11 +620,12 @@ static void load_bookmarks_for(const char *book_id)
     if (n > 0) ra_ui_bookmarks_parse(s_ui, s_bm_buf, n);
 }
 
-/* State file: book_id \n chapter_id \n text_id \n media_ms \n percent \n */
+/* The first five lines are unchanged. New saves append the recording
+ * digest so a repack with new audio cannot inherit the old media time. */
 static int load_position_file_for(const char *want_book, char *chapter_id, int cap,
                                   int32_t *media_ms, int *percent)
 {
-    char path[128], buf[224];
+    char path[128], buf[384];
     state_path_for(want_book, path, sizeof path);
     int n = (int)hb_fs_read(path, buf, sizeof buf - 1);
     if (n <= 0) return 0;
@@ -633,6 +640,8 @@ static int load_position_file_for(const char *want_book, char *chapter_id, int c
         else break;
     }
     if (nl < 4 || strcmp(lines[0], want_book)) return 0;
+    if (nl >= 6 && lines[5][0] &&
+        (s_pkg.file_count != 1 || strcmp(lines[5], s_pkg.files[0].sha256))) return 0;
     int k = 0;
     for (; lines[1][k] && k < cap - 1; k++) chapter_id[k] = lines[1][k];
     chapter_id[k] = 0;
@@ -651,7 +660,11 @@ static void save_position_file(const char *reason)
     if (!s_ui || s_chapter_index < 0 || s_current_book < 0 || s_current_book >= s_book_count) return;
     ra_position_t pos;
     if (ra_state_position(ra_ui_state(s_ui), &pos) < 0) return;
-    char buf[256];
+    ra_audio_state_t audio = {0};
+    int fresh = s_audio_active && ra_playback_state(&audio);
+    if (!fresh && ra_playback_background()) return;
+    if (fresh && audio.audio_ok) pos.media_ms = audio.pos_ms;
+    char buf[384];
     int n = 0;
     book_entry_t *be = &s_books[s_current_book];
     int32_t dur = be->duration_ms > 0 ? be->duration_ms : (int32_t)s_view->chapter.audio_duration_ms;
@@ -681,10 +694,13 @@ static void save_position_file(const char *reason)
     while (pct > 0 && k < 15) { num[k++] = (char)('0' + pct % 10); pct /= 10; }
     while (k > 0 && n < (int)sizeof(buf) - 2) buf[n++] = num[--k];
     buf[n++] = '\n';
+    if (s_pkg.file_count == 1 && s_pkg.files[0].sha256[0])
+        APPEND_LINE(s_pkg.files[0].sha256);
 #undef APPEND_LINE
     char path[128];
     state_path_for(be->id, path, sizeof path);
     hb_fs_write(path, buf, (uint32_t)n);
+    if (fresh && audio.audio_ok) ra_playback_save(&s_pkg, &audio);
     (void)reason;
 }
 
@@ -762,6 +778,7 @@ static void scan_one_book(const char *rel_dir, const char *fallback)
         return;
     }
     be->broken = 0;
+    be->recording = ra_recording_id(&s_pkg);
     int k = 0;
     for (; s_pkg.book_id[k] && k < (int)sizeof(be->id)-1; k++) be->id[k] = s_pkg.book_id[k];
     be->id[k] = 0;
@@ -946,7 +963,7 @@ static void apply_backend_snapshot(void)
     if (s_audio_active) {
         ra_audio_state_t a;
         memset(&a, 0, sizeof a);
-        ra_refill_get_state(&a);
+        if (!ra_playback_state(&a) && ra_playback_background()) return;
         const char *aid = (s_chapter_index >= 0 && s_chapter_index < s_pkg.chapter_count)
                           ? s_pkg.chapters[s_chapter_index].audio_id : NULL;
         ra_ui_update(s_ui, aid, a.pos_ms, a.playing);
@@ -965,7 +982,7 @@ static void cb_seek(void *ctx, int32_t target_ms)
         return;
     }
     if (s_audio_active) {
-        if (!ra_refill_seek(target_ms)) {
+        if (!ra_playback_seek(target_ms)) {
             ra_ui_set_notice(s_ui, "Seek unavailable");
             return;
         }
@@ -988,21 +1005,22 @@ static void cb_set_playing(void *ctx, int playing)
     if (s_audio_active) {
         ra_audio_state_t a;
         memset(&a, 0, sizeof a);
-        ra_refill_get_state(&a);
+        if (!ra_playback_state(&a) && ra_playback_background() && playing) return;
         if (playing) {
             int32_t target = a.pos_ms;
             if (a.ended || (a.duration_ms > 0 && target >= a.duration_ms - 50)) {
                 target = (s_chapter_index >= 0 && s_chapter_index < s_pkg.chapter_count)
                          ? (int32_t)s_pkg.chapters[s_chapter_index].start_ms : 0;
             }
-            if (!ra_refill_start_at(target)) {
+            if (!ra_playback_play(target)) {
                 ra_ui_set_notice(s_ui, "Audio unavailable");
                 return;
             }
             reserve_chapter();
             apply_backend_snapshot();
         } else {
-            ra_refill_pause();
+            if (!ra_playback_pause()) return;
+            s_was_playing = 0;
             apply_backend_snapshot();
             save_position_file("pause");
         }
@@ -1061,12 +1079,12 @@ static void cb_switch_chapter(void *ctx, int index)
         s_be.audio_id[k] = 0;
     } else if (s_audio_active) {
         /* A playing seek already starts the new run. Do it exactly once. */
-        if (!ra_refill_seek(start_ms)) {
+        if (!ra_playback_seek(start_ms)) {
             ra_ui_set_notice(s_ui, "Seek unavailable");
             return;
         }
         ra_audio_state_t after;
-        ra_refill_get_state(&after);
+        ra_playback_state(&after);
         playing = after.playing;
     }
     use_prepared_chapter();
@@ -1217,9 +1235,9 @@ static void key_seek(void)
     int32_t pos = s_key_nav.pos_ms;
     hb_trace_log("RAKNAV", action, (uint32_t)pos);
     hb_trace_log("RASEEK", (uint32_t)pos, 1);
-    if (!ra_refill_seek(pos)) { key_error("Seek unavailable"); return; }
+    if (!ra_playback_seek(pos)) { key_error("Seek unavailable"); return; }
     ra_audio_state_t a;
-    ra_refill_get_state(&a);
+    ra_playback_state(&a);
     if (ci != s_chapter_index) {
         use_prepared_chapter();
         open_ui_for_chapter(ci, a.pos_ms, a.playing, 1);
@@ -1242,7 +1260,7 @@ static void key_frame(void)
 
     /* Do not acknowledge an action against a stale cached snapshot. */
     ra_audio_state_t a = {0};
-    if (s_audio_active && !ra_refill_get_state(&a)) return;
+    if (s_audio_active && !ra_playback_state(&a)) return;
     ra_key_batch_t *b = &s_key_nav.batch;
     unsigned n = ra_key_collect(hb_shared, &s_ra_media_seq, b);
     if (b->lost) hb_trace_log("RAKDROP", b->lost, b->last_seq);
@@ -1276,10 +1294,10 @@ static void measure_display(lv_event_t *e)
         /* Let a waiting decoder run between heavy input, layout and
          * rendering. Charge the time to the measured refresh. */
         if (s_audio_active && draw.refresh_start - draw.frame_start > 15000u)
-            ra_refill_checkpoint();
+            playback_checkpoint();
     } else if (code == LV_EVENT_RENDER_START) {
         if (s_audio_active && hb_time_uptime_us() - draw.refresh_start > 15000u)
-            ra_refill_checkpoint();
+            playback_checkpoint();
     } else if (code == LV_EVENT_FLUSH_START) {
         const lv_area_t *area = lv_event_get_param(e);
         if (!area) return;
@@ -1346,6 +1364,14 @@ static void on_frame_work(void)
 {
     uint32_t now = hb_time_uptime_ms();
 
+    if (s_retry_book >= 0) {
+        int index = s_retry_book;
+        s_retry_book = -1;
+        open_book_index(index, 0);
+        if (s_retry_book < 0) s_reattaching = 0;
+        if (s_retry_book < 0 && !s_ui && s_lib) ra_library_show(s_lib, 1);
+        return;
+    }
     key_frame();
 #ifdef RA_EDGE_RAW_KEYS
     raw_key_frame();
@@ -1359,13 +1385,29 @@ static void on_frame_work(void)
         return;
     }
     if (!s_audio_active) return;
-    ra_refill_frame();
+    if (!ra_playback_background()) ra_refill_frame();
     if (!s_key_nav.batch.count && s_preparing >= 0 &&
         s_loading.phase != CH_FAILED && s_loading.phase != CH_READY)
         (void)prepare_chapter(s_preparing, 0);
     if (now - s_last_poll_ms < 100) return;
     ra_audio_state_t a;
-    if (!ra_refill_get_state(&a)) return;
+    if (!ra_playback_state(&a)) {
+        if (ra_playback_background() && !a.audio_ok) {
+            /* The other surface replaced or closed this stream. Never
+             * issue a transport command or checkpoint its position. */
+            ra_playback_close();
+            s_audio_active = 0;
+            ra_media_claim(0);
+            if (s_ui) {
+                ra_position_t pos;
+                if (ra_state_position(ra_ui_state(s_ui), &pos) >= 0)
+                    ra_ui_update(s_ui, s_view->chapter.audio_id, pos.media_ms, 0);
+                ra_ui_set_notice(s_ui, "Background audio stopped");
+            }
+            if (s_lib_narrating) ra_library_update_playback(s_lib);
+        }
+        return;
+    }
     uint32_t snapshot_ms = hb_time_uptime_ms();
     s_last_poll_ms = snapshot_ms;
 
@@ -1385,6 +1427,11 @@ static void on_frame_work(void)
         hb_trace_log("RAPOS", (uint32_t)a.pos_ms, flags);
     }
 
+    if (ra_playback_background() && !a.playing) {
+        if (s_ui) ra_setpanel_pause_hint(ra_ui_settings_panel(s_ui), 0);
+        if (s_was_playing && a.paused) save_position_file("unplug");
+    }
+    s_was_playing = a.playing;
     if (a.playing && now - s_last_autosave_ms >= 5000u) {
         s_last_autosave_ms = now;
         save_position_file("auto");
@@ -1484,12 +1531,11 @@ static const lv_image_dsc_t *lib_book_cover(void *ctx, int i, int hero)
     return &s_hero_dsc;
 }
 
-static void open_book_index(int i);
 
 static void lib_open_book(void *ctx, int i)
 {
     (void)ctx;
-    open_book_index(i);
+    open_book_index(i, 0);
 }
 static void lib_status(void *ctx, const char *text)
 {
@@ -1499,7 +1545,7 @@ static void lib_status(void *ctx, const char *text)
 static void lib_resume_reader(void *ctx)
 {
     (void)ctx;
-    if (s_current_book >= 0) open_book_index(s_current_book);
+    if (s_current_book >= 0) open_book_index(s_current_book, 0);
 }
 
 /* ---- global settings (theme) --------------------------------------------- */
@@ -1516,7 +1562,7 @@ static void load_theme_setting(void)
     s_cfg = s;                 /* motion= and key_y_* (F7) ride along */
     int theme = s.theme;
     ra_theme_set(theme);
-    ra_w_set_yield(ra_refill_checkpoint);
+    ra_w_set_yield(playback_checkpoint);
     ra_font_family_set(s.font);            /* F8: before any widget exists */
     s_figures_on = s.figures_on;
     s_speed = s.speed;
@@ -1569,7 +1615,8 @@ static int save_settings(void)
 static void apply_speed(void)
 {
     if (s_audio_active) {
-        int ok = ra_refill_set_speed((unsigned)(ra_speed_permille(s_speed) / 10));
+        int ok = ra_playback_background() ? s_speed == RA_SPEED_1X :
+                 ra_refill_set_speed((unsigned)(ra_speed_permille(s_speed) / 10));
         hb_trace_log("RASPEED", (uint32_t)ra_speed_permille(s_speed), (uint32_t)ok);
     }
 }
@@ -1579,6 +1626,23 @@ static void apply_speed(void)
  * and restyles the hidden reader once. */
 static ra_setpanel_t *s_lib_set;
 
+static int accept_speed(int speed)
+{
+    if (!s_audio_active || !ra_playback_background() || speed == RA_SPEED_1X) return 1;
+    if (ra_playback_local_when_held(&s_pkg, s_root)) return 1;
+    ra_settings_t previous;
+    current_settings(&previous);
+    if (s_ui) {
+        ra_ui_set_settings(s_ui, &previous);
+        ra_setpanel_pause_hint(ra_ui_settings_panel(s_ui), 1);
+    }
+    if (s_lib_set) {
+        ra_setpanel_sync(s_lib_set, &previous);
+        ra_setpanel_pause_hint(s_lib_set, 1);
+    }
+    return 0;
+}
+
 static void lib_set_chose(void *ctx, int what, int value)
 {
     (void)ctx;
@@ -1586,7 +1650,10 @@ static void lib_set_chose(void *ctx, int what, int value)
     current_settings(&s);
     switch (what) {
     case RA_UI_SET_THEME: s.theme = value; ra_theme_set(value); break;
-    case RA_UI_SET_SPEED: s.speed = value; break;
+    case RA_UI_SET_SPEED:
+        if (!accept_speed(value)) return;
+        s.speed = value;
+        break;
     case RA_UI_SET_SLEEP: s.sleep_min = value; break;
     case RA_UI_SET_FIGURES: s.figures_on = value ? 1 : 0; break;
     case RA_UI_SET_MOTION: s.reduce_motion = value ? 1 : 0; break;
@@ -1599,9 +1666,9 @@ static void lib_set_chose(void *ctx, int what, int value)
     s_sleep_min = s.sleep_min;
     if (s_preparing >= 0 && (what == RA_UI_SET_FONT || what == RA_UI_SET_FIGURES))
         chapter_settings_changed(&s_loading, s_figures_on, what == RA_UI_SET_FONT);
-    ra_refill_checkpoint();
+    playback_checkpoint();
     int n = save_settings();
-    ra_refill_checkpoint();
+    playback_checkpoint();
     if (what == RA_UI_SET_THEME) {
         lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(ra_theme()->paper), 0);
         ra_setpanel_apply_theme(s_lib_set);
@@ -1659,15 +1726,16 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
 {
     (void)ctx;
     if (!s) return;
+    if (what == RA_UI_SET_SPEED && !accept_speed(s->speed)) return;
     s_cfg = *s;                              /* motion=, key_y_* */
     s_figures_on = s->figures_on ? 1 : 0;   /* next chapter load */
     if (s_preparing >= 0 && (what == RA_UI_SET_FONT || what == RA_UI_SET_FIGURES))
         chapter_settings_changed(&s_loading, s_figures_on, what == RA_UI_SET_FONT);
     s_speed = s->speed;
     s_sleep_min = s->sleep_min;              /* the reader runs the timer */
-    ra_refill_checkpoint();
+    playback_checkpoint();
     int n = save_settings();
-    ra_refill_checkpoint();
+    playback_checkpoint();
     if (what == RA_UI_SET_THEME) {
         lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(ra_theme()->paper), 0);
     }
@@ -1779,7 +1847,8 @@ static void cb_exit_to_library(void *ctx)
     if (s_audio_active) {
         ra_audio_state_t a;
         memset(&a, 0, sizeof a);
-        int fresh = ra_refill_get_state(&a);
+        int fresh = ra_playback_state(&a);
+        if (!fresh && ra_playback_background()) return;
         why |= (a.playing ? 2u : 0u) | (fresh ? 4u : 0u);
         if (a.playing && s_current_book >= 0) {
             /* Spec: narration keeps playing in the Library, which shows the
@@ -1791,8 +1860,8 @@ static void cb_exit_to_library(void *ctx)
             show_library_screen();
             return;
         }
-        if (a.playing) ra_refill_pause();
-        ra_refill_close();
+        if (a.playing) ra_playback_pause();
+        ra_playback_close();
         s_audio_active = 0;
     }
     /* b: 0x10 | 4 fresh state | 2 was playing | 1 audio was open (narration stopped) */
@@ -1806,9 +1875,10 @@ static void cb_exit_to_library(void *ctx)
     show_library_screen();
 }
 
-static void open_book_index(int i)
+static void open_book_index(int i, int auto_start)
 {
     if (i < 0 || i >= s_book_count) return;
+    s_retry_book = -1;
     book_entry_t *be = &s_books[i];
     if (be->broken) {
         if (s_lib) ra_library_set_notice(s_lib, be->broken == 2 ?
@@ -1824,7 +1894,13 @@ static void open_book_index(int i)
     }
     fig_close_now();
     /* stop any previous book audio */
-    if (s_audio_active) { ra_refill_pause(); ra_refill_close(); s_audio_active = 0; }
+    if (s_audio_active) {
+        if (!ra_playback_pause()) return;
+        apply_backend_snapshot();
+        save_position_file("replace");
+        ra_playback_close();
+        s_audio_active = 0;
+    }
     if (s_lib_narrating) {
         /* A bad replacement must leave the Library with stock controls. */
         s_lib_narrating = 0;
@@ -1853,8 +1929,22 @@ static void open_book_index(int i)
     strcpy(saved_ch, "");
     int32_t saved_ms = 0;
     int has_saved = load_position_file_for(be->id, saved_ch, sizeof saved_ch, &saved_ms, NULL);
+    s_be.mock = hb_fs_exists(MOCK_FLAG);
+    ra_open_source_t source = s_be.mock ? RA_OPEN_LOCAL : ra_playback_lookup(&s_pkg, &saved_ms);
+    if (source == RA_OPEN_BUSY) {
+        if (s_lib) ra_library_set_notice(s_lib, "Background audio in use");
+        return;
+    }
+    if (source == RA_OPEN_RETRY) {
+        s_retry_book = i;
+        return;
+    }
+    int from_service = source == RA_OPEN_SAVED || source == RA_OPEN_LIVE;
     int start = 0;
-    if (has_saved) {
+    if (from_service) {
+        has_saved = 1;
+        start = chapter_at(s_pkg.chapters, s_pkg.chapter_count, 0, saved_ms);
+    } else if (has_saved) {
         for (int c = 0; c < s_pkg.chapter_count; c++)
             if (!strcmp(s_pkg.chapters[c].id, saved_ch)) { start = c; break; }
     }
@@ -1880,7 +1970,10 @@ static void open_book_index(int i)
     use_prepared_chapter();
     const chapter_meta_t *m = &s_pkg.chapters[start];
     int32_t start_pos;
-    if (has_saved) {
+    if (from_service) {
+        /* A live voice may be in the gap between two chapter ranges. */
+        start_pos = saved_ms;
+    } else if (has_saved) {
         start_pos = saved_ms;
         if (start_pos < (int32_t)m->start_ms) start_pos = (int32_t)m->start_ms;
         if (m->end_ms > m->start_ms && start_pos >= (int32_t)m->end_ms) start_pos = (int32_t)m->end_ms - 1;
@@ -1889,7 +1982,6 @@ static void open_book_index(int i)
     }
     s_current_book = i;
     hb_trace_log("RAOPEN", (uint32_t)i, (uint32_t)start_pos);
-    s_be.mock = hb_fs_exists(MOCK_FLAG);
     int audio_id_present = 0;
     int playing = 0;
     if (s_be.mock) {
@@ -1906,13 +1998,20 @@ static void open_book_index(int i)
     } else {
         const audio_file_t *af = book_audio_file(m);
         if (af && af->stream.present) {
-            if (ra_refill_open(s_root, &af->stream)) {
+            unsigned percent = (unsigned)(ra_speed_permille(s_speed) / 10);
+            if (ra_playback_open(&s_pkg, s_root, af, source, percent, start_pos)) {
                 s_audio_active = 1;
                 apply_speed();
-                ra_refill_seek(start_pos);
+                if (source == RA_OPEN_LIVE) {
+                    ra_audio_state_t live;
+                    if (ra_playback_state(&live)) {
+                        start_pos = live.pos_ms;
+                        playing = live.playing;
+                        hb_trace_log("P8ATTACH", (uint32_t)start_pos, (uint32_t)playing);
+                    }
+                }
                 hb_trace_log("RAAUD", (uint32_t)start_pos, (uint32_t)af->stream.total_frames);
                 audio_id_present = 1;
-                playing = 0;   /* open paused; user taps Play */
             }
         }
     }
@@ -1922,8 +2021,7 @@ static void open_book_index(int i)
     if (s_audio_active) {
         ra_audio_state_t a;
         memset(&a, 0, sizeof a);
-        ra_refill_get_state(&a);
-        ra_ui_update(s_ui, m->audio_id, a.pos_ms, a.playing);
+        if (ra_playback_state(&a)) ra_ui_update(s_ui, m->audio_id, a.pos_ms, a.playing);
     }
     if (!has_saved && !s_be.mock) ra_ui_set_chrome_open(s_ui, 1);
     if (!has_saved && s_be.mock) ra_ui_set_chrome_open(s_ui, 0);
@@ -1932,7 +2030,9 @@ static void open_book_index(int i)
     if (has_saved && start_pos > (int32_t)m->start_ms) ra_ui_show_resumed(s_ui);
     s_last_poll_ms = hb_time_uptime_ms();
     s_last_autosave_ms = s_last_poll_ms;
+    s_was_playing = playing;
     show_reader();
+    if (s_audio_active && !from_service && auto_start) cb_set_playing(NULL, 1);
     (void)audio_id_present;
 }
 
@@ -1950,6 +2050,9 @@ HB_APP_ENTRY(payload_entry)
 
     load_theme_setting();
     trace_fonts();
+    uint32_t live = ra_live_recording();
+    s_reattaching = live && !hb_fs_exists(MOCK_FLAG);
+    if (s_reattaching) playback_checkpoint();
     lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_bg_color(scr, lv_color_hex(ra_theme()->paper), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
@@ -1966,6 +2069,28 @@ HB_APP_ENTRY(payload_entry)
     lv_display_add_event_cb(lv_display_get_default(), measure_display, LV_EVENT_ALL, NULL);
     hb_lv_set_frame_cb(on_frame);
     hb_lv_set_post_cb(after_frame);
+    if (s_reattaching) {
+        int match = -1;
+        for (int i = 0; i < s_book_count; ++i) {
+            if (s_books[i].recording != live) continue;
+            if (match >= 0) {
+                s_reattaching = 0;
+                ra_library_set_notice(s_lib, "Choose the playing book");
+                return;
+            }
+            match = i;
+        }
+        if (match >= 0) {
+            /* Let the launcher return before building the reader. Doing
+             * both in this callback can delay audiod by a full 128 ms. */
+            ra_library_show(s_lib, 0);
+            s_retry_book = match;
+        } else {
+            s_reattaching = 0;
+            ra_library_set_notice(s_lib, "Playing book unavailable");
+        }
+        return;
+    }
     if (hb_fs_exists(PKG_ROOT "/.autoopen") && s_book_count > 0) {
         char sel[16];
         uint32_t n = hb_fs_read(PKG_ROOT "/.autoopen", sel, sizeof sel - 1);
@@ -1975,7 +2100,6 @@ HB_APP_ENTRY(payload_entry)
         if (!any) idx = 0;
         if (idx >= s_book_count) idx = 0;
         hb_trace_log("RAAUTO", (uint32_t)idx, (uint32_t)s_book_count);
-        open_book_index(idx);
-        if (s_audio_active) cb_set_playing(NULL, 1);
+        open_book_index(idx, 1);
     }
 }

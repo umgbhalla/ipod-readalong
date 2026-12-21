@@ -31,6 +31,13 @@ static void sleep_us(uint32_t us)
     ((sleep_fn)0x084063afu)(us);
 }
 
+static int known_code(uint32_t addr, uint32_t lo, uint32_t hi)
+{
+    const volatile uint16_t *p = (const volatile uint16_t *)(uintptr_t)addr;
+    return (p[0] | ((uint32_t)p[1] << 16)) == lo &&
+           (p[2] | ((uint32_t)p[3] << 16)) == hi;
+}
+
 static int spawn(void *(*entry)(void *))
 {
     /* Fail back to UI pumping on an unknown firmware or a low heap.
@@ -49,11 +56,8 @@ static int spawn(void *(*entry)(void *))
         {0x0802b6bau, 0x107ee9d4, 0xf8c44788}, /* call app */
         {0x0802b70cu, 0x0230f884, 0xf3a74630}, /* OS exit flag */
     };
-    for (unsigned i = 0; i < sizeof code / sizeof code[0]; ++i) {
-        const volatile uint16_t *p = (const volatile uint16_t *)(uintptr_t)code[i].addr;
-        if ((p[0] | ((uint32_t)p[1] << 16)) != code[i].lo ||
-            (p[2] | ((uint32_t)p[3] << 16)) != code[i].hi) return 0;
-    }
+    for (unsigned i = 0; i < sizeof code / sizeof code[0]; ++i)
+        if (!known_code(code[i].addr, code[i].lo, code[i].hi)) return 0;
     uint32_t handle = 0;
     if (((create_fn)0x080226f9u)(&handle, attr, entry, NULL)) return 0;
     thread = handle;
@@ -91,6 +95,19 @@ void ra_refill_yield(void)
 {
     /* Only a successful spawn proves the firmware sleep signature. */
     if (thread) sleep_us(1000);
+}
+
+void ra_refill_service_checkpoint(void)
+{
+#if defined(HB_SERVICE_DIRECTORY) && !defined(RA_REFILL_HOST)
+    /* audiod owns a separate task. It never publishes its handle or gate
+     * to the surface. Check the sleep entry independently of spawn(). */
+    static uint32_t last_us;
+    uint32_t now = hb_time_uptime_us();
+    if (now - last_us < 8000u) return;
+    if (known_code(0x084063aeu, 0x717af44f, 0x4288b510)) sleep_us(1000);
+    last_us = hb_time_uptime_us();
+#endif
 }
 
 /* SDK hb_time_uptime_ms has mutable static state shared by UI users.

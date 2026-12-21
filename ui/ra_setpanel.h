@@ -52,6 +52,8 @@ typedef struct ra_setpanel ra_setpanel_t;
 ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs);
 void ra_setpanel_destroy(ra_setpanel_t *p);
 void ra_setpanel_show(ra_setpanel_t *p, int open);
+/* A playing background voice must pause before changing speed. */
+void ra_setpanel_pause_hint(ra_setpanel_t *p, int show);
 int ra_setpanel_is_open(const ra_setpanel_t *p);
 /* Mark the selected segments for s. Returns the number of state writes. */
 int ra_setpanel_sync(ra_setpanel_t *p, const ra_settings_t *s);

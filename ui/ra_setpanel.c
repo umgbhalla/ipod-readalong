@@ -11,6 +11,8 @@ struct ra_setpanel {
     lv_obj_t *root;
     lv_obj_t *back;
     lv_obj_t *title;
+    lv_obj_t *speed_label;
+    int pause_hint;
     lv_obj_t *seg[RA_SETPANEL_SEGS];
     int open;
     int sw_down, sw_done;
@@ -181,8 +183,10 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
         int block = lines * 44 + (lines - 1) * 8;
         int ll = 1;
         for(const char *s = rows[r].label; *s; s++) ll += *s == '\n';
-        ra_w_label(p->root, 16, rows[r].y + (block - ll * lh) / 2, RA_SETPANEL_SEG_X - 16 - 4, ll * lh, rows[r].label, ui,
-                   c->ink_soft, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
+        lv_obj_t *label = ra_w_label(p->root, 16, rows[r].y + (block - ll * lh) / 2,
+                                     RA_SETPANEL_SEG_X - 16 - 4, ll * lh, rows[r].label, ui,
+                                     c->ink_soft, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
+        if(k_choice[rows[r].first].what == RA_UI_SET_SPEED) p->speed_label = label;
         for(int i = 0; i < rows[r].n; i++) {
             int k = rows[r].first + i;
             int x = RA_SETPANEL_SEG_X + (i % per) * (rows[r].w + 8);
@@ -205,6 +209,16 @@ void ra_setpanel_destroy(ra_setpanel_t *p)
     lv_free(p);
 }
 
+void ra_setpanel_pause_hint(ra_setpanel_t *p, int show)
+{
+    if(!p || !p->speed_label || p->pause_hint == !!show || (show && !p->open)) return;
+    p->pause_hint = !!show;
+    int h = lv_font_get_line_height(RA_W_FONT_UI) * (show ? 2 : 1);
+    lv_obj_set_y(p->speed_label, RA_SETPANEL_ROW0_Y + 108 + (44 - h) / 2);
+    lv_obj_set_height(p->speed_label, h);
+    lv_label_set_text_static(p->speed_label, show ? "Pause\nfirst" : "Speed");
+}
+
 void ra_setpanel_show(ra_setpanel_t *p, int open)
 {
     if(p == NULL) return;
@@ -218,6 +232,7 @@ void ra_setpanel_show(ra_setpanel_t *p, int open)
     }
     else {
         lv_obj_add_flag(p->root, LV_OBJ_FLAG_HIDDEN);
+        ra_setpanel_pause_hint(p, 0);
     }
 }
 
