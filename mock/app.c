@@ -210,6 +210,29 @@ static void headless_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t
     lv_display_flush_ready(disp);
 }
 
+/* opts.direct: the buffer is the framebuffer; the flush only sets opaque
+ * alpha in the area, as hb_lv_surface's does. */
+static void direct_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
+{
+    (void)px_map;
+    lv_draw_buf_t *b = lv_display_get_buf_active(disp);
+    if(b && b->data) {
+        for(int32_t y = area->y1; y <= area->y2; y++) {
+            uint32_t *row = (uint32_t *)(b->data + (size_t)y * b->header.stride);
+            for(int32_t x = area->x1; x <= area->x2; x++) row[x] |= 0xff000000u;
+        }
+    }
+    lv_display_flush_ready(disp);
+}
+
+static void direct_buffers(app_t *a, int w, int h)
+{
+    lv_display_set_resolution(a->disp, w, h);
+    lv_display_set_buffers(a->disp, a->draw_buf, NULL, (uint32_t)a->draw_buf_size, LV_DISPLAY_RENDER_MODE_DIRECT);
+    memset(a->draw_buf, 0, a->draw_buf_size);
+    lv_obj_invalidate(lv_screen_active());
+}
+
 /* ---- SDL window teardown / quit hooks (windowed mode only) --------------- */
 
 static void display_delete_event_cb(lv_event_t *e)
@@ -456,7 +479,12 @@ static void mock_apply_layout(app_t *a, int layout)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     t0 = (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
     a->layout = layout;
-    lv_display_set_rotation(a->disp, layout == RA_LAYOUT_LANDSCAPE ? LV_DISPLAY_ROTATION_270 : LV_DISPLAY_ROTATION_0);
+    if(a->opts.direct && a->opts.headless) {
+        /* as hb_display_set_rotation: the logical framebuffer turns */
+        if(layout == RA_LAYOUT_LANDSCAPE) direct_buffers(a, RA_UI_H, RA_UI_W);
+        else direct_buffers(a, RA_UI_W, RA_UI_H);
+    }
+    else lv_display_set_rotation(a->disp, layout == RA_LAYOUT_LANDSCAPE ? LV_DISPLAY_ROTATION_270 : LV_DISPLAY_ROTATION_0);
     if(a->ui) ra_ui_set_layout(a->ui, layout);
     clock_gettime(CLOCK_MONOTONIC, &ts);
     a->rot_last_us = (uint32_t)((uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u - t0);
@@ -1996,7 +2024,21 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
     /* 1. LVGL + display. */
     lv_init();
     mock_transitions_env(a);
-    if(a->opts.headless) {
+    if(a->opts.headless && a->opts.direct) {
+        a->disp = lv_display_create(RA_UI_W, RA_UI_H);
+        if(a->disp == NULL) { set_err(err, err_cap, "lv_display_create failed"); app_destroy(a); return NULL; }
+        a->draw_buf_size = (size_t)RA_UI_W * RA_UI_H * 4;
+        a->draw_buf = malloc(a->draw_buf_size);
+        if(a->draw_buf == NULL) { set_err(err, err_cap, "out of memory"); app_destroy(a); return NULL; }
+        memset(a->draw_buf, 0, a->draw_buf_size);
+        lv_display_set_color_format(a->disp, LV_COLOR_FORMAT_XRGB8888);
+        lv_display_set_buffers(a->disp, a->draw_buf, NULL, (uint32_t)a->draw_buf_size, LV_DISPLAY_RENDER_MODE_DIRECT);
+        lv_display_set_flush_cb(a->disp, direct_flush_cb);
+        ra_trans_env_t env = *ra_trans_env();
+        env.surface = a->draw_buf;           /* the pixel shift moves these pixels */
+        ra_trans_set_env(&env);
+    }
+    else if(a->opts.headless) {
         a->disp = lv_display_create(RA_UI_W, RA_UI_H);
         if(a->disp == NULL) { set_err(err, err_cap, "lv_display_create failed"); app_destroy(a); return NULL; }
         a->draw_buf_size = (size_t)RA_UI_W * 48 * 4;
@@ -2404,6 +2446,91 @@ int app_screenshot(app_t *app, const char *path)
     fclose(f);
     lv_draw_buf_destroy(snap);
     return 0;
+}
+
+static int write_bmp32(const char *path, const uint8_t *px, int w, int h, uint32_t stride)
+{
+    FILE *f = fopen(path, "wb");
+    if(f == NULL) return -1;
+    uint32_t data_bytes = (uint32_t)w * (uint32_t)h * 4u;
+    unsigned char hdr[54];
+    memset(hdr, 0, sizeof(hdr));
+    hdr[0] = 'B';
+    hdr[1] = 'M';
+    put_le32(hdr + 2, 54u + data_bytes);
+    put_le32(hdr + 10, 54u);
+    put_le32(hdr + 14, 40u);
+    put_le32(hdr + 18, (uint32_t)w);
+    put_le32(hdr + 22, (uint32_t)(-(int32_t)h));
+    hdr[26] = 1;
+    hdr[28] = 32;
+    put_le32(hdr + 34, data_bytes);
+    fwrite(hdr, 1, 54, f);
+    for(int y = 0; y < h; y++) fwrite(px + (size_t)y * stride, 1, (size_t)w * 4u, f);
+    fclose(f);
+    return 0;
+}
+
+int app_fb_shot(app_t *app, const char *path)
+{
+    if(app == NULL || path == NULL || !app->opts.direct || app->disp == NULL) return -1;
+    lv_refr_now(app->disp);
+    lv_draw_buf_t *b = lv_display_get_buf_active(app->disp);
+    if(b == NULL || b->data == NULL) return -1;
+    return write_bmp32(path, b->data, (int)b->header.w, (int)b->header.h, b->header.stride);
+}
+
+const uint32_t *app_fb_pixels(app_t *app, int *w, int *h, int *stride)
+{
+    if(app == NULL || !app->opts.direct || app->disp == NULL) return NULL;
+    lv_refr_now(app->disp);
+    lv_draw_buf_t *b = lv_display_get_buf_active(app->disp);
+    if(b == NULL || b->data == NULL) return NULL;
+    if(w) *w = (int)b->header.w;
+    if(h) *h = (int)b->header.h;
+    if(stride) *stride = (int)(b->header.stride / 4);
+    return (const uint32_t *)b->data;
+}
+
+int app_fb_stale(app_t *app, lv_area_t *box)
+{
+    if(app == NULL || !app->opts.direct || app->disp == NULL) return -1;
+    lv_refr_now(app->disp);
+    lv_draw_buf_t *b = lv_display_get_buf_active(app->disp);
+    lv_obj_t *scr = lv_screen_active();
+    if(b == NULL || b->data == NULL || scr == NULL) return -1;
+    lv_obj_update_layout(scr);
+    lv_draw_buf_t *snap = lv_snapshot_take(scr, LV_COLOR_FORMAT_XRGB8888);
+    if(snap == NULL) return -1;
+    int w = (int)b->header.w, h = (int)b->header.h, n = 0;
+    if((int)snap->header.w < w) w = (int)snap->header.w;
+    if((int)snap->header.h < h) h = (int)snap->header.h;
+    lv_area_t bb = { 0x7fff, 0x7fff, -1, -1 };
+    for(int y = 0; y < h; y++) {
+        const uint32_t *p = (const uint32_t *)(b->data + (size_t)y * b->header.stride);
+        const uint32_t *q = (const uint32_t *)(snap->data + (size_t)y * snap->header.stride);
+        for(int x = 0; x < w; x++) {
+            uint32_t u = p[x] & 0xffffffu, v = q[x] & 0xffffffu;
+            /* A channel off by 24 or less is not a stale pixel: the fades'
+             * blur (ra_comp edges) clamps at the edge of the area being
+             * redrawn, so a strip redrawn in pieces differs from one
+             * redrawn whole by a few levels near the seams. A shadow left
+             * behind or a missing glyph is off by far more. */
+            int dr = (int)((u >> 16) & 255) - (int)((v >> 16) & 255);
+            int dg = (int)((u >> 8) & 255) - (int)((v >> 8) & 255);
+            int db = (int)(u & 255) - (int)(v & 255);
+            if(dr < -24 || dr > 24 || dg < -24 || dg > 24 || db < -24 || db > 24) {
+                n++;
+                if(x < bb.x1) bb.x1 = x;
+                if(y < bb.y1) bb.y1 = y;
+                if(x > bb.x2) bb.x2 = x;
+                if(y > bb.y2) bb.y2 = y;
+            }
+        }
+    }
+    lv_draw_buf_destroy(snap);
+    if(box) *box = bb;
+    return n;
 }
 
 /* ---- Accessors -------------------------------------------------------------- */

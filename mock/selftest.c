@@ -5206,7 +5206,7 @@ static void pol_reader_matrix(st_t *st, app_t *app, const char *tn, const char *
                 POL_SHOT("77_contents", "remove_prompt");
                 snprintf(nm, sizeof(nm), "Contents remove prompt %s %s", tn, fn);
                 pol_fits(st, ra_ui_root(ui), nm);
-                advance_ms(st, app, 3200);
+                advance_ms(st, app, RA_UI_BM_REVEAL_MS + 200);
             }
         }
     }
@@ -5595,15 +5595,18 @@ static void step_polish(st_t *st, const app_opts_t *base)
         ra_ui_swipe_stats_t s0, s1;
         int cx = 120, cy = 120;
         st_sentence_xy(ui, ra_ui_highlighted_sentence(ui) >= 0 ? ra_ui_highlighted_sentence(ui) : 0, &cx, &cy);
-        /* A second hold on a bookmarked sentence keeps it (removal asks, in Contents). */
+        /* A second hold on a bookmarked sentence removes it, with Undo. */
         int bms = ra_ui_bookmark_count(ui);
         ptr_step(app, cx, cy, 1, 0);
         for(int t = 0; t < 900; t += 30) ptr_step(app, cx, cy, 1, 30);
         ptr_step(app, cx, cy, 0, 30);
         lv_timer_handler();
-        st_check(st, ra_ui_bookmark_count(ui) == bms && strcmp(ra_ui_notice_text(ui), "Already bookmarked") == 0,
-                 "probe: a second hold keeps the bookmark (%d -> %d, notice '%s')", bms, ra_ui_bookmark_count(ui),
-                 ra_ui_notice_text(ui));
+        st_check(st, ra_ui_bookmark_count(ui) == bms - 1 && strcmp(ra_ui_notice_text(ui), RA_UI_BM_REMOVED) == 0 &&
+                         ra_ui_undo_active(ui),
+                 "probe: a second hold removes the bookmark, Undo offered (%d -> %d, notice '%s')", bms,
+                 ra_ui_bookmark_count(ui), ra_ui_notice_text(ui));
+        ra_ui_on_undo(ui);
+        st_check(st, ra_ui_bookmark_count(ui) == bms, "probe: Undo puts it back (%d)", ra_ui_bookmark_count(ui));
         advance_ms(st, app, 3000);
         /* Hold 640 ms, then drag 80 px left in 64 ms: the hold acted, no swipe. */
         int page = app_state(app)->page;
@@ -10663,6 +10666,564 @@ static void step_vocalizer(st_t *st, const app_opts_t *base)
     st_step_end(st, id, fb, NULL, "voice book: library badge, play, follow, tap, keys, scroll, pause, read on, Contents jump, reopen where left");
 }
 
+
+/* ==========================================================================
+ *  Toast pixels and bookmark removal (bmfix)                                 *
+ *  RC6 device: a hold on a sentence showed an empty grey box with a shadow
+ *  under the "Bookmark added" / "Already bookmarked" notice. The device
+ *  renders DIRECT into one framebuffer (hb_lv_surface): only invalidated
+ *  areas are redrawn. opts.direct does the same here and app_fb_stale
+ *  compares that framebuffer with a fresh render, so a pixel the UI forgot
+ *  to invalidate (a shadow left behind, a label not redrawn) fails; the
+ *  pixel checks read what the panel shows: text in every pill, a shadow
+ *  that falls off evenly under it (the grey box was the E4 9-slice's
+ *  bottom edge cells anchored at the top of a shrunk cell, ui/ra_depth.c).
+ *  Real pointer throughout.                                                  *
+ * ========================================================================== */
+static int s_bf_fail_shots;
+/* Up to this many pixels may differ: the fades' blur clamps at the edge of
+ * each area redrawn, so one area redrawn in pieces leaves a 1 px seam a
+ * few levels off in the blurred text (ra_comp edges, not a toast). A
+ * shadow left behind or a missing label is hundreds of pixels. */
+#define BF_SEAM_PX 8
+
+static void bf_stale_shot(st_t *st, app_t *app, const char *tag)
+{
+    if(st->o->evidence_dir == NULL || s_bf_fail_shots >= 6) return;
+    char p[1400];
+    snprintf(p, sizeof(p), "%s/zz_stale_%s.bmp", st->o->evidence_dir, tag);
+    app_fb_shot(app, p);
+    snprintf(p, sizeof(p), "%s/zz_fresh_%s.bmp", st->o->evidence_dir, tag);
+    app_screenshot(app, p);
+    s_bf_fail_shots++;
+}
+
+/* Advance ms in 10 ms ticks; every 30 ms the framebuffer must equal a
+ * fresh render. The first stale frame is reported and saved. */
+static int bf_watch(st_t *st, app_t *app, int ms, const char *tag)
+{
+    int bad = 0;
+    for(int t = 0; t < ms; t += 10) {
+        advance_ms(st, app, 10);
+        if((t / 10) % 3 != 2 && t + 10 < ms) continue;
+        lv_area_t b;
+        int n = app_fb_stale(app, &b);
+        if(n > BF_SEAM_PX && !bad) {
+            bad = 1;
+            st_check(st, 0, "%s: %d stale pixels at +%d ms in %d,%d..%d,%d (framebuffer != fresh render)", tag, n, t + 10,
+                     (int)b.x1, (int)b.y1, (int)b.x2, (int)b.y2);
+            bf_stale_shot(st, app, tag);
+        }
+    }
+    if(!bad) st_check(st, 1, "%s: framebuffer == fresh render for %d ms", tag, ms);
+    return !bad;
+}
+
+/* A still press on (x, y) for hold_ms, the framebuffer checked every read. */
+static void bf_hold(st_t *st, app_t *app, int x, int y, int hold_ms, const char *tag)
+{
+    int bad = 0;
+    ptr_step(app, x, y, 1, 0);
+    lv_timer_handler();
+    for(int t = 0; t < hold_ms; t += 30) {
+        ptr_step(app, x, y, 1, 30);
+        lv_timer_handler();
+        lv_area_t b;
+        int n = app_fb_stale(app, &b);
+        if(n > BF_SEAM_PX && !bad) {
+            bad = 1;
+            st_check(st, 0, "%s: %d stale pixels at %d ms of the hold in %d,%d..%d,%d", tag, n, t + 30, (int)b.x1,
+                     (int)b.y1, (int)b.x2, (int)b.y2);
+            bf_stale_shot(st, app, tag);
+        }
+    }
+    ptr_step(app, x, y, 0, 10);
+    lv_timer_handler();
+}
+
+static void bf_tap(app_t *app, int x, int y)
+{
+    ptr_step(app, x, y, 1, 0);
+    lv_timer_handler();
+    ptr_step(app, x, y, 1, 40);
+    lv_timer_handler();
+    ptr_step(app, x, y, 0, 40);
+    lv_timer_handler();
+}
+
+static void bf_center(lv_obj_t *o, int *x, int *y)
+{
+    lv_area_t a;
+    lv_obj_update_layout(o);
+    lv_obj_get_coords(o, &a);
+    *x = (a.x1 + a.x2) / 2;
+    *y = (a.y1 + a.y2) / 2;
+}
+
+static void bf_fb_shot(st_t *st, app_t *app, const char *name)
+{
+    if(st->o->evidence_dir == NULL) return;
+    char p[1400];
+    snprintf(p, sizeof(p), "%s/%s.bmp", st->o->evidence_dir, name);
+    if(app_fb_shot(app, p) == 0) {
+        st->evidence_count++;
+        st_out(st, "    evidence (framebuffer): %s", p);
+    }
+}
+
+static int bf_luma(uint32_t c) { return (int)(((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10; }
+static int bf_dist(uint32_t a, uint32_t b)
+{
+    int d = 0;
+    for(int s = 0; s < 24; s += 8) {
+        int x = (int)((a >> s) & 255) - (int)((b >> s) & 255);
+        d += x < 0 ? -x : x;
+    }
+    return d;
+}
+
+/* Pixels of the framebuffer inside o's box that stand off fill by more
+ * than 60 (sum of channels): the glyphs of a label. */
+static int bf_ink_px(app_t *app, lv_obj_t *o, uint32_t fill)
+{
+    int w, h, sp;
+    const uint32_t *px = app_fb_pixels(app, &w, &h, &sp);
+    if(px == NULL || o == NULL) return -1;
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    int n = 0;
+    for(int y = a.y1; y <= a.y2; y++)
+        for(int x = a.x1; x <= a.x2; x++)
+            if(x >= 0 && y >= 0 && x < w && y < h && bf_dist(px[y * sp + x], fill) > 60) n++;
+    return n;
+}
+
+/* A floating body (pill, toast, band) as the panel shows it: its face is
+ * one colour, its label has glyphs, and the shadow under it falls off the
+ * same along the whole straight bottom edge (no box below the middle). */
+static void bf_body_ok(st_t *st, app_t *app, lv_obj_t *body, lv_obj_t *label, const char *what, int even);
+static void bf_body_ok(st_t *st, app_t *app, lv_obj_t *body, lv_obj_t *label, const char *what, int even)
+{
+    int w, h, sp;
+    const uint32_t *px = app_fb_pixels(app, &w, &h, &sp);
+    if(!st_check(st, px != NULL && body != NULL, "%s: shown", what)) return;
+    lv_area_t a;
+    lv_obj_get_coords(body, &a);
+    int my = (a.y1 + a.y2) / 2;
+    uint32_t face = px[my * sp + a.x1 + 6];
+    int ink = bf_ink_px(app, label, face);
+    st_check(st, ink > 20, "%s: the label shows on the face (%d glyph px, face %06x)", what, ink, (unsigned)(face & 0xffffff));
+    /* The first rows under it, before the status pill's own shadow: as
+     * dark under the middle as under the straight edge near the corner. */
+    if(!even) return;               /* over the status pill (the band): bf_shadow_cells covers it */
+    int worst = 0, wk = 0;
+    int cx = (a.x1 + a.x2) / 2, ex = a.x1 + 24;
+    for(int k = 2; k <= 8; k++) {
+        int y = a.y2 + k;
+        if(y >= h) break;
+        int d = bf_luma(px[y * sp + cx]) - bf_luma(px[y * sp + ex]);
+        if(d < 0) d = -d;
+        if(d > worst) { worst = d; wk = k; }
+    }
+    st_check(st, worst <= 6, "%s: the shadow under it is even (centre vs edge luma off by %d at +%d px; a box shows as > 6)",
+             what, worst, wk);
+}
+
+/* Every E-level 9-slice on a body shorter / narrower than its two corner
+ * cells (where the cells shrink), alone on flat paper: the shadow is
+ * left-right symmetric and even along the straight bottom edge. The RC6
+ * grey box was the bottom edge cell anchored at the top of its shrunk
+ * slot (its under-the-body rows showed below the pill). */
+static void bf_shadow_cells(st_t *st, app_t *app, const char *tn)
+{
+    static const struct { int e, r, w, h; uint8_t corners; const char *nm; } k_b[] = {
+        { RA_E4, 16, 150, 32, RA_CORNERS_ALL, "toast E4 r16 32" },
+        { RA_E4, 20, 150, RA_PILL_H, RA_CORNERS_ALL, "pill E4 r20 40" },
+        { RA_E4, 12, 200, 60, RA_CORNERS_ALL, "band E4 r12 60" },
+        { RA_E4, 12, 60, 32, RA_CORNERS_ALL, "narrow E4 r12 60x32" },
+        { RA_E3, 16, 200, 60, RA_CORNERS_ALL, "sheet E3 r16 60" },
+        { RA_E2, 12, 120, 30, RA_CORNERS_ALL, "card E2 r12 30" },
+        { RA_E1, 8, 80, 20, RA_CORNERS_ALL, "thumb E1 r8 20" },
+        { RA_E1, 4, 60, 12, RA_CORNERS_ALL, "E1 r4 12" },
+    };
+    lv_obj_t *ground = ra_w_box(lv_layer_top(), 0, 0, RA_UI_W, RA_UI_H, ra_theme_palette(ra_theme_get())->paper, LV_OPA_COVER);
+    for(unsigned i = 0; i < sizeof(k_b) / sizeof(k_b[0]); i++) {
+        int x = (RA_UI_W - k_b[i].w) / 2, y = 120;
+        lv_obj_t *b = ra_comp_body(ground, x, y, k_b[i].w, k_b[i].h, (ra_elev_t)k_b[i].e, k_b[i].r, RA_C_FLOAT,
+                                   k_b[i].corners, 0);
+        advance_ms(st, app, 20);
+        int w, h, sp;
+        const uint32_t *px = app_fb_pixels(app, &w, &h, &sp);
+        lv_area_t a;
+        lv_obj_get_coords(b, &a);
+        int sym = 0, even = 0, sk = 0, ek = 0;
+        for(int k = 1; k <= 24; k++) {
+            for(int j = 0; j < lv_area_get_width(&a) / 2; j += 3) {      /* under it: left vs right */
+                int d = bf_luma(px[(a.y2 + k) * sp + a.x1 + j]) - bf_luma(px[(a.y2 + k) * sp + a.x2 - j]);
+                if(d < 0) d = -d;
+                if(d > sym) { sym = d; sk = k; }
+            }
+            for(int yy = a.y1; yy <= a.y2 + k && yy < h; yy += 3) {       /* beside it: left vs right */
+                int d = bf_luma(px[yy * sp + a.x1 - k]) - bf_luma(px[yy * sp + a.x2 + k]);
+                if(d < 0) d = -d;
+                if(d > sym) { sym = d; sk = k; }
+            }
+            if(lv_area_get_width(&a) >= 2 * k_b[i].r + 16) {
+                int d = bf_luma(px[(a.y2 + k) * sp + (a.x1 + a.x2) / 2]) - bf_luma(px[(a.y2 + k) * sp + a.x1 + k_b[i].r + 4]);
+                if(d < 0) d = -d;
+                if(d > even) { even = d; ek = k; }
+            }
+        }
+        st_check(st, sym <= 3 && even <= 4, "%s %s: shadow symmetric (%d at +%d) and even under the edge (%d at +%d)", tn,
+                 k_b[i].nm, sym, sk, even, ek);
+        lv_obj_delete(b);
+    }
+    lv_obj_delete(ground);
+    advance_ms(st, app, 20);
+}
+
+static int bf_file_has(const char *path, const char *needle)
+{
+    FILE *f = fopen(path, "rb");
+    if(f == NULL) return 0;
+    static char buf[8192];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    return strstr(buf, needle) != NULL;
+}
+
+/* The bookmarks of the book, as the .bm on disk counts them. */
+static int bf_bm_lines(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if(f == NULL) return -1;
+    char line[512];
+    int n = -1;                           /* the RABM header */
+    while(fgets(line, sizeof(line), f)) n++;
+    fclose(f);
+    return n;
+}
+
+static void step_toast_pixels(st_t *st, const app_opts_t *base)
+{
+    const char *id = "31";
+    int fb = st_step_begin(st, id, "toasts on the device framebuffer (DIRECT, == fresh render every frame, text in every pill, even shadow) + bookmark removal (hold toggles, Undo 4 s, Contents swipe / hold -> Delete, .bm + bookmarks.txt in sync); light + dark, 3 accents, portrait + landscape; real pointer");
+    char libdir[1400], statedir[1400], book[1500], cmd[3200], bm[1600], exp[1600];
+    snprintf(libdir, sizeof(libdir), "%s/bmfix-lib", st->sandbox);
+    snprintf(statedir, sizeof(statedir), "%s/bmfix-state", st->sandbox);
+    snprintf(book, sizeof(book), "%s/the-lantern-keeper", libdir);
+    snprintf(bm, sizeof(bm), "%s/the-lantern-keeper.bm", statedir);
+    snprintf(exp, sizeof(exp), "%s/%s", book, RA_UI_EXPORT_FILE);
+    for(int dark = 0; dark < 2; dark++) {
+        const char *tn = dark ? "dark" : "light";
+        char tag[96];
+        st_rm_rf_sandbox(libdir);
+        st_rm_rf_sandbox(statedir);
+        mkdir(libdir, 0755);
+        mkdir(statedir, 0755);
+        snprintf(cmd, sizeof(cmd), "cp -R '%s' '%s'", base->package_dir, book);
+        st_check(st, system(cmd) == 0, "stage library (%s)", tn);
+        app_opts_t ao = *base;
+        ao.package_dir = NULL;
+        ao.library_dir = libdir;
+        ao.state_dir = statedir;
+        ao.state_path = NULL;
+        ao.fresh = 1;
+        ao.start_playing = 0;
+        ao.headless = 1;
+        ao.direct = 1;
+        ao.theme = dark ? APP_THEME_DARK : APP_THEME_LIGHT;
+        char err[512] = "";
+        app_t *app = app_create(&ao, err, sizeof(err));
+        if(!st_check(st, app != NULL, "bmfix app (%s): %s", tn, err)) continue;
+        ptr_attach();
+        lv_timer_handler();
+        lv_obj_t *r0 = app_library_row(app, 0);
+        if(r0) cf_tap_obj(app, r0, -1);
+        advance_ms(st, app, 500);
+        ra_ui_t *ui = app_ui_mut(app);
+        if(!st_check(st, ui != NULL, "book opened (%s)", tn)) { ptr_detach(); app_destroy(app); continue; }
+        snprintf(tag, sizeof(tag), "rest_%s", tn);
+        bf_watch(st, app, 90, tag);
+        bf_shadow_cells(st, app, tn);
+        bf_watch(st, app, 60, "after_shadow_cells");
+
+        /* 1. Hold: added. The pill has its text and an even shadow; every
+         *    frame of the hold, the pill and its hide is the fresh render. */
+        int cx = 120, cy = 120, s = 1;
+        st_sentence_xy(ui, s, &cx, &cy);
+        snprintf(tag, sizeof(tag), "hold_add_%s", tn);
+        bf_hold(st, app, cx, cy, 900, tag);
+        st_check(st, ra_ui_bookmark_count(ui) == 1 && strcmp(ra_ui_notice_text(ui), "Bookmark added") == 0,
+                 "%s: a hold adds a bookmark (%d, notice '%s')", tn, ra_ui_bookmark_count(ui), ra_ui_notice_text(ui));
+        st_check(st, bf_bm_lines(bm) == 1 && bf_file_has(exp, "1. Ch 1"), "%s: .bm and bookmarks.txt list it (%d)", tn,
+                 bf_bm_lines(bm));
+        snprintf(tag, sizeof(tag), "toast_added_%s", tn);
+        bf_watch(st, app, 120, tag);
+        bf_body_ok(st, app, ra_ui_toast(ui), lv_obj_get_child(ra_ui_toast(ui), 0), tag, 1);
+        snprintf(tag, sizeof(tag), "bmfix_toast_added_%s", tn);
+        bf_fb_shot(st, app, tag);
+        snprintf(tag, sizeof(tag), "toast_added_hide_%s", tn);
+        bf_watch(st, app, RA_UI_NOTICE_MS + 300, tag);
+        st_check(st, ra_ui_toast(ui) == NULL, "%s: the notice is gone after %d ms", tn, RA_UI_NOTICE_MS);
+
+        /* 2. Hold again: removed, the notice offers Undo for 4 s. */
+        snprintf(tag, sizeof(tag), "hold_remove_%s", tn);
+        bf_hold(st, app, cx, cy, 900, tag);
+        st_check(st, ra_ui_bookmark_count(ui) == 0 && strcmp(ra_ui_notice_text(ui), RA_UI_BM_REMOVED) == 0 &&
+                         ra_ui_undo_active(ui) && ra_ui_bookmark_mark(ui, 0) == NULL,
+                 "%s: a hold on a bookmarked sentence removes it, mark gone, Undo offered (%d, '%s')", tn,
+                 ra_ui_bookmark_count(ui), ra_ui_notice_text(ui));
+        st_check(st, bf_bm_lines(bm) == 0 && bf_file_has(exp, "No bookmarks."), "%s: .bm and bookmarks.txt follow (%d)", tn,
+                 bf_bm_lines(bm));
+        snprintf(tag, sizeof(tag), "toast_removed_%s", tn);
+        bf_watch(st, app, 120, tag);
+        lv_obj_t *undo = ra_ui_toast_undo(ui);
+        st_check(st, undo != NULL, "%s: the removal notice shows Undo", tn);
+        bf_body_ok(st, app, ra_ui_toast(ui), lv_obj_get_child(ra_ui_toast(ui), 0), tag, 1);
+        if(undo) {
+            lv_area_t ta, ua;
+            lv_obj_get_coords(ra_ui_toast(ui), &ta);
+            lv_obj_get_coords(undo, &ua);
+            const uint32_t *px = app_fb_pixels(app, NULL, NULL, NULL);
+            int w, h, sp;
+            px = app_fb_pixels(app, &w, &h, &sp);
+            uint32_t face = px[((ta.y1 + ta.y2) / 2) * sp + ta.x1 + 6];
+            st_check(st, bf_ink_px(app, undo, face) > 10 && ua.x1 >= ta.x1 && ua.x2 <= ta.x2,
+                     "%s: Undo has glyphs and sits inside the pill (%d px)", tn, bf_ink_px(app, undo, face));
+            st_check(st, lv_area_get_height(&ta) + 12 >= 44, "%s: the Undo pill is a 44 px target (%d + 12)", tn,
+                     (int)lv_area_get_height(&ta));
+        }
+        snprintf(tag, sizeof(tag), "bmfix_toast_removed_undo_%s", tn);
+        bf_fb_shot(st, app, tag);
+        /* Undo (a real tap on it): back, with the files. */
+        if(undo) {
+            int ux, uy;
+            bf_center(undo, &ux, &uy);
+            bf_tap(app, ux, uy);
+        }
+        st_check(st, ra_ui_bookmark_count(ui) == 1 && ra_ui_bookmarks(ui)[0].sentence == s &&
+                         strcmp(ra_ui_notice_text(ui), RA_UI_BM_RESTORED) == 0 && !ra_ui_undo_active(ui),
+                 "%s: a tap on Undo restores it (%d, '%s')", tn, ra_ui_bookmark_count(ui), ra_ui_notice_text(ui));
+        st_check(st, bf_bm_lines(bm) == 1 && bf_file_has(exp, "1. Ch 1"), "%s: Undo writes .bm and bookmarks.txt (%d)", tn,
+                 bf_bm_lines(bm));
+        snprintf(tag, sizeof(tag), "toast_restored_%s", tn);
+        bf_watch(st, app, RA_UI_NOTICE_MS + 300, tag);
+        /* Removed again and left alone: Undo ends with the notice at 4 s. */
+        bf_hold(st, app, cx, cy, 900, "hold_remove2");
+        snprintf(tag, sizeof(tag), "toast_undo_expiry_%s", tn);
+        bf_watch(st, app, RA_UI_UNDO_MS - 600, tag);     /* the removal was 300 ms before the release */
+        st_check(st, ra_ui_toast(ui) != NULL && ra_ui_undo_active(ui), "%s: Undo still offered at %d ms", tn, RA_UI_UNDO_MS - 300);
+        bf_watch(st, app, 500, tag);
+        st_check(st, ra_ui_toast(ui) == NULL && !ra_ui_undo_active(ui) && ra_ui_bookmark_count(ui) == 0,
+                 "%s: at %d ms the notice and its Undo are gone, the removal stands", tn, RA_UI_UNDO_MS);
+
+        /* 3. Every accent: Undo and its pill on the panel. */
+        for(int ac = 0; ac < RA_ACCENT_COUNT; ac++) {
+            ra_ui_choose_setting(ui, RA_UI_SET_ACCENT, ac);
+            advance_ms(st, app, 60);
+            bf_hold(st, app, cx, cy, 900, "accent_add");
+            advance_ms(st, app, RA_UI_NOTICE_MS + 100);
+            bf_hold(st, app, cx, cy, 900, "accent_remove");
+            snprintf(tag, sizeof(tag), "toast_undo_%s_%s", ra_accent_name(ac), tn);
+            bf_watch(st, app, 90, tag);
+            undo = ra_ui_toast_undo(ui);
+            if(st_check(st, undo != NULL, "%s: Undo shown", tag)) {
+                bf_body_ok(st, app, ra_ui_toast(ui), undo, tag, 1);
+                const ra_palette_t *P = ra_theme_palette_ex(dark ? RA_THEME_DARK : RA_THEME_LIGHT, ac);
+                double cr = th_ratio(P->accent, P->float_);
+                st_check(st, cr >= 4.5, "%s: Undo (accent %06x) on the pill (float %06x) %.2f:1 >= 4.5", tag,
+                         (unsigned)P->accent, (unsigned)P->float_, cr);
+            }
+            snprintf(tag, sizeof(tag), "toast_undo_%s_%s_hide", ra_accent_name(ac), tn);
+            bf_watch(st, app, RA_UI_UNDO_MS + 200, tag);
+        }
+        ra_ui_choose_setting(ui, RA_UI_SET_ACCENT, RA_ACCENT_BLUE);
+        advance_ms(st, app, 60);
+
+        /* 4. Every other notice and one-shot pill, and the band. */
+        static const char *k_notices[] = { "Position saved", "Sleep timer \xC2\xB7 Paused", "Not narrated",
+                                           "Seek unavailable", "Bookmarks full", "Tap a sentence to hear it",
+                                           "Could not load chapter" };
+        for(unsigned i = 0; i < sizeof(k_notices) / sizeof(k_notices[0]); i++) {
+            ra_ui_set_notice(ui, k_notices[i]);
+            snprintf(tag, sizeof(tag), "notice%u_%s", i, tn);
+            bf_watch(st, app, 60, tag);
+            bf_body_ok(st, app, ra_ui_toast(ui), lv_obj_get_child(ra_ui_toast(ui), 0), tag, 1);
+            bf_watch(st, app, RA_UI_NOTICE_MS + 200, tag);
+            st_check(st, ra_ui_toast(ui) == NULL, "%s: gone", tag);
+        }
+        ra_ui_show_resumed(ui);
+        snprintf(tag, sizeof(tag), "resumed_%s", tn);
+        bf_watch(st, app, 60, tag);
+        if(ra_ui_toast(ui)) bf_body_ok(st, app, ra_ui_toast(ui), lv_obj_get_child(ra_ui_toast(ui), 0), tag, 1);
+        bf_watch(st, app, RA_UI_RESUMED_MS + 300, tag);
+        ra_ui_set_error(ui, "Could not load", "Try it from Contents");
+        snprintf(tag, sizeof(tag), "band_%s", tn);
+        bf_watch(st, app, 60, tag);
+        lv_obj_t *band = ra_ui_band(ui);
+        if(st_check(st, band != NULL, "%s: the error band shows", tag)) {
+            bf_body_ok(st, app, band, lv_obj_get_child(band, 1), tag, 0);
+            snprintf(tag, sizeof(tag), "bmfix_band_%s", tn);
+            bf_fb_shot(st, app, tag);
+        }
+        snprintf(tag, sizeof(tag), "band_hide_%s", tn);
+        bf_watch(st, app, 4300, tag);
+        ra_ui_set_error(ui, NULL, NULL);
+        bf_watch(st, app, 90, tag);
+
+        /* 5. Contents: two bookmarks; a swipe left reveals Delete, a tap
+         *    beside it keeps the bookmark, a hold reveals it too, a tap on
+         *    it removes. Opened from the drawer's Bookmarks row. */
+        bf_hold(st, app, cx, cy, 900, "contents_add1");
+        int cx2 = cx, cy2 = cy;
+        st_sentence_xy(ui, s + 1, &cx2, &cy2);
+        advance_ms(st, app, 200);
+        bf_hold(st, app, cx2, cy2, 900, "contents_add2");
+        st_check(st, ra_ui_bookmark_count(ui) == 2, "%s: two bookmarks for Contents (%d)", tn, ra_ui_bookmark_count(ui));
+        advance_ms(st, app, RA_UI_NOTICE_MS + 100);
+        se_open_sheet(st, app);
+        lv_obj_t *bl = ra_ui_button(ui, RA_UI_BTN_BOOKMARK_LIST);
+        if(bl) {
+            int bx, by;
+            bf_center(bl, &bx, &by);
+            bf_tap(app, bx, by);
+        }
+        advance_ms(st, app, 500);
+        st_check(st, ra_ui_drawer_open(ui), "%s: the drawer's Bookmarks row opens Contents at Bookmarks", tn);
+        lv_obj_t *row = ra_ui_button(ui, RA_UI_BTN_BOOKMARK_ROW0);
+        if(st_check(st, row != NULL, "%s: a bookmark row", tn)) {
+            int rx, ry;
+            bf_center(row, &rx, &ry);
+            st_check(st, ry > 60 && ry < RA_UI_H - 30, "%s: the row is on screen (y %d)", tn, ry);
+            SWIPE_FAST(app, 200, ry, 90, ry);
+            advance_ms(st, app, 60);
+            st_check(st, ra_ui_bookmark_prompt(ui) == 0 && ra_ui_bookmark_delete(ui, 0) != NULL && ra_ui_drawer_open(ui) &&
+                             ra_ui_bookmark_count(ui) == 2,
+                     "%s: a swipe left on the row reveals Delete (prompt %d), Contents stays", tn, ra_ui_bookmark_prompt(ui));
+            snprintf(tag, sizeof(tag), "contents_delete_%s", tn);
+            bf_watch(st, app, 60, tag);
+            lv_obj_t *del = ra_ui_bookmark_delete(ui, 0);
+            if(del) {
+                lv_area_t da;
+                lv_obj_get_coords(del, &da);
+                st_check(st, lv_area_get_width(&da) >= 44 && lv_area_get_height(&da) >= 44, "%s: Delete target %dx%d", tn,
+                         (int)lv_area_get_width(&da), (int)lv_area_get_height(&da));
+                const ra_palette_t *P = ra_theme_palette_ex(dark ? RA_THEME_DARK : RA_THEME_LIGHT, RA_ACCENT_BLUE);
+                double cr = th_ratio(P->paper, P->warn);
+                st_check(st, cr >= 4.5, "%s: Delete (paper on warn) %.2f:1 >= 4.5", tn, cr);
+                lv_obj_t *pill = lv_obj_get_child(del, 0);
+                int ink = bf_ink_px(app, lv_obj_get_child(pill, 0), P->warn);
+                st_check(st, ink > 20, "%s: Delete's label shows on its pill (%d px)", tn, ink);
+            }
+            snprintf(tag, sizeof(tag), "bmfix_contents_delete_%s", tn);
+            bf_fb_shot(st, app, tag);
+            /* swipe right hides it */
+            SWIPE_FAST(app, 90, ry, 200, ry);
+            advance_ms(st, app, 60);
+            st_check(st, ra_ui_bookmark_prompt(ui) < 0 && ra_ui_drawer_open(ui), "%s: a swipe right hides Delete", tn);
+            /* reveal, then a tap beside Delete keeps the bookmark */
+            SWIPE_FAST(app, 200, ry, 90, ry);
+            advance_ms(st, app, 60);
+            bf_tap(app, 60, ry);
+            advance_ms(st, app, 60);
+            st_check(st, ra_ui_bookmark_prompt(ui) < 0 && ra_ui_bookmark_count(ui) == 2 && ra_ui_drawer_open(ui),
+                     "%s: a tap beside Delete keeps the bookmark (%d)", tn, ra_ui_bookmark_count(ui));
+            /* left alone, Delete hides after RA_UI_BM_REVEAL_MS */
+            SWIPE_FAST(app, 200, ry, 90, ry);
+            snprintf(tag, sizeof(tag), "contents_reveal_timeout_%s", tn);
+            bf_watch(st, app, RA_UI_BM_REVEAL_MS + 100, tag);
+            st_check(st, ra_ui_bookmark_prompt(ui) < 0 && ra_ui_bookmark_count(ui) == 2, "%s: Delete hides by itself", tn);
+            /* a hold reveals it; a tap on it removes */
+            bf_hold(st, app, 100, ry, 700, "contents_hold");
+            st_check(st, ra_ui_bookmark_prompt(ui) == 0 && ra_ui_bookmark_delete(ui, 0) != NULL,
+                     "%s: a hold on the row reveals Delete (prompt %d)", tn, ra_ui_bookmark_prompt(ui));
+            del = ra_ui_bookmark_delete(ui, 0);
+            int remaining = ra_ui_bookmarks(ui)[1].sentence;
+            if(del) {
+                int dx, dy;
+                bf_center(del, &dx, &dy);
+                bf_tap(app, dx, dy);
+            }
+            advance_ms(st, app, 60);
+            st_check(st, ra_ui_bookmark_count(ui) == 1 && ra_ui_bookmarks(ui)[0].sentence == remaining && ra_ui_drawer_open(ui) &&
+                             strcmp(ra_ui_notice_text(ui), RA_UI_BM_REMOVED) == 0,
+                     "%s: a tap on Delete removes that bookmark, Contents stays (%d left)", tn, ra_ui_bookmark_count(ui));
+            st_check(st, bf_bm_lines(bm) == 1 && bf_file_has(exp, "1. Ch 1") && !bf_file_has(exp, "2. Ch"),
+                     "%s: .bm and bookmarks.txt list the one left (%d)", tn, bf_bm_lines(bm));
+            snprintf(tag, sizeof(tag), "contents_deleted_%s", tn);
+            bf_watch(st, app, 90, tag);
+            snprintf(tag, sizeof(tag), "bmfix_contents_deleted_%s", tn);
+            bf_fb_shot(st, app, tag);
+            /* and the last one: the section goes, the export says so */
+            row = ra_ui_button(ui, RA_UI_BTN_BOOKMARK_ROW0);
+            if(row) {
+                bf_center(row, &rx, &ry);
+                SWIPE_FAST(app, 200, ry, 90, ry);
+                advance_ms(st, app, 60);
+                del = ra_ui_bookmark_delete(ui, 0);
+                if(del) {
+                    int dx, dy;
+                    bf_center(del, &dx, &dy);
+                    bf_tap(app, dx, dy);
+                }
+                advance_ms(st, app, 60);
+            }
+            st_check(st, ra_ui_bookmark_count(ui) == 0 && ra_ui_button(ui, RA_UI_BTN_BOOKMARK_ROW0) == NULL &&
+                             bf_bm_lines(bm) == 0 && bf_file_has(exp, "No bookmarks."),
+                     "%s: the last removal empties the list, the .bm and bookmarks.txt", tn);
+        }
+        /* Back to the reader within 4 s: the removal notice and its Undo. */
+        ra_ui_set_drawer_open(ui, 0);
+        advance_ms(st, app, 400);
+        snprintf(tag, sizeof(tag), "after_contents_%s", tn);
+        bf_watch(st, app, 90, tag);
+        if(ra_ui_toast_undo(ui)) {
+            int ux, uy;
+            bf_center(ra_ui_toast_undo(ui), &ux, &uy);
+            bf_tap(app, ux, uy);
+            st_check(st, ra_ui_bookmark_count(ui) == 1 && bf_bm_lines(bm) == 1,
+                     "%s: Undo after a Contents Delete restores it (%d)", tn, ra_ui_bookmark_count(ui));
+        }
+        else st_check(st, 0, "%s: the Contents removal's Undo is on the reader after the panel closes", tn);
+        bf_watch(st, app, RA_UI_NOTICE_MS + 300, tag);
+
+        /* 6. Landscape: the pill on the 432 x 240 page, removal + Undo. */
+        app_set_tilt(app, 270);
+        advance_ms(st, app, 700);
+        if(st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE, "%s: landscape", tn)) {
+            snprintf(tag, sizeof(tag), "land_rest_%s", tn);
+            bf_watch(st, app, 90, tag);
+            int lx = 200, ly = 100;
+            int k = ra_ui_bookmarks(ui)[0].sentence;
+            if(!st_sentence_xy(ui, k, &lx, &ly)) st_sentence_xy(ui, ra_ui_highlighted_sentence(ui) >= 0 ? ra_ui_highlighted_sentence(ui) : 0, &lx, &ly);
+            int n0 = ra_ui_bookmark_count(ui);
+            snprintf(tag, sizeof(tag), "land_hold_%s", tn);
+            bf_hold(st, app, lx, ly, 900, tag);
+            st_check(st, ra_ui_bookmark_count(ui) != n0, "%s landscape: a hold toggles the bookmark (%d -> %d)", tn, n0,
+                     ra_ui_bookmark_count(ui));
+            if(ra_ui_bookmark_count(ui) > n0) {
+                advance_ms(st, app, RA_UI_NOTICE_MS + 100);
+                bf_hold(st, app, lx, ly, 900, tag);
+            }
+            snprintf(tag, sizeof(tag), "land_toast_%s", tn);
+            bf_watch(st, app, 90, tag);
+            st_check(st, ra_ui_toast_undo(ui) != NULL, "%s landscape: removal notice with Undo", tn);
+            if(ra_ui_toast(ui)) bf_body_ok(st, app, ra_ui_toast(ui), lv_obj_get_child(ra_ui_toast(ui), 0), tag, 1);
+            snprintf(tag, sizeof(tag), "bmfix_toast_removed_undo_land_%s", tn);
+            bf_fb_shot(st, app, tag);
+            snprintf(tag, sizeof(tag), "land_toast_hide_%s", tn);
+            bf_watch(st, app, RA_UI_UNDO_MS + 300, tag);
+            app_set_tilt(app, 0);
+            advance_ms(st, app, 1600);
+        }
+        ptr_detach();
+        app_destroy(app);
+    }
+    st_step_end(st, id, fb, NULL, "toast pixels + bookmark remove");
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -10722,6 +11283,13 @@ int selftest_run(const selftest_opts_t *opts)
         else if(strcmp(only, "classic") == 0) step_classic(&st, &base);
         else step_search(&st, &base);
         st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps)", st.failures ? "FAIL" : "PASS", st.checks, st.failures, st.steps);
+        return st.failures ? 1 : 0;
+    }
+    /* RA_SELFTEST_ONLY=toast runs just the toast pixels + bookmark removal step. */
+    if(only != NULL && strcmp(only, "toast") == 0) {
+        step_toast_pixels(&st, &base);
+        st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps, only %s)", st.failures ? "FAIL" : "PASS", st.checks,
+               st.failures, st.steps, only);
         return st.failures ? 1 : 0;
     }
     /* RA_SELFTEST_ONLY=voice runs just the Vocalizer step (iteration). */
@@ -10845,6 +11413,8 @@ int selftest_run(const selftest_opts_t *opts)
     step_home_swipe(&st, &base);
     /* ---------------- Phase T: F13 landscape ---------------- */
     step_landscape(&st, &base);
+    /* ---------------- Phase T: toasts on the device framebuffer, bookmark removal ---------------- */
+    step_toast_pixels(&st, &base);
 
 
     /* ---------------- Summary ---------------- */

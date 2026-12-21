@@ -190,6 +190,15 @@ for every rounded thing, in order of drawing, from the owning object's
 1. **Shadow**: the E-level A8 9-slice (`ra_comp_shadow(kind)`), recoloured
    `shadow`, Light at opa 116. Corner cells once, edge cells tiled.
    `LV_EVENT_REFR_EXT_DRAW_SIZE` = the level's reach, so invalidation covers it.
+   A body shorter (narrower) than its two corner cells shrinks the cells to
+   half each; every cell then keeps its **outer** side: corners anchor at
+   their outer corner, the bottom (right) edge cells at the slot's bottom
+   (right), so their falloff ends at the shadow's edge. (RC6: the bottom edge
+   cells were tiled from the slot's top, so the rows meant to lie under the
+   body showed as a flat grey box under every short body: the 32 px notice
+   pill, also E1 thumbs, E2 cards under 46 px, E3 / E4 bodies under 100 / 94
+   px. The selftest checks every level on such a body: symmetric, and even
+   along the straight bottom edge.)
 2. **Body**: 4 RGB565A8 corner cells (fill + AA alpha baked from the 4x
    supersampled mask, the edge ring and lit rim baked in), straight edges and
    centre as plain `lv_draw_fill` with radius 0 (they are rectangles).
@@ -373,8 +382,9 @@ between rows.
 | State | Look |
 |---|---|
 | rest | flat |
-| pressed | E-1 well, inset 4 px horizontally, `r_m`, content 1 px down |
+| pressed | E-1 well, inset 4 px horizontally, `r_m`, content 1 px down (the well is drawn, not styled: the state change itself invalidates the row, else the device's DIRECT framebuffer redraws only the moved labels and keeps a half well) |
 | selected | not a row state: the current item is a Card (3.2) |
+| **bookmark row, Delete** | a swipe left on the row (40 px, sideways) or a hold (600 ms) reveals `Delete`: a `warn` pill 72 x 30 `r` 15, label `t_ui_sb` in `paper`, centred in the right 88 px of the row (the note chip's place, a full-height target); a tap on it removes the bookmark (notice with Undo, 3.9), a tap on the rest of the row, a swipe right on it or 4000 ms hides it again. One row at a time |
 | disabled | title and lead `ink_faint`, no trail |
 | focus | ring inset 2 |
 
@@ -396,8 +406,10 @@ Content: 20 icon (`warn` for errors, `accent` for info) at x+12, line 1
 | State | Look |
 |---|---|
 | rest | E4; 4000 ms (errors) / 2500 ms (info) then gone in one redraw |
+| with action (notice pill) | `Bookmark removed` `t_ui` `ink`, 16 px, then `Undo` `t_ui_sb` `accent` (>= 4.5:1 on `float` for every accent, both themes); the pill hugs both, stays 4000 ms, and is a target (grown 6 px each way to 44 tall): a tap undoes. Any newer notice ends the action with its pill |
 | pressed | sinks to E1 for the 80 ms hold-over, then dismisses |
 | scroll start | dismisses (depth-system rule 6) |
+| show / hide | the text is set and sized before the pill shows (one refresh: no frame of an empty pill); hiding invalidates the body and its whole shadow reach (`REFR_EXT_DRAW_SIZE`), so nothing is left behind |
 | disabled / selected / focus | n/a / n/a / ring |
 
 API: `ra_comp_toast(parent, RA_TOAST_INFO | RA_TOAST_WARN, line1, line2)`.
@@ -772,3 +784,13 @@ for both themes (well under the depth-system 8.1 budget it replaces).
    LCD fps >= 55, minimum lead >= 400 ms, 0 underruns.
 7. Behaviour (8): a `RATRANS reason=` line for every instant fallback in the
    transition tests; seek keeps play state across chapter switches.
+8. **Device framebuffer gate** (selftest step 31, `RA_SELFTEST_ONLY=toast`):
+   the mock renders as `hb_lv_surface` does (`app_opts_t.direct`: DIRECT mode
+   into one persistent XRGB8888 framebuffer, also the pixel shift's surface;
+   landscape turns it 432 x 240). On every 30 ms frame of every notice,
+   Undo, band and bookmark-row Delete, in Light and Dark, all three accents,
+   portrait and landscape, the framebuffer must equal a fresh render (a
+   pixel the UI forgot to invalidate shows up there, never in an
+   `lv_snapshot` golden); each pill's label has glyphs on its face and the
+   shadow under it falls off evenly. Goldens `bmfix_*` are framebuffer
+   shots.

@@ -206,6 +206,17 @@ static void press_cb(lv_event_t *e)
         if(lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;
         if(lv_obj_has_state(o, LV_STATE_PRESSED)) hold_over(o);
     }
+    else if(code == LV_EVENT_STATE_CHANGED) {
+        /* The well (or a body's sunk elevation) is drawn by the draw
+         * callbacks, not by a style: LVGL invalidates nothing when only
+         * PRESSED / HELD change (no style differs), and the device's
+         * DIRECT framebuffer then kept a half-drawn well (only the
+         * children's areas redrawn) or kept it after the hold-over. */
+        const lv_state_t *prev = lv_event_get_param(e);
+        lv_state_t was = prev ? *prev : 0;
+        int was_sunk = (was & (LV_STATE_PRESSED | RA_W_STATE_HELD)) != 0;
+        if(was_sunk != sunk(o)) lv_obj_invalidate(o);
+    }
     else if(code == LV_EVENT_DELETE) {
         if(s_held == o) {
             s_held = NULL;
@@ -236,6 +247,7 @@ static void press_events(lv_obj_t *btn, int well)
     lv_obj_add_event_cb(btn, press_cb, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(btn, press_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(btn, press_cb, LV_EVENT_DELETE, NULL);
+    lv_obj_add_event_cb(btn, press_cb, LV_EVENT_STATE_CHANGED, NULL);
     if(well) lv_obj_add_event_cb(btn, press_cb, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
 }
 

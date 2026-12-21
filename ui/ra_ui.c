@@ -283,7 +283,8 @@ struct ra_ui {
     int band_on;
     lv_timer_t *band_timer;
     lv_obj_t *toast, *toast_label;
-    int toast_act;              /* the pill is a target (Back to / Resumed) */
+    lv_obj_t *toast_undo;       /* "Undo" (accent) on the pill after a bookmark removal */
+    int toast_act;              /* the pill is a target (Back to / Resumed / Undo) */
     lv_obj_t *hints;            /* first-launch overlay, NULL once seen */
 
     /* legacy hidden labels and hooks (host introspection) */
@@ -311,8 +312,11 @@ struct ra_ui {
     ra_ui_bookmark_t bm[RA_UI_MAX_BOOKMARKS];
     int bm_count;
     int bm_serial;
-    int bm_prompt;              /* Contents row asking "Remove bookmark?", -1 */
+    int bm_prompt;              /* Contents row with Delete revealed, -1 */
     lv_timer_t *bm_prompt_timer;
+    /* the last removal, while the notice offers Undo */
+    ra_ui_bookmark_t undo_bm;
+    int undo_at, undo_on;
 
     /* Contents panel */
     lv_obj_t *drawer;
@@ -331,7 +335,7 @@ struct ra_ui {
     int scrolled_cur;
     lv_obj_t *bm_header;
     struct {
-        lv_obj_t *title, *sub, *chev, *chip, *chip_label;
+        lv_obj_t *title, *sub, *chev, *chip, *chip_label, *del;
     } brow[RA_UI_MAX_BOOKMARKS];
     /* Search panel (open only while searching) and a jump waiting for its
      * chapter to bind */
@@ -931,6 +935,13 @@ static void build_layers(ra_ui_t *ui)
     lv_obj_add_event_cb(ui->toast, toast_cb, LV_EVENT_CLICKED, ui);
     ui->toast_label = ra_w_label(ui->toast, 16, (32 - lh) / 2, 168, lh, "", FONT_UI, COL_INK,
                                  LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
+    /* Undo after a bookmark removal: SemiBold accent, right of the message. */
+    int slh = lv_font_get_line_height(&ra_font_ui14sb);
+    ui->toast_undo = ra_w_label(ui->toast, 16, (32 - slh) / 2, ra_w_text_w(RA_UI_UNDO_TEXT, &ra_font_ui14sb), slh,
+                                RA_UI_UNDO_TEXT, &ra_font_ui14sb, COL_ACCENT, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
+    lv_obj_add_flag(ui->toast_undo, LV_OBJ_FLAG_HIDDEN);
+    /* a 32 px pill, a 44 px target while it is one (Back to, Resumed, Undo) */
+    lv_obj_set_ext_click_area(ui->toast, 6);
     lv_obj_add_flag(ui->toast, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -1229,7 +1240,7 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     if(ui->back_timer) lv_timer_pause(ui->back_timer);
     ui->resumed_timer = lv_timer_create(resumed_timer_cb, RA_UI_RESUMED_MS, ui);
     if(ui->resumed_timer) lv_timer_pause(ui->resumed_timer);
-    ui->bm_prompt_timer = lv_timer_create(bm_prompt_timer_cb, 3000, ui);
+    ui->bm_prompt_timer = lv_timer_create(bm_prompt_timer_cb, RA_UI_BM_REVEAL_MS, ui);
     if(ui->bm_prompt_timer) lv_timer_pause(ui->bm_prompt_timer);
 
     ra_state_init(&ui->st);
@@ -3604,6 +3615,38 @@ static void build_tag_chip(ra_ui_t *ui, lv_obj_t *row, int k)
     ui->buttons[RA_UI_BTN_BOOKMARK_TAG0 + k] = chip;
 }
 
+/* A bookmark row's Delete: in the note chip's place (the right 88 px, a
+ * full-height target), a warn pill reading "Delete" in paper. Hidden until
+ * a swipe left or a hold on the row reveals it (set_bm_prompt); like the
+ * chip it is no target of its own: the row takes the tap and dispatches
+ * on x. */
+static void build_delete(ra_ui_t *ui, lv_obj_t *row, int k)
+{
+    lv_obj_t *del = ra_w_box(row, RA_UI_W - BM_CHIP_W, 0, BM_CHIP_W, BM_ROW_H - 1, COL_SURFACE, LV_OPA_TRANSP);
+    lv_obj_remove_flag(del, LV_OBJ_FLAG_CLICKABLE);
+    int lh = lv_font_get_line_height(&ra_font_ui14sb);
+    lv_obj_t *pill = ra_w_box(del, 8, (BM_ROW_H - 30) / 2, BM_CHIP_W - 16, 30, COL_WARN, LV_OPA_COVER);
+    lv_obj_set_style_radius(pill, 15, 0);
+    lv_obj_remove_flag(pill, LV_OBJ_FLAG_CLICKABLE);
+    ra_w_label(pill, 0, (30 - lh) / 2, BM_CHIP_W - 16, lh, RA_UI_BM_DELETE_TEXT, &ra_font_ui14sb, COL_PAPER,
+               LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
+    lv_obj_add_flag(del, LV_OBJ_FLAG_HIDDEN);
+    ui->brow[k].del = del;
+}
+
+/* The bookmark row under (x, y) (screen), or -1. */
+static int bm_row_at(const ra_ui_t *ui, int x, int y)
+{
+    for(int k = 0; k < ui->bm_built_count; k++) {
+        lv_obj_t *r = ui->buttons[RA_UI_BTN_BOOKMARK_ROW0 + k];
+        if(r == NULL || lv_obj_has_flag(r, LV_OBJ_FLAG_HIDDEN)) continue;
+        lv_area_t a;
+        lv_obj_get_coords(r, &a);
+        if(x >= a.x1 && x <= a.x2 && y >= a.y1 && y <= a.y2) return k;
+    }
+    return -1;
+}
+
 /* Bookmarks section after the chapters: a 36 px header ("Bookmarks") and
  * one 58 px row per bookmark ("Ch 3 · 12:04" + snippet). Rebuilt only when
  * the list changes (a hold, a removal), never per poll. */
@@ -3649,6 +3692,7 @@ static void refresh_bookmark_rows(ra_ui_t *ui)
         ra_w_text_states(ui->brow[k].sub, COL_INK_SOFT, COL_ON_ACCENT);
         ui->brow[k].chev = NULL;   /* the note chip takes the chevron's place */
         build_tag_chip(ui, row, k);
+        build_delete(ui, row, k);
         ra_w_rule(row, 16, BM_ROW_H - 1, RA_UI_W - 16);
         wire_button(ui, row, RA_UI_BTN_BOOKMARK_ROW0 + k);
         ui->bm_built_count++;
@@ -3656,32 +3700,27 @@ static void refresh_bookmark_rows(ra_ui_t *ui)
     ra_skin_tree(ui->chapter_list);
 }
 
-/* "Remove bookmark?" prompt on bookmark row k (-1 restores). */
+/* Delete revealed on bookmark row k (a swipe left or a hold), in the note
+ * chip's place; -1 hides it. A tap on Delete removes the bookmark, a tap
+ * anywhere else or RA_UI_BM_REVEAL_MS keeps it. */
 static void set_bm_prompt(ra_ui_t *ui, int k)
 {
-    if(ui->bm_prompt == k) return;
+    if(ui->bm_prompt == k) {
+        if(k >= 0 && ui->bm_prompt_timer) lv_timer_reset(ui->bm_prompt_timer);
+        return;
+    }
     if(ui->bm_prompt >= 0 && ui->bm_prompt < ui->bm_built_count) {
         int p = ui->bm_prompt;
-        char t[32], tb[16];
-        fmt_clock(tb, sizeof(tb), ui->bm[p].ms);
-        lv_snprintf(t, sizeof(t), "Ch %d \xC2\xB7 %s", ui->bm[p].chapter + 1, tb);
-        lv_label_set_text(ui->brow[p].title, t);
-        ra_w_text_states(ui->brow[p].title, COL_INK, COL_ON_ACCENT);
-        char fit[96];
-        ra_w_fit_text(fit, (int)sizeof(fit), ui->bm[p].snippet, FONT_UI, BM_TEXT_W, 1);
-        lv_label_set_text(ui->brow[p].sub, fit);
+        if(ui->brow[p].del) lv_obj_add_flag(ui->brow[p].del, LV_OBJ_FLAG_HIDDEN);
         if(ui->brow[p].chev) lv_obj_remove_flag(ui->brow[p].chev, LV_OBJ_FLAG_HIDDEN);
         if(ui->brow[p].chip) lv_obj_remove_flag(ui->brow[p].chip, LV_OBJ_FLAG_HIDDEN);
     }
     ui->bm_prompt = k;
     if(k >= 0 && k < ui->bm_built_count) {
-        /* A confirmation, not a link: no "go there" chevron, and the second
-         * line says how to back out. */
-        lv_label_set_text(ui->brow[k].title, RA_UI_BM_REMOVE_ASK);
-        ra_w_text_states(ui->brow[k].title, COL_WARN, COL_ON_ACCENT);
-        lv_label_set_text(ui->brow[k].sub, RA_UI_BM_REMOVE_KEEP);
         if(ui->brow[k].chev) lv_obj_add_flag(ui->brow[k].chev, LV_OBJ_FLAG_HIDDEN);
         if(ui->brow[k].chip) lv_obj_add_flag(ui->brow[k].chip, LV_OBJ_FLAG_HIDDEN);
+        if(ui->brow[k].del) lv_obj_remove_flag(ui->brow[k].del, LV_OBJ_FLAG_HIDDEN);
+        ui_status(ui, "bookmark: delete revealed");
         if(ui->bm_prompt_timer) {
             lv_timer_reset(ui->bm_prompt_timer);
             lv_timer_resume(ui->bm_prompt_timer);
@@ -3970,18 +4009,32 @@ static void render_chrome(ra_ui_t *ui, int state, int icon, const char *t1, cons
         default: break;
     }
     int show = pill && pill[0] && !panel && !ui->sheet_open && !ui->band_on;
+    /* After a bookmark removal the notice carries Undo (a target). */
+    int undo = show && state == RA_UI_STRIP_NOTICE && ui->undo_on;
+    if(undo) act = 1;
     if(show) {
-        int w = ra_w_text_w(pill, FONT_UI) + 32;
+        /* Text first, then the pill around it: the label is sized and set
+         * before the pill shows, so no frame has an empty pill. */
+        int tw = ra_w_text_w(pill, FONT_UI);
+        int uw = undo ? ra_w_text_w(RA_UI_UNDO_TEXT, &ra_font_ui14sb) : 0;
+        int gap = undo ? 16 : 0;
+        int w = tw + gap + uw + 32;
         /* F13: in landscape centred on the text page, 8 px above its bottom. */
         int pw = geo.land ? geo.text_w : RA_UI_W;
         if(w > pw - 24) w = pw - 24;
-        ui_set_rect(ui, ui->toast, (pw - w) / 2, PILL_Y, w, 32);
-        if(lv_obj_get_style_width(ui->toast_label, LV_PART_MAIN) != w - 32) {
-            lv_obj_set_width(ui->toast_label, w - 32);
+        int lw = w - 32 - gap - uw;
+        if(lv_obj_get_style_width(ui->toast_label, LV_PART_MAIN) != lw) {
+            lv_obj_set_width(ui->toast_label, lw);
             ui->stat_lv_sets++;
         }
         ui_set_text(ui, ui->toast_label, pill);
-        ui_set_text_color(ui, ui->toast_label, act ? COL_ACCENT : COL_INK);
+        ui_set_text_color(ui, ui->toast_label, act && !undo ? COL_ACCENT : COL_INK);
+        if(undo) {
+            ui_set_pos(ui, ui->toast_undo, 16 + lw + gap, lv_obj_get_style_y(ui->toast_undo, LV_PART_MAIN));
+            ui_set_text_color(ui, ui->toast_undo, COL_ACCENT);
+        }
+        ui_set_hidden(ui, ui->toast_undo, !undo);
+        ui_set_rect(ui, ui->toast, (pw - w) / 2, PILL_Y, w, 32);
     }
     ui->toast_act = show && act;
     ui_set_clickable(ui, ui->toast, ui->toast_act);
@@ -4236,18 +4289,28 @@ static void notice_timer_cb(lv_timer_t *t)
     ra_ui_t *ui = lv_timer_get_user_data(t);
     if(ui == NULL) return;
     ui->notice[0] = '\0';
+    ui->undo_on = 0;                /* Undo goes with its notice */
     lv_timer_pause(t);
     ra_ui_refresh(ui);
+}
+
+/* A notice for ms (RA_UI_NOTICE_MS, or RA_UI_UNDO_MS while it offers
+ * Undo). Any new notice ends the Undo of the one before. */
+static void notice_for(ra_ui_t *ui, const char *msg, uint32_t ms)
+{
+    lv_strlcpy(ui->notice, msg ? msg : "", sizeof(ui->notice));
+    ui->undo_on = 0;
+    if(ui->notice_timer) {
+        lv_timer_set_period(ui->notice_timer, ms);
+        lv_timer_reset(ui->notice_timer);
+        lv_timer_resume(ui->notice_timer);
+    }
 }
 
 void ra_ui_set_notice(ra_ui_t *ui, const char *msg)
 {
     if(ui == NULL) return;
-    lv_strlcpy(ui->notice, msg ? msg : "", sizeof(ui->notice));
-    if(ui->notice_timer) {
-        lv_timer_reset(ui->notice_timer);
-        lv_timer_resume(ui->notice_timer);
-    }
+    notice_for(ui, msg, RA_UI_NOTICE_MS);
     ra_ui_refresh(ui);
 }
 
@@ -4255,6 +4318,7 @@ void ra_ui_clear_notice(ra_ui_t *ui)
 {
     if(ui == NULL) return;
     ui->notice[0] = '\0';
+    ui->undo_on = 0;
     if(ui->notice_timer) lv_timer_pause(ui->notice_timer);
     ra_ui_refresh(ui);
 }
@@ -4262,6 +4326,7 @@ void ra_ui_clear_notice(ra_ui_t *ui)
 static void drop_notice(ra_ui_t *ui)
 {
     ui->notice[0] = '\0';
+    ui->undo_on = 0;
     if(ui->notice_timer) lv_timer_pause(ui->notice_timer);
 }
 
@@ -4629,10 +4694,55 @@ void ra_ui_on_bookmark(ra_ui_t *ui)
     ui_status(ui, "bookmark");
 }
 
+/* Remove bookmark k: the list closes up, the host saves the .bm and
+ * bookmarks.txt (bookmarks_changed), and the notice "Bookmark removed"
+ * offers Undo for RA_UI_UNDO_MS (a tap on it puts the bookmark back, its
+ * note and place in the list kept). */
+static void bm_remove(ra_ui_t *ui, int k)
+{
+    if(k < 0 || k >= ui->bm_count) return;
+    ra_ui_bookmark_t gone = ui->bm[k];
+    for(int i = k; i + 1 < ui->bm_count; i++) ui->bm[i] = ui->bm[i + 1];
+    ui->bm_count--;
+    ui->bm_serial++;
+    ui->bm_prompt = -1;
+    if(ui->bm_prompt_timer) lv_timer_pause(ui->bm_prompt_timer);
+    if(ui->cbs.bookmarks_changed) ui->cbs.bookmarks_changed(ui->cbs.ctx);
+    ui_status(ui, "bookmark removed");
+    notice_for(ui, RA_UI_BM_REMOVED, RA_UI_UNDO_MS);
+    ui->undo_bm = gone;
+    ui->undo_at = k;
+    ui->undo_on = 1;
+    ra_ui_refresh(ui);
+}
+
+int ra_ui_undo_active(const ra_ui_t *ui) { return ui ? ui->undo_on : 0; }
+
+void ra_ui_on_undo(ra_ui_t *ui)
+{
+    if(ui == NULL || !ui->undo_on) return;
+    ui->undo_on = 0;
+    const ra_ui_bookmark_t *b = &ui->undo_bm;
+    if(bookmark_index(ui, b->chapter, b->sentence) < 0) {
+        if(ui->bm_count >= RA_UI_MAX_BOOKMARKS) {
+            ra_ui_set_notice(ui, "Bookmarks full");
+            return;
+        }
+        int at = ui->undo_at < 0 ? 0 : ui->undo_at > ui->bm_count ? ui->bm_count : ui->undo_at;
+        for(int i = ui->bm_count; i > at; i--) ui->bm[i] = ui->bm[i - 1];
+        ui->bm[at] = *b;
+        ui->bm_count++;
+        ui->bm_serial++;
+        if(ui->cbs.bookmarks_changed) ui->cbs.bookmarks_changed(ui->cbs.ctx);
+    }
+    ui_status(ui, "bookmark restored");
+    ra_ui_set_notice(ui, RA_UI_BM_RESTORED);
+}
+
 /* Hold on a sentence (600 ms): add a bookmark there. The mark appears in
- * the right margin and the strip says so. A sentence that already has one
- * keeps it ("Already bookmarked"): removal asks first, in Contents. A full
- * list refuses ("Bookmarks full") instead of dropping the oldest. */
+ * the right margin and the strip says so. A hold on a sentence that has
+ * one removes it (the notice offers Undo, bm_remove). A full list refuses
+ * ("Bookmarks full") instead of dropping the oldest. */
 void ra_ui_on_hold_sentence(ra_ui_t *ui, int sentence)
 {
     if(ui == NULL || ui->chapter == NULL || ui->texts == NULL) return;
@@ -4642,8 +4752,7 @@ void ra_ui_on_hold_sentence(ra_ui_t *ui, int sentence)
     int cur = current_chapter(ui);
     int k = bookmark_index(ui, cur, sentence);
     if(k >= 0) {
-        ui_status(ui, "bookmark: already there");
-        ra_ui_set_notice(ui, "Already bookmarked");
+        bm_remove(ui, k);
         return;
     }
     if(ui->bm_count >= RA_UI_MAX_BOOKMARKS) {
@@ -4677,6 +4786,7 @@ void ra_ui_set_bookmarks(ra_ui_t *ui, const ra_ui_bookmark_t *b, int n)
     for(int i = 0; i < n; i++) ui->bm[i] = b[i];
     ui->bm_count = n;
     ui->bm_serial++;
+    ui->undo_on = 0;                /* another book's list: nothing to undo */
     ra_ui_refresh(ui);
 }
 
@@ -4799,13 +4909,7 @@ static void on_bookmark_row(ra_ui_t *ui, int k)
 {
     if(k < 0 || k >= ui->bm_count) return;
     if(ui->bm_prompt == k) {
-        for(int i = k; i + 1 < ui->bm_count; i++) ui->bm[i] = ui->bm[i + 1];
-        ui->bm_count--;
-        ui->bm_serial++;
-        ui->bm_prompt = -1;
-        if(ui->bm_prompt_timer) lv_timer_pause(ui->bm_prompt_timer);
-        if(ui->cbs.bookmarks_changed) ui->cbs.bookmarks_changed(ui->cbs.ctx);
-        ra_ui_set_notice(ui, "Bookmark removed");
+        bm_remove(ui, k);
         return;
     }
     ra_ui_bookmark_t b = ui->bm[k];
@@ -5134,6 +5238,10 @@ static void toast_cb(lv_event_t *e)
 {
     ra_ui_t *ui = lv_event_get_user_data(e);
     if(ui == NULL || !ui->toast_act) return;
+    if(ui->undo_on && ui->strip_state == RA_UI_STRIP_NOTICE) {
+        ra_ui_on_undo(ui);
+        return;
+    }
     strip_action(ui);
 }
 
@@ -5479,7 +5587,18 @@ static int on_swipe(ra_ui_t *ui, int x0, int y0, int dx, int dy, int path, int l
     if(ui == NULL || ui->settings_open || lv_obj_has_flag(ui->root, LV_OBJ_FLAG_HIDDEN))
         return RA_UI_SWIPE_NONE;
     int act;
-    if(ui->drawer_open) act = contents_closes(list_top0, x0, dx, dy) ? RA_UI_SWIPE_CLOSE : RA_UI_SWIPE_NONE;
+    if(ui->drawer_open) {
+        /* A bookmark row: a swipe left reveals its Delete, a swipe right
+         * hides it again (a right swipe from the left edge still closes
+         * Contents). */
+        int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+        int k = bm_row_at(ui, x0, y0);
+        if(k >= 0 && ax > ay && ax >= RA_UI_SWIPE_MIN_PX && (dx < 0 || (ui->bm_prompt == k && x0 >= RA_UI_EDGE_PX))) {
+            set_bm_prompt(ui, dx < 0 ? k : -1);
+            return RA_UI_SWIPE_NONE;
+        }
+        act = contents_closes(list_top0, x0, dx, dy) ? RA_UI_SWIPE_CLOSE : RA_UI_SWIPE_NONE;
+    }
     else if(ui->sheet_open) {
         int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
         act = (dy >= RA_UI_SWIPE_MIN_PX && ay > ax && y0 >= RA_UI_SHEET_Y) ? RA_UI_SWIPE_SHEET_CLOSE : RA_UI_SWIPE_NONE;
@@ -6332,6 +6451,25 @@ static void ui_command(ra_ui_t *ui, int id)
         int k = id - RA_UI_BTN_BOOKMARK_ROW0;
         if(ui->bm_prompt >= 0 && ui->bm_prompt != k) { set_bm_prompt(ui, -1); return; }
         lv_indev_t *in = lv_indev_active();
+        if(ui->bm_prompt == k) {
+            /* Delete revealed: a tap on it removes, a tap on the rest of
+             * the row keeps the bookmark (a command without a pointer, a
+             * key or a test, is the Delete). */
+            int on_del = 1;
+            if(in && k < RA_UI_MAX_BOOKMARKS && ui->brow[k].del) {
+                lv_point_t p;
+                lv_indev_get_point(in, &p);
+                lv_area_t a;
+                lv_obj_get_coords(ui->brow[k].del, &a);
+                on_del = p.x >= a.x1;
+            }
+            if(on_del) on_bookmark_row(ui, k);
+            else {
+                ui_status(ui, "bookmark: kept");
+                set_bm_prompt(ui, -1);
+            }
+            return;
+        }
         if(in && ui->bm_prompt < 0 && ui->drawer_open && k < RA_UI_MAX_BOOKMARKS && ui->brow[k].chip) {
             lv_point_t p;
             lv_indev_get_point(in, &p);
@@ -6900,6 +7038,18 @@ int ra_ui_strip_follow(const ra_ui_t *ui)
 int ra_ui_bookmark_prompt(const ra_ui_t *ui)
 {
     return ui ? ui->bm_prompt : -1;
+}
+
+lv_obj_t *ra_ui_bookmark_delete(const ra_ui_t *ui, int k)
+{
+    if(ui == NULL || k < 0 || k >= ui->bm_built_count || ui->brow[k].del == NULL) return NULL;
+    return lv_obj_has_flag(ui->brow[k].del, LV_OBJ_FLAG_HIDDEN) ? NULL : ui->brow[k].del;
+}
+
+lv_obj_t *ra_ui_toast_undo(const ra_ui_t *ui)
+{
+    if(ui == NULL || ui->toast_undo == NULL || ra_ui_toast(ui) == NULL) return NULL;
+    return lv_obj_has_flag(ui->toast_undo, LV_OBJ_FLAG_HIDDEN) ? NULL : ui->toast_undo;
 }
 
 const char *ra_ui_position_text(const ra_ui_t *ui)

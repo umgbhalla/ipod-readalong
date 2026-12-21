@@ -357,7 +357,7 @@ in its surface states, 7.5).
 | Figure row k | 58 pitch, hitbox `f+36+58k .. +58` with the rule inside, full width | "Figure 2 · Ch 2" row font ink at x 16; the caption ui ink_soft `16..204` one line ending in "…"; chevron_right 16 at `216..232`; tap opens the figure viewer on it (Back returns to Contents); pressed: full-row accent_fill |
 | Bookmarks header | `0..240 x h..h+36` (h = end of the Figures section, or of the chapters), not a target | surface; bookmark 16 accent at `16..32`, "Bookmarks" (74) ui ink_soft at x 38 |
 | Bookmark row | 58 pitch (RA_UI_BOOKMARK_ROW_H, hitbox `h+36+58k .. +58` with the rule inside) | "Ch 3 · 12:04" (79) row font ink at x 16; snippet ui ink_soft `16..204` one line ending in "…"; chevron_right |
-| Bookmark row, long-press 600 ms | | a confirmation, not a link: warn "Tap again to remove" (156, row font) over ink_soft "Tap elsewhere to keep it" (163), and the chevron is hidden; a tap on the row within 3000 ms removes (notice "Bookmark removed"), any other tap or the timeout restores it |
+| Bookmark row, long-press 600 ms or swipe left | | reveals a warn "Delete" pill in the note chip's place (components.md 3.7); a tap on it removes (notice "Bookmark removed" with Undo, 4000 ms), a tap on the rest of the row, a swipe right or 4000 ms hides it |
 
 No 32-row cap (scrolling list, `RA_MAX_CHAPTERS`). Order: chapters, Figures,
 Bookmarks. The Figures section (rc3.1 device feedback: no figure could be found)
@@ -507,7 +507,7 @@ press, not the distance at the release: a drift out and back is still a drift
 | Reader | tap | sentence band (7.3), any x `0..240` | seek, follow on |
 | Reader | tap | figure row (its 44 px height, any x) | open the figure viewer |
 | Reader | tap | column below the last item's band (a few px on a full page) | nothing (pages turn by swipe only) |
-| Reader | hold | sentence | bookmark added (notice 2), mark appears; on an existing bookmark: notice "Already bookmarked", nothing removed (removal only from Contents, which asks first); with 16 bookmarks: notice "Bookmarks full", nothing added or dropped |
+| Reader | hold | sentence | bookmark added (notice 2), mark appears; on an existing bookmark: it is removed, mark gone, notice "Bookmark removed" with Undo for 4000 ms (a tap on Undo restores it: "Bookmark restored"); with 16 bookmarks: notice "Bookmarks full", nothing added or dropped |
 | Reader | swipe left | x >= 16, any y (the top bar too) | next page |
 | Reader | swipe right | x >= 16, any y (the top bar too) | previous page |
 | Reader | swipe right | x < 16 | travel >= 60: Library (narration continues); 40..59: previous page |

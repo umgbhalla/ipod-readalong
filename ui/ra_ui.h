@@ -90,8 +90,15 @@ extern "C" {
 #define RA_UI_ERR_NO_AUDIO      "No audio found"
 #define RA_UI_ERR_TEXT_ONLY     "Text only, no sound"
 /* Contents bookmark row after a 600 ms hold (section 8). */
-#define RA_UI_BM_REMOVE_ASK     "Tap again to remove"
-#define RA_UI_BM_REMOVE_KEEP    "Tap elsewhere to keep it"
+/* Bookmark removal (expectation-spec, components.md 3.9 / 3.7): a hold on a
+ * bookmarked sentence removes it; the notice offers Undo for RA_UI_UNDO_MS.
+ * In Contents a swipe left or a hold on a bookmark row reveals Delete. */
+#define RA_UI_BM_REMOVED        "Bookmark removed"
+#define RA_UI_BM_RESTORED       "Bookmark restored"
+#define RA_UI_UNDO_TEXT         "Undo"
+#define RA_UI_BM_DELETE_TEXT    "Delete"
+#define RA_UI_UNDO_MS           4000
+#define RA_UI_BM_REVEAL_MS      4000
 
 /* Gestures (section 13). One press is classified by how far the finger
  * travelled from where it went down:
@@ -674,8 +681,17 @@ int ra_ui_strip_follow(const ra_ui_t *ui);
 /* Top bar Contents label ("Ch 1 · 42%", how far the view is through the
  * chapter; a shorter form when "Ch N · 100%" does not fit 80 px). */
 const char *ra_ui_position_text(const ra_ui_t *ui);
-/* Contents bookmark row whose remove prompt is shown, or -1. */
+/* Contents bookmark row whose Delete is revealed (a swipe left or a hold
+ * on the row), or -1. */
 int ra_ui_bookmark_prompt(const ra_ui_t *ui);
+/* Its Delete button (shown only while revealed), NULL otherwise. */
+lv_obj_t *ra_ui_bookmark_delete(const ra_ui_t *ui, int k);
+/* 1 while the notice offers Undo for a removed bookmark; ra_ui_on_undo
+ * puts it back where it was (what a tap on the notice does). */
+int ra_ui_undo_active(const ra_ui_t *ui);
+void ra_ui_on_undo(ra_ui_t *ui);
+/* The notice's "Undo" label while shown, NULL otherwise. */
+lv_obj_t *ra_ui_toast_undo(const ra_ui_t *ui);
 
 /* Transient status notice (e.g. "Not narrated", "Position saved"), strip
  * state 2 for RA_UI_NOTICE_MS. The icon is picked from the message. */

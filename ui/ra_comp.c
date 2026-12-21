@@ -1003,7 +1003,13 @@ int ra_comp_edges_strips(lv_obj_t *o, lv_area_t *top, lv_area_t *bottom)
 static void inv_hook(lv_event_t *e)
 {
     lv_area_t *a = lv_event_get_invalidated_area(e);
-    if(a == NULL) return;
+    lv_display_t *d = lv_event_get_target(e);
+    if(a == NULL || d == NULL) return;
+    /* lv_inv_area hands this hook the area clipped to the screen: a strip
+     * reaching past it (the reader still at its old size right after a
+     * rotation) must be compared clipped too, else the re-entry never
+     * finds it inside and recurses until the stack ends. */
+    lv_area_t scr = { 0, 0, lv_display_get_horizontal_resolution(d) - 1, lv_display_get_vertical_resolution(d) - 1 };
     for(int i = 0; i < EDGES_MAX; i++) {
         edges_t *g = &s_edges[i];
         if(g->obj == NULL || !g->blur) continue;
@@ -1011,13 +1017,13 @@ static void inv_hook(lv_event_t *e)
         if(!ra_comp_edges_strips(g->obj, &st[0], &st[1])) continue;
         for(int k = 0; k < 2; k++) {
             if(lv_area_get_height(&st[k]) <= 0) continue;
-            if(lv_area_intersect(&x, a, &st[k]) && !lv_area_is_in(&st[k], a, 0)) {
+            lv_area_t s;
+            if(!lv_area_intersect(&s, &st[k], &scr)) continue;
+            if(lv_area_intersect(&x, a, &s) && !lv_area_is_in(&s, a, 0)) {
                 /* the whole strip as an area of its own (a join would grow
                  * to the bounding box), so the blur never reads its own
                  * output; re-entry sees the strip inside itself and stops */
-                lv_area_t s = st[k];
-                lv_display_t *d = lv_event_get_target(e);
-                if(d && !d->rendering_in_progress) lv_inv_area(d, &s);
+                if(!d->rendering_in_progress) lv_inv_area(d, &s);
             }
         }
     }

@@ -216,7 +216,7 @@ time or a short word. Nothing else in the column changes with state.
 | Browsing away (now reading elsewhere, F12) | **now_reading 20 + chevron 20** at `356..376` and `380..400 x 90..110`, accent; the chevron points toward the spoken line | the time, ink_soft (ink_faint if paused) | glide back, follow on (F12) |
 | Back to where I was | return 20, accent, at `368..388 x 90..110` | `Back to` / `where I was`, accent | jump back, follow on |
 | Resumed (2500 ms) | pause or play 32 | `Resumed` / `12:04` (or `1:02:04`), ink_soft | play/pause |
-| Notice (2500 ms) | pause or play 32 | ink_soft, explicit breaks: `Bookmark` / `added`; `Bookmark` / `removed`; `Already` / `bookmarked`; `Bookmarks` / `full`; `Position` / `saved`; `Sleep timer` / `Paused`; one line `Not narrated` | play/pause |
+| Notice (2500 ms) | pause or play 32 | ink_soft, explicit breaks: `Bookmark` / `added`; `Bookmark` / `removed` (+ `Undo`, 4000 ms, in the portrait-style pill on the text page); `Bookmarks` / `full`; `Position` / `saved`; `Sleep timer` / `Paused`; one line `Not narrated` | play/pause |
 | Book end | play 32 | `The end` (54), ink_soft | as portrait |
 | Error (after the band, 2.8) | warning 20 (warn) or audio_off 20 (ink_soft) at `368..388 x 90..110` | `No sound`, warn or ink_soft | shows the band again |
 

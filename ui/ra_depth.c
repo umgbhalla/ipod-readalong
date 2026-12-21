@@ -37,9 +37,10 @@ void ra_depth_a8(lv_layer_t *layer, const lv_image_dsc_t *img, int32_t x, int32_
     layer->_clip_area = old;
 }
 
-/* One tiled cell over [x, x + w) x [y, y + h). */
+/* One tiled cell over [x, x + w) x [y, y + h), the tiles laid from the
+ * origin (ox, oy) (the image's top-left corner, at or before the cell). */
 static void tile(lv_layer_t *layer, const lv_image_dsc_t *img, int32_t x, int32_t y, int32_t w, int32_t h,
-                 uint32_t hex, lv_opa_t opa)
+                 int32_t ox, int32_t oy, uint32_t hex, lv_opa_t opa)
 {
     if(img == NULL || w <= 0 || h <= 0) return;
     lv_area_t area = { x, y, x + w - 1, y + h - 1 };
@@ -52,25 +53,16 @@ static void tile(lv_layer_t *layer, const lv_image_dsc_t *img, int32_t x, int32_
     d.recolor_opa = LV_OPA_COVER;
     d.opa = opa;
     d.tile = 1;
-    d.image_area.x1 = x;
-    d.image_area.y1 = y;
-    d.image_area.x2 = x + (int32_t)img->header.w - 1;
-    d.image_area.y2 = y + (int32_t)img->header.h - 1;
-    if(tile) {
-        /* LVGL draws the last tile whole up to the layer's clip, past the
-         * cell: clip to the cell, else that tile lands on the next cell too
-         * and a shadow there is drawn twice (a dark seam by a corner). */
-        lv_area_t old = layer->_clip_area;
-        layer->_clip_area = clip;
-        lv_draw_image(layer, &d, &area);
-        layer->_clip_area = old;
-        return;
-    }
-    /* A corner cell larger than its slot (a body smaller than two corners):
-     * draw it clipped to the slot. */
+    d.image_area.x1 = ox;
+    d.image_area.y1 = oy;
+    d.image_area.x2 = ox + (int32_t)img->header.w - 1;
+    d.image_area.y2 = oy + (int32_t)img->header.h - 1;
+    /* LVGL draws the last tile whole up to the layer's clip, past the
+     * cell: clip to the cell, else that tile lands on the next cell too
+     * and a shadow there is drawn twice (a dark seam by a corner). */
     lv_area_t old = layer->_clip_area;
     layer->_clip_area = clip;
-    lv_draw_image(layer, &d, &d.image_area);
+    lv_draw_image(layer, &d, &area);
     layer->_clip_area = old;
 }
 
@@ -104,7 +96,16 @@ void ra_depth_shadow(lv_layer_t *layer, const lv_area_t *body, int kind, uint32_
                 ra_depth_a8(layer, img, x, y, hex, opa, &slot);
                 continue;
             }
-            tile(layer, img, xs[c], ys[r], ws[c], hs[r], hex, opa);
+            /* An edge cell runs along its edge. Its image is cut for a body
+             * as tall (wide) as two corners; a smaller body shrinks the
+             * cell, and the cut keeps the image's outer side: the falloff
+             * of the bottom (right) edge sits at the slot's bottom (right),
+             * never the dark rows meant to lie under the body. Anchored at
+             * the slot's top those rows showed below a short pill as a
+             * flat grey box (RC6: the empty shadow box under a toast). */
+            int32_t ox = c == 2 ? xs[c] + ws[c] - (int32_t)img->header.w : xs[c];
+            int32_t oy = r == 2 ? ys[r] + hs[r] - (int32_t)img->header.h : ys[r];
+            tile(layer, img, xs[c], ys[r], ws[c], hs[r], ox, oy, hex, opa);
         }
     }
 }

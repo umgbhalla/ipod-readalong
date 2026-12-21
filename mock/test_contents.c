@@ -429,7 +429,9 @@ static void check_tall(int family)
             assert(taps == before + 1 && tapped_ms == s*1000);
             int marks = ra_ui_bookmark_count(ui);
             ra_ui_on_hold_sentence(ui, s);
-            assert(ra_ui_bookmark_count(ui) == (k ? marks : marks + 1));
+            /* a hold toggles: added, removed (Undo offered), added again */
+            assert(ra_ui_bookmark_count(ui) == (k % 2 ? marks - 1 : marks + 1));
+            assert(ra_ui_undo_active(ui) == (k % 2));
         }
         ra_ui_follow(ui);
     }

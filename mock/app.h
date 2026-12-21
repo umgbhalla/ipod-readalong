@@ -48,6 +48,14 @@ typedef struct {
      * unreadable: the plain wallpaper colour, like an older resident. */
     const char *home_snapshot;
     int home_refuse;           /* 1: the Home request is refused (an older resident) */
+    /* headless: 1 = render as the device does (hb_lv_surface): DIRECT mode
+     * into one persistent XRGB8888 framebuffer, which is also the pixel
+     * shift's surface. Only invalidated areas are redrawn, so a stale pixel
+     * (a shadow left behind, an unrefreshed label) stays in it, where
+     * app_screenshot's fresh snapshot would hide it: see app_fb_shot and
+     * app_fb_stale. Landscape gives the buffer a 432 x 240 logical size, as
+     * the SDK's rotation does. */
+    int direct;
 } app_opts_t;
 
 #define APP_THEME_FILE  0
@@ -90,6 +98,15 @@ int app_quit_requested(const app_t *app);
 /* Dump the real LVGL framebuffer (240x432, XRGB8888 snapshot) to a 32-bit
  * top-down BMP file. Returns 0 on success. */
 int app_screenshot(app_t *app, const char *path);
+/* opts.direct: the framebuffer as it is (what the panel shows), as a BMP. */
+int app_fb_shot(app_t *app, const char *path);
+/* opts.direct: refresh, then compare the framebuffer with a fresh render of
+ * the screen. Returns the count of differing pixels (0: no stale pixel),
+ * -1 when not direct; *box gets their bounding box. */
+int app_fb_stale(app_t *app, lv_area_t *box);
+/* opts.direct: the framebuffer's XRGB8888 pixels after a refresh (NULL when
+ * not direct); *w, *h its logical size, *stride in pixels. */
+const uint32_t *app_fb_pixels(app_t *app, int *w, int *h, int *stride);
 /* F11c: Home requests the Library swipe made, and whether a Home picture
  * was loaded. */
 int app_home_requests(const app_t *app);
