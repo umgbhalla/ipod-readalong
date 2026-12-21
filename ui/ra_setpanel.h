@@ -1,7 +1,7 @@
 /*
  * ra_setpanel.h — the Settings panel (docs/ux/polish-spec.md section 9), one
  * full-screen opaque panel used over the Reader (ra_ui owns one) and over
- * the Library (the host owns one). No scrolling. One row design: a one-word
+ * the Library (the host owns one). One row design: a one-word
  * label at x 16 (one line, one style for every row, centred on its
  * segments), the segments in one column 84..232:
  *
@@ -64,6 +64,7 @@ void ra_setpanel_show(ra_setpanel_t *p, int open);
 /* A playing background voice must pause before changing speed. */
 void ra_setpanel_pause_hint(ra_setpanel_t *p, int show);
 int ra_setpanel_is_open(const ra_setpanel_t *p);
+int ra_setpanel_busy(const ra_setpanel_t *p);
 /* Mark the selected segments for s. Returns the number of state writes. */
 int ra_setpanel_sync(ra_setpanel_t *p, const ra_settings_t *s);
 /* Recolour after a theme switch (once). Returns style writes. */

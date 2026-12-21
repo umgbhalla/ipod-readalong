@@ -525,10 +525,15 @@ static int mock_layout_target(const app_t *a)
     return RA_LAYOUT_LANDSCAPE;
 }
 
+static int motion_busy(const app_t *a)
+{
+    return ra_trans_active() || ra_ui_busy(a->ui) || ra_library_busy(a->lib) || ra_setpanel_busy(a->lib_set);
+}
+
 static void mock_orient_frame(app_t *a)
 {
     uint32_t now = lv_tick_get();
-    int busy = (a->ui && ra_ui_busy(a->ui)) || ra_trans_active();
+    int busy = motion_busy(a);
     int c = ra_orient_poll(&a->orient, ra_orient_wants_sensor(&a->orient) ? a->tilt : -1, now, busy);
     if(c >= 0) ra_orient_committed(&a->orient, c, now);
     int want = mock_layout_target(a);
@@ -1104,7 +1109,7 @@ static void mock_theme_clock(app_t *a)
     if(a->cfg.theme != RA_THEME_AUTO) return;
     int shown = ra_theme_resolve(RA_THEME_AUTO, mock_hour());
     if(shown == ra_theme_get()) return;
-    if(a->fig != NULL || ra_trans_active() || (a->ui && (ra_ui_search(a->ui) || ra_ui_busy(a->ui)))) {
+    if(a->fig != NULL || motion_busy(a) || (a->ui && ra_ui_search(a->ui))) {
         a->auto_pending = 1;
         return;
     }

@@ -1453,6 +1453,11 @@ void ra_library_show(ra_library_t *ui, int visible)
     show_library(ui, visible, 0);
 }
 
+int ra_library_busy(const ra_library_t *ui)
+{
+    return ui && ra_list_busy(&ui->scroll);
+}
+
 void ra_library_show_playback(ra_library_t *ui)
 {
     show_library(ui, 1, 1);

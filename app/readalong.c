@@ -2534,13 +2534,20 @@ static int orient_sample(uint32_t now_ms)
     return angle;
 }
 
+/* Keep automatic saves, clock changes and rotation out of a gesture,
+ * including the return spring after the finger lifts. */
+static int motion_busy(void)
+{
+    return ra_trans_active() || ra_ui_busy(s_ui) || ra_library_busy(s_lib) || ra_setpanel_busy(s_lib_set);
+}
+
 static void orient_frame(void)
 {
     int sensor = ra_orient_wants_sensor(&s_orient);
     if (!sensor && s_orient.layout == s_layout && s_layout == RA_LAYOUT_PORTRAIT) return;   /* locked, nothing to do */
     uint32_t now = hb_time_uptime_ms();
     int32_t lead = orient_lead();
-    int busy = (s_ui && ra_ui_busy(s_ui)) || ra_trans_active() || (lead >= 0 && lead < RA_TR_MIN_LEAD_MS);
+    int busy = motion_busy() || (lead >= 0 && lead < RA_TR_MIN_LEAD_MS);
     int c = ra_orient_poll(&s_orient, sensor ? orient_sample(now) : -1, now, busy);
     if (c >= 0) {
         ra_orient_committed(&s_orient, c, now);
@@ -2567,12 +2574,10 @@ static void on_frame(void)
     draw.frame_start = hb_time_uptime_us();
     /* The resident can deliver two callbacks close together after the
      * snapshots. Don't defer a fresh pointer sample for a whole refresh. */
-    if (ra_trans_dragging() || ra_ui_scroll_dragging(s_ui)) {
-        lv_indev_t *in = lv_indev_get_next(NULL);
-        if (in && lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER) {
-            lv_timer_t *read = lv_indev_get_read_timer(in);
-            if (read) lv_timer_ready(read);
-        }
+    lv_indev_t *in = lv_indev_get_next(NULL);
+    if (in && lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER && lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED) {
+        lv_timer_t *read = lv_indev_get_read_timer(in);
+        if (read) lv_timer_ready(read);
     }
     shot_input();
     on_frame_work();
@@ -2672,8 +2677,7 @@ static void on_frame_work(void)
     /* An automatic write can use most of a refresh. Bound the deferral
      * even when the finger stays down. Explicit saves still take priority. */
     uint32_t age = now - s_last_autosave_ms;
-    if (a.playing && age >= 5000u && (age >= 6000u ||
-        (!ra_trans_active() && !ra_ui_scroll_dragging(s_ui) && !ra_ui_scroll_moving(s_ui)))) {
+    if (a.playing && age >= 5000u && (age >= 6000u || !motion_busy())) {
         s_last_autosave_ms = now;
         save_position_file("auto");
     }
@@ -2833,7 +2837,7 @@ static void auto_theme_tick(uint32_t now)
         if (ra_theme_resolve(RA_THEME_AUTO, clock_hour()) == ra_theme_get()) return;
         s_auto_pending = 1;
     }
-    if (ra_trans_active() || s_fig || (s_ui && (ra_ui_search(s_ui) || ra_ui_busy(s_ui)))) return;
+    if (motion_busy() || s_fig || (s_ui && ra_ui_search(s_ui))) return;
     s_auto_pending = 0;
     int shown = ra_theme_resolve(RA_THEME_AUTO, clock_hour());
     if (shown == ra_theme_get()) return;

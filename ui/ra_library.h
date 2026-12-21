@@ -161,6 +161,7 @@ int ra_library_covered(const ra_library_t *ui);
 /* Show (visible != 0) or hide the root. Entering from hidden resets the list
  * scroll to the top and hiding clears any transient notice. */
 void ra_library_show(ra_library_t *ui, int visible);
+int ra_library_busy(const ra_library_t *ui);
 /* Show over the narrating reader when there has been no catalog scan
  * and only the playing book's saved position can have changed. */
 void ra_library_show_playback(ra_library_t *ui);

@@ -7238,7 +7238,8 @@ int ra_ui_landscape_ok(const ra_ui_t *ui)
 int ra_ui_busy(const ra_ui_t *ui)
 {
     if(ui == NULL) return 0;
-    return ui->sw.down || ui->mo.mode != MO_NONE || ra_trans_active();
+    return ui->sw.down || ui->mo.mode != MO_NONE || ra_trans_active() ||
+           ra_list_busy(&ui->contents) || ra_setpanel_busy(ui->setp);
 }
 
 lv_obj_t *ra_ui_rail(const ra_ui_t *ui) { return ui ? ui->rail : NULL; }

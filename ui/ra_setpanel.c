@@ -317,6 +317,11 @@ int ra_setpanel_is_open(const ra_setpanel_t *p)
     return p ? p->open : 0;
 }
 
+int ra_setpanel_busy(const ra_setpanel_t *p)
+{
+    return p && ra_list_busy(&p->list);
+}
+
 int ra_setpanel_sync(ra_setpanel_t *p, const ra_settings_t *s)
 {
     if(p == NULL || s == NULL) return 0;

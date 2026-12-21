@@ -832,8 +832,7 @@ int ra_ui_layout(const ra_ui_t *ui);
 /* 1 while the reader can be shown in landscape: no Contents or Settings
  * panel is open (those have portrait layouts only for now). */
 int ra_ui_landscape_ok(const ra_ui_t *ui);
-/* 1 while a finger is down on the reader or the column moves (spec 9.2:
- * a rotation waits). */
+/* Rotation waits for a finger, a moving column or list, or a slide. */
 int ra_ui_busy(const ra_ui_t *ui);
 /* Rail objects (tests): the rail, its play-state dot, the now-reading glyph
  * and the chapter progress fill. */

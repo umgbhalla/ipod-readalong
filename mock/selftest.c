@@ -10891,7 +10891,7 @@ typedef struct {
     int32_t (*pos)(const void *ctx);
     const void *ctx;
     int32_t lo, hi;      /* the positions seen */
-    int change_hour;     /* cross a theme boundary with the slide snapshots in use */
+    int change_hour;     /* cross a theme boundary during a drag */
 } sp_run_t;
 
 static void sp_frame(st_t *st, app_t *app, sp_run_t *r)
@@ -10930,10 +10930,10 @@ static void sp_drag(st_t *st, app_t *app, sp_run_t *r, int x0, int y0, int x1, i
     sp_frame(st, app, r);
     for(int i = 1; i <= n; i++) {
         ptr_step(app, x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, 1, ms);
-        if(r->change_hour && ra_trans_dragging()) {
+        if(r->change_hour && (ra_trans_dragging() || (r->pos && r->hi - r->lo > 12))) {
             int before = ra_theme_get();
             app_set_clock_hour(app, r->change_hour);
-            st_check(st, ra_theme_get() == before, "%s: Auto waits for slide teardown", r->tag);
+            st_check(st, ra_theme_get() == before, "%s: Auto waits for the gesture", r->tag);
             r->change_hour = 0;
         }
         sp_frame(st, app, r);
@@ -10966,9 +10966,18 @@ static void sp_screen(st_t *st, app_t *app, const char *what, const char *tn, in
     r.tag = tag;
     r.pos = pos;
     r.ctx = ctx;
+    int theme = ra_theme_get();
+    app_set_clock_hour(app, theme == RA_THEME_DARK ? 22 : 12);
+    app_choose_setting(app, RA_UI_SET_THEME, RA_THEME_AUTO);
+    sp_frame(st, app, &r);
+    r.change_hour = theme == RA_THEME_DARK ? 12 : 22;
     ra_present_stats_t s0 = *ra_present_stats();
     int mid = (ytop + ybot) / 2;
     sp_drag(st, app, &r, x, ybot, x, mid, 16, 8, 200, 400);              /* slow drag, held: no fling */
+    st_check(st, !r.change_hour && ra_theme_get() != theme, "%s: Auto applied after release", tag);
+    app_choose_setting(app, RA_UI_SET_THEME, theme);
+    app_set_clock_hour(app, -1);
+    sp_frame(st, app, &r);
     sp_drag(st, app, &r, x, ybot, x, ytop, 6, 8, 0, 1600);               /* fling toward the end */
     sp_drag(st, app, &r, x, ytop, x, ybot, 12, 8, 0, 1600);              /* back, a fling to the start */
     sp_drag(st, app, &r, x, ytop + 20, x, ybot, 20, 8, 100, 900);        /* past the start: rubber band */
