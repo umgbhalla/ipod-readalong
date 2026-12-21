@@ -1004,6 +1004,7 @@ class Window:
     words: list
     start_ms: int
     end_ms: int
+    parts: list = field(default_factory=list, compare=False, repr=False)
 
 
 def _as_number(v, what: str) -> float:
@@ -1521,7 +1522,7 @@ def _stream_words_to_windows(words: list) -> list:
                 "transcript words around %d ms form a window with non-positive duration (end_ms=%d): %r"
                 % (start, end, text[:50])
             )
-        windows.append(Window(text, nw, start, end))
+        windows.append(Window(text, nw, start, end, group))
 
     prev_start = None
     for w in words:

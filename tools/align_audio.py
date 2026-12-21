@@ -81,6 +81,87 @@ def exact_asides(sentences, printed, spoken, pairs):
                 yield (i, j, j, 1.0)
 
 
+def phrase_index(rows, length=5):
+    """Index unambiguous phrases across punctuation, stopping at excluded rows."""
+    text, boundaries = [], set()
+    for words in rows:
+        boundaries.add(len(text))
+        text.extend(words or [None])
+    boundaries.add(len(text))
+    unique = {}
+    for i in range(len(text) - length + 1):
+        phrase = tuple(text[i:i + length])
+        if None not in phrase:
+            unique[phrase] = None if phrase in unique else i
+    return unique, boundaries
+
+
+def split_at(window, tokens, cuts, english):
+    """Retain the recorded edges of words. Only interpolate inside a subtitle."""
+    if not cuts:
+        return [(window, tokens)]
+    parts = window.parts or [window]
+    first = count = 0
+    start = end = window.start_ms
+    result = []
+    for part in parts:
+        words = spoken_words(part.text, english)
+        if not words:
+            continue
+        if words != tokens[count:count + len(words)]:
+            return [(window, tokens)]
+        for k in range(len(words)):
+            if count + k not in cuts:
+                continue
+            if k == 0:
+                a, b = min(end, part.start_ms), part.start_ms
+            else:
+                frac = len(" ".join(words[:k])) / len(" ".join(words))
+                a = b = part.start_ms + round(frac * (part.end_ms - part.start_ms))
+            if a - start < 100 or window.end_ms - b < 100:
+                continue
+            left = tokens[first:count+k]
+            result.append((hp.Window(" ".join(left), left, start, a), left))
+            first, start = count + k, b
+        count += len(words)
+        end = part.end_ms
+    if count != len(tokens) or not result:
+        return [(window, tokens)]
+    tail = tokens[first:]
+    result.append((hp.Window(" ".join(tail), tail, start, window.end_ms), tail))
+    return result
+
+
+def sentence_windows(printed, windows, spoken, english):
+    """Transfer sentence breaks only where both sources agree on a unique phrase."""
+    book, boundaries = phrase_index(printed)
+    speech, edges = phrase_index(spoken)
+    cuts, joins = set(), set()
+    for phrase, i in book.items():
+        j = speech.get(phrase)
+        if i is None or j is None:
+            continue
+        for k in range(len(phrase) + 1):
+            if i + k in boundaries:
+                cuts.add(j + k)
+            elif 2 <= k <= len(phrase) - 2 and j + k in edges:
+                joins.add(j + k)
+    result = []
+    pos = 0
+    for window, tokens in zip(windows, spoken):
+        inside = {k for k in range(1, len(tokens)) if pos + k in cuts}
+        parts = split_at(window, tokens, inside, english)
+        if (pos in joins and pos not in cuts and result
+                and window.start_ms - result[-1][0].end_ms < hp.PAUSE_SPLIT_MS):
+            prev, left = result.pop()
+            first, right = parts[0]
+            text = left + right
+            parts[0] = (hp.Window(" ".join(text), text, prev.start_ms, first.end_ms), text)
+        result.extend(parts)
+        pos += max(1, len(tokens))
+    return [w for w, _ in result], [t for _, t in result]
+
+
 def align(book, windows):
     sentences = hp.build_align_sentences(book)
     if not sentences:
@@ -102,6 +183,8 @@ def align(book, windows):
             tokens = []
         spoken.append([] if excluded(w.text) else tokens)
 
+    windows, spoken = sentence_windows(printed, windows, spoken, english)
+
     def numbers(tokens):
         return [t for t in tokens if t.isdigit() or (english and t in NUMBERS)]
 
@@ -119,6 +202,11 @@ def align(book, windows):
             reasons[sentences[i].text_id] = "number_mismatch"
             continue
         pairs.append((i, a, b, similarity))
+    # A single short label on an otherwise silent contents or index page
+    # cannot establish a chapter on the playback clock.
+    anchors = Counter(sentences[i].chapter_idx for i, *_ in pairs)
+    pairs = [p for p in pairs if len(printed[p[0]]) >= 3
+             or anchors[sentences[p[0]].chapter_idx] > 1 or len(book.chapters) == 1]
     asides = list(exact_asides(sentences, printed, spoken, pairs))
     pairs.extend(asides)
     alignment, stats = hp.alignment_from_pairs(book, sentences, windows, pairs)
@@ -234,7 +322,7 @@ def word_windows(entries, limit=None):
         if windows and windows[-1].start_ms == w.start_ms:
             prev = windows.pop()
             w = hp.Window(prev.text + " " + w.text, prev.words + w.words,
-                          prev.start_ms, max(prev.end_ms, w.end_ms))
+                          prev.start_ms, max(prev.end_ms, w.end_ms), prev.parts + w.parts)
         windows.append(w)
     return windows
 
@@ -250,7 +338,8 @@ def cached_windows(path):
             return word_windows(entries)
     # A subtitle line commonly ends mid-sentence. Join consecutive fragments
     # without crossing the same pauses used for word-level input.
-    return hp._stream_words_to_windows(hp.load_transcript(str(path)))
+    raw = hp.load_transcript(str(path))
+    return raw if any(w.parts for w in raw) else hp._stream_words_to_windows(raw)
 
 
 def transcribe(audio, model, language, duration, work):
@@ -276,7 +365,9 @@ def transcribe(audio, model, language, duration, work):
         if language == "auto" and data["transcription"]:
             language = data.get("result", {}).get("language") or "auto"
         for w in trim_pauses(word_windows(data["transcription"], length), quiet):
-            result.append(replace(w, start_ms=offset + w.start_ms, end_ms=offset + w.end_ms))
+            parts = [replace(p, start_ms=offset + p.start_ms, end_ms=offset + p.end_ms)
+                     for p in w.parts]
+            result.append(replace(w, start_ms=offset + w.start_ms, end_ms=offset + w.end_ms, parts=parts))
     return result, language
 
 
@@ -320,7 +411,8 @@ def build(args):
                 raise hp.PackError("reference exceeds the duration of this recording")
         else:
             reference = overlay_reference(book, epub, audio)
-        quality = score(alignment, reasons, reference, duplicates=stats["sentences"] - len(reasons))
+        quality = score(alignment, reasons, reference, tolerance_ms=300,
+                        duplicates=stats["sentences"] - len(reasons))
         quality["unmatched_narration_spans"] = stats["unmatched_narration_spans"]
         quality["repetitive_captions"] = repeats
         quality["exact_recoveries"] = stats["exact_recoveries"]

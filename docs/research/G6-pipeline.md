@@ -26,7 +26,7 @@ extracted from the EPUB. The denominator includes repeats, silent prose
 and entire untimed spine sections. The packer's separate `summary` describes
 the rows actually published to the reader.
 
-* With `basis=reference`, both boundaries must be within 500 ms of the
+* With `basis=reference`, both boundaries must be within 300 ms of the
   reference for the same text ID. The tool uses publisher SMIL only when
   the single embedded track has the same SHA-256 as the input recording.
   Or supply an independent, complete `--reference ALIGNMENT.json` from the
