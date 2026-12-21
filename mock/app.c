@@ -1980,7 +1980,6 @@ static void mock_load_theme(app_t *a)
     if(a->opts.headless && !a->opts.hints) a->cfg.hints = 0;
     if(a->opts.theme == APP_THEME_DARK) theme = RA_THEME_DARK;
     else if(a->opts.theme == APP_THEME_LIGHT) theme = RA_THEME_LIGHT;
-    else if(a->opts.theme == APP_THEME_CLASSIC) theme = RA_THEME_CLASSIC;
     ra_theme_set(theme);
     ra_font_family_set(font);
     app_log(a, "theme: %s font: %s (settings %s%s)", ra_theme_name(theme),
@@ -2204,7 +2203,6 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
     else {
         if(a->opts.theme == APP_THEME_DARK) ra_theme_set(RA_THEME_DARK);
         else if(a->opts.theme == APP_THEME_LIGHT) ra_theme_set(RA_THEME_LIGHT);
-        else if(a->opts.theme == APP_THEME_CLASSIC) ra_theme_set(RA_THEME_CLASSIC);
         if(load_book_into_reader(a, opts->package_dir, opts->state_path, opts->fresh, err, err_cap) != 0) {
             app_destroy(a);
             return NULL;

@@ -4,7 +4,6 @@
 #include "ra_search.h"
 #include "ra_theme.h"
 #include "ra_widgets.h"
-#include "ra_skin.h"
 
 #define PAL      (ra_theme())
 #define HEX(c)   lv_color_hex(c)
@@ -27,19 +26,14 @@
 
 /* Depth tones (docs/ux/depth-system.md 3.2): a key is a raised L2 body
  * with a 2 px ledge under it; pressed it sinks into the well. */
-static int classic(void) { return ra_theme_get() == RA_THEME_CLASSIC; }
 static uint32_t tone_key(void)  { return ra_theme_get() == RA_THEME_DARK ? 0x2A2723 : 0xFDFAF5; }
 static uint32_t tone_well(void) { return ra_theme_get() == RA_THEME_DARK ? 0x181410 : 0xEFE3D6; }
 static uint32_t tone_l1(void)   { return ra_theme_get() == RA_THEME_DARK ? 0x211C18 : 0xFFF7EF; }
-/* F6 Classic (docs/ux/classic-theme.md): the header is a silver gloss bar
- * (surface), the field a white well in it, the tray a cool grey, each key a
- * raised gloss button (surface, rounded) that sinks to the darker silver
- * when pressed (RA_SKIN_SUNK); ra_skin draws the strips over these fills. */
-static uint32_t tone_cap(void)     { return classic() ? PAL->surface : tone_key(); }
-static uint32_t tone_cap_down(void) { return classic() ? RA_SKIN_SUNK : tone_well(); }
-static uint32_t tone_field(void)   { return classic() ? 0xFFFFFF : tone_well(); }
-static uint32_t tone_tray(void)    { return classic() ? 0xC4CAD2 : tone_l1(); }
-static uint32_t tone_header(void)  { return classic() ? PAL->surface : PAL->paper; }
+static uint32_t tone_cap(void)     { return tone_key(); }
+static uint32_t tone_cap_down(void) { return tone_well(); }
+static uint32_t tone_field(void)   { return tone_well(); }
+static uint32_t tone_tray(void)    { return tone_l1(); }
+static uint32_t tone_header(void)  { return PAL->paper; }
 
 static const char KEYS[KEY_COUNT + 1] = "abcdefghijklmnopqrstuvwxyz \b";
 
@@ -155,7 +149,6 @@ static void build_rows(ra_search_t *s, int n)
     }
     s->row_count = n;
     s->stats.rows = n;
-    ra_skin_tree(s->list);       /* F6: rows built on a query take the Classic hooks */
 }
 
 static void run_query(ra_search_t *s)
@@ -487,7 +480,6 @@ ra_search_t *ra_search_open(lv_obj_t *parent, const ra_search_cbs_t *cbs)
     if(s->fill) lv_timer_pause(s->fill);
     show_field(s);
     set_status(s, s->has_index ? "" : "This book has no search index");
-    ra_skin_tree(s->root);       /* F6: Classic gloss on the bar, keys and labels (no-op otherwise) */
     return s;
 }
 

@@ -39,11 +39,10 @@
 extern "C" {
 #endif
 
-#define RA_SETPANEL_SEGS 25   /* RA_UI_BTN_SET_LIGHT .. RA_UI_BTN_SET_ACCENT_INDIGO */
-#define RA_SETPANEL_SEG_CLASSIC 17   /* appended so the older indices hold */
-#define RA_SETPANEL_SEG_ORIENT  18   /* F13: Auto, Portrait, Landscape (18..20) */
-#define RA_SETPANEL_SEG_AUTO    21   /* Theme: Auto (by the clock) */
-#define RA_SETPANEL_SEG_ACCENT0 22   /* Accent: Blue, Teal, Indigo (22..24) */
+#define RA_SETPANEL_SEGS 24   /* RA_UI_BTN_SET_LIGHT .. RA_UI_BTN_SET_ACCENT_INDIGO */
+#define RA_SETPANEL_SEG_ORIENT  17   /* F13: Auto, Portrait, Landscape (17..19) */
+#define RA_SETPANEL_SEG_AUTO    20   /* Theme: Auto (by the clock) */
+#define RA_SETPANEL_SEG_ACCENT0 21   /* Accent: Blue, Teal, Indigo (21..23) */
 #define RA_SETPANEL_ROW0_Y 52
 #define RA_SETPANEL_SEG_X  84
 #define RA_SETPANEL_THEME_X 66   /* the Theme row's three segments (F6) */

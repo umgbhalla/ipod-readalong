@@ -103,7 +103,7 @@ lv_obj_t *ra_w_button(lv_obj_t *parent, int x, int y, int w, int h);
 /* Drop a hold-over now (before a snapshot). */
 void ra_w_clear_held(void);
 
-/* A depth body drawn by the object itself (RA_DK_* / RA_DS_*, 0xff none):
+/* A depth body drawn by the object itself (RA_DS_*, 0xff none):
  * at rest body + shadow, pressed down, selected checked / checked_down. */
 typedef struct { uint8_t elev, radius, fill, flags; } ra_w_depth_t;   /* ra_comp_paint's arguments */
 void ra_w_depth(lv_obj_t *o, const ra_w_depth_t *d);

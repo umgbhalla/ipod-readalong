@@ -391,7 +391,7 @@ static int direct_ok(lv_layer_t *layer)
     if(layer->color_format != LV_COLOR_FORMAT_XRGB8888 && layer->color_format != LV_COLOR_FORMAT_ARGB8888) return 0;
     /* Tasks still to run would land on top of a direct write: only when
      * everything before the overlay is already in the buffer. A task
-     * queued from LV_EVENT_DRAW_TASK_ADDED (the Classic skin's gloss strip)
+     * queued from LV_EVENT_DRAW_TASK_ADDED
      * is not dispatched when it is created, and the single SW unit runs
      * one task per dispatch, so one can still be waiting here. Run what is
      * runnable now (synchronous with LV_OS_NONE); anything blocked, such

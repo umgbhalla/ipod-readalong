@@ -5,16 +5,9 @@
 /* Set by ra_theme_set() (ui/ra_theme.c), so the transition tests can link
  * this file without the theme module. */
 static int s_dark;
-static ra_depth_skin_fn s_skin;
 
 void ra_depth_set_dark(int dark) { s_dark = dark ? 1 : 0; }
 int ra_depth_set(void) { return s_dark; }
-void ra_depth_set_skin(ra_depth_skin_fn fn) { s_skin = fn; }
-
-int ra_depth_skin(lv_layer_t *layer, const lv_area_t *area, int kind)
-{
-    return s_skin != NULL && s_skin(layer, area, kind);
-}
 
 void ra_depth_a8(lv_layer_t *layer, const lv_image_dsc_t *img, int32_t x, int32_t y, uint32_t hex, lv_opa_t opa,
                  const lv_area_t *clip)

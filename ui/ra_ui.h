@@ -344,11 +344,10 @@ typedef enum {
     RA_UI_BTN_SET_TRANS_INSTANT,/* F11: instant switch */
     RA_UI_BTN_SET_WORDS_ON,     /* word underline on (default) */
     RA_UI_BTN_SET_WORDS_OFF,
-    RA_UI_BTN_SET_CLASSIC,      /* F6: Classic (2012) theme (third Theme segment) */
     RA_UI_BTN_SET_ORIENT_AUTO,  /* F13: Orientation Auto (default) */
     RA_UI_BTN_SET_ORIENT_PORTRAIT,
     RA_UI_BTN_SET_ORIENT_LANDSCAPE,
-    RA_UI_BTN_SET_AUTO,         /* Theme: Auto (dark 18:00..06:00) */
+    RA_UI_BTN_SET_AUTO,         /* Theme: Auto (Dark 20:00..07:00 by the clock) */
     RA_UI_BTN_SET_ACCENT_BLUE,  /* Accent: Blue, Teal, Indigo (components.md 5) */
     RA_UI_BTN_SET_ACCENT_TEAL,
     RA_UI_BTN_SET_ACCENT_INDIGO,

@@ -23,8 +23,19 @@ instead of covering rows.
 | Bottom | No footer: theme and figures live in Settings |
 
 The theme switches the whole app between light and dark at once: Library,
-Reader, Contents, Settings and the figure viewer. The choice is global, saved in
-`/Data/ReadAlong/state/settings.cfg` (`theme=dark`) and kept across launches.
+Reader, Contents, Settings and the figure viewer. The Theme row in Settings is
+Light / Dark / Auto. The choice is global, saved in
+`/Data/ReadAlong/state/settings.cfg` (`theme=dark`, `theme=auto`) and kept
+across launches. Auto follows the local clock RetailOS keeps (the time in the
+status bar, read with `hb_rtc_read`; the nano has no ambient light sensor):
+Dark from 20:00 to 07:00, Light otherwise, Light when the clock cannot be read.
+It is resolved at launch and when chosen, and the app looks at the clock again
+every 30 s while it runs; a crossing restyles the whole app once, waiting
+while a slide plays, a finger is down, or Search or the figure viewer is open.
+A switch, live or by the clock, leaves no pixel of the old theme: the mock
+selftest sweep (step 43) diffs every screen after every switch against a full
+redraw and against the same screen built fresh. The Classic theme was removed;
+a stored `theme=classic` loads as Light.
 Both themes keep body text at 7:1 or more against the page and secondary text
 at 4.5:1 or more; the current-mark bar is at 3:1 or more against the page and
 against the highlight tint, and text on the tint is at 7:1 or more. Disabled
@@ -84,11 +95,6 @@ shows `Sleep timer · Paused`; the Play/Pause key resumes.
 The settings file stores non-default choices such as `font=inter`,
 `speed=0.5` or `speed=2`, `sleep=15`, `sleep=30` or `sleep=60`,
 and `figures=off`. Older `motion=` and `key_y_*=` lines are ignored and dropped on the next save.
-
-For F6, Classic 2012 is an optional third theme alongside Light and Dark.
-Choose the theme in Settings. Keep it across launches and apply it to
-the Library, Reader, Settings, Contents and figure viewer.
-The current build offers Light and Dark.
 
 Physical Play/Pause belongs to ReadAlong while a book is open or narrating: 1 click plays or pauses, 2 clicks go to the next narrated sentence, 3 clicks go back a sentence (or restart the current one if more than 2 s in). A key press has no on-screen echo (the F7 edge-press feedback was dropped after the rc3.1 device test). Everywhere else, Play/Pause, Home, volume and sleep behave as stock; volume always uses the stock overlay.
 

@@ -57,7 +57,7 @@ measured from the advance widths in ui/fonts/*.c.
 
 | Topic | Positions | Decision | Why |
 |---|---|---|---|
-| Palette | Native-fit: move to stock white lists, blue accent. Contrast: keep warm paper, fix roles. | Keep warm paper and slate, fix every role (section 3). | Stock look is F6 (Classic theme). "Looks wrong" traced to the slab highlight, bright dark-theme slabs, invisible pressed/current/disabled states, missing icons and grey status text, all fixed here. A second paper colour would double the recolour set. |
+| Palette | Native-fit: move to stock white lists, blue accent. Contrast: keep warm paper, fix roles. | Keep warm paper and slate, fix every role (section 3). | Stock look was F6 (Classic theme, dropped 2026-12-21). "Looks wrong" traced to the slab highlight, bright dark-theme slabs, invisible pressed/current/disabled states, missing icons and grey status text, all fixed here. A second paper colour would double the recolour set. |
 | Highlight | Tint + bar (contrast, native-fit, F5, ux-research R1). | Tint + 4 px bar, square corners, no reflow. | Unanimous. |
 | Chrome font | F8 made Vibes Mono the UI font. Glyph and native-fit audits: chrome in Inter. | Vibes Mono stays the default **book** face and the screen-title face. All controls, lists, times and the strip use Inter. | Monospace widths caused every clip in the review ('Vibes', 'Ch1·1/3', the strip). Vibes' dotted zero misreads in times. The human's choice still shapes every page of text. |
 | Pressed state | Contrast: a darker paper (#E2D6BE). Native-fit: accent fill. | Accent fill + on_accent content for buttons, rows, strip and segments; tint for sentences. | 1.15-1.25:1 paper shifts are invisible under a finger; accent is 5.3:1+ and matches stock blue selection. |

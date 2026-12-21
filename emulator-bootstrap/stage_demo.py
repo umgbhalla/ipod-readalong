@@ -40,8 +40,8 @@ def main():
     ap.add_argument("--no-autoopen", action="store_true")
     # The emulator gate calls this script without flags: RA_STAGE_THEME in
     # the environment stages a theme the same way (settings.cfg, as the app
-    # writes it), so a run can prove a theme on the emulator (F6 Classic).
-    ap.add_argument("--theme", choices=("light", "dark", "classic"),
+    # writes it), so a run can prove a theme on the emulator.
+    ap.add_argument("--theme", choices=("light", "dark", "auto"),
                     default=os.environ.get("RA_STAGE_THEME") or None)
     args = ap.parse_args()
 

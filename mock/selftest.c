@@ -35,8 +35,6 @@
 #include "src/misc/lv_text_private.h"   /* lv_text_encoded_get_char_id (word underline) */
 #include "src/core/lv_obj_private.h"    /* ext_click_pad (hit boxes) */
 #include "src/misc/lv_area_private.h"   /* lv_area_intersect / _increase */
-#include "ra_skin.h"
-#include "ra_classic_assets.h"
 #include "st_perm.h"
 
 #include <math.h>
@@ -1799,11 +1797,18 @@ static void th_palette_checks(st_t *st)
     const char *s2 = "# ReadAlong settings\nimages=on\n  theme = light \r\n";
     const char *s3 = "theme=blue\n";
     st_check(st, ra_theme_parse(s1, (int)strlen(s1), RA_THEME_LIGHT) == RA_THEME_DARK, "parse 'theme=dark'");
-    st_check(st, ra_theme_parse("theme=classic\n", 14, RA_THEME_LIGHT) == RA_THEME_CLASSIC, "parse 'theme=classic' (F6)");
+    st_check(st, ra_theme_parse("theme=classic\n", 14, RA_THEME_DARK) == RA_THEME_LIGHT,
+             "parse 'theme=classic' (retired) reads as Light");
+    st_check(st, ra_theme_parse("theme=auto\n", 11, RA_THEME_LIGHT) == RA_THEME_AUTO, "parse 'theme=auto'");
+    st_check(st, ra_theme_resolve(RA_THEME_AUTO, 19) == RA_THEME_LIGHT && ra_theme_resolve(RA_THEME_AUTO, 20) == RA_THEME_DARK &&
+                 ra_theme_resolve(RA_THEME_AUTO, 6) == RA_THEME_DARK && ra_theme_resolve(RA_THEME_AUTO, 7) == RA_THEME_LIGHT &&
+                 ra_theme_resolve(RA_THEME_AUTO, -1) == RA_THEME_LIGHT,
+             "Auto: Dark from 20:00 to 07:00, Light otherwise and without a clock");
     {
-        char cb[32];
-        int cl = ra_theme_format(RA_THEME_CLASSIC, cb, (int)sizeof(cb));
-        st_check(st, cl > 0 && strcmp(cb, "theme=classic\n") == 0, "format classic writes 'theme=classic'");
+        ra_settings_t cs;
+        ra_settings_parse("theme=classic\naccent=teal\n", 26, &cs);
+        st_check(st, cs.theme == RA_THEME_LIGHT && cs.accent == RA_ACCENT_TEAL, "settings.cfg theme=classic loads as Light (theme %d)",
+                 cs.theme);
     }
     st_check(st, ra_theme_parse(s2, (int)strlen(s2), RA_THEME_DARK) == RA_THEME_LIGHT, "parse spaced 'theme = light' after other keys");
     st_check(st, ra_theme_parse(s3, (int)strlen(s3), RA_THEME_LIGHT) == RA_THEME_LIGHT, "unknown theme value keeps the fallback");
@@ -3149,7 +3154,7 @@ static uint32_t ep_pixel(const char *bmp, int x, int y);
 static void step_rich_text(st_t *st, const app_opts_t *base)
 {
     const char *id = "29";
-    int fb = st_step_begin(st, id, "F5 rich text (italic/bold/small caps/sup, heading, list, quote, table, footnote sheet on tap, light/dark/classic)");
+    int fb = st_step_begin(st, id, "F5 rich text (italic/bold/small caps/sup, heading, list, quote, table, footnote sheet on tap, light/dark)");
     if(st->o->rich_package_dir == NULL || access(st->o->rich_package_dir, F_OK) != 0) {
         st_check(st, 0, "rich fixture missing (%s): run fixture/make_rich_fixture.py",
                  st->o->rich_package_dir ? st->o->rich_package_dir : "(none)");
@@ -3380,34 +3385,6 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
         st_check(st, ra_depth_set() == 1, "dark: the sheet draws the dark depth assets");
     }
     st_shot(st, app, "91_rich_note_dark");
-    {
-        /* F6 Classic: the footnote sheet is an L3 sheet on the pinstripe ground. */
-        ra_theme_set(RA_THEME_CLASSIC);
-        ra_ui_apply_theme(ui);
-        advance_ms(st, app, 50);
-        lv_obj_t *nsh = ra_ui_note_sheet(ui);
-        lv_area_t na = { 0, 0, 0, 0 };
-        if(nsh) lv_obj_get_coords(nsh, &na);
-        st_check(st, ra_skin_missing(ra_ui_root(ui)) == 0, "Classic footnote sheet and the reader under it: all hooked (%d missing)",
-                 ra_skin_missing(ra_ui_root(ui)));
-        lv_refr_now(NULL);
-        char p[1500];
-        snprintf(p, sizeof(p), "%s/rich-classic.bmp", st->sandbox);
-        app_screenshot(app, p);
-        int kinds = 0;
-        uint32_t seen[6] = { 0 };
-        for(int x = 0; x < 14; x++) {
-            uint32_t c = ep_pixel(p, x, (int)na.y2 - 4);
-            int k = 0;
-            while(k < kinds && seen[k] != c) k++;
-            if(k == kinds && kinds < 6) seen[kinds++] = c;
-        }
-        st_check(st, nsh && kinds == 2, "Classic footnote sheet ground is the two-tone pinstripe (%d tones)", kinds);
-        st_shot(st, app, "91_rich_note_classic");
-        ra_theme_set(RA_THEME_DARK);
-        ra_ui_apply_theme(ui);
-        advance_ms(st, app, 50);
-    }
     ptr_tap(app, 120, 120);
     advance_ms(st, app, 50);
     st_check(st, ra_ui_note_open(ui) == 0, "a tap on the dimmed page closes the sheet");
@@ -3424,15 +3401,6 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
     ra_ui_scroll_to_sentence(ui, s_log);
     advance_ms(st, app, 50);
     st_shot(st, app, "92_rich_wide_table_dark");
-    ra_theme_set(RA_THEME_CLASSIC);
-    ra_ui_apply_theme(ui);
-    advance_ms(st, app, 50);
-    fg_show_sentence(st, app, s_em);
-    lv_refr_now(NULL);
-    st_check(st, ra_skin_missing(ra_ui_root(ui)) == 0, "Classic rich reader: all hooked (%d missing)", ra_skin_missing(ra_ui_root(ui)));
-    st_shot(st, app, "90_rich_reader_classic");
-    fg_show_sentence(st, app, s_q);
-    st_shot(st, app, "90_rich_blocks_classic");
     ra_theme_set(RA_THEME_LIGHT);
     ra_ui_apply_theme(ui);
     advance_ms(st, app, 50);
@@ -4304,7 +4272,7 @@ static void step_contents_figures(st_t *st, const app_opts_t *base)
                 const char *t = th_button_text(ra_setpanel_segment(ra_ui_settings_panel(ui), k));
                 if(strcmp(t, "Animated") == 0 || strcmp(t, "Still") == 0) echo_rows++;
             }
-            st_check(st, echo_rows == 0 && cf_label_prefix(ra_ui_root(ui), "Play key") == NULL && RA_SETPANEL_SEGS == 25,
+            st_check(st, echo_rows == 0 && cf_label_prefix(ra_ui_root(ui), "Play key") == NULL && RA_SETPANEL_SEGS == 24,
                      "Settings has no key-press-at-screen-edge row (%d segments, %d echo)", RA_SETPANEL_SEGS, echo_rows);
             ra_ui_set_settings_open(ui, 0);
             advance_ms(st, app, 40);
@@ -5288,7 +5256,7 @@ static void pol_library_matrix(st_t *st, const app_opts_t *base)
         for(int fam = 0; fam < 2; fam++) {
             ra_setpanel_t *sp = fg_lib_settings(st, app);
             if(sp != NULL) {
-                do_click(st, ra_setpanel_segment(sp, theme == RA_THEME_CLASSIC ? RA_SETPANEL_SEG_CLASSIC : theme),
+                do_click(st, ra_setpanel_segment(sp, theme),
                          "theme segment");
                 do_click(st, ra_setpanel_segment(sp, (fam ? RA_UI_BTN_SET_FONT_INTER : RA_UI_BTN_SET_FONT_VIBES) - RA_UI_BTN_SET_LIGHT),
                          "font segment");
@@ -5447,7 +5415,7 @@ static void pol_library_matrix(st_t *st, const app_opts_t *base)
     snprintf(cmd, sizeof(cmd), "rm -rf '%s' '%s'", b1, b2);
     st_check(st, system(cmd) == 0, "could not empty the polish Library");
     for(int theme = 0; theme < RA_THEME_COUNT; theme++) {
-        ao.theme = theme == RA_THEME_CLASSIC ? APP_THEME_CLASSIC : theme ? APP_THEME_DARK : APP_THEME_LIGHT;
+        ao.theme = theme ? APP_THEME_DARK : APP_THEME_LIGHT;
         app = app_create(&ao, err, sizeof(err));
         if(!st_check(st, app != NULL, "empty Library failed: %s", err)) continue;
         lv_timer_handler();
@@ -5840,7 +5808,7 @@ static void step_polish(st_t *st, const app_opts_t *base)
      * finger), groups 76 px apart. */
     {
         static const int groups[][5] = {
-            { RA_UI_BTN_SET_LIGHT, RA_UI_BTN_SET_DARK, RA_UI_BTN_SET_AUTO, RA_UI_BTN_SET_CLASSIC, -1 },
+            { RA_UI_BTN_SET_LIGHT, RA_UI_BTN_SET_DARK, RA_UI_BTN_SET_AUTO, -1, -1 },
             { RA_UI_BTN_SET_ACCENT_BLUE, RA_UI_BTN_SET_ACCENT_TEAL, RA_UI_BTN_SET_ACCENT_INDIGO, -1, -1 },
             { RA_UI_BTN_SET_FONT_VIBES, RA_UI_BTN_SET_FONT_INTER, -1, -1, -1 },
             { RA_UI_BTN_SET_SPEED_HALF, RA_UI_BTN_SET_SPEED_1X, RA_UI_BTN_SET_SPEED_2X, -1, -1 },
@@ -6874,7 +6842,7 @@ static void tr_shot_path(st_t *st, char *out, size_t cap, const char *name)
 static void step_transitions(st_t *st, const app_opts_t *base)
 {
     const char *id = "27";
-    int fb = st_step_begin(st, id, "F11 interactive transitions: three edges, spring back, 1/3 release, fling, alloc failure, low-lead snap, Slide/Instant, mid-drag goldens light + dark + classic, frame cost");
+    int fb = st_step_begin(st, id, "F11 interactive transitions: three edges, spring back, 1/3 release, fling, alloc failure, low-lead snap, Slide/Instant, mid-drag goldens light + dark, frame cost");
 
     /* 0. settings.cfg: transitions=instant only for the non-default choice. */
     {
@@ -7002,12 +6970,12 @@ static void step_transitions(st_t *st, const app_opts_t *base)
     char rest[1600], mid[1600], dest[1600];
     tr_shot_path(st, rest, sizeof(rest), "f11_rest_reader");
     int timers0 = tr_timer_count();
-    for(int t = 0; t < 3; t++) {
-        const char *tn = t == 2 ? "classic" : t ? "dark" : "light";
+    for(int t = 0; t < 2; t++) {
+        const char *tn = t ? "dark" : "light";
         if(t) {
-            ra_ui_choose_setting(ui, RA_UI_SET_THEME, t == 2 ? RA_THEME_CLASSIC : RA_THEME_DARK);
+            ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
             advance_ms(st, app, 60);
-            st_check(st, ra_theme_get() == (t == 2 ? RA_THEME_CLASSIC : RA_THEME_DARK), "F11 edges: %s theme on", tn);
+            st_check(st, ra_theme_get() == RA_THEME_DARK, "F11 edges: %s theme on", tn);
         }
         for(int k = 0; k < 3; k++) {
             const tr_edge_t *e = &k_tr_edges[k];
@@ -7304,8 +7272,7 @@ static int hs_check_frame(st_t *st, const char *mid, const char *rest, const uin
             if(!moving && x >= d - RA_TR_SHADOW_PX - 2) continue;    /* the shadow strip */
             if(moving) {
                 /* The moving Library is its RGB565 snapshot: compare with
-                 * the rest pixel as 565 stores it (Classic's dark text on
-                 * silver sits right at a 5-bit step). */
+                 * the rest pixel as 565 stores it. */
                 uint32_t r = ep_pixel(rest, x - d, y);
                 want = hs_rgb((uint16_t)(((r >> 8) & 0xF800) | ((r >> 5) & 0x07E0) | ((r & 0xFF) >> 3)), 0);
                 n_mov++;
@@ -7336,7 +7303,7 @@ static int hs_check_frame(st_t *st, const char *mid, const char *rest, const uin
 static void step_home_swipe(st_t *st, const app_opts_t *base)
 {
     const char *id = "42";
-    int fb = st_step_begin(st, id, "F11c swipe out to Home: left-edge drag over the launch Home picture, 1/3 + fling request Home once, park, spring back, refused, Instant, low lead, wallpaper fallback, off-edge/vertical/landscape not offered, goldens light + dark + classic");
+    int fb = st_step_begin(st, id, "F11c swipe out to Home: left-edge drag over the launch Home picture, 1/3 + fling request Home once, park, spring back, refused, Instant, low lead, wallpaper fallback, off-edge/vertical/landscape not offered, goldens light + dark");
     uint16_t *home = hs_load(st->o->home_snapshot);
     st_check(st, home != NULL, "Home picture fixture %s is 240x432 RGB565", st->o->home_snapshot ? st->o->home_snapshot : "(none)");
 
@@ -7384,12 +7351,12 @@ static void step_home_swipe(st_t *st, const app_opts_t *base)
     int timers0 = tr_timer_count();
     uint32_t done0 = ra_trans_count(RA_TR_OUT_DONE);
 
-    for(int t = 0; t < 3; t++) {
-        const char *tn = t == 2 ? "classic" : t ? "dark" : "light";
-        int gi = t == 2 ? 0 : t;   /* b1/b3 light + classic, b2/b4 dark */
+    for(int t = 0; t < 2; t++) {
+        const char *tn = t ? "dark" : "light";
+        int gi = t;   /* b1/b3 light, b2/b4 dark */
         if(t) {
             ra_library_t *lib = (ra_library_t *)app_library(app);
-            ra_theme_set(t == 2 ? RA_THEME_CLASSIC : RA_THEME_DARK);
+            ra_theme_set(RA_THEME_DARK);
             ra_library_apply_theme(lib);
             advance_ms(st, app, 60);
         }
@@ -7673,8 +7640,7 @@ static int sb_catch(st_t *st, app_t *app, sb_shot_t *s, const char *gname, const
     st_check(st, ls->frames >= 3 && ls->settle_frames == ls->frames,
              "%s: %u frames, all played (no finger)", what, (unsigned)ls->frames);
     /* Every theme takes the direct blit: a draw task left queued under the
-     * overlay (Classic's gloss strips) once sent each frame down the
-     * unscaled LVGL path. */
+     * overlay once sent each frame down the unscaled LVGL path. */
     st_check(st, ls->blit_parts > 0 && ls->direct_parts == ls->blit_parts,
              "%s: every overlay draw took the direct blit (%u of %u)", what, (unsigned)ls->direct_parts,
              (unsigned)ls->blit_parts);
@@ -7825,7 +7791,7 @@ static void sb_tap(app_t *app, lv_obj_t *o)
 static void step_slides_everywhere(st_t *st, const app_opts_t *base)
 {
     const char *id = "29";
-    int fb = st_step_begin(st, id, "F11b slides everywhere: Library open, Back, Contents, chapter, Settings, Library Settings, Contents figure, figure zoom (real taps, mid-flight goldens light + dark + classic, every frame on the direct blit, Instant, low lead)");
+    int fb = st_step_begin(st, id, "F11b slides everywhere: Library open, Back, Contents, chapter, Settings, Library Settings, Contents figure, figure zoom (real taps, mid-flight goldens light + dark, every frame on the direct blit, Instant, low lead)");
     if(st->o->figures_package_dir == NULL || access(st->o->figures_package_dir, F_OK) != 0) {
         st_check(st, 0, "figures fixture missing for F11b");
         st_step_end(st, id, fb, NULL, "no figures fixture");
@@ -7866,10 +7832,10 @@ static void step_slides_everywhere(st_t *st, const app_opts_t *base)
     int timers0 = -1;
     int kinds_done[5] = { 0 };
     ra_trans_set_enabled(1);
-    int timers_round[3] = { -1, -1, -1 };
+    int timers_round[2] = { -1, -1 };
 
-    for(int t = 0; t < 3; t++) {
-        const char *tn = t == 2 ? "classic" : t ? "dark" : "light";
+    for(int t = 0; t < 2; t++) {
+        const char *tn = t ? "dark" : "light";
         ra_ui_t *ui;
 
         /* 1. Library -> reader: the reader comes in from the right. */
@@ -7889,10 +7855,6 @@ static void step_slides_everywhere(st_t *st, const app_opts_t *base)
         if(t == 0) timers0 = tr_timer_count();
         if(t == 1 && ra_ui_settings(ui)->theme != RA_THEME_DARK) {
             ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
-            advance_ms(st, app, 40);
-        }
-        if(t == 2 && ra_ui_settings(ui)->theme != RA_THEME_CLASSIC) {
-            ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_CLASSIC);
             advance_ms(st, app, 40);
         }
 
@@ -8125,28 +8087,17 @@ static void step_slides_everywhere(st_t *st, const app_opts_t *base)
             advance_ms(st, app, 40);
             st_check(st, ra_theme_get() == RA_THEME_DARK && !ra_trans_active(), "Dark chosen on the Library's panel");
         }
-        if(t == 1 && gear) {
-            /* The Classic pass: the third Theme segment, same real taps. */
-            ra_trans_set_enabled(0);
-            sb_tap(app, gear);
-            lv_obj_t *cl = app_library_setpanel(app) ? ra_setpanel_segment(app_library_setpanel(app), RA_UI_BTN_SET_CLASSIC - RA_UI_BTN_SET_LIGHT) : NULL;
-            sb_tap(app, cl);
-            sb_tap(app, lsb);
-            ra_trans_set_enabled(1);
-            advance_ms(st, app, 40);
-            st_check(st, ra_theme_get() == RA_THEME_CLASSIC && !ra_trans_active(), "Classic chosen on the Library's panel");
-        }
         advance_ms(st, app, 40);
         timers_round[t] = tr_timer_count();
     }
-    st_check(st, kinds_done[1] == 3 && kinds_done[2] == 3 && kinds_done[3] == 3 && kinds_done[4] == 3,
-             "every kind played in all three themes (Library %d, Contents %d, Settings %d, Zoom %d)", kinds_done[1], kinds_done[2],
+    st_check(st, kinds_done[1] == 2 && kinds_done[2] == 2 && kinds_done[3] == 2 && kinds_done[4] == 2,
+             "every kind played in both themes (Library %d, Contents %d, Settings %d, Zoom %d)", kinds_done[1], kinds_done[2],
              kinds_done[3], kinds_done[4]);
     if(timers0 >= 0) st_out(st, "    timers: %d at the first open, %d now", timers0, tr_timer_count());
     st_check(st, app_library_in_library(app) && timers_round[0] > 0 && timers_round[1] == timers_round[0] &&
-                     timers_round[2] == timers_round[0] && lv_anim_count_running() == 0,
-             "back in the Library after each full round: %d, %d then %d timers, no animation left (%d)",
-             timers_round[0], timers_round[1], timers_round[2], (int)lv_anim_count_running());
+                     lv_anim_count_running() == 0,
+             "back in the Library after each full round: %d then %d timers, no animation left (%d)",
+             timers_round[0], timers_round[1], (int)lv_anim_count_running());
 
     /* 10. Instant: no overlay anywhere, the same switches. */
     {
@@ -9401,23 +9352,6 @@ static void step_search(st_t *st, const app_opts_t *base)
                 st_check(st, ra_ui_bookmarks(ui)[0].tag == RA_UI_TAG_IDEA, "tap again: Idea (%d)", ra_ui_bookmarks(ui)[0].tag);
                 st_check(st, ra_ui_drawer_open(ui), "the chip does not jump (Contents stays)");
                 st_shot(st, app, "40_bookmark_note_light");
-                /* The same chip in Classic: hooked, then back to Light. */
-                ra_theme_set(RA_THEME_CLASSIC);
-                ra_ui_apply_theme(ui);
-                advance_ms(st, app, 50);
-                lv_obj_scroll_to_view_recursive(chip, LV_ANIM_OFF);
-                unsigned miss0 = ra_skin_stats()->missing_h;
-                lv_obj_invalidate(ra_ui_root(ui));
-                lv_refr_now(NULL);
-                st_check(st, ra_skin_missing(ra_ui_root(ui)) == 0, "Classic bookmark note chip: all hooked (%d missing)",
-                         ra_skin_missing(ra_ui_root(ui)));
-                st_check(st, ra_skin_stats()->missing_h == miss0,
-                         "Classic bookmark note chip: every gloss body found a strip of its height (last miss %u px)",
-                         ra_skin_stats()->last_missing_h);
-                st_shot(st, app, "40_bookmark_note_classic");
-                ra_theme_set(RA_THEME_LIGHT);
-                ra_ui_apply_theme(ui);
-                advance_ms(st, app, 50);
             }
             char bm[1600], exp[1600];
             snprintf(bm, sizeof(bm), "%s/the-lantern-keeper.bm", statedir);
@@ -9954,417 +9888,6 @@ done:
     st_step_end(st, id, fb, NULL, "word underline: package times + by length, two strips per change, idle nothing, Settings row scrolls, off persisted");
 }
 
-/* ========================================================================
- * Step 30: F6 Classic (2012) theme. The third Theme segment, chosen and
- * undone with real LVGL pointer taps from the Library and the reader;
- * persisted; every screen built in Classic carries its gloss hooks (no
- * skinnable body or label left plain); the strips are really in the pixels
- * (bar gloss, Settings pinstripe) and gone again in Light; nothing redraws
- * at idle; a relaunch restores it.
- * ======================================================================== */
-static int cl_luma(uint32_t c)
-{
-    return (int)(((c >> 16) & 255) * 54 + ((c >> 8) & 255) * 183 + (c & 255) * 19) >> 8;
-}
-
-/* Grab the framebuffer into the sandbox and read pixels from it. */
-static void cl_grab(st_t *st, app_t *app, char *path, size_t cap)
-{
-    snprintf(path, cap, "%s/classic-probe.bmp", st->sandbox);
-    for(int i = 0; i < 40 && ra_trans_active(); i++) advance_ms(st, app, 10);   /* a played slide settles */
-    lv_refr_now(NULL);
-    app_screenshot(app, path);
-}
-
-static int cl_bar_gloss(st_t *st, app_t *app)
-{
-    char p[1500];
-    cl_grab(st, app, p, sizeof(p));
-    /* x 4: inside every top bar, left of any word or icon. */
-    return cl_luma(ep_pixel(p, 4, 2)) - cl_luma(ep_pixel(p, 4, 40));
-}
-
-/* The Rev 4 state bar ledge (424..431): row 1 minus row 7, clear of the
- * track (x 16..224). Light: one flat tone (0); Classic: the 8 px gloss. */
-static int cl_ledge_gloss(st_t *st, app_t *app)
-{
-    char p[1500];
-    cl_grab(st, app, p, sizeof(p));
-    /* the floating status pill carries the reader's gloss (feedback 4) */
-    return cl_luma(ep_pixel(p, RA_UI_W / 2, RA_UI_PILL_Y + 3)) - cl_luma(ep_pixel(p, RA_UI_W / 2, RA_UI_PILL_Y + RA_PILL_H - 4));
-}
-
-/* Hold a real press at (x, y), grab the frame, shoot it, then drop the
- * press without a click. Returns the luma of rows ya and yb at x. */
-static void cl_held_lumas(st_t *st, app_t *app, int x, int y, int px, int ya, int yb, const char *name, int *la, int *lb)
-{
-    char p[1500];
-    ptr_step(app, x, y, 1, 0);
-    ptr_step(app, x, y, 1, 30);
-    lv_timer_handler();
-    lv_refr_now(NULL);
-    snprintf(p, sizeof(p), "%s/classic-held.bmp", st->sandbox);
-    app_screenshot(app, p);
-    *la = cl_luma(ep_pixel(p, px, ya));
-    *lb = cl_luma(ep_pixel(p, px, yb));
-    st_shot(st, app, name);
-    lv_indev_reset(s_ptr, NULL);
-    pol_clear_pressed(lv_screen_active());
-    ptr_step(app, x, y, 0, 30);
-    lv_timer_handler();
-}
-
-/* Distinct colours along row y from x0 for n px (a pinstripe shows 2). */
-static int cl_tones(st_t *st, app_t *app, int x0, int y, int n)
-{
-    char p[1500];
-    cl_grab(st, app, p, sizeof(p));
-    int kinds = 0;
-    uint32_t seen[6] = { 0 };
-    for(int x = x0; x < x0 + n; x++) {
-        uint32_t c = ep_pixel(p, x, y);
-        int k = 0;
-        while(k < kinds && seen[k] != c) k++;
-        if(k == kinds && kinds < 6) seen[kinds++] = c;
-    }
-    return kinds;
-}
-
-/* Rows ya and yb at x of the current frame (luma). */
-static void cl_lumas(st_t *st, app_t *app, int x, int ya, int yb, int *la, int *lb)
-{
-    char p[1500];
-    cl_grab(st, app, p, sizeof(p));
-    *la = cl_luma(ep_pixel(p, x, ya));
-    *lb = cl_luma(ep_pixel(p, x, yb));
-}
-
-/* F6 on the lazily built panels: Search (bar, field, keys, a held key,
- * result rows), opened and closed by real pointer input. */
-static void cl_search(st_t *st, app_t *app)
-{
-    ra_ui_t *ui = ui_of(app);
-    se_open_search(st, app);
-    struct ra_search *s = ra_ui_search(ui);
-    if(!st_check(st, s != NULL, "Classic: Search opens from the drawer")) return;
-    advance_ms(st, app, 40);
-    st_check(st, ra_skin_missing(lv_screen_active()) == 0, "Classic Search: every gloss body and label is hooked (%d missing)",
-             ra_skin_missing(lv_screen_active()));
-    st_shot(st, app, "c10_classic_search_empty");
-    int gloss = cl_bar_gloss(st, app);
-    st_check(st, gloss >= 20, "Classic Search header is the silver gloss bar (top - bottom luma %d >= 20)", gloss);
-    lv_obj_t *ka = ra_search_key(s, 'a');
-    lv_obj_t *cap = ka ? lv_obj_get_child(ka, 0) : NULL;
-    if(st_check(st, cap != NULL, "Search key 'a' has a cap")) {
-        lv_area_t c;
-        lv_obj_get_coords(cap, &c);
-        int top, bot;
-        cl_lumas(st, app, c.x1 + 3, c.y1 + 2, c.y2 - 4, &top, &bot);
-        st_check(st, top - bot >= 12, "Classic key cap is a raised gloss, lit at the top (luma %d over %d)", top, bot);
-        lv_area_t k;
-        lv_obj_get_coords(ka, &k);
-        cl_held_lumas(st, app, (k.x1 + k.x2) / 2, (k.y1 + k.y2) / 2, c.x1 + 3, c.y1 + 2, c.y2 - 4, "c12_classic_search_key_held", &top,
-                      &bot);
-        st_check(st, bot - top >= 12, "a held Classic key sinks: darker at the top, lit from below (luma %d over %d)", top, bot);
-        st_check(st, lv_strcmp(ra_search_query(s), "") == 0, "the held-and-dropped key typed nothing ('%s')", ra_search_query(s));
-    }
-    se_type(app, "lantern");
-    advance_ms(st, app, RA_SEARCH_DEBOUNCE_MS + 120);
-    st_check(st, ra_search_row(s, 0) != NULL, "Classic Search lists results for 'lantern' ('%s')", ra_search_status(s));
-    st_check(st, ra_skin_missing(lv_screen_active()) == 0, "Classic Search results: all hooked (%d missing)",
-             ra_skin_missing(lv_screen_active()));
-    st_shot(st, app, "c11_classic_search_results");
-    int areas = pol_idle_areas(st, app, 1000);
-    st_check(st, areas == 0, "Classic Search idle: %d invalidated areas over 1 s (want 0)", areas);
-    SWIPE_FAST(app, 4, 200, 160, 200);               /* the left-edge swipe closes Search */
-    advance_ms(st, app, 100);
-    st_check(st, ra_ui_search(ui) == NULL, "the left-edge swipe closes Classic Search");
-}
-
-/* F6: the "Remove bookmark?" prompt on a Contents row, made by real holds. */
-static void cl_remove_prompt(st_t *st, app_t *app)
-{
-    ra_ui_t *ui = ui_of(app);
-    ra_ui_set_bookmarks(ui, NULL, 0);
-    ra_ui_follow(ui);
-    advance_ms(st, app, 40);
-    lv_obj_t *sw = ra_ui_sentence_widget(ui, ra_ui_highlighted_sentence(ui) >= 0 ? ra_ui_highlighted_sentence(ui) : 0);
-    lv_area_t sa;
-    if(sw) lv_obj_get_coords(sw, &sa);
-    int sy = sw ? (sa.y1 + sa.y2) / 2 : 120, t = 0;
-    ptr_step(app, 120, sy, 1, 0);
-    while(t + 33 < RA_UI_LONG_PRESS_MS) { ptr_step(app, 120, sy, 1, 33); t += 33; }
-    ptr_step(app, 120, sy, 0, 33);
-    lv_timer_handler();
-    if(!st_check(st, ra_ui_bookmark_count(ui) == 1, "Classic: a held sentence bookmarks (%d)", ra_ui_bookmark_count(ui))) return;
-    ra_ui_clear_notice(ui);
-    ra_ui_set_drawer_open(ui, 1);
-    advance_ms(st, app, 400);
-    lv_obj_t *br = ra_ui_button(ui, RA_UI_BTN_BOOKMARK_ROW0);
-    if(st_check(st, br != NULL, "Classic Contents lists the bookmark")) {
-        lv_obj_scroll_to_view(br, LV_ANIM_OFF);
-        lv_obj_update_layout(br);
-        lv_area_t ba;
-        lv_obj_get_coords(br, &ba);
-        int by = (ba.y1 + ba.y2) / 2;
-        t = 0;
-        ptr_step(app, 120, by, 1, 0);
-        while(t + 33 < RA_UI_LONG_PRESS_MS) { ptr_step(app, 120, by, 1, 33); t += 33; }
-        ptr_step(app, 120, by, 0, 33);
-        lv_timer_handler();
-        st_check(st, ra_ui_bookmark_prompt(ui) == 0, "Classic: a held bookmark row asks to remove (prompt %d)", ra_ui_bookmark_prompt(ui));
-        st_check(st, ra_skin_missing(lv_screen_active()) == 0, "Classic remove prompt: all hooked (%d missing)",
-                 ra_skin_missing(lv_screen_active()));
-        advance_ms(st, app, 40);
-        st_shot(st, app, "c4b_classic_remove_prompt");
-    }
-    ra_ui_set_drawer_open(ui, 0);
-    ra_ui_set_bookmarks(ui, NULL, 0);
-    ra_ui_clear_notice(ui);
-    advance_ms(st, app, 400);
-}
-
-static void step_classic(st_t *st, const app_opts_t *base)
-{
-    const char *id = "30";
-    int fb = st_step_begin(st, id, "F6 Classic (2012) theme: third Theme segment by real taps, gloss on every screen, persisted, idle-quiet");
-    char root[1400], books[1500], statedir[1500], cmd[3400], cfg[1600], err[512], probe[1500];
-    if(st->o->figures_package_dir == NULL || access(st->o->figures_package_dir, F_OK) != 0) {
-        st_check(st, 0, "figures fixture missing for the Classic step");
-        st_step_end(st, id, fb, NULL, "no figures fixture");
-        return;
-    }
-    snprintf(root, sizeof(root), "%s/classic", st->sandbox);
-    snprintf(books, sizeof(books), "%s/books", root);
-    snprintf(statedir, sizeof(statedir), "%s/state", root);
-    snprintf(cfg, sizeof(cfg), "%s/settings.cfg", statedir);
-    st_rm_rf_sandbox(root);
-    mkdir(root, 0755);
-    mkdir(books, 0755);
-    mkdir(statedir, 0755);
-    snprintf(cmd, sizeof(cmd), "cp -RL '%s' '%s/'", st->o->figures_package_dir, books);
-    st_check(st, system(cmd) == 0, "could not stage the figures package under %s", books);
-    ra_theme_set(RA_THEME_LIGHT);
-    app_opts_t ao = *base;
-    ao.package_dir = NULL;
-    ao.library_dir = books;
-    ao.state_dir = statedir;
-    ao.state_path = NULL;
-    ao.fresh = 1;
-    ao.start_playing = 0;
-    ao.theme = APP_THEME_FILE;
-    ao.headless = st->o->use_window ? 0 : 1;
-    err[0] = '\0';
-    app_t *app = app_create(&ao, err, sizeof(err));
-    if(!st_check(st, app != NULL, "Classic app failed: %s", err)) {
-        st_step_end(st, id, fb, NULL, "no app");
-        return;
-    }
-    lv_timer_handler();
-    ptr_attach();
-    lv_display_add_event_cb(lv_display_get_default(), ep_invalidate_cb, LV_EVENT_INVALIDATE_AREA, NULL);
-    const ra_palette_t *CP = ra_theme_palette(RA_THEME_CLASSIC);
-
-    /* 1. Library: gear, then the Classic segment, both real taps. */
-    int flat = cl_bar_gloss(st, app);
-    st_check(st, flat == 0, "Light: the Library bar is one flat surface (top - bottom luma %d)", flat);
-    /* Rev 4: no gear; a pull down from the Library header opens Settings. */
-    SWIPE_FAST(app, 120, 6, 120, 140);
-    advance_ms(st, app, 260);
-    ra_setpanel_t *sp = app_library_setpanel(app);
-    lv_obj_t *seg = sp ? ra_setpanel_segment(sp, RA_SETPANEL_SEG_CLASSIC) : NULL;
-    if(st_check(st, sp && ra_setpanel_is_open(sp) && seg, "a pull down from the Library header opens Settings with a Classic segment")) {
-        st_check(st, strcmp(th_button_text(seg), "Classic") == 0, "third Theme segment reads 'Classic' ('%s')", th_button_text(seg));
-        lv_obj_update_layout(seg);
-        lv_obj_t *lbl = lv_obj_get_child(seg, 0);
-        st_check(st, lbl && ra_w_text_w("Classic", RA_W_FONT_UI) + 4 <= lv_obj_get_width(seg),
-                 "'Classic' fits its segment with room (%d px text in %d)", ra_w_text_w("Classic", RA_W_FONT_UI),
-                 (int)lv_obj_get_width(seg));
-        cf_tap_obj(app, seg, -1);
-        advance_ms(st, app, 60);
-    }
-    st_check(st, ra_theme_get() == RA_THEME_CLASSIC, "tapping Classic selects the Classic theme (theme %d)", ra_theme_get());
-    st_check(st, sw_file_has(cfg, "theme=classic\n"), "Classic persists as theme=classic in settings.cfg");
-    st_check(st, seg && lv_obj_has_state(seg, LV_STATE_CHECKED), "the Classic segment shows selected");
-    st_check(st, ra_skin_missing(lv_screen_active()) == 0, "Library + its Settings: every gloss body and label is hooked (%d missing)",
-             ra_skin_missing(lv_screen_active()));
-    st_shot(st, app, "c1_classic_library_settings");
-    {
-        /* The pinstripe ground under the Settings rows (y 424, below them). */
-        cl_grab(st, app, probe, sizeof(probe));
-        int kinds = 0;
-        uint32_t seen[4] = { 0 };
-        for(int x = 0; x < 14; x++) {
-            uint32_t c = ep_pixel(probe, x, 426);
-            int k = 0;
-            while(k < kinds && seen[k] != c) k++;
-            if(k == kinds && kinds < 4) seen[kinds++] = c;
-        }
-        st_check(st, kinds == 2, "Settings ground is a two-tone pinstripe in Classic (%d tones in 14 px)", kinds);
-        st_check(st, th_ratio(CP->ink, 0xC3C9D1u) >= 7.0 && th_ratio(CP->ink_soft, 0xD6DADFu) >= 4.5 &&
-                         th_ratio(CP->accent, 0xD6DADFu) >= 4.5,
-                 "pressed strips keep contrast: ink on the sunk segment %.2f, ink_soft / accent on the well %.2f / %.2f",
-                 th_ratio(CP->ink, 0xC3C9D1u), th_ratio(CP->ink_soft, 0xD6DADFu), th_ratio(CP->accent, 0xD6DADFu));
-        st_check(st, th_ratio(CP->ink_soft, 0xEEE7D7u) >= 4.5 && th_ratio(CP->line_strong, 0xEEE7D7u) >= 3.0,
-                 "labels and segment borders keep contrast on the darker stripe (%.2f, %.2f)", th_ratio(CP->ink_soft, 0xEEE7D7u),
-                 th_ratio(CP->line_strong, 0xEEE7D7u));
-    }
-    SWIPE_FAST(app, 4, 200, 160, 200);                /* the left-edge swipe closes Settings (it scrolls) */
-    advance_ms(st, app, 260);
-    st_check(st, sp && !ra_setpanel_is_open(sp), "the left-edge swipe closes the Library's Settings");
-    int gloss = cl_bar_gloss(st, app);
-    st_check(st, gloss >= 20, "Classic: the Library bar is glossy, lit at the top (top - bottom luma %d >= 20)", gloss);
-    st_shot(st, app, "c2_classic_library");
-
-    /* 2. The reader, opened by a tap on the book. */
-    cf_tap_obj(app, app_library_row(app, 0), -1);
-    advance_ms(st, app, 100);
-    ra_ui_t *ui = ui_of(app);
-    if(!st_check(st, ui != NULL && !app_library_in_library(app), "a tap on the book opens the reader")) goto out;
-    st_check(st, ra_skin_missing(ra_ui_root(ui)) == 0, "reader: every gloss body and label is hooked (%d missing)",
-             ra_skin_missing(ra_ui_root(ui)));
-    gloss = cl_ledge_gloss(st, app);
-    st_check(st, gloss >= 20, "reader state bar is a silver gloss (top - bottom luma %d >= 20)", gloss);
-    st_shot(st, app, "c3_classic_reader");
-    {
-        int areas = pol_idle_areas(st, app, 1000);
-        st_check(st, areas == 0, "Classic reader paused: %d invalidated areas over 1 s (want 0)", areas);
-        ra_ui_on_play_pause(ui);
-        advance_ms(st, app, 400);
-        st_check(st, lv_anim_count_running() == 0, "Classic playing: no lv_anim (%d)", (int)lv_anim_count_running());
-        ra_ui_on_play_pause(ui);
-        advance_ms(st, app, 100);
-    }
-
-    /* 3. Contents, a figure row, the viewer. */
-    SWIPE_FAST(app, 120, RA_UI_H - 4, 120, 300);
-    advance_ms(st, app, 220);
-    if(st_check(st, ra_ui_sheet_open(ui), "Classic: a drag up from the state bar opens the drawer")) {
-        st_check(st, ra_skin_missing(ra_ui_root(ui)) == 0, "drawer: all hooked (%d missing)", ra_skin_missing(ra_ui_root(ui)));
-        st_shot(st, app, "c3b_classic_drawer");
-        {
-            /* The drawer in Classic: a silver bar over its Library / Settings
-             * row (x 150: between the two), pinstriped ground below. */
-            int top, bot;
-            cl_lumas(st, app, 150, RA_UI_SHEET_Y + 2, RA_UI_SHEET_Y + 41, &top, &bot);
-            st_check(st, top - bot >= 20, "Classic drawer: its top row is a silver gloss bar (luma %d over %d)", top, bot);
-            int kinds = cl_tones(st, app, 0, RA_UI_SHEET_ROW_Y + 10, 14);
-            st_check(st, kinds == 2, "Classic drawer ground is the two-tone pinstripe (%d tones in 14 px)", kinds);
-            st_check(st, ra_skin_stats()->sheets > 0, "the sheet body took the Classic skin (%u)", ra_skin_stats()->sheets);
-        }
-        ptr_tap(app, 120, RA_UI_SHEET_ROW_Y + 22);                        /* the Contents row */
-        advance_ms(st, app, 400);
-    }
-    st_check(st, ra_ui_drawer_open(ui), "Classic: the drawer's Contents row opens Contents");
-    st_check(st, ra_skin_missing(ra_ui_root(ui)) == 0, "Contents (chapters, Figures, rows): all hooked (%d missing)",
-             ra_skin_missing(ra_ui_root(ui)));
-    st_shot(st, app, "c4_classic_contents");
-    {
-        lv_obj_t *r0 = ra_ui_button(ui, RA_UI_BTN_FIGURE_ROW0);
-        if(st_check(st, r0 != NULL, "Classic: Contents lists the figures")) {
-            lv_obj_scroll_to_view(r0, LV_ANIM_OFF);
-            advance_ms(st, app, 40);
-            lv_area_t a;
-            lv_obj_get_coords(r0, &a);
-            int top, bot;
-            cl_held_lumas(st, app, 120, (a.y1 + a.y2) / 2, a.x1 + 16, a.y1 + 6, a.y2 - 6, "c5_classic_contents_pressed_figure", &top, &bot);
-            st_check(st, bot - top >= 12, "a held Classic figure row sinks into a silver well, shadowed under its lip (luma %d over %d)", top, bot);
-            cf_tap_obj(app, r0, -1);
-            fg_wait_loaded(st, app, 2000);
-            advance_ms(st, app, 40);
-            ra_figure_t *fig = app_figure(app);
-            if(st_check(st, fig != NULL, "Classic: a tap on a figure row opens the viewer")) {
-                st_check(st, ra_skin_missing(ra_figure_root(fig)) == 0, "figure viewer: all hooked (%d missing)",
-                         ra_skin_missing(ra_figure_root(fig)));
-                /* Rev 4: no bar and no buttons in the viewer (the edge
-                 * swipe goes back), so no gloss to show there. */
-                st_check(st, ra_figure_back_button(fig) == NULL && ra_figure_zoom_in_button(fig) == NULL,
-                         "Classic figure viewer: no Back bar, no zoom buttons");
-                st_shot(st, app, "c6_classic_figure_viewer");
-                fg_swipe_back(app);
-                advance_ms(st, app, 60);
-                st_check(st, app_figure(app) == NULL, "Classic: the edge swipe closes the viewer");
-            }
-        }
-    }
-    if(ra_ui_drawer_open(ui)) do_click(st, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), "Contents Back");
-    advance_ms(st, app, 400);
-    st_check(st, !ra_ui_drawer_open(ui), "Contents closed again");
-    cl_search(st, app);
-    cl_remove_prompt(st, app);
-
-    /* 4. Reader Settings: back to Light and to Classic again, by taps. */
-    advance_ms(st, app, 400);
-    SWIPE_FAST(app, 130, 4, 130, 140);
-    advance_ms(st, app, 260);
-    if(st_check(st, ra_ui_settings_open(ui), "a pull down from the top edge opens the reader's Settings")) {
-        st_shot(st, app, "c7_classic_reader_settings");
-        lv_obj_t *dk = ra_ui_button(ui, RA_UI_BTN_SET_DARK);
-        if(dk) {
-            lv_area_t a;
-            lv_obj_get_coords(dk, &a);
-            int top, bot, rtop, rbot;
-            cl_lumas(st, app, a.x1 + 8, a.y1 + 2, a.y2 - 3, &rtop, &rbot);
-            st_check(st, rtop - rbot >= 12, "Classic: an unselected segment is a raised gloss (luma %d over %d)", rtop, rbot);
-            cl_held_lumas(st, app, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, a.x1 + 8, a.y1 + 2, a.y2 - 3, "c8_classic_pressed_segment",
-                          &top, &bot);
-            st_check(st, bot - top >= 12, "a held Classic segment sinks: darker at the top, lit from below (luma %d over %d)", top,
-                     bot);
-        }
-        uint32_t applies = ra_ui_theme_apply_count(ui);
-        cf_tap_obj(app, ra_ui_button(ui, RA_UI_BTN_SET_LIGHT), -1);
-        advance_ms(st, app, 60);
-        st_check(st, ra_theme_get() == RA_THEME_LIGHT && sw_file_has(cfg, "theme=light\n"),
-                 "a tap on Light leaves Classic and persists theme=light");
-        SWIPE_FAST(app, 4, 200, 160, 200);            /* the left-edge swipe closes Settings */
-        advance_ms(st, app, 260);
-        flat = cl_ledge_gloss(st, app);
-        st_check(st, ra_ui_theme_apply_count(ui) == applies + 1, "one reader restyle for the switch (%u)",
-                 (unsigned)(ra_ui_theme_apply_count(ui) - applies));
-        st_check(st, flat == 0, "back in Light the state bar is the flat Light ledge again (luma %d)", flat);
-        SWIPE_FAST(app, 130, 4, 130, 140);
-        advance_ms(st, app, 260);
-        cf_tap_obj(app, ra_ui_button(ui, RA_UI_BTN_SET_CLASSIC), -1);
-        advance_ms(st, app, 60);
-        st_check(st, ra_theme_get() == RA_THEME_CLASSIC && sw_file_has(cfg, "theme=classic\n"),
-                 "a tap on Classic in the reader's Settings returns to Classic");
-        st_check(st, ra_skin_missing(lv_screen_active()) == 0, "after Light -> Classic every screen is hooked again (%d missing)",
-                 ra_skin_missing(lv_screen_active()));
-        SWIPE_FAST(app, 4, 200, 160, 200);            /* the left-edge swipe closes Settings */
-        advance_ms(st, app, 260);
-        gloss = cl_ledge_gloss(st, app);
-        st_check(st, gloss >= 20, "Classic again: the state bar is glossy (luma %d)", gloss);
-    }
-    {
-        const ra_skin_stats_t *ks = ra_skin_stats();
-        st_check(st, ks->bodies > 0 && ks->embossed > 0 && ks->rules > 0,
-                 "strips, embossed labels and bar edges were drawn (%u, %u, %u)", ks->bodies, ks->embossed, ks->rules);
-        st_check(st, ks->missing_h == 0, "every gloss body found a strip of its height (%u misses, last %u px)", ks->missing_h,
-                 ks->last_missing_h);
-        st_out(st, "    skin: %u strips, %u embossed labels, %u bar edges, %u height misses; assets %d bytes",
-               ks->bodies, ks->embossed, ks->rules, ks->missing_h, RA_CLASSIC_ASSET_BYTES);
-    }
-out:
-    lv_display_remove_event_cb_with_user_data(lv_display_get_default(), ep_invalidate_cb, NULL);
-    ptr_detach();
-    app_destroy(app);
-
-    /* 5. Relaunch: the file brings Classic back before the first frame. */
-    ra_theme_set(RA_THEME_LIGHT);
-    err[0] = '\0';
-    app = app_create(&ao, err, sizeof(err));
-    if(st_check(st, app != NULL, "Classic relaunch failed: %s", err)) {
-        lv_timer_handler();
-        st_check(st, ra_theme_get() == RA_THEME_CLASSIC, "relaunch restores Classic from settings.cfg");
-        gloss = cl_bar_gloss(st, app);
-        st_check(st, gloss >= 20, "relaunched Library bar is glossy (luma %d)", gloss);
-        st_shot(st, app, "c9_classic_relaunch_library");
-        app_destroy(app);
-    }
-    ra_theme_set(RA_THEME_LIGHT);
-    st_step_end(st, id, fb, NULL, "Classic: chosen/undone by taps, hooked on every screen, gloss in pixels, persisted");
-}
-
 /* ---- Vocalizer books: the iPod voice reads a text-only edition --------------
  * A "narration": "vocalizer" package (NanoApps-platform tools/vocalizer_book.py)
  * next to a recorded book in one Library. Every input below is real LVGL
@@ -10437,7 +9960,7 @@ static int voc_stage(st_t *st, const char *dir, const char *id)
 static void step_vocalizer(st_t *st, const app_opts_t *base)
 {
     const char *id = "41";
-    int fb = st_step_begin(st, id, "Vocalizer: a text-only book read by the iPod voice, voice badge, same reader (light, dark, classic)");
+    int fb = st_step_begin(st, id, "Vocalizer: a text-only book read by the iPod voice, voice badge, same reader (light, dark)");
 
     char libdir[1400], statedir[1400], booksdir[1500], rec[1600], voc[1600], cmd[3400];
     snprintf(libdir, sizeof(libdir), "%s/voclib", st->sandbox);
@@ -10462,10 +9985,10 @@ static void step_vocalizer(st_t *st, const app_opts_t *base)
                  "voice manifest must parse as vocalizer with no audio or cues (%s)", err);
     }
 
-    static const int voc_themes[3] = { APP_THEME_LIGHT, APP_THEME_DARK, APP_THEME_CLASSIC };
-    for(int vt = 0; vt < 3; vt++) {
+    static const int voc_themes[2] = { APP_THEME_LIGHT, APP_THEME_DARK };
+    for(int vt = 0; vt < 2; vt++) {
         int theme = voc_themes[vt];
-        const char *tn = theme == APP_THEME_CLASSIC ? "classic" : theme == APP_THEME_DARK ? "dark" : "light";
+        const char *tn = theme == APP_THEME_DARK ? "dark" : "light";
         st_rm_rf_sandbox(statedir);       /* each theme starts unread */
         ensure_dir(statedir);
         app_opts_t ao = *base;
@@ -11302,7 +10825,7 @@ static void step_toast_pixels(st_t *st, const app_opts_t *base)
     st_step_end(st, id, fb, NULL, "toast pixels + bookmark remove");
 }
 
-/* Step 41: the permutation sweep (mock/st_perm.c). Every theme x accent x
+/* Step 43: the permutation sweep (mock/st_perm.c). Every theme x accent x
  * font x orientation, every screen, every live switch, drawn as the nano
  * draws (direct surface), each state against a full clean redraw (stale
  * pixels, seams) and the same screen built fresh (colours left behind). */
@@ -11310,7 +10833,7 @@ static st_t *s_perm_st;
 static void perm_log(const char *line) { st_out(s_perm_st, "%s", line); }
 static void step_perm(st_t *st)
 {
-    const char *id = "41";
+    const char *id = "43";
     int fb = st_step_begin(st, id, "permutation sweep: theme x accent x font x orientation x screen x live switch, "
                                    "direct surface vs clean redraw and fresh build");
     if(st->o->figures_package_dir == NULL || access(st->o->figures_package_dir, F_OK) != 0) {
@@ -11390,12 +10913,10 @@ int selftest_run(const selftest_opts_t *opts)
                st.failures, st.steps, only);
         return st.failures ? 1 : 0;
     }
-    /* RA_SELFTEST_ONLY=search|slides|classic|home: just that phase (quick iteration). */
-    if(only != NULL && (strcmp(only, "search") == 0 || strcmp(only, "slides") == 0 || strcmp(only, "classic") == 0 ||
-                         strcmp(only, "home") == 0)) {
+    /* RA_SELFTEST_ONLY=search|slides|home: just that phase (quick iteration). */
+    if(only != NULL && (strcmp(only, "search") == 0 || strcmp(only, "slides") == 0 || strcmp(only, "home") == 0)) {
         if(strcmp(only, "slides") == 0) step_slides_everywhere(&st, &base);
         else if(strcmp(only, "home") == 0) step_home_swipe(&st, &base);
-        else if(strcmp(only, "classic") == 0) step_classic(&st, &base);
         else step_search(&st, &base);
         st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps)", st.failures ? "FAIL" : "PASS", st.checks, st.failures, st.steps);
         return st.failures ? 1 : 0;
@@ -11520,8 +11041,6 @@ int selftest_run(const selftest_opts_t *opts)
     step_search(&st, &base);
     /* ---------------- Phase T: word underline ---------------- */
     step_words(&st, &base);
-    /* ---------------- Phase T: F6 Classic (2012) theme ---------------- */
-    step_classic(&st, &base);
     /* ---------------- Phase T: Vocalizer books (iPod voice) ---------------- */
     step_vocalizer(&st, &base);
     /* ---------------- Phase U: F11c swipe out to Home ---------------- */

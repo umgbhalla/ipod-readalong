@@ -33,8 +33,8 @@ extern "C" {
 
 #define RA_THEME_LIGHT 0
 #define RA_THEME_DARK  1
-#define RA_THEME_CLASSIC 2   /* F6: Classic (2012), a light palette + ra_skin.h textures */
-#define RA_THEME_COUNT 3
+/* 2 was Classic (F6), retired: a stored theme=classic reads as Light. */
+#define RA_THEME_COUNT 2   /* the themes shown: Light, Dark (Auto resolves to one) */
 /* Settings value only (never current): Light by day, Dark from 20:00 to
  * 07:00 by the local clock (hb_rtc_read; the nano has no light sensor).
  * The host resolves it with ra_theme_resolve() and calls ra_theme_set() at
@@ -98,7 +98,7 @@ typedef struct {
 
 /* Current palette (never NULL). Default is light. */
 const ra_palette_t *ra_theme(void);
-/* Palette for RA_THEME_LIGHT / _DARK / _CLASSIC (anything else: light) in
+/* Palette for RA_THEME_LIGHT / _DARK (anything else: light) in
  * the current accent; _ex names the accent. */
 const ra_palette_t *ra_theme_palette(int theme);
 const ra_palette_t *ra_theme_palette_ex(int theme, int accent);
@@ -114,12 +114,12 @@ int ra_theme_get(void);
 /* Select the current theme. Does not touch widgets: callers restyle with
  * ra_library_apply_theme() / ra_ui_apply_theme(). */
 void ra_theme_set(int theme);
-const char *ra_theme_name(int theme);      /* "light" / "dark" / "classic" / "auto" */
+const char *ra_theme_name(int theme);      /* "light" / "dark" / "auto" */
 
 /* Settings file helpers (key=value lines, '#' comments, unknown keys kept
  * out of the way for later settings such as F2's "images=on").
- * parse: returns RA_THEME_DARK / _LIGHT / _CLASSIC from a "theme=" line, or
- *        fallback when the buffer has no valid theme line.
+ * parse: returns RA_THEME_DARK / _LIGHT / _AUTO from a "theme=" line ("classic",
+ *        retired, reads as _LIGHT), or fallback without a valid theme line.
  * format: writes "theme=<name>\n" into buf (NUL-terminated), returns the
  *        length without the NUL, or 0 if cap is too small. */
 int ra_theme_parse(const char *buf, int len, int fallback);
@@ -135,7 +135,7 @@ int ra_settings_format(int theme, int figures_on, char *buf, int cap);
 /* All global settings in settings.cfg (Reader Settings panel + Library).
  * Lines are written only when they differ from the default, so a light,
  * figures-on, 1x, no-sleep file stays exactly "theme=light\n":
- *   theme=light|dark|classic|auto   accent=teal|indigo   figures=off   speed=0.5|2   sleep=15|30|60   font=inter
+ *   theme=light|dark|auto (classic: light)   accent=teal|indigo   figures=off   speed=0.5|2   sleep=15|30|60   font=inter
  *   transitions=instant (F11; slide is the default)   hints=0..3 (Rev 4)
  *   words=off (word underline)
  *   orientation=portrait|landscape (F13; auto is the default, ui/ra_orient.h)
@@ -148,7 +148,7 @@ int ra_settings_format(int theme, int figures_on, char *buf, int cap);
 #define RA_SPEED_1X   1
 #define RA_SPEED_2X   2
 typedef struct {
-    int theme;        /* RA_THEME_LIGHT / RA_THEME_DARK / RA_THEME_CLASSIC */
+    int theme;        /* RA_THEME_LIGHT / RA_THEME_DARK / RA_THEME_AUTO */
     int figures_on;   /* 1 / 0 */
     int speed;        /* RA_SPEED_* */
     int sleep_min;    /* 0, 15, 30 or 60 */

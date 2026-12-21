@@ -27,7 +27,6 @@
  */
 #include "ra_ui.h"
 #include "ra_theme.h"
-#include "ra_skin.h"
 #include "ra_fonts.h"
 #include "src/misc/lv_text_private.h"   /* same line breaks as lv_text_get_size */
 #include "src/misc/lv_area_private.h"   /* lv_area_intersect (F11b zoom rect) */
@@ -796,7 +795,6 @@ static void sheet_draw_cb(lv_event_t *e)
     lv_area_t a;
     lv_obj_get_coords(o, &a);
     ra_comp_draw_body(layer, &a, RA_E3, RA_R_XL, RA_C_SHEET, RA_CORNER_TL | RA_CORNER_TR);
-    ra_skin_sheet_head(layer, &a, 44);           /* F6 Classic: the Library / Settings row is a silver bar */
 }
 
 static lv_obj_t *sheet_row(ra_ui_t *ui, int y, int icon, int icon_px, const char *text, lv_obj_t **out_label)
@@ -1112,7 +1110,6 @@ static lv_obj_t *build_chapter_row(ra_ui_t *ui, int slot)
     ui->crow[slot].chev = ra_w_icon(row, 216, (CHAPTER_ROW_H - 16) / 2, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
     ra_w_icon_states(ui->crow[slot].chev, COL_INK_SOFT, COL_ON_ACCENT);
     ra_w_rule(row, 16, CHAPTER_ROW_H - 1, RA_UI_W - 16);
-    ra_skin_tree(row);
     return row;
 }
 
@@ -1257,7 +1254,6 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
 
     ra_state_init(&ui->st);
     ui->inl = ra_inline_view_create();
-    ra_skin_tree(ui->root);      /* F6: Classic gloss hooks (no-op in Light / Dark) */
     return ui;
 }
 
@@ -2324,7 +2320,6 @@ static void set_marker(ra_ui_t *ui, page_label_t *pl, int fig)
         lv_obj_add_flag(pl->icon, LV_OBJ_FLAG_IGNORE_LAYOUT);
         pl->chev = ra_w_icon(l, FIG_TEXT_W + 4, iy, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
         lv_obj_add_flag(pl->chev, LV_OBJ_FLAG_IGNORE_LAYOUT);
-        ra_skin_tree(l);          /* F6: a raised gloss button in Classic */
     }
     else {
         lv_obj_delete(pl->icon);
@@ -3583,7 +3578,6 @@ static void refresh_figure_rows(ra_ui_t *ui)
     }
     ui->fig_built_count = rows;
     ui->fig_section_h = BM_HEADER_H + rows * BM_ROW_H;
-    ra_skin_tree(ui->chapter_list);
 }
 
 void ra_ui_figures_changed(ra_ui_t *ui)
@@ -3715,7 +3709,6 @@ static void refresh_bookmark_rows(ra_ui_t *ui)
         wire_button(ui, row, RA_UI_BTN_BOOKMARK_ROW0 + k);
         ui->bm_built_count++;
     }
-    ra_skin_tree(ui->chapter_list);
 }
 
 /* Delete revealed on bookmark row k (a swipe left or a hold), in the note
@@ -5457,7 +5450,7 @@ void ra_ui_choose_setting(ra_ui_t *ui, int what, int value)
     ra_settings_t *s = &ui->set;
     switch(what) {
         case RA_UI_SET_THEME: {
-            if(value != RA_THEME_DARK && value != RA_THEME_CLASSIC && value != RA_THEME_AUTO) value = RA_THEME_LIGHT;
+            if(value != RA_THEME_DARK && value != RA_THEME_AUTO) value = RA_THEME_LIGHT;
             int shown = ra_theme_resolve(value, ui->cbs.clock_hour ? ui->cbs.clock_hour(ui->cbs.ctx) : 12);
             if(s->theme == value && ra_theme_get() == shown) return;
             s->theme = value;
@@ -6167,7 +6160,6 @@ static void note_build(ra_ui_t *ui)
     ui->note_sheet = sh;
     ui->note_title = t;
     ui->note_body = b;
-    ra_skin_tree(s);             /* F6: built on first use, so hooked here (no-op outside Classic) */
 }
 
 int ra_ui_open_note(ra_ui_t *ui, int note)

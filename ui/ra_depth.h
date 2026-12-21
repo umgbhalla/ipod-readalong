@@ -28,21 +28,6 @@ extern "C" {
 int ra_depth_set(void);
 void ra_depth_set_dark(int dark);
 
-/* F6 Classic: a skin that may draw a body itself (the kinds below); it
- * returns 1 when it drew, 0 to let the component body draw. */
-#define RA_DK_SEG_RAISED      0   /* segmented thumb, text button     */
-#define RA_DK_SEG_ACCENT      1   /* filled accent control             */
-#define RA_DK_SEG_ACCENT_DOWN 2   /* the same, pressed                 */
-#define RA_DK_SEG_PRESS       3   /* a pressed segment / row (F6 sunk silver) */
-#define RA_DK_FIG_ROW         4   /* figure row                        */
-#define RA_DK_SHEET           9   /* an E3 sheet's ground (F6 pinstripe) */
-#define RA_DK_WELL8          10   /* a sunk well, r8                    */
-#define RA_DK_WELL12         11   /* a sunk well, r12                   */
-#define RA_DEPTH_SKIN_LEDGE 100
-typedef int (*ra_depth_skin_fn)(lv_layer_t *layer, const lv_area_t *area, int kind);
-void ra_depth_set_skin(ra_depth_skin_fn fn);
-/* The skin (NULL outside Classic) asked to draw kind: 1 when it drew. */
-int ra_depth_skin(lv_layer_t *layer, const lv_area_t *area, int kind);
 
 /* A shadow 9-slice (RA_DS_*) of a body at area, recoloured hex, at the
  * current theme's strength (Light: RA_DEPTH_LIGHT_SHADOW_OPA). */

@@ -42,8 +42,6 @@ cp "$REPO/ui/ra_search.c" "$REPO/ui/ra_search.h" "$REPO/ui/ra_search_idx.c" "$RE
 cp "$REPO/ui/ra_orient.c" "$REPO/ui/ra_orient.h" "$TARGET/"
 cp "$REPO/ui/ra_rotate.c" "$REPO/ui/ra_rotate.h" "$TARGET/"
 cp "$REPO/ui/icons/ra_icons.c" "$REPO/ui/icons/ra_icons.h" "$TARGET/"
-cp "$REPO/ui/ra_skin.c" "$REPO/ui/ra_skin.h" "$TARGET/"
-cp "$REPO/ui/classic/ra_classic_assets.c" "$REPO/ui/classic/ra_classic_assets.h" "$TARGET/"
 cp "$REPO/core/readalong.c" "$TARGET/readalong_core.c"
 cp "$REPO/core/readalong.h" "$REPO/core/readalong_player.h" "$TARGET/"
 # The commit goes into each screen capture's sidecar (docs/device-debugging.md).
