@@ -47,8 +47,8 @@ extern "C" {
 #define RA_UI_LAND_W            432
 #define RA_UI_LAND_H            240
 #define RA_UI_LAND_TOP_ZONE     20
-#define RA_UI_LAND_COL_X        24      /* the landscape text column, full width (F13) */
-#define RA_UI_LAND_COL_W        384
+#define RA_UI_LAND_COL_X        12      /* the landscape text column, full width (F13) */
+#define RA_UI_LAND_COL_W        404
 #define RA_UI_TEXT_COL_X        16    /* text inset; the tap target spans 0..240 */
 #define RA_UI_TEXT_COL_Y        12    /* Rev 4: pure text, no top bar */
 #define RA_UI_TEXT_COL_W        208
@@ -72,11 +72,11 @@ extern "C" {
 #define RA_UI_SHEET_ROW_H       44
 #define RA_UI_SHEET_IDLE_MS     6000
 #define RA_UI_BAND_MS           4000
-#define RA_UI_BAND_Y            352   /* the error band 12..228 x 352..412 */
-#define RA_UI_TOAST_Y           332   /* notices: an L4 pill 332..364, above the status pill */
-#define RA_UI_PILL_Y            376   /* the floating status pill 376..416 */
+#define RA_UI_BAND_Y            362   /* the error band 12..228 x 362..422 */
+#define RA_UI_TOAST_Y           342   /* notices: an L4 pill 342..374, above the status pill */
+#define RA_UI_PILL_Y            386   /* the floating status pill 386..426 */
 #define RA_UI_FADE_TOP          24    /* text fades under the top inset 12..36 */
-#define RA_UI_FADE_BOTTOM       56    /* into solid paper above the status pill shadow */
+#define RA_UI_FADE_BOTTOM       16    /* into solid paper above the status pill shadow */
 #define RA_UI_SIDE_MARGIN       16    /* paper beside the text; part of the column target */
 #define RA_UI_TARGET_GAP        8
 #define RA_UI_MARK_BAR_X        8     /* 4 px current-sentence bar 8..12 */

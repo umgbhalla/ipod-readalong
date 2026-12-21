@@ -123,6 +123,9 @@ lv_obj_t *ra_comp_header(lv_obj_t *parent, int w, int margin, const char *title,
 /* A 44 x 44 back arrow at the header's left; the title moves right of it.
  * Returns the button (CLICKED is the caller's). */
 lv_obj_t *ra_comp_header_back(lv_obj_t *header);
+/* Landscape: what floats over the text sits this far from the right edge,
+ * over line ends; portrait centres it. */
+#define RA_COMP_FLOAT_RIGHT 12
 /* E1 down-edge profile under the header while its list is scrolled (one
  * invalidation on a change). */
 void ra_comp_header_raise(lv_obj_t *header, int raised);

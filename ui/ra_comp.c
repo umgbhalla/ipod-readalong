@@ -1,5 +1,6 @@
 /* ra_comp.c — the component system, see ra_comp.h and docs/ux/components.md. */
 #include "ra_comp.h"
+#include "ra_layout.h"
 #include "ra_depth.h"
 #include "ra_present.h"
 #include "ra_transition.h"
@@ -925,12 +926,17 @@ lv_obj_t *ra_comp_pill(lv_obj_t *parent, int parent_w, int y)
     return p;
 }
 
+static int32_t float_x(int32_t parent_w, int32_t w)
+{
+    return ra_layout()->land ? parent_w - w - RA_COMP_FLOAT_RIGHT : (parent_w - w) / 2;
+}
+
 void ra_comp_pill_place(lv_obj_t *pill, int parent_w, int y)
 {
     if(pill == NULL) return;
     intptr_t ud = (intptr_t)lv_obj_get_user_data(pill);
     lv_obj_set_user_data(pill, (void *)(intptr_t)((ud & ~(intptr_t)0xffff) | (parent_w & 0xffff)));
-    lv_obj_set_pos(pill, (parent_w - lv_obj_get_style_width(pill, LV_PART_MAIN)) / 2, y);
+    lv_obj_set_pos(pill, float_x(parent_w, lv_obj_get_style_width(pill, LV_PART_MAIN)), y);
 }
 
 int ra_comp_pill_kind(const lv_obj_t *pill)
@@ -1017,7 +1023,7 @@ int ra_comp_pill_set(lv_obj_t *pill, const ra_pill_state_t *s)
     w += set_w(pct, pw_txt + 2);
     w += set_w(left, lw + 2);
     w += set_w(pill, width);
-    w += set_x(pill, (pw - width) / 2);
+    w += set_x(pill, float_x(pw, width));
     return w;
 }
 

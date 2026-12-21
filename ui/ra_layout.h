@@ -47,6 +47,7 @@ typedef struct {
      * info left of the rows. */
     int sheet_y;
     ra_rect_t sheet_info;     /* in sheet coordinates */
+    int sheet_tiles;              /* the five actions as tiles in one line, not rows */
     int sheet_title_lines;    /* the chapter title wraps to at most this many */
     ra_rect_t sheet_rows;     /* in sheet coordinates; rows are 44 tall */
     /* First-launch hints: three cards near the edges they explain. */

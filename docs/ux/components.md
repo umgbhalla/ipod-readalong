@@ -800,3 +800,7 @@ for both themes (well under the depth-system 8.1 budget it replaces).
    `lv_snapshot` golden); each pill's label has glyphs on its face and the
    shadow under it falls off evenly. Goldens `bmfix_*` are framebuffer
    shots.
+
+## Float rule (2026-12-22, human feedback)
+
+The text runs to the foot of the screen in both orientations. The status pill, notices and error band float over it and never reserve space or a paper strip; the only fade left at the foot is 12 px. The pill hides after 3 s (playing, paused or after an error) and returns on a touch, play, pause or error; Back stays while scrolled away. In landscape everything that floats sits 12 px from the bottom right corner, over line ends. The landscape drawer is a 156 px sheet: title, one line of facts, progress, then five tiles. This replaces 3.1 paper inset and the centred pill.

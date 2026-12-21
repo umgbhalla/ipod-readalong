@@ -3991,7 +3991,7 @@ static void step_swipes(st_t *st, const app_opts_t *base)
 
     /* 9. Idle: a paused reader does no LVGL work per poll after all this. */
     if(app_state(app)->playing) ra_ui_on_play_pause(ui);
-    advance_ms(st, app, 2500);          /* let the 2 s "Sleep timer" notice expire */
+    advance_ms(st, app, 6500);          /* the 2 s "Sleep timer" notice, then the pill's 3 s */
     ra_ui_reset_counters(ui);
     advance_ms(st, app, 1000);
     st_check(st, ra_ui_lv_set_count(ui) == 0, "S1: paused idle polls do 0 LVGL sets after swipes (%u)", (unsigned)ra_ui_lv_set_count(ui));
@@ -4769,6 +4769,15 @@ static void pol_hit_area(lv_obj_t *o, lv_area_t *a)
     if(y1 >= 0) { a->y1 = y1; a->y2 = y2; }
 }
 
+/* The text column shown or not: what floats over it, on bare paper. */
+static void st_column(ra_ui_t *ui, int on)
+{
+    lv_obj_t *col = ui ? lv_obj_get_child(lv_obj_get_child(ra_ui_text_area(ui), 0), 0) : NULL;
+    if(col == NULL) return;
+    if(on) lv_obj_remove_flag(col, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(col, LV_OBJ_FLAG_HIDDEN);
+}
+
 static int pol_gap(const lv_area_t *A, const lv_area_t *B)
 {
     int gx = LV_MAX(A->x1 - B->x2, B->x1 - A->x2) - 1;
@@ -5039,7 +5048,9 @@ static void pol_reader_matrix(st_t *st, app_t *app, const char *tn, const char *
     advance_ms(st, app, 5200);
     ra_ui_set_notice(ui, "Bookmark added");
     advance_ms(st, app, 40);
+    st_column(ui, 0);                       /* notices float over the text: the shadow on paper */
     POL_SHOT("76_reader", "notice");
+    st_column(ui, 1);
     if(st->o->evidence_dir != NULL) {
         /* The pill's shadow fades evenly under it: no darker seam where the
          * nine-patch tiles meet (rows 412..419 at the pill's middle). */
@@ -8317,9 +8328,8 @@ static void step_landscape(st_t *st, const app_opts_t *base)
         lv_area_t p, t;
         lv_obj_get_coords(ra_ui_pill(ui), &p);
         lv_obj_get_coords(ra_ui_text_area(ui), &t);
-        int pc = (p.x1 + p.x2 + 1) / 2;
-        st_check(st, obj_shown(ra_ui_pill(ui)) && pc >= 214 && pc <= 218 && p.y1 == ra_layout()->pill_y && p.y2 < 240,
-                 "the state pill is centred at the bottom (%d..%d x %d..%d)", (int)p.x1, (int)p.x2 + 1, (int)p.y1, (int)p.y2 + 1);
+        st_check(st, obj_shown(ra_ui_pill(ui)) && p.x2 + 1 == 432 - RA_COMP_FLOAT_RIGHT && p.y1 == ra_layout()->pill_y && p.y2 < 240,
+                 "the state pill is at the bottom right (%d..%d x %d..%d)", (int)p.x1, (int)p.x2 + 1, (int)p.y1, (int)p.y2 + 1);
         st_check(st, lv_area_get_height(&p) + 8 >= 44 && lv_area_get_width(&p) >= 44, "the pill is a 44 px target (%d x %d + 4 px)",
                  (int)lv_area_get_width(&p), (int)lv_area_get_height(&p));
         st_check(st, t.x1 == 0 && t.x2 == 431 && t.y1 == 0 && t.y2 == 239, "the text page is 0..432 x 0..240 (%d..%d x %d..%d)",
@@ -8335,7 +8345,8 @@ static void step_landscape(st_t *st, const app_opts_t *base)
         int pitch = lv_font_get_line_height(ra_font_body) + RA_UI_TEXT_LINE_SPACE;
         int32_t want = rel_before * 240 / RA_UI_TEXT_COL_H;   /* the portrait view is 400 px (Rev 4) */
         st_check(st, sp == sp_before || sp == sp_before + 1, "same spoken sentence (%d -> %d)", sp_before, sp);
-        st_check(st, sp != sp_before || (rel - want <= pitch && want - rel <= pitch),
+        int at_end = ra_ui_scroll_y(ui) == 0 || ra_ui_scroll_y(ui) == ra_ui_scroll_max(ui);   /* no further to go */
+        st_check(st, sp != sp_before || at_end || (rel - want <= pitch && want - rel <= pitch),
                  "the spoken line stays at the same relative height (%d px of 400 -> %d px of 240, want %d +- %d)",
                  (int)rel_before, (int)rel, (int)want, pitch);
         st_check(st, mock_backend_seek_count(be) == seeks0 && mock_backend_playing(be) && mock_backend_position(be) > pos0,
@@ -8372,7 +8383,7 @@ static void step_landscape(st_t *st, const app_opts_t *base)
                  "a drag browses away; the pill shows the now-reading glyph (follow %d, kind %d)", ra_ui_state(ui)->follow,
                  ra_ui_pill_kind(ui));
         st_shot(st, app, "9x_land_reader_browsing_light");
-        land_tap(st, app, 216, ra_layout()->pill_y + 20);
+        land_tap(st, app, 400, ra_layout()->pill_y + 20);
         advance_ms(st, app, 400);
         st_check(st, ra_ui_state(ui)->follow && ra_ui_pill_kind(ui) == RA_PILL_PLAYING && app_layout(app) == RA_LAYOUT_LANDSCAPE,
                  "a tap on the pill glides back to the voice (follow %d)", ra_ui_state(ui)->follow);
@@ -8433,7 +8444,7 @@ static void step_landscape(st_t *st, const app_opts_t *base)
      *    and the pull up from the bottom open the drawer, the top-edge drag
      *    Settings, all in landscape. Settings Orientation locks the layout. */
     {
-        land_tap(st, app, 216, ra_layout()->pill_y + 20);
+        land_tap(st, app, 400, ra_layout()->pill_y + 20);
         advance_ms(st, app, 400);
         lv_area_t sa;
         lv_obj_get_coords(ra_ui_sheet(ui), &sa);
@@ -8610,7 +8621,7 @@ static void step_scroll(st_t *st, const app_opts_t *base)
             st_check(st, !lv_obj_is_visible(th) && ra_comp_scroll_thumb_opa(th) == 0, "scroll thumb: faded out after 1.2 s");
             lv_area_t top, bottom;
             st_check(st, ra_comp_edges_fades(ra_ui_edges(ui), &top, &bottom) &&
-                         lv_area_get_height(&top) == RA_UI_FADE_TOP && lv_area_get_height(&bottom) == RA_UI_FADE_BOTTOM,
+                         lv_area_get_height(&top) == RA_UI_FADE_TOP && lv_area_get_height(&bottom) == ra_layout()->away_fade,
                      "the fixed edge gradients cover both sides of the moving text");
         }
     }
@@ -9013,14 +9024,14 @@ static void step_scroll(st_t *st, const app_opts_t *base)
                      (unsigned)s0.snaps, (unsigned)s1.snaps);
         }
 
-        /* d. The notice pill: the veil clears the text out of its field
-         *    (no text under the pill or around its shadow). */
+        /* d. The notice pill floats: the text goes on under it, and no line
+         *    is cut at the foot of the screen. */
         ra_ui_set_notice(ui, "Bookmark added");
         advance_ms(st, app, 40);
         lv_obj_t *veil = ra_ui_veil(ui);
-        int vy = veil ? (int)lv_obj_get_style_y(veil, 0) : -1;
-        st_check(st, ra_ui_toast(ui) && veil && vy <= RA_UI_TOAST_Y - 6 && ra_ui_view_cut_px(ui, 1) == 0,
-                 "notice: the veil hides the text from %d (pill at %d), no line half shown", vy, RA_UI_TOAST_Y);
+        int vy = veil ? (int)lv_obj_get_style_y(veil, 0) : RA_UI_H;
+        st_check(st, ra_ui_toast(ui) && vy > RA_UI_TOAST_Y + 32 && ra_ui_view_cut_px(ui, 1) == 0,
+                 "notice: the text goes on under it to %d (notice at %d), no line half shown", vy, RA_UI_TOAST_Y);
         st_shot(st, app, "99b_notice_veil_light");
         advance_ms(st, app, 3200);
 
@@ -10127,6 +10138,7 @@ static void step_vocalizer(st_t *st, const app_opts_t *base)
         app_voice(app, &vs, &vi, &starts, &joins);
         st_check(st, vs == APP_SAY_HELD && !app_state(app)->playing && ra_ui_highlighted_sentence(ui) == vi,
                  "Pause holds the voice and keeps the highlight (state %d)", vs);
+        advance_ms(st, app, 3400);          /* the pill says Paused and leaves */
         lv_display_add_event_cb(lv_display_get_default(), ep_invalidate_cb, LV_EVENT_INVALIDATE_AREA, NULL);
         int idle = pol_idle_areas(st, app, 3000);
         lv_display_remove_event_cb_with_user_data(lv_display_get_default(), ep_invalidate_cb, NULL);
@@ -10375,7 +10387,6 @@ static int bf_ink_px(app_t *app, lv_obj_t *o, uint32_t fill)
 /* A floating body (pill, toast, band) as the panel shows it: its face is
  * one colour, its label has glyphs, and the shadow under it falls off the
  * same along the whole straight bottom edge (no box below the middle). */
-static void bf_body_ok(st_t *st, app_t *app, lv_obj_t *body, lv_obj_t *label, const char *what, int even);
 static void bf_body_ok(st_t *st, app_t *app, lv_obj_t *body, lv_obj_t *label, const char *what, int even)
 {
     int w, h, sp;
@@ -10390,6 +10401,9 @@ static void bf_body_ok(st_t *st, app_t *app, lv_obj_t *body, lv_obj_t *label, co
     /* The first rows under it, before the status pill's own shadow: as
      * dark under the middle as under the straight edge near the corner. */
     if(!even) return;               /* over the status pill (the band): bf_shadow_cells covers it */
+    st_column(app_ui_mut(app), 0);  /* on paper: the text shows through a shadow */
+    lv_refr_now(NULL);
+    app_frame_done(app);
     int worst = 0, wk = 0;
     int cx = (a.x1 + a.x2) / 2, ex = a.x1 + 24;
     for(int k = 2; k <= 8; k++) {
@@ -10399,6 +10413,9 @@ static void bf_body_ok(st_t *st, app_t *app, lv_obj_t *body, lv_obj_t *label, co
         if(d < 0) d = -d;
         if(d > worst) { worst = d; wk = k; }
     }
+    st_column(app_ui_mut(app), 1);
+    lv_refr_now(NULL);
+    app_frame_done(app);
     st_check(st, worst <= 6, "%s: the shadow under it is even (centre vs edge luma off by %d at +%d px; a box shows as > 6)",
              what, worst, wk);
 }
@@ -11643,12 +11660,12 @@ static void lt_tap_obj(st_t *st, app_t *app, lv_obj_t *o, const char *what)
     lt_tap(st, app, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
 }
 
-/* The state pill (both layouts: bottom centre, from the layout table). */
+/* The state pill (from the layout table; bottom right in landscape). */
 static void lt_tap_bar(st_t *st, app_t *app)
 {
     ra_ui_show_pill(app_ui_mut(app));       /* it leaves while playing in landscape */
     lt_tick(st, app, 20);
-    lt_tap(st, app, lt_w() / 2, ra_layout()->pill_y + 20);
+    lt_tap_obj(st, app, ra_ui_pill(app_ui_mut(app)), "status pill");
 }
 
 static void lt_hold(st_t *st, app_t *app, int x, int y)
@@ -12162,13 +12179,13 @@ static void step_landfix(st_t *st, const app_opts_t *base)
         moved = ra_ui_scroll_y(ui) != y;
         if(!land) {
             lt_tick(st, app, 3000);
-            st_check(st, obj_shown(ra_ui_pill(ui)) && !ra_ui_pill_away(ui), "portrait: the pill always shows");
+            st_check(st, !obj_shown(ra_ui_pill(ui)) && ra_ui_pill_away(ui), "portrait: the pill leaves too");
             lf_close(app);
             continue;
         }
         int bot1 = lf_shown_bottom(ui);
         st_check(st, ra_ui_pill_away(ui) && !obj_shown(ra_ui_pill(ui)) && !moved, "playing: the pill leaves, the text stays (moved %d)", moved);
-        st_check(st, bot1 >= bot0 + 40 && ra_ui_view_cut_px(ui, 1) == 0, "the text gains whole lines (%d -> %d px, cut %d)", bot0,
+        st_check(st, bot1 == bot0 && ra_ui_view_cut_px(ui, 1) == 0, "the text always runs to the foot (%d -> %d px, cut %d)", bot0,
                  bot1, ra_ui_view_cut_px(ui, 1));
         /* The device's framebuffer after it: nothing left behind. */
         lt_tick(st, app, 60);
@@ -12200,7 +12217,7 @@ static void step_landfix(st_t *st, const app_opts_t *base)
                      ra_ui_view_cut_px(ui, 1));
             if(k == 0) {
                 lt_tick(st, app, 5000);
-                st_check(st, obj_shown(ra_ui_pill(ui)) && ra_ui_scroll_y(ui) == y, "paused: it stays, and so does the text");
+                st_check(st, !obj_shown(ra_ui_pill(ui)) && ra_ui_scroll_y(ui) == y, "paused: it leaves after 3 s, the text stays");
                 app_key_press(app, APP_KEY_TOGGLE, 0);
             }
             else if(k == 1) {
