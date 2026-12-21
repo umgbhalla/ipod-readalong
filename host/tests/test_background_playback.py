@@ -22,7 +22,12 @@ class BackgroundPlaybackTests(unittest.TestCase):
         return rows, tags
 
     def test_manual_home_quiz_and_next_chapter(self):
-        rows, tags = self.capture("live")
+        for name, attach_ms in (("live", 35303), ("rc31", 35304)):
+            with self.subTest(name=name):
+                self.check_home_replay(name, attach_ms)
+
+    def check_home_replay(self, name, attach_ms):
+        rows, tags = self.capture(name)
         self.assertEqual([a for a, _ in tags["LAUNCH"]], [0x1009D54E, 0x19E6E9F3, 0x1009D54E])
         self.assertEqual(len(tags["UNLOAD"]), 2)
         self.assertEqual(tags["RAKEYABI"], [(2, 16), (2, 16)])
@@ -30,7 +35,7 @@ class BackgroundPlaybackTests(unittest.TestCase):
         self.assertEqual(tags["RAPLAY"], [(1, 1)])
         self.assertFalse(tags["RAAUTO"] or tags["RASEEK"] or tags["RAJUMP"])
         self.assertEqual(len(tags["RAPRIME"]), 1)
-        self.assertEqual(tags["P8ATTACH"], [(35303, 1)])
+        self.assertEqual(tags["P8ATTACH"], [(attach_ms, 1)])
         self.assertEqual(tags["RACHRDY"][-1][0], 1)
         self.assertEqual(tags["RAEND"], [(48692, 1073664)])
         self.assertEqual(tags["P8SAVE"][-1], (48692, 8))
@@ -40,7 +45,7 @@ class BackgroundPlaybackTests(unittest.TestCase):
                          (4, 152, 174502))
 
         # Only the end of the last short descriptor may go empty.
-        with (DATA / "live.csv").open(newline="") as stream:
+        with (DATA / (name + ".csv")).open(newline="") as stream:
             events = list(csv.DictReader(stream))
         self.assertEqual(len(events), 308)
         first_ns = int(events[0]["guest_ns"])
