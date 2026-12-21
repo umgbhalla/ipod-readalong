@@ -135,6 +135,9 @@ def quantities_agree(printed, heard, english):
         left, right = printed[i:j], heard[a:b]
         if numbers(left) == numbers(right):
             continue
+        # A compound such as "everyone" can be transcribed as two words.
+        if min(len(left), len(right)) == 1 and "".join(left) == "".join(right):
+            continue
         if len(left) == len(right) == 1 and (left[0] in sounds.get(right[0], ()) or
                                             right[0] in sounds.get(left[0], ())):
             continue
