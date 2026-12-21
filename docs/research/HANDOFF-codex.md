@@ -15,8 +15,10 @@ you created. No device action by agents, firmware changes or resident writes.
 
 ## What has been measured
 
-The latest reference in this note is code 0ad31ac, evidence d9453a7,
-ARM ZIP SHA-256 a09e3ef8b8e9afbcd43dc3a3836ae5aa25e905bc0b48dec48516df4a55ce3eeb.
+The app reference is 3bbd9f8, with the packer at d96b56e.
+ARM ZIP SHA-256 `9522f252d16adf46fb586b44ca1abd4ccce1b62da227f69402ecc29e4f524b11`.
+The executable inside has SHA-256
+`15773d52be6a3c2483b2367e97607ad08c6dc7ef5d6bb10f123923ae5ff301ee`.
 It ran in NanoEmu. Do not infer that this ZIP was installed or that
 the tracked distribution matches it. Each G file records sources,
 runs and older controls. The newest sections supersede older trials.
@@ -27,22 +29,24 @@ runs and older controls. The newest sections supersede older trials.
 | G2 | Session 1 had 32843 us reserve. Both 4b43e8a Session 2a captures passed playback but failed the strict budget. a2aa367 changed the refill to two pulls per block. Current guest margins are below. | Recheck on hardware with the newer geometry, 2x, a long book, a font switch, theme changes and Library. |
 | G3 | Human reported sleep and wake on 4b43e8a. Guest r1f31ee crossed into chapter two while dark, resumed the correct page and matched PCM with 77440 us reserve. | A dark chapter crossing on the actual nano. |
 | G4 | Single release confirmed by operator. Multi-click uses the shared P2 dispatcher with v1 fallback. r0a9586 executed the relocated app and dispatcher in Unicorn. | Human tests of double and triple clicks, holds, wired center and Music ownership. No platform install by this agent. |
-| G5 | Two staged chapter views, bounded page-map work and marker-aware continuations. 22359 page visits in r6e2582. Three rates passed a 600-sentence transition and kept the Library current. | Listen across real segment and chapter boundaries. |
-| G6 | 100 additions reviewed by ear. Thinking 3147/3354, Art 4542/5217 (244264d). Across 76 joins the recordings omit 74 and 190 printed sentences. Best possible in order 97.79% and 96.36%. | Reaching 98% requires different sources. Earlier automatic matches have no whole-book listening guarantee. |
-| G7 | re25ae6 decoded both books at three rates. 48788 snapshots over 67.75 simulated hours, stable 3402656-byte audio block and 1% peak LVGL fragmentation. | At least two hours of physical playback with RAHEAP, RAHEXT and RAHSPAN. |
-| G8 | 45 ms sleeps only on safe ahead-of-time work, 20 ms at 2x. A controlled 1x guest pair cut worker iterations 2142 to 965. See G8. | Physical CPU and battery comparison. RABUSY reports worker wall occupancy, including preemption. |
+| G5 | Retaining the reader rows avoids a one-second rebuild when a figure appears. r5c44dd checked 27431 page visits at both fonts with figures on and off. | Listen across real segment, chapter and figure boundaries. |
+| G6 | 104 additions reviewed by ear. Thinking 3151/3354, Art 4542/5217 (d96b56e). Across 76 joins the recordings omit 74 and 190 printed sentences. Best possible in order 97.79% and 96.36%. | Reaching 98% requires different sources. Earlier automatic matches have no whole-book listening guarantee. |
+| G7 | r89dd28 held the 4 MiB class for 122 guest minutes. All 323147000 frames exact and 445483 us reserve. r9a2b4e and rde8d45 each checked both books at three rates over 67.75 simulated hours. | At least two hours of physical playback with RAHEAP, RAHEXT, RAHFREE and RAHSPAN. |
+| G8 | rfe4ae4 verified the guest CPU reduction from 12.81% to 9.44% in the fixed 1x replay. Worker occupancy fell from 4.705% to 2.892%. | Physical CPU and battery comparison. RABUSY reports worker wall occupancy, including preemption. |
 
 Keep sentence highlighting. The two Duet word-index sets have no word
-clocks. Only 25/7797 cues have complete alternative word timing.
+clocks. Only 25/7801 cues have complete alternative word timing.
 The two listening checks isolated 6/48 and 3/48 targets. See G6
-for selection and limits. Use private/g6/join-exact-umnfpban for the
-updated local review sidecars and both books.
+for selection and limits. Use `private/g6/join-edge-cw3a7lq1` in the
+Codex worktree for the updated local review sidecars and both books.
+The sidecars and the books are private. A plain packer run without
+`--reviewed-times` still produces the original automatic alignment.
 
 ## Checks to repeat
 
 - Test the worker and host with the app test-host target, core test,
   host/tests and tools unit tests, and the software SDL mock selftest.
-  rd5a792 passed 485, 893, 117, 39 and 1441 checks respectively.
+  rdd8d0d passed 529, 893, 123, 39 and 2282 checks respectively.
   See U11 and G7 to repeat book-pages and book-soak.
 - The 12-book scenario uses the same selected ZIP at all rates.
   See evidence/emulator/audio/library/live for JSON, trace, event CSV
@@ -53,7 +57,11 @@ updated local review sidecars and both books.
   U3 covers the captured mixer separately.
 - For operator traces run `python3 tools/trace_check.py --require-hwpos --require-perf TRACE`
   then `python3 tools/audio_budget.py TRACE`. Use
-  `python3 tools/audio_budget.py --heap TRACE` on the separate long run.
+  `python3 tools/audio_budget.py --heap TRACE` and
+  `python3 tools/audio_budget.py --power TRACE` on the separate long run.
+  Include the final ring before reconnecting power. Hold display duty,
+  volume, output route, initial charge and playing time constant when
+  comparing builds. A voltage change alone cannot establish battery life.
   Keep the build hash with each capture. A complete 48.692 s Lantern
   play from zero and a resumed tail answer different questions.
 - The human owns all device actions. Send requests to Claude through

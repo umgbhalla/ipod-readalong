@@ -18,6 +18,27 @@ def fixture(stem):
 
 
 class BudgetTests(unittest.TestCase):
+    def test_two_hour_figure_replay(self):
+        root = ROOT / "evidence/emulator/audio/g7"
+        with gzip.open(root / "after.txt.gz", "rt") as f:
+            rows, header, skipped = ab.trace_check.parse_text(f.read())
+        self.assertEqual((len(rows), header["lost"], skipped), (31158, 0, 0))
+        result = ab.soak(rows, root / "after.csv.gz")
+        self.assertEqual(result["errors"], [])
+        self.assertEqual((result["reports"], result["sampled_ms"]), (243, 7309756))
+        self.assertEqual((result["low"], result["high"]), (4194304, 4194304))
+        self.assertEqual((result["total_low"], result["total_high"]), (6683964, 6684228))
+        self.assertEqual(result["mixer"], dict(completed_blocks=22898, frames=323147000, events=45798))
+        budget = ab.budget(rows)
+        self.assertEqual(budget["errors"], [])
+        self.assertEqual((budget["margin_us"], budget["max_ui_us"]), (445483, 50740))
+        # The physical ring only retains the tail. Its cumulative readings
+        # must still cover the same session past the 32-bit us clock wrap.
+        self.assertEqual(ab.heap(rows[-256:])["errors"], [])
+        power = ab.power(rows[-256:])
+        self.assertEqual(power["errors"], [])
+        self.assertEqual((power["passes"], power["worker_busy_ms"]), (161671, 208646))
+
     def test_long_heap_can_pass_during_audio_gaps(self):
         root = ROOT / "evidence/emulator/audio/g7"
         with gzip.open(root / "before.txt.gz", "rt") as f:
