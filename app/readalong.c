@@ -1206,14 +1206,19 @@ static void cb_strip_set_playing(void *ctx, int playing)
 }
 #endif
 
-static void key_error(const char *message)
+static void key_notice(const char *message)
 {
-    s_key_nav.batch.count = 0;
-    key_feedback(KEY_UNAVAILABLE);
     if (s_ui && !lv_obj_has_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN))
         ra_ui_set_notice(s_ui, message);
     else if (s_lib)
         ra_library_set_notice(s_lib, message);
+}
+
+static void key_error(const char *message)
+{
+    s_key_nav.batch.count = 0;
+    key_feedback(KEY_UNAVAILABLE);
+    key_notice(message);
 }
 
 /* Give the key target one chapter preparation step per frame. Do not
@@ -1254,6 +1259,8 @@ static void key_seek(void)
         ra_ui_follow(s_ui);
     }
     if (!a.playing) save_position_file("gesture");
+    /* The highlight does not move on a restart. Confirm the successful seek. */
+    if (action == RA_NAV_RESTART) key_notice("Sentence restarted");
 }
 
 static void key_frame(void)
@@ -1286,6 +1293,7 @@ static void key_frame(void)
     if (!a.audio_ok) { key_error("Audio not linked"); return; }
     key_feedback(code == RA_KEY_NEXT ? KEY_FORWARD : KEY_BACK);
     int ci = chapter_at(s_pkg.chapters, s_pkg.chapter_count, s_chapter_index, a.pos_ms);
+    hb_trace_log("RAKFROM", b->last_seq, (uint32_t)a.pos_ms);
     ra_key_begin(&s_key_nav, ci, a.pos_ms);
     key_seek();
 }
