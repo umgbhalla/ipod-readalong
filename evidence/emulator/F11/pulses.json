@@ -1,0 +1,263 @@
+{
+  "mixed": {
+    "run": "rbe5cb0",
+    "steps": "mixed.json",
+    "schedule_events": 675,
+    "schedule_sha256": "8cb3df5bd528c18c01351619f9274485ee8f38c035076e9789cbca2c9c0d454e",
+    "audio_frames": 789258,
+    "audio_sha256": "6b70ddf8cd7c2a02290151588727e7d4b8acec5463c1dd96a648f772babe4b6a",
+    "panel_count": 507,
+    "panel_sha256": "de3ba1d9f9256b59d1914227616eb90745efc66c482ee498147277e28a8aae1c",
+    "intervals": [
+      {
+        "screen": "Library",
+        "action": "open",
+        "app": 43,
+        "lcd": 43,
+        "first_te": 1460,
+        "last_te": 1502,
+        "missed_te": []
+      },
+      {
+        "screen": "Contents",
+        "action": "open",
+        "app": 43,
+        "lcd": 43,
+        "first_te": 1650,
+        "last_te": 1693,
+        "missed_te": [
+          1688
+        ]
+      },
+      {
+        "screen": "Settings",
+        "action": "open",
+        "app": 43,
+        "lcd": 42,
+        "first_te": 1824,
+        "last_te": 1866,
+        "missed_te": [
+          1832
+        ]
+      },
+      {
+        "screen": "Library",
+        "action": "return",
+        "app": 35,
+        "lcd": 34,
+        "first_te": 2000,
+        "last_te": 2034,
+        "missed_te": [
+          2009
+        ]
+      },
+      {
+        "screen": "Contents",
+        "action": "return",
+        "app": 42,
+        "lcd": 42,
+        "first_te": 2083,
+        "last_te": 2124,
+        "missed_te": []
+      },
+      {
+        "screen": "Settings",
+        "action": "return",
+        "app": 41,
+        "lcd": 41,
+        "first_te": 2175,
+        "last_te": 2215,
+        "missed_te": []
+      }
+    ]
+  },
+  "long": {
+    "run": "r3360f3",
+    "steps": "long.json",
+    "schedule_events": 672,
+    "schedule_sha256": "46ac4c167908bc365a959f8922b54f473d7b2f3c8097699e41dbfc359a6cadff",
+    "audio_frames": 689151,
+    "audio_sha256": "e306d6533235586fc01a6e49a5be5138130c6a0363233d61ae3441be403fda1a",
+    "panel_count": 501,
+    "panel_sha256": "84d4275d66c5800217608d1a1d382fc3bc2f7962adf639706550ee9344cddbe7",
+    "intervals": [
+      {
+        "screen": "Library",
+        "action": "open",
+        "app": 84,
+        "lcd": 84,
+        "first_te": 1461,
+        "last_te": 1545,
+        "missed_te": [
+          1535
+        ]
+      },
+      {
+        "screen": "Contents",
+        "action": "open",
+        "app": 85,
+        "lcd": 85,
+        "first_te": 1695,
+        "last_te": 1780,
+        "missed_te": [
+          1777
+        ]
+      },
+      {
+        "screen": "Settings",
+        "action": "open",
+        "app": 85,
+        "lcd": 85,
+        "first_te": 1912,
+        "last_te": 1997,
+        "missed_te": [
+          1996
+        ]
+      }
+    ]
+  },
+  "stock": {
+    "run": "r14a3b5",
+    "steps": "mixed.json",
+    "schedule_events": 314,
+    "schedule_sha256": "2afbf13d2262a3440a2f2ab8f61e6c63c6f00548acc12639122994c992090582",
+    "audio_frames": 789258,
+    "audio_sha256": "6b70ddf8cd7c2a02290151588727e7d4b8acec5463c1dd96a648f772babe4b6a",
+    "panel_count": 437,
+    "panel_sha256": "a433a1507175acd7952673e070a476a4e261deb04a69d1aa5ab3c97e5edd0e92",
+    "intervals": [
+      {
+        "screen": "Library",
+        "action": "open",
+        "app": 30,
+        "lcd": 30,
+        "first_te": 1460,
+        "last_te": 1502,
+        "missed_te": [
+          1461,
+          1465,
+          1468,
+          1471,
+          1474,
+          1478,
+          1481,
+          1484,
+          1487,
+          1490,
+          1493,
+          1496,
+          1499
+        ]
+      },
+      {
+        "screen": "Contents",
+        "action": "open",
+        "app": 30,
+        "lcd": 30,
+        "first_te": 1652,
+        "last_te": 1693,
+        "missed_te": [
+          1654,
+          1657,
+          1660,
+          1663,
+          1666,
+          1669,
+          1674,
+          1677,
+          1680,
+          1683,
+          1686,
+          1688
+        ]
+      },
+      {
+        "screen": "Settings",
+        "action": "open",
+        "app": 31,
+        "lcd": 31,
+        "first_te": 1823,
+        "last_te": 1867,
+        "missed_te": [
+          1824,
+          1827,
+          1830,
+          1833,
+          1836,
+          1839,
+          1843,
+          1846,
+          1849,
+          1852,
+          1855,
+          1858,
+          1861,
+          1863
+        ]
+      },
+      {
+        "screen": "Library",
+        "action": "return",
+        "app": 25,
+        "lcd": 25,
+        "first_te": 2000,
+        "last_te": 2033,
+        "missed_te": [
+          2004,
+          2007,
+          2010,
+          2013,
+          2016,
+          2020,
+          2023,
+          2026,
+          2029
+        ]
+      },
+      {
+        "screen": "Contents",
+        "action": "return",
+        "app": 30,
+        "lcd": 30,
+        "first_te": 2083,
+        "last_te": 2124,
+        "missed_te": [
+          2084,
+          2089,
+          2092,
+          2095,
+          2098,
+          2101,
+          2104,
+          2107,
+          2111,
+          2114,
+          2117,
+          2120
+        ]
+      },
+      {
+        "screen": "Settings",
+        "action": "return",
+        "app": 29,
+        "lcd": 29,
+        "first_te": 2175,
+        "last_te": 2215,
+        "missed_te": [
+          2176,
+          2179,
+          2183,
+          2186,
+          2189,
+          2192,
+          2195,
+          2198,
+          2202,
+          2205,
+          2207,
+          2211
+        ]
+      }
+    ]
+  }
+}
