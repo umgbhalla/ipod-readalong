@@ -7,6 +7,34 @@
  * and VFP. The two entry points share the stream state, each with its own
  * scratch buffer. The refill gate serializes both paths.
  */
+#ifdef RA_MP3_BLOCKS
+#include <string.h>
+
+/* The freestanding SDK copies and clears one byte at a time. Let GCC
+ * inline fixed-size chunks of the large synthesis and granule buffers.
+ * Keep unaligned input, variable lengths and tails on the SDK path. */
+static inline void *mp3_copy(void *dst, const void *src, size_t n)
+{
+    if (!__builtin_constant_p(n) || n < 1024 || n % 16)
+        return memcpy(dst, src, n);
+    for (size_t i = 0; i < n; i += 16)
+        __builtin_memcpy((unsigned char *)dst + i, (const unsigned char *)src + i, 16);
+    return dst;
+}
+
+static inline void *mp3_set(void *dst, int c, size_t n)
+{
+    if (c || !__builtin_constant_p(n) || n < 1024 || n % 16)
+        return memset(dst, c, n);
+    for (size_t i = 0; i < n; i += 16)
+        __builtin_memset((unsigned char *)dst + i, 0, 16);
+    return dst;
+}
+
+#define memcpy mp3_copy
+#define memset mp3_set
+#endif
+
 #define MINIMP3_IMPLEMENTATION
 #define MINIMP3_ONLY_MP3
 #define MINIMP3_NO_SIMD

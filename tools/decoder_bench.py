@@ -104,6 +104,7 @@ def main():
     ap.add_argument("--frames", type=int, default=100)
     ap.add_argument("--samples", type=int, default=5)
     ap.add_argument("--rate", type=int, choices=(22050, 44100), default=22050)
+    ap.add_argument("--vfp-only", action="store_true", help="compare only the ARM VFP variants")
     args = ap.parse_args()
     audio = args.segment.read_bytes()
     if not 1 <= args.samples <= args.frames or len(audio) > PCM - AUDIO:
@@ -112,13 +113,18 @@ def main():
     print("sampled frames", sorted(sample), "input", hashlib.sha256(audio).hexdigest())
     reference = None
     mismatch = False
+    vfp = ["-marm", "-mfloat-abi=softfp", "-mfpu=vfpv3-d16", "-ffp-contract=off"]
     with tempfile.TemporaryDirectory() as tmp:
         for name, flags in (
             ("thumb-soft", []),
             ("thumb-soft-O2", ["-O2"]),
             ("arm-soft", ["-marm"]),
-            ("arm-vfp", ["-marm", "-mfloat-abi=softfp", "-mfpu=vfpv3-d16", "-ffp-contract=off"]),
+            ("arm-vfp", vfp),
+            ("arm-vfp-O3", [*vfp, "-O3"]),
+            ("arm-vfp-blocks", [*vfp, "-O3", "-DRA_MP3_BLOCKS"]),
         ):
+            if args.vfp_only and not name.startswith("arm-vfp"):
+                continue
             pcm, counts, size = measure(Path(tmp), args.sdk, flags, audio, args.frames, sample, args.rate)
             if reference is None:
                 reference = pcm

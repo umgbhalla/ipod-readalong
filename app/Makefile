@@ -17,7 +17,7 @@ endif
 include ../../sdk/hb_app.mk
 
 build/mp3_vfp.o: minimp3_impl.c minimp3.h | build
-	$(CC) $(CFLAGS) -marm -mfloat-abi=softfp -mfpu=vfpv3-d16 -ffp-contract=off \
+	$(CC) $(CFLAGS) -O3 -DRA_MP3_BLOCKS -marm -mfloat-abi=softfp -mfpu=vfpv3-d16 -ffp-contract=off \
 	    -Dmp3dec_init=mp3dec_init_vfp -Dmp3dec_decode_frame=mp3dec_decode_frame_vfp \
 	    -c $< -o $@
 endif
