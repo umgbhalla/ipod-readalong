@@ -33,10 +33,16 @@ CALLOUT = re.compile(
     r"\b(?:fig(?:ure)?s?\.?|tables?)\s+\d+(?:[.\-–]\d+)*[a-z]?"
     r"(?:\s*(?:and|&|to|[-–])\s*\d+(?:[.\-–]\d+)*[a-z]?)*\b", re.I)
 NOTE = re.compile(r"""(?<=[a-zA-Z][.!?,;:])(?:[”"’'])?\d{1,3}(?=\s|$)|\[\d{1,3}\]""")
+OPERATORS = str.maketrans({"=": " equals ", "×": " times ", "÷": " divided by ",
+                           "+": " plus ", "−": " minus ", "±": " plus or minus ",
+                           "≤": " less than or equal to ", "≥": " greater than or equal to ",
+                           "≠": " not equal to ", "√": " square root "})
 
 
 def quantity_text(text):
     """Punctuation can specify a quantity. Expand it before tokenization."""
+    text = text.translate(OPERATORS)
+    text = re.sub(r"(?<=\d)\s*/\s*(?=\d)", " over ", text)
     if not any(c.isdigit() for c in text) and "per cent" not in text.casefold():
         return text
     text = re.sub(r"\b\d{1,3}(?:,\d{3})+\b", lambda m: m[0].replace(",", ""), text)
@@ -90,9 +96,13 @@ def narration_text(text, spoken_labels):
 
 def excluded(text, english=False):
     """An equation or a detached marker cannot advance the prose cursor."""
-    if (re.search(r"[=∫∑√±≤≥≠×÷^]|\d\s*[+*/−]\s*\d", text)
-            or re.fullmatch(r"\[(?:Image|Figure) .+\]", text.strip())):
+    if re.search(r"[∫∑^]", text) or re.fullmatch(r"\[(?:Image|Figure) .+\]", text.strip()):
         return "equation_or_marker"
+    if re.search(r"[=√±≤≥≠×÷]|\d\s*[+*/−]\s*\d", text):
+        # Give an inline expression the context of the surrounding prose.
+        # A bare formula or a line of variable names has no such evidence.
+        if not english or len(re.findall(r"\b[a-zA-Z]{2,}\b", text)) < 4:
+            return "equation_or_marker"
     if not any(c.isalpha() for c in text):
         return "standalone_number_or_symbol"
     if english:
@@ -277,7 +287,8 @@ def align(book, windows):
         result = []
         previous = None
         for t in tokens:
-            if t.isdigit() or (english and (t in NUMBERS or (t == "point" and previous in NUMBERS))):
+            operator = previous in NUMBERS and t in ("point", "plus", "minus", "over", "times", "divided")
+            if t.isdigit() or (english and (t in NUMBERS or operator)):
                 result.append(t)
             previous = t
         return result
