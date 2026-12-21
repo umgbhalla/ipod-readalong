@@ -1,0 +1,69 @@
+{
+  "format": "ipod-readalong",
+  "version": 1,
+  "book": {
+    "id": "the-lantern-keeper-inline",
+    "title": "The Lantern Keeper (Equations)",
+    "author": "ReadAlong Fixture Authors",
+    "language": "en",
+    "figures": {
+      "format": "rgb565le",
+      "count": 1,
+      "max_w": 240,
+      "max_h": 352,
+      "zoom_max_bytes": 262144
+    },
+    "inline_images": {
+      "format": "ink-gray-packed",
+      "count": 2,
+      "files": 2,
+      "max_w": 208,
+      "max_h": 160
+    }
+  },
+  "audio": {
+    "files": [
+      {
+        "id": "main",
+        "file": "audio/narration.mp3",
+        "sha256": "9afca93c5425a920dc8715fc0b3a77fde8e20016f7bf60809dbec94c881044ca",
+        "duration_ms": 48624
+      }
+    ]
+  },
+  "chapters": [
+    {
+      "id": "ch01",
+      "order": 1,
+      "title": "The Light on the Point",
+      "text": "chapters/ch01.txt",
+      "cues": "chapters/ch01.cues",
+      "audio_id": "main",
+      "start_ms": 0,
+      "end_ms": 25362,
+      "sentences": 11,
+      "narrated_sentences": 5,
+      "inline_images": "chapters/ch01.imgs",
+      "inline_image_count": 2
+    },
+    {
+      "id": "ch02",
+      "order": 2,
+      "title": "A Storm on the Water",
+      "text": "chapters/ch02.txt",
+      "cues": "chapters/ch02.cues",
+      "audio_id": "main",
+      "start_ms": 28475,
+      "end_ms": 48124,
+      "sentences": 7,
+      "narrated_sentences": 4,
+      "figures": "chapters/ch02.figs",
+      "figure_count": 1
+    }
+  ],
+  "source": {
+    "epub_sha256": "21bf4ff04097f71139b2e95562a5e0f023a3b69b22a453b9f13ad1ab09527bbf",
+    "audio_sha256": "9afca93c5425a920dc8715fc0b3a77fde8e20016f7bf60809dbec94c881044ca",
+    "alignment": "media-overlay"
+  }
+}

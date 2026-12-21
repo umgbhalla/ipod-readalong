@@ -407,6 +407,8 @@ class _XhtmlExtractor(HTMLParser):
         self.id_records = {}
         self.figures = []         # {"block", "src", "alt", "in_figure"}
         self.block_caption = []   # parallel to blocks: flushed inside a caption element
+        self.block_cont = []      # parallel to blocks: text after an image inside the same block
+        self.img_split = False    # an image just split a text block
 
     def _in_caption(self) -> bool:
         return any(len(rec) > 3 and rec[3] for rec in self.stack)
@@ -418,6 +420,8 @@ class _XhtmlExtractor(HTMLParser):
             if s:
                 self.blocks.append(s)
                 self.block_caption.append(self._in_caption())
+                self.block_cont.append(self.img_split)
+        self.img_split = False
 
     def _image(self, attr):
         """Record an <img> in the body (not inside a heading, title or skipped
@@ -427,6 +431,8 @@ class _XhtmlExtractor(HTMLParser):
         src = (attr.get("src") or "").strip()
         if not src or src.startswith("data:"):
             return
+        # text before it in the same block: the image sits inside a sentence
+        in_text = bool(clean_text("".join(self.buf)))
         self._flush_block()
         self._pad_ids()
         self.figures.append({
@@ -434,7 +440,9 @@ class _XhtmlExtractor(HTMLParser):
             "src": src,
             "alt": clean_text(attr.get("alt") or ""),
             "in_figure": any(rec[0] == "figure" for rec in self.stack),
+            "in_text": in_text,
         })
+        self.img_split = in_text
 
     def _pad_ids(self):
         for rec in self.stack:
@@ -593,15 +601,31 @@ def extract_xhtml(html_text: str) -> ExtractedDoc:
             paragraphs.append(pieces)
             para_caption.append(parser.block_caption[bi] if bi < len(parser.block_caption) else False)
     figures = []
-    for f in parser.figures:
+    claimed = set()
+    for k, f in enumerate(parser.figures):
         b = f["block"]
         pi = para_of_block[b] if b < len(para_of_block) else len(paragraphs)
         caption = ""
-        if pi < len(paragraphs):
+        block = not f.get("in_text")
+        # the last of several images before one caption takes it
+        nxt_img = parser.figures[k + 1] if k + 1 < len(parser.figures) else None
+        shared_gap = nxt_img is not None and nxt_img["block"] == b
+        if block and pi < len(paragraphs) and not shared_gap:
             nxt = " ".join(paragraphs[pi])
             if (f["in_figure"] and para_caption[pi]) or para_caption[pi] or _FIG_CAPTION_RE.match(nxt):
                 caption = nxt
-        figures.append({"para": pi, "src": f["src"], "alt": f["alt"], "caption": caption})
+                claimed.add(pi)
+        if block and not caption and 0 < pi <= len(paragraphs) and (pi - 1) not in claimed:
+            prv = " ".join(paragraphs[pi - 1])
+            if is_figure_label(prv):
+                # a "Figure N" label set above the image
+                caption = prv
+                claimed.add(pi - 1)
+        # text after an image inside a sentence continues the same paragraph
+        cont = (not block and b < len(parser.block_cont) and parser.block_cont[b]
+                and pi < len(paragraphs) and para_of_block[b] == pi)
+        figures.append({"para": pi, "src": f["src"], "alt": f["alt"], "caption": caption,
+                        "block": block, "cont": cont})
     id_texts = {}
     for eid in parser.id_order:
         id_texts[eid] = clean_text("".join(parser.id_records[eid]))
@@ -2366,8 +2390,61 @@ FIGURE_ZOOM_MAX_H = 2 * FIGURE_BOX_H
 FIGURE_MIN_SRC_PX = 24          # smaller images are decorations (rules, bullets)
 FIGURE_MAX_PER_CHAPTER = 64     # device table size (app/readalong.c FIG_MAX)
 FIGURE_CAPTION_CHARS = 40
-FIGURE_MARKER_RE = re.compile(r"^\[Figure [0-9]+[A-Za-z]?\](?: .*)?$")
-_FIG_CAPTION_RE = re.compile(r"^(?:Figure|Fig\.?)\s*([0-9]+[A-Za-z]?)\s*[.:\u2014\u2013-]?\s*(.*)$", re.I)
+# Figure numbers: "3", "3a", or a dotted chapter number such as "9.II" / "2.1"
+# ("Figure 9. II" in the source is written "9.II").
+FIGURE_MARKER_RE = re.compile(r"^\[Figure [0-9]+(?:[A-Za-z]|\.[0-9A-Za-z]+)?\](?: .*)?$")
+_FIG_CAPTION_RE = re.compile(r"^(?:Figure|Fig\.?)\s*([0-9]+(?:\.\s?(?:[0-9]+|[IVXLivxl]+)\b|[A-Za-z]\b)?)\s*[.:\u2014\u2013-]?\s*(.*)$", re.I)
+
+
+# Image classification (any EPUB). A "Figure N" label paragraph next to a
+# block image makes it a display figure even without a caption class; other
+# images become inline images (display equations, symbols) unless they are
+# too tall for the text flow. See docs/package-format.md, "Inline images".
+FIGURE_LABEL_RE = re.compile(r"^(?:Figure|Fig\.)\s+[\w.]+", re.I)
+FIGURE_LABEL_MAX_CHARS = 160    # longer paragraphs are prose that mentions a figure
+FIGURE_MIN_H = 150              # an uncaptioned block image this tall is a figure
+INLINE_MIN_SRC_PX = 3           # smaller images are spacers
+
+
+def is_figure_label(text: str) -> bool:
+    """A short paragraph that starts with "Figure <number>" ("Figure 9.I",
+    "Figure 9. II", "Fig. 3"): the caption of the image next to it."""
+    t = clean_text(text or "")
+    m = FIGURE_LABEL_RE.match(t)
+    return bool(m) and len(t) <= FIGURE_LABEL_MAX_CHARS and any(c.isdigit() for c in m.group(0))
+
+
+def classify_image(w: int, h: int, block: bool, captioned: bool) -> str:
+    """'figure', 'inline' or 'skip' for a decodable w x h source image.
+
+    block: the image stands between paragraphs (not inside one).
+    captioned: a "Figure N" label paragraph is next to it."""
+    if w < INLINE_MIN_SRC_PX or h < INLINE_MIN_SRC_PX:
+        return "skip"
+    if captioned and w >= FIGURE_MIN_SRC_PX and h >= FIGURE_MIN_SRC_PX:
+        return "figure"
+    if block and (h > FIGURE_MIN_H and w >= FIGURE_MIN_SRC_PX or w > INLINE_MAX_SRC_W):
+        # too tall for the flow, or so wide that the column would shrink it
+        # below legibility: the viewer can zoom it
+        return "figure"
+    if not block and h > FIGURE_MIN_H and w >= FIGURE_MIN_SRC_PX:
+        return "figure"
+    return "inline"
+
+
+def image_size(data: bytes):
+    """(w, h) of an encoded image; raises PackError when Pillow is missing
+    or the data is not a raster image."""
+    try:
+        from PIL import Image
+    except ImportError:
+        raise PackError("figures need Pillow (pip install pillow), or pack with --no-figures")
+    import io as _io
+    try:
+        with Image.open(_io.BytesIO(data)) as im:
+            return im.size
+    except Exception as exc:
+        raise PackError("not a decodable raster image: %s" % exc)
 
 
 def _rgb565le(im) -> bytes:
@@ -2385,7 +2462,8 @@ def _rgb565le(im) -> bytes:
     return bytes(out)
 
 
-def prepare_figure_image(data: bytes, box_w: int = FIGURE_BOX_W, box_h: int = FIGURE_FIT_H) -> dict:
+def prepare_figure_image(data: bytes, box_w: int = FIGURE_BOX_W, box_h: int = FIGURE_FIT_H,
+                         min_px: int = FIGURE_MIN_SRC_PX) -> dict:
     """Decode an EPUB image and render the device copies.
 
     1x: fitted inside box_w x box_h keeping the aspect ratio, never upscaled.
@@ -2413,8 +2491,8 @@ def prepare_figure_image(data: bytes, box_w: int = FIGURE_BOX_W, box_h: int = FI
     else:
         im = im.convert("RGB")
     sw, sh = im.size
-    if sw < FIGURE_MIN_SRC_PX or sh < FIGURE_MIN_SRC_PX:
-        raise PackError("image %dx%d is smaller than %d px (decoration)" % (sw, sh, FIGURE_MIN_SRC_PX))
+    if sw < min_px or sh < min_px:
+        raise PackError("image %dx%d is smaller than %d px (decoration)" % (sw, sh, min_px))
     f1 = min(1.0, box_w / sw, box_h / sh)
     w1 = max(1, min(box_w, int(round(sw * f1))))
     h1 = max(1, min(box_h, int(round(sh * f1))))
@@ -2446,7 +2524,7 @@ def figure_caption(caption: str, alt: str, running: int):
         m = _FIG_CAPTION_RE.match(t)
         if m:
             if num is None:
-                num = m.group(1)
+                num = re.sub(r"\s+", "", m.group(1))
             t = m.group(2).strip()
         if t and not short:
             short = t
@@ -2499,6 +2577,130 @@ def figures_book_block(count: int) -> dict:
     return {"format": "rgb565le", "count": count, "max_w": FIGURE_BOX_W, "max_h": FIGURE_BOX_H,
             "zoom_max_bytes": FIGURE_ZOOM_MAX_BYTES}
 
+# ---- Inline images (equations, symbols, small pictures in the text flow) ----
+# An inline image becomes one marker line "[Image N]" (N counts per chapter,
+# no cue: never narrated, never highlighted) placed where the image stood, a
+# row in chapters/chNN.imgs and a packed ink-coverage bitmap under images/.
+# The reader draws it as an image row in the page flow at its natural size.
+
+INLINE_COL_W = 208              # text column the rows are fitted to
+INLINE_MAX_H = 160              # cap: taller rows would crowd a 266 px page
+INLINE_MAX_SRC_W = 364          # wider block images would shrink below 0.57x: a figure instead
+INLINE_MAX_PER_CHAPTER = 128    # device table size (ui/ra_inline.h RA_INLINE_MAX)
+INLINE_MARKER_RE = re.compile(r"^\[Image [0-9]+\]$")
+INLINE_FORMAT = "ink-gray-packed"
+
+
+def inline_marker_line(k: int) -> str:
+    return "[Image %d]" % k
+
+
+def inline_stride(w: int, bpp: int) -> int:
+    return (w * bpp + 7) // 8
+
+
+def prepare_inline_image(data: bytes, col_w: int = INLINE_COL_W, max_h: int = INLINE_MAX_H) -> dict:
+    """Decode an EPUB image into a packed ink-coverage bitmap.
+
+    The image is flattened onto white, converted to gray and scaled to its
+    natural size (1:1) unless wider than col_w or taller than max_h. Each
+    pixel stores ink coverage (0 = paper, max = full ink), so the reader can
+    draw it in the theme's ink on the theme's paper (dark mode inverts it).
+    4 bits per pixel; 1 bit when only paper and full ink remain. Rows are
+    packed MSB first, each padded to a whole byte."""
+    try:
+        from PIL import Image
+    except ImportError:
+        raise PackError("inline images need Pillow (pip install pillow), or pack with --no-figures")
+    import io as _io
+    try:
+        im = Image.open(_io.BytesIO(data))
+        im.load()
+    except Exception as exc:
+        raise PackError("not a decodable raster image: %s" % exc)
+    if im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info):
+        rgba = im.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[-1])
+        im = bg
+    gray = im.convert("L")
+    sw, sh = gray.size
+    f = min(1.0, col_w / sw, max_h / sh)
+    w = max(1, min(col_w, int(round(sw * f))))
+    h = max(1, min(max_h, int(round(sh * f))))
+    if (w, h) != (sw, sh):
+        gray = gray.resize((w, h), Image.Resampling.LANCZOS)
+    raw = gray.tobytes()
+    # ink coverage, 0..15; light JPEG noise around the glyphs becomes paper
+    levels = []
+    for v in raw:
+        ink = 255 - v
+        levels.append(0 if ink < 24 else min(15, (ink * 15 + 127) // 255))
+    bpp = 1 if all(q in (0, 15) for q in levels) else 4
+    stride = inline_stride(w, bpp)
+    out = bytearray(stride * h)
+    for y in range(h):
+        row = levels[y * w:(y + 1) * w]
+        base = y * stride
+        if bpp == 4:
+            for x, q in enumerate(row):
+                out[base + (x >> 1)] |= q << (4 if not (x & 1) else 0)
+        else:
+            for x, q in enumerate(row):
+                if q:
+                    out[base + (x >> 3)] |= 0x80 >> (x & 7)
+    return {"w": w, "h": h, "bpp": bpp, "px": bytes(out), "src_w": sw, "src_h": sh}
+
+
+def write_inline_files(pkg_dir: str, state: dict, img: dict) -> dict:
+    """Write images/inl-NNNN.bin once per source image (state["files"] maps
+    the source to its row) and return the .imgs row fields."""
+    files = state.setdefault("files", {})
+    key = img.get("src") or id(img)
+    if key in files:
+        return dict(files[key])
+    n = len(files) + 1
+    rel = "images/inl-%04d.bin" % n
+    os.makedirs(os.path.join(pkg_dir, "images"), exist_ok=True)
+    with open(os.path.join(pkg_dir, rel), "wb") as fh:
+        fh.write(img["px"])
+    row = {"file": rel, "w": img["w"], "h": img["h"], "bpp": img["bpp"]}
+    files[key] = row
+    state["bytes"] = state.get("bytes", 0) + len(img["px"])
+    return dict(row)
+
+
+def format_imgs(rows: list) -> str:
+    return "".join("%s\t%s\t%d\t%d\t%d\n" % (r["text_id"], r["file"], r["w"], r["h"], r["bpp"]) for r in rows)
+
+
+def inline_imgs_path(text_rel: str) -> str:
+    """Readers find a chapter's inline index next to its text file."""
+    return re.sub(r"\.txt$", "", text_rel) + ".imgs"
+
+
+def inline_book_block(count: int, files: int) -> dict:
+    return {"format": INLINE_FORMAT, "count": count, "files": files,
+            "max_w": INLINE_COL_W, "max_h": INLINE_MAX_H}
+
+
+def write_chapter_inline(pkg_dir: str, cid: str, text_rel: str, items: list, state: dict,
+                         mc: dict, report: list) -> int:
+    """Write one chapter's inline images (shared files deduplicated through
+    state) and its .imgs index; set the manifest keys. Returns the count."""
+    rows = []
+    for it in items:
+        row = write_inline_files(pkg_dir, state, it["image"])
+        row["text_id"] = make_text_id(cid, it["line"])
+        rows.append(row)
+        report.append({"chapter": cid, "line": it["line"], "source": it.get("src"), "file": row["file"],
+                       "w": row["w"], "h": row["h"], "bpp": row["bpp"]})
+    rel = inline_imgs_path(text_rel)
+    _write_text(os.path.join(pkg_dir, *rel.split("/")), format_imgs(rows))
+    mc["inline_images"] = rel
+    mc["inline_image_count"] = len(rows)
+    return len(rows)
+
 
 def _format_chapter_text(paragraphs: list) -> str:
     paras = []
@@ -2524,8 +2726,15 @@ def _write_json(path: str, obj):
         f.write("\n")
 
 
-def insert_figure_markers(doc_figures, paragraphs, read_image, state: dict, warnings: list, cid: str):
-    """Put one marker paragraph before each figure's paragraph.
+def insert_figure_markers(doc_figures, paragraphs, read_image, state: dict, warnings: list, cid: str,
+                          inline: list = None):
+    """Put one marker paragraph before each image's paragraph.
+
+    Each image is classified (classify_image): a display figure gets a
+    "[Figure N] caption" marker and the RGB565 viewer copies; when the caller
+    passes an `inline` list, an equation/symbol image gets an "[Image K]" line
+    instead (its packed bitmap is appended to `inline` as {"line", "image",
+    "src"}). Without `inline` every image is a figure, as before.
 
     read_image(path) -> bytes (KeyError/OSError when missing). state carries
     the running figure number across chapters ("running") and the skip list.
@@ -2536,10 +2745,6 @@ def insert_figure_markers(doc_figures, paragraphs, read_image, state: dict, warn
     shift = 0
     for f in doc_figures:
         src = f.get("path")
-        what = "chapter %s figure %r" % (cid, f.get("src"))
-        if len(figs) >= FIGURE_MAX_PER_CHAPTER:
-            state["skipped"].append({"chapter": cid, "src": f.get("src"), "reason": "more than %d figures in chapter" % FIGURE_MAX_PER_CHAPTER})
-            continue
         if not src:
             state["skipped"].append({"chapter": cid, "src": f.get("src"), "reason": "unsafe or external path"})
             continue
@@ -2551,8 +2756,57 @@ def insert_figure_markers(doc_figures, paragraphs, read_image, state: dict, warn
         if state.get("no_pillow"):
             state["skipped"].append({"chapter": cid, "src": src, "reason": "Pillow is not installed"})
             continue
+        kind = "figure"
+        if inline is not None:
+            try:
+                w, h = image_size(data)
+            except PackError as exc:
+                reason = str(exc)
+                if "Pillow" in reason:
+                    state["no_pillow"] = True
+                    reason = "Pillow is not installed"
+                    warnings.append("figures left out: Pillow is not installed (pip install pillow); "
+                                    "pass --no-figures to silence this")
+                state["skipped"].append({"chapter": cid, "src": src, "reason": reason})
+                continue
+            captioned = bool(f.get("caption")) or is_figure_label(f.get("alt", ""))
+            kind = classify_image(w, h, block=f.get("block", True), captioned=captioned)
+        if kind == "skip":
+            state["skipped"].append({"chapter": cid, "src": src, "reason": "decoration"})
+            continue
+        at = min(len(out), max(0, int(f.get("para", 0)) + shift))
+        if kind == "inline":
+            if len(inline) >= INLINE_MAX_PER_CHAPTER:
+                state["skipped"].append({"chapter": cid, "src": src, "reason": "more than %d inline images in chapter" % INLINE_MAX_PER_CHAPTER})
+                continue
+            try:
+                img = prepare_inline_image(data)
+            except PackError as exc:
+                state["skipped"].append({"chapter": cid, "src": src, "reason": str(exc)})
+                continue
+            k = len(inline) + 1
+            line = inline_marker_line(k)
+            while normalize_text(line) in used:
+                k += 1
+                line = inline_marker_line(k)
+            used.add(normalize_text(line))
+            if not f.get("block", True) and at > 0:
+                # inside a sentence: the row stays in that paragraph, and the
+                # text after the image continues it
+                out[at - 1].append(line)
+                if f.get("cont") and at < len(out):
+                    out[at - 1].extend(out.pop(at))
+                    shift -= 1
+            else:
+                out.insert(at, [line])
+                shift += 1
+            inline.append({"line": line, "image": dict(img, src=src), "src": src})
+            continue
+        if len(figs) >= FIGURE_MAX_PER_CHAPTER:
+            state["skipped"].append({"chapter": cid, "src": f.get("src"), "reason": "more than %d figures in chapter" % FIGURE_MAX_PER_CHAPTER})
+            continue
         try:
-            img = prepare_figure_image(data)
+            img = prepare_figure_image(data, min_px=INLINE_MIN_SRC_PX if inline is not None else FIGURE_MIN_SRC_PX)
         except PackError as exc:
             if "Pillow" in str(exc):
                 # Pack the book without figures, as before F2 and as
@@ -2572,7 +2826,6 @@ def insert_figure_markers(doc_figures, paragraphs, read_image, state: dict, warn
             line = figure_marker_line(num, (short + " (%d)" % k).strip())
             k += 1
         used.add(normalize_text(line))
-        at = min(len(out), max(0, int(f.get("para", 0)) + shift))
         out.insert(at, [line])
         shift += 1
         figs.append({"line": line, "image": img, "src": src})
@@ -2667,9 +2920,11 @@ def cmd_pack(args) -> int:
         sentences = list(item.doc.sentences)
         paragraphs_for_chapter = [list(p) for p in item.doc.paragraphs]
         chapter_figs = []
+        chapter_inline = []
         if want_figures and item.doc.figures and skip_reason is None:
             paragraphs_for_chapter, chapter_figs = insert_figure_markers(
-                item.doc.figures, paragraphs_for_chapter, epub_zip.read, fig_state, warnings, cid)
+                item.doc.figures, paragraphs_for_chapter, epub_zip.read, fig_state, warnings, cid,
+                inline=chapter_inline)
             sentences = [s for p in paragraphs_for_chapter for s in p]
         duplicate_sentences = []
         if getattr(args, "dedupe_sentences", False):
@@ -2761,15 +3016,18 @@ def cmd_pack(args) -> int:
         # Figure marker lines are text rows but never narrated: keep them out
         # of the coverage denominator and out of unmatched_epub.
         marker_lines = set(fg["line"] for fg in chapter_figs)
+        inline_lines = set(im["line"] for im in chapter_inline)
         unmatched_epub_texts = [s for idx, s in enumerate(sentences)
-                                if sent_ids[idx] not in seen_text and s not in marker_lines]
+                                if sent_ids[idx] not in seen_text and s not in marker_lines
+                                and s not in inline_lines]
         rc = {
             "id": cid,
             "order": order,
             "source": source,
             "title": ch_title,
-            "sentences": len(sentences) - len(marker_lines),
+            "sentences": len(sentences) - len(marker_lines) - len(inline_lines),
             "figure_markers": len(marker_lines),
+            "inline_images": len(inline_lines),
             "narrated_sentences": narrated,
             "unmatched_epub": unmatched_epub_texts,
             "narration_unmatched": narr_unm,
@@ -2801,6 +3059,7 @@ def cmd_pack(args) -> int:
                 "end_ms": ch_end,
                 "narrated": narrated,
                 "figures": chapter_figs,
+                "inline": chapter_inline,
             }
         )
 
@@ -2849,6 +3108,7 @@ def cmd_pack(args) -> int:
     manifest_chapters = []
     fig_total = 0
     fig_report = []
+    inl_total, inl_state, inl_report = 0, {}, []
     for c in pkg_chapters:
         text_rel = "chapters/%s.txt" % c["id"]
         cues_rel = "chapters/%s.cues" % c["id"]
@@ -2879,6 +3139,8 @@ def cmd_pack(args) -> int:
             _write_text(os.path.join(out_dir, "chapters", "%s.figs" % c["id"]), format_figs(rows_f))
             mc["figures"] = figs_rel
             mc["figure_count"] = len(rows_f)
+        if c.get("inline"):
+            inl_total += write_chapter_inline(out_dir, c["id"], text_rel, c["inline"], inl_state, mc, inl_report)
         manifest_chapters.append(mc)
     epub_zip.close()
 
@@ -2896,6 +3158,8 @@ def cmd_pack(args) -> int:
     }
     if fig_total:
         manifest["book"]["figures"] = figures_book_block(fig_total)
+    if inl_total:
+        manifest["book"]["inline_images"] = inline_book_block(inl_total, len(inl_state.get("files", {})))
     for sk in fig_state["skipped"]:
         warnings.append("figure skipped (%s %s): %s" % (sk["chapter"], sk["src"], sk["reason"]))
     _write_json(os.path.join(out_dir, "manifest.json"), manifest)
@@ -2906,7 +3170,7 @@ def cmd_pack(args) -> int:
         warnings.append(gw)
 
     total_markers = sum(len(c.get("figures") or []) for c in pkg_chapters)
-    total_sentences = sum(len(c["sentences"]) for c in pkg_chapters) - total_markers
+    total_sentences = sum(len(c["sentences"]) for c in pkg_chapters) - total_markers - inl_total
     total_narrated = sum(c["narrated"] for c in pkg_chapters)
     total_rows = sum(len(c["rows"]) for c in pkg_chapters)
     all_unm_narr = []
@@ -2928,6 +3192,7 @@ def cmd_pack(args) -> int:
             "chapters_skipped": len(skipped_chapters),
             "sentences": total_sentences,
             "figure_markers": total_markers,
+            "inline_images": inl_total,
             "narrated_sentences": total_narrated,
             "unmatched_epub_sentences": len(all_unm_epub),
             "unmatched_narration_spans": len(all_unm_narr),
@@ -2943,6 +3208,8 @@ def cmd_pack(args) -> int:
         "unmatched_narration": all_unm_narr,
         "glyphs": glyphs,
         "figures": {"count": fig_total, "figures": fig_report, "skipped": fig_state["skipped"]},
+        "inline_images": {"count": inl_total, "files": len(inl_state.get("files", {})),
+                          "bytes": inl_state.get("bytes", 0), "images": inl_report},
         "warnings": list(warnings),
     }
     _write_json(os.path.join(out_dir, "alignment-report.json"), report)
@@ -2953,6 +3220,7 @@ def cmd_pack(args) -> int:
         "packed: %s -> %s (%d chapters, %d/%d sentences narrated, %d cue rows, %d unmatched narration span(s), %d skipped chapter(s))"
         % (book_id, out_dir, len(pkg_chapters), total_narrated, total_sentences, total_rows, len(all_unm_narr), len(skipped_chapters))
         + (", %d figure(s)" % total_markers if total_markers else "")
+        + (", %d inline image(s)" % inl_total if inl_total else "")
     )
     return 0
 
@@ -3219,6 +3487,73 @@ def _validate_chapter_figures(pkg_dir: str, ch: dict, cctx: str, cid: str, sent_
     return n
 
 
+def _validate_chapter_inline(pkg_dir: str, ch: dict, cctx: str, cid: str, sent_lines: dict, narrated_ids: set) -> int:
+    """Inline images of one chapter: chapters/chNN.imgs (next to the text
+    file) rows point at "[Image K]" lines without a text cue and at packed
+    bitmaps of exactly h * ceil(w * bpp / 8) bytes inside the column box."""
+    has_file = "inline_images" in ch
+    has_count = "inline_image_count" in ch
+    if not has_file and not has_count:
+        return 0
+    if has_file != has_count:
+        raise PackError("%s: 'inline_images' and 'inline_image_count' must be given together" % cctx)
+    count = _require_int(ch["inline_image_count"], cctx + " inline_image_count", 0)
+    rel = ch["inline_images"]
+    if not isinstance(rel, str) or rel != inline_imgs_path(ch.get("text", "")):
+        raise PackError("%s: 'inline_images' must be %r (readers find it next to the text file)"
+                        % (cctx, inline_imgs_path(str(ch.get("text", "")))))
+    parts = check_safe_rel_path(rel, cctx + " inline_images")
+    fpath = os.path.join(pkg_dir, *parts)
+    try:
+        ftext = open(fpath, "rb").read().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PackError("%s: cannot read inline image file %r: %s" % (cctx, rel, exc))
+    if "\r" in ftext:
+        raise PackError("%s: inline image file %r contains CR characters" % (cctx, rel))
+    seen = set()
+    n = 0
+    for ln, line in enumerate(ftext.split("\n"), 1):
+        if line == "" or line.startswith("#"):
+            continue
+        rctx = "%s: inline image file %r line %d" % (cctx, rel, ln)
+        cols = line.split("\t")
+        if len(cols) != 5:
+            raise PackError("%s: expected 5 tab-separated fields (text_id, file, w, h, bpp), got %d" % (rctx, len(cols)))
+        tid, frel, ws, hs, bs = cols
+        if tid not in sent_lines:
+            raise PackError("%s: unknown text ID %r (not a line of chapter %r)" % (rctx, tid, cid))
+        if not INLINE_MARKER_RE.match(sent_lines[tid].strip()):
+            raise PackError("%s: line %r is not an inline image line ('[Image K]')" % (rctx, sent_lines[tid]))
+        if tid in narrated_ids:
+            raise PackError("%s: inline image line %r must not have a text cue" % (rctx, tid))
+        if tid in seen:
+            raise PackError("%s: duplicate inline image row for %r" % (rctx, tid))
+        seen.add(tid)
+        if not all(re.fullmatch(r"[0-9]+", v) for v in (ws, hs, bs)):
+            raise PackError("%s: w, h and bpp must be decimal integers" % rctx)
+        w, h, bpp = int(ws), int(hs), int(bs)
+        if bpp not in (1, 4):
+            raise PackError("%s: bpp must be 1 or 4, got %d" % (rctx, bpp))
+        if w <= 0 or h <= 0 or w > INLINE_COL_W or h > INLINE_MAX_H:
+            raise PackError("%s: image %dx%d outside the %dx%d column box" % (rctx, w, h, INLINE_COL_W, INLINE_MAX_H))
+        fparts = check_safe_rel_path(frel, rctx + " file")
+        if len(frel) > 47:
+            raise PackError("%s: inline image path %r longer than 47 bytes (device table)" % (rctx, frel))
+        ipath = os.path.join(pkg_dir, *fparts)
+        if not os.path.isfile(ipath):
+            raise PackError("%s: inline image not found: %r" % (rctx, frel))
+        want = h * inline_stride(w, bpp)
+        size = os.path.getsize(ipath)
+        if size != want:
+            raise PackError("%s: %r has %d bytes, expected %d (%dx%d at %d bpp)" % (rctx, frel, size, want, w, h, bpp))
+        n += 1
+    if n != count:
+        raise PackError("%s: inline_image_count is %d but %r has %d rows" % (cctx, count, rel, n))
+    if n > INLINE_MAX_PER_CHAPTER:
+        raise PackError("%s: %d inline images exceed the device limit of %d per chapter" % (cctx, n, INLINE_MAX_PER_CHAPTER))
+    return n
+
+
 def validate_package(pkg_dir: str) -> dict:
     """Validate a package against every rule in docs/package-format.md.
     Raises PackError with a clear message on the first violation. Returns a
@@ -3348,6 +3683,7 @@ def validate_package(pkg_dir: str) -> dict:
     ranges_by_audio = defaultdict(list)
     total_sentences = total_narrated = total_cues = total_unmatched = total_gaps = 0
     total_figures = 0
+    total_inline = 0
     for k, ch in enumerate(chapters):
         cctx = "manifest.json: chapters[%d]" % k
         if not isinstance(ch, dict):
@@ -3517,6 +3853,8 @@ def validate_package(pkg_dir: str) -> dict:
             )
         n_figs = _validate_chapter_figures(pkg_dir, ch, cctx, cid, sent_lines, seen_text_ids)
         total_figures += n_figs
+        n_inl = _validate_chapter_inline(pkg_dir, ch, cctx, cid, sent_lines, seen_text_ids)
+        total_inline += n_inl
         # 'sentences' counts every text line, figure marker lines included.
         if sentences_decl != len(sent_ids):
             raise PackError("%s: manifest 'sentences' is %d but text file has %d sentences" % (cctx, sentences_decl, len(sent_ids)))
@@ -3547,8 +3885,19 @@ def validate_package(pkg_dir: str) -> dict:
                 "text": ch["text"],
                 "cues": ch["cues"],
                 "figures": n_figs,
+                "inline_images": n_inl,
             }
         )
+
+    if "inline_images" in book:
+        ib = book["inline_images"]
+        if not isinstance(ib, dict) or ib.get("format") != INLINE_FORMAT:
+            raise PackError("manifest.json: book.inline_images must be an object with format %r" % INLINE_FORMAT)
+        cnt = _require_int(ib.get("count"), "manifest.json: book.inline_images.count", 0)
+        if cnt != total_inline:
+            raise PackError("manifest.json: book.inline_images.count is %d but chapters list %d inline images" % (cnt, total_inline))
+    elif total_inline:
+        raise PackError("manifest.json: chapters have inline images but book.inline_images is missing")
 
     if "figures" in book:
         fb = book["figures"]
@@ -3585,13 +3934,14 @@ def validate_package(pkg_dir: str) -> dict:
         "audio_files": audio_details,
         "chapters": ch_summaries,
         "sentences": total_sentences,
-        "narratable_sentences": total_sentences - total_figures,
+        "narratable_sentences": total_sentences - total_figures - total_inline,
         "narrated_sentences": total_narrated,
         "cue_rows": total_cues,
         "text_cues": total_narrated,
         "unmatched_cues": total_unmatched,
         "gap_cues": total_gaps,
         "figures": total_figures,
+        "inline_images": total_inline,
         "epub_sha256": source["epub_sha256"],
         "glyphs": package_glyphs(pkg_dir, manifest),
     }

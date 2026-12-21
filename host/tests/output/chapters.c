@@ -50,10 +50,10 @@ static int finish(void)
 int main(void)
 {
     chapter_meta_t m[] = {
-        {"ch01","One","text","cues","book",100,500,2000,""},
-        {"ch02","Two","text","cues","book",600,1000,2000,""},
-        {"ch03","Three","text","cues","book",1200,1900,2000,""},
-        {"ch04","Other","text","cues","other",0,200,200,""}
+        {"ch01","One","text","cues","book",100,500,2000,"",0},
+        {"ch02","Two","text","cues","book",600,1000,2000,"",0},
+        {"ch03","Three","text","cues","book",1200,1900,2000,"",0},
+        {"ch04","Other","text","cues","other",0,200,200,"",0}
     };
     assert(chapter_at(m, 0, -1, 100) == -1);
     assert(chapter_at(m, 4, 0, 0) == 0);
@@ -108,7 +108,7 @@ int main(void)
     /* F2: .figs rows mark their "[Figure N]" lines in the staged view only;
      * figures off drops those lines (and only those). */
     {
-        static chapter_meta_t fm = {"ch05","Figs","text","cues","fb",0,900,900,"figs"};
+        static chapter_meta_t fm = {"ch05","Figs","text","cues","fb",0,900,900,"figs",0};
         char fid[RA_TEXT_ID_CAP], fid2[RA_TEXT_ID_CAP], frow[256], fcue[128];
         text = "Before.\n\n[Figure 1] A lamp\n\n[Figure 9] Not listed\nAfter.";
         assert(!ra_make_text_id("ch05", "[Figure 1] A lamp", fid));

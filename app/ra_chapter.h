@@ -2,12 +2,14 @@
 #define RA_CHAPTER_H
 
 #include "readalong.h"
+#include "ra_inline_map.h"
 
 /* Strings belong to the open package and stay valid across staged views. */
 typedef struct {
     const char *id, *title, *text, *cues, *audio_id;
     uint32_t start_ms, end_ms, audio_duration_ms;
     const char *figs;            /* F2: chapters/chNN.figs, "" when none */
+    uint16_t inline_count;       /* inline images: chapters/chNN.imgs beside the text when > 0 */
 } chapter_meta_t;
 
 /* F2: one row of chapters/chNN.figs, "text_id\tfile\tw\th[\tfile2x\tw2\th2]". */
@@ -35,10 +37,12 @@ typedef struct {
     fig_meta_t figs[RA_FIG_MAX];
     int fig_count, fig_dropped;
     uint8_t fig_slot[RA_MAX_SENTENCES];
+    /* Inline images ("[Image K]" lines, chapters/chNN.imgs next to the text). */
+    ra_inline_map_t inl;
 } chapter_view_t;
 
 typedef enum {
-    CH_FIGS, CH_TEXT, CH_SENTENCES, CH_CUES, CH_ROWS, CH_FINISH, CH_PAGES, CH_READY, CH_FAILED
+    CH_FIGS, CH_IMGS, CH_TEXT, CH_SENTENCES, CH_CUES, CH_ROWS, CH_FINISH, CH_PAGES, CH_READY, CH_FAILED
 } chapter_phase_t;
 
 typedef struct {

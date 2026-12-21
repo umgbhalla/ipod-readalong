@@ -13,6 +13,7 @@
 #define RA_PACKAGE_H
 
 #include "readalong.h"
+#include "ra_inline_map.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -92,6 +93,8 @@ typedef struct {
     ra_figure_meta_t figs[RA_PKG_MAX_FIGURES];
     int fig_count;
     int fig_dropped;              /* markers left out because figures are off */
+    /* Inline images: chapters/chNN.imgs next to the text ("[Image K]" lines). */
+    ra_inline_map_t inl;
 } ra_loaded_chapter_t;
 
 /* F2: one figure of the book (Contents Figures section): its chapter, the N

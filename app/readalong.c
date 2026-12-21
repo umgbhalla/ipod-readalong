@@ -34,6 +34,7 @@
 #include "ra_fonts.h"
 #include "ra_audio_out.h"
 #include "ra_figure.h"
+#include "ra_inline.h"
 #include "hb_heap.h"
 
 #define PKG_ROOT       "/Data/ReadAlong"
@@ -475,6 +476,86 @@ static int marker_number(const char *t)
 
 static void open_fig_meta(const fig_meta_t *meta, int number, int slot, int sentence);
 
+/* ---- Inline images (ui/ra_inline.h) --------------------------------------
+ * The page's equation/symbol rows get their pixels after the page is built:
+ * inl_pump asks the reader for a missing image and streams its small packed
+ * file (at most RA_INLINE_MAX_BYTES, usually 1-4 KiB) through the figure
+ * reader, one FIG_CHUNK read per frame under the same ra_figure_pace budget
+ * and refill hold as fig_pump, only while no figure viewer is open. Both the
+ * file buffer and the A8 pixels live in the LVGL heap (released with the app)
+ * behind a free-space reserve (ra_inline.c); a page change frees what the new
+ * page does not show. */
+static uint8_t *s_inl_buf;
+static uint32_t s_inl_need, s_inl_got;
+static int s_inl_k = -1;
+static const ra_inline_map_t *s_inl_map;
+static const ra_inline_img_t *s_inl_img;
+static ra_figure_pace_t s_inl_pace;
+static uint32_t s_inl_loads, s_inl_fails;
+
+static void inl_abort(void)
+{
+    if (s_inl_k >= 0 && !s_fig_load) fig_rd_close();
+    if (s_inl_buf) { lv_free(s_inl_buf); s_inl_buf = 0; }
+    s_inl_k = -1;
+    s_inl_need = s_inl_got = 0;
+}
+
+static void inl_pump(void)
+{
+    if (!s_ui) return;
+    ra_inline_view_t *v = ra_ui_inline(s_ui);
+    if (s_inl_k < 0) {
+        const ra_inline_img_t *im = 0;
+        int k = ra_inline_wanted(v, &im);
+        if (k < 0 || !im) return;
+        char path[192];
+        uint32_t need = ra_inline_packed_bytes(im);
+        if (!need || need > RA_INLINE_MAX_BYTES || !make_path(im->file, path, sizeof path) ||
+            !fig_rd_open(path)) {
+            ra_inline_fail(v, k);
+            s_inl_fails++;
+            hb_trace_log("RAINL", 0x0E000000u | (uint32_t)k, need);
+            return;
+        }
+        s_inl_buf = (uint8_t *)ra_inline_alloc(v, need);
+        if (!s_inl_buf) { fig_rd_close(); ra_inline_fail(v, k); s_inl_fails++; return; }
+        s_inl_k = k;
+        s_inl_img = im;
+        s_inl_map = ra_inline_view_map(v);
+        s_inl_need = need;
+        s_inl_got = 0;
+        ra_figure_pace_reset(&s_inl_pace, 0);
+        return;                            /* opening was this frame's file work */
+    }
+    if (ra_inline_view_map(v) != s_inl_map) { inl_abort(); return; }   /* chapter changed */
+    uint32_t spent = hb_time_uptime_us() - draw.frame_start;
+    if (!ra_figure_pace(&s_inl_pace, 0, spent, draw.last_us > FIG_SLOW_FRAME_US)) return;
+    if (!ra_refill_try_hold()) return;
+    uint32_t want = s_inl_need - s_inl_got;
+    if (want > FIG_CHUNK) want = FIG_CHUNK;
+    int32_t got = fig_rd_read(s_inl_buf + s_inl_got, want);
+    ra_refill_release();
+    if (got <= 0) {
+        ra_inline_fail(v, s_inl_k);
+        s_inl_fails++;
+        hb_trace_log("RAINL", 0x0E000000u | (uint32_t)s_inl_k, s_inl_got);
+        inl_abort();
+        return;
+    }
+    s_inl_got += (uint32_t)got;
+    if (s_inl_got < s_inl_need) return;
+    fig_rd_close();
+    /* Still the same image on the page? deliver() checks the row, the size
+     * and the heap; a page turned meanwhile just drops the bytes. */
+    if (ra_inline_deliver(v, s_inl_k, s_inl_buf, s_inl_need) == 0) s_inl_loads++;
+    else s_inl_fails++;
+    lv_free(s_inl_buf);
+    s_inl_buf = 0;
+    s_inl_k = -1;
+    s_inl_need = s_inl_got = 0;
+}
+
 static void cb_open_figure(void *ctx, int slot, int sentence)
 {
     (void)ctx;
@@ -625,6 +706,7 @@ static void cb_open_book_figure(void *ctx, int index)
 static void open_fig_meta(const fig_meta_t *meta, int number, int slot, int sentence)
 {
     if (s_fig) fig_close_now();
+    inl_abort();                          /* the viewer takes the paced reader */
     s_fig_cur = *meta;
     ra_out_init();                        /* installs prepare_unload for fig_free_all */
     ra_out_set_app_unload(fig_free_all);
@@ -1470,6 +1552,7 @@ static void on_frame(void)
     draw.frame_start = hb_time_uptime_us();
     on_frame_work();
     if (s_fig_load) fig_pump();          /* last: measured against this frame */
+    else if (!s_fig) inl_pump();         /* inline images of the page, same pacing */
 }
 
 static void on_frame_work(void)
@@ -1927,6 +2010,7 @@ static void open_ui_for_chapter(int index, int32_t pos_ms, int playing, int foll
     o.playing = playing ? 1 : 0;
     o.start_following = following ? 1 : 0;
     o.figure_slot = s_view->fig_count ? s_view->fig_slot : NULL;
+    o.inline_map = s_view->inl.count ? &s_view->inl : NULL;
     ra_ui_open_chapter(s_ui, &s_view->chapter, s_view->lines, s_view->para, &o);
 }
 

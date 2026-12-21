@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Locate EPUB images in leaf-duet's paragraph stream and classify them.
+
+leaf-duet (align.py) turns an EPUB into a flat list of paragraphs but keeps
+only the images that are followed by a caption-class paragraph. Books such as
+Hamming's *The Art of Doing Science and Engineering* have no caption class:
+their figure labels are plain paragraphs ("Figure 9.I") and most images are
+display equations or symbols set as JPEGs. This module walks the EPUB with
+exactly the same rules as leaf-duet's `epub()` (same spine order, same block
+tags, same text cleaning), so paragraph indices match the alignment input one
+for one, and records where every `<img>` stands:
+
+  where = "inside"  the image sits inside paragraph `para`, after `word` words
+  where = "after"   the image follows paragraph `para` (between blocks)
+  where = "before"  the image precedes paragraph `para` (start of a file)
+
+Classification (shared with host/readalong_pack.py, `classify_image`):
+  figure  a block image next to a short "Figure N" paragraph (its caption), or
+          a block image too tall for the text column (FIGURE_MIN_H)
+  inline  everything else that is decodable: display equations, symbols and
+          small pictures between or inside text paragraphs
+
+Nothing here touches cue timings: the packer only inserts lines that have no
+cue (see docs/package-format.md, "Inline images").
+"""
+from __future__ import annotations
+
+import posixpath
+import re
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+from urllib.parse import unquote
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "host"))
+import readalong_pack as hp  # noqa: E402
+
+TOKEN = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)*")
+BLOCKS = ("p", "h1", "h2", "h3", "h4", "h5", "h6", "figcaption", "li", "dt", "dd", "td", "th")
+
+
+def _clean(text):
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
+
+
+def _words(text):
+    return TOKEN.findall(text)
+
+
+def _text_before(node, target):
+    """Text of node's subtree that precedes target (document order)."""
+    out = []
+
+    def walk(n):
+        if n is target:
+            return True
+        if n.text:
+            out.append(n.text)
+        for c in n:
+            if walk(c):
+                return True
+            if c.tail:
+                out.append(c.tail)
+        return False
+
+    walk(node)
+    return "".join(out)
+
+
+def scan(epub_path):
+    """Return (paragraphs, images) in leaf-duet's order.
+
+    paragraphs: [{"text", "section", "src"}] exactly as leaf-duet builds them.
+    images: [{"src", "para", "where", "word", "section"}] in reading order;
+    src is the resolved zip member."""
+    paragraphs, images = [], []
+    n_sections = 0
+    with zipfile.ZipFile(epub_path) as book:
+        root = ET.fromstring(book.read("META-INF/container.xml")).find(".//{*}rootfile").get("full-path")
+        opf = ET.fromstring(book.read(root))
+        manifest = {item.get("id"): item.get("href") for item in opf.findall(".//{*}item")}
+        for item in opf.findall(".//{*}itemref"):
+            href = unquote(manifest[item.get("idref")])
+            name = posixpath.normpath(posixpath.join(posixpath.dirname(root), href))
+            body = ET.fromstring(book.read(name)).find(".//{*}body")
+            if body is None:
+                continue
+            start = len(paragraphs)
+            parent = {c: p for p in body.iter() for c in p}
+            node_para = {}
+            pending = []   # images seen before the first paragraph of this file
+            item_images = []
+            for node in body.iter():
+                tag = node.tag.split("}")[-1]
+                if tag == "img" and node.get("src"):
+                    src = posixpath.normpath(posixpath.join(posixpath.dirname(name), unquote(node.get("src"))))
+                    q, host = node, None
+                    while q in parent:
+                        q = parent[q]
+                        if q in node_para:
+                            host = q
+                            break
+                    rec = {"src": src, "section": n_sections}
+                    if host is not None:
+                        k = node_para[host]
+                        before = _clean(_text_before(host, node))
+                        rec.update(para=k, where="inside", word=len(_words(before)))
+                    elif len(paragraphs) > start:
+                        rec.update(para=len(paragraphs) - 1, where="after", word=None)
+                    else:
+                        rec.update(para=None, where="before", word=None)
+                        pending.append(rec)
+                    item_images.append(rec)
+                    continue
+                if tag not in BLOCKS:
+                    continue
+                if tag in ("li", "td", "th", "dd", "figcaption") and node.find(".//{*}p") is not None:
+                    continue
+                for ref in node.iter():
+                    if ref.get("class") == "en-ref" or ref.get("href", "").startswith("#fn"):
+                        ref.text = ""
+                        del ref[:]
+                text = _clean("".join(node.itertext()))
+                if not _words(text):
+                    continue
+                node_para[node] = len(paragraphs)
+                paragraphs.append({"text": text, "section": n_sections, "src": href,
+                                   "caption_class": (node.get("class") or "").lower().startswith("caption")})
+                for rec in pending:
+                    rec["para"] = len(paragraphs) - 1
+                pending = []
+            if len(paragraphs) > start:
+                n_sections += 1
+                images.extend(item_images)
+            # a file without paragraphs is no leaf-duet section: its images
+            # (covers, title art) have no place in the text and are dropped
+    return paragraphs, images
+
+
+def check_paragraphs(scanned, duet_paragraphs):
+    """Number of leading paragraphs whose text matches leaf-duet's list."""
+    n = 0
+    for a, b in zip(scanned, duet_paragraphs):
+        if a["text"] != b["text"]:
+            break
+        n += 1
+    return n
+
+
+def classify(paragraphs, images, image_size):
+    """Classify each image record in place.
+
+    image_size(src) -> (w, h) or raises (undecodable). Sets rec["kind"] to
+    "figure", "inline" or "skip" and, for figures, rec["caption_para"] (index
+    of the "Figure N" paragraph or None) and rec["caption"]."""
+    claimed = set()
+
+    def is_caption(k):
+        return hp.is_figure_label(paragraphs[k]["text"]) or paragraphs[k].get("caption_class", False)
+
+    for i, rec in enumerate(images):
+        try:
+            rec["size"] = image_size(rec["src"])
+        except Exception as exc:  # noqa: BLE001 - any decode failure skips it
+            rec.update(kind="skip", reason="not decodable: %s" % exc)
+            continue
+        cap = None
+        if rec["where"] != "inside":
+            nxt = rec["para"] + 1 if rec["where"] == "after" else rec["para"]
+            prv = rec["para"] if rec["where"] == "after" else rec["para"] - 1
+            # another image between this one and the next paragraph takes the
+            # following caption (leaf-duet links the last image before it)
+            later = images[i + 1] if i + 1 < len(images) else None
+            later_same_gap = (later is not None and later["where"] != "inside" and
+                              (later["para"] + 1 if later["where"] == "after" else later["para"]) == nxt)
+            if (not later_same_gap and 0 <= nxt < len(paragraphs)
+                    and paragraphs[nxt]["section"] == rec["section"]
+                    and is_caption(nxt) and nxt not in claimed):
+                cap = nxt
+            elif (0 <= prv < len(paragraphs) and paragraphs[prv]["section"] == rec["section"]
+                  and is_caption(prv) and prv not in claimed):
+                cap = prv
+        kind = hp.classify_image(rec["size"][0], rec["size"][1], block=rec["where"] != "inside",
+                                 captioned=cap is not None)
+        rec["kind"] = kind
+        if kind == "figure":
+            rec["caption_para"] = cap
+            rec["caption"] = paragraphs[cap]["text"] if cap is not None else ""
+            if cap is not None:
+                claimed.add(cap)
+        elif kind == "skip":
+            rec["reason"] = "decoration"
+    return images
+
+
+def _main(argv):
+    import io
+    from PIL import Image
+    epub = argv[1]
+    paras, imgs = scan(epub)
+    z = zipfile.ZipFile(epub)
+    classify(paras, imgs, lambda s: Image.open(io.BytesIO(z.read(s))).size)
+    from collections import Counter
+    print(len(paras), "paragraphs;", len(imgs), "images;", Counter(r["kind"] for r in imgs))
+    for r in imgs:
+        print(r["kind"], r["src"], r.get("size"), r["where"], r["para"], r.get("word"),
+              repr(r.get("caption", ""))[:30])
+
+
+if __name__ == "__main__":
+    _main(sys.argv)

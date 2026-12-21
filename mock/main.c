@@ -8,6 +8,8 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "app.h"
+#include "ra_ui.h"
+#include "ra_inline.h"
 #include "selftest.h"
 
 #include <signal.h>
@@ -49,6 +51,7 @@ static void usage(FILE *f)
         "  --afplay            Also play the declared audio file via afplay (best effort; MOCK clock stays authoritative)\n"
         "  --headless          No SDL window: plain LVGL display (use with --screenshot or --selftest)\n"
         "  --screenshot FILE   Render, dump the 240x432 LVGL framebuffer to a BMP file, then exit\n"
+        "  --browse N          With --screenshot: turn N pages forward (negative: back) from the restored page first\n"
         "  --quiet             Suppress [readalong-mock] log lines\n"
         "\n"
         "Selftest options:\n"
@@ -57,6 +60,7 @@ static void usage(FILE *f)
         "  --evidence-dir DIR  With --selftest: write step screenshots (BMP) into DIR\n"
         "  --sandbox DIR       With --selftest: directory for the scripted state files\n"
         "  --figures-package DIR  With --selftest: illustrated fixture for the F2 step (default: <package>-figures)\n"
+        "  --inline-package DIR   With --selftest: inline images fixture (default: <package>-inline)\n"
         "\n"
         "Environment:\n"
         "  SDL_VIDEODRIVER=dummy SDLRENDER=software ./mock/build/readalong-mock ...  (build with make SDLRENDER=software)\n"
@@ -74,9 +78,11 @@ typedef struct {
     const char *state_dir;
     const char *state_path;
     const char *screenshot;
+    int browse;
     const char *evidence_dir;
     const char *sandbox_dir;
     const char *figures_package_dir;
+    const char *inline_package_dir;
     int fresh;
     int paused;
     int wrong_audio;
@@ -113,6 +119,10 @@ static int parse_cli(int argc, char **argv, cli_opts_t *o)
             if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
             o->state_path = argv[i];
         }
+        else if(strcmp(a, "--browse") == 0) {
+            if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
+            o->browse = atoi(argv[i]);
+        }
         else if(strcmp(a, "--screenshot") == 0) {
             if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
             o->screenshot = argv[i];
@@ -124,6 +134,10 @@ static int parse_cli(int argc, char **argv, cli_opts_t *o)
         else if(strcmp(a, "--figures-package") == 0) {
             if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
             o->figures_package_dir = argv[i];
+        }
+        else if(strcmp(a, "--inline-package") == 0) {
+            if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
+            o->inline_package_dir = argv[i];
         }
         else if(strcmp(a, "--sandbox") == 0) {
             if(++i >= argc) { fprintf(stderr, "missing value for %s\n", a); return -1; }
@@ -179,6 +193,18 @@ static int run_interactive(const cli_opts_t *o)
         /* Let the first frames render, then dump the LVGL framebuffer. */
         for(int i = 0; i < 6; i++) {
             if(!ao.headless) app_tick(app, 16);
+            lv_tick_inc(16);
+            app_poll_now(app);
+            lv_timer_handler();
+        }
+        ra_ui_t *ui = (ra_ui_t *)app_ui(app);
+        if(ui != NULL && o->browse != 0) {
+            for(int k = 0; k < (o->browse > 0 ? o->browse : -o->browse); k++) ra_ui_browse(ui, o->browse > 0 ? +1 : -1);
+            lv_tick_inc(16);
+            lv_timer_handler();
+        }
+        /* Inline images load one per frame after the page is built. */
+        for(int i = 0; i < 200 && ui != NULL && ra_inline_wanted(ra_ui_inline(ui), NULL) >= 0; i++) {
             lv_tick_inc(16);
             app_poll_now(app);
             lv_timer_handler();
@@ -246,6 +272,14 @@ int main(int argc, char **argv)
                 snprintf(sib, sizeof(sib), "%.*s-figures", (int)(n - 1), o.package_dir);
             }
             so.figures_package_dir = sib;
+        }
+        so.inline_package_dir = o.inline_package_dir;
+        if(so.inline_package_dir == NULL && o.package_dir != NULL) {
+            static char isib[1200];
+            size_t n = strlen(o.package_dir);
+            if(n > 0 && o.package_dir[n - 1] == '/') n--;
+            snprintf(isib, sizeof(isib), "%.*s-inline", (int)n, o.package_dir);
+            so.inline_package_dir = isib;
         }
         so.use_window = o.window ? 1 : 0;
         so.verbose = o.quiet ? 0 : 1;

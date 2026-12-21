@@ -128,6 +128,8 @@ int app_figures_on(const app_t *app);
 void app_figure_stats(const app_t *app, int *opens, int *frees, int *refused, int *detail_loads, int *max_read);
 lv_obj_t *app_library_figures_button(const app_t *app);
 void app_close_figure(app_t *app);
+/* Inline image files delivered to the reader so far. */
+int app_inline_loads(const app_t *app);
 /* Load pacing: pretend the frame already spent us before the chunk read
  * (0 = none); the pacing counters of the current/last load; bytes read so far. */
 void app_set_frame_work_us(app_t *app, uint32_t us);

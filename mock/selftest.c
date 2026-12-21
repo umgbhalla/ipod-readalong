@@ -25,6 +25,7 @@
 #include "ra_theme.h"
 #include "ra_fonts.h"
 #include "ra_figure.h"
+#include "ra_inline.h"
 
 #include <math.h>
 
@@ -2178,6 +2179,163 @@ static int pol_shown(lv_obj_t *o);
 static void pol_targets(st_t *st, lv_obj_t *root, const char *what);
 
 static void pol_column_scan(st_t *st, ra_ui_t *ui, const char *what);
+
+/* Inline images: "[Image K]" rows of chapters/chNN.imgs (equations and
+ * symbols set as pictures in the EPUB) sit in the text flow, are never a
+ * sentence, load lazily after the page is built, are freed on a page change
+ * and follow the theme ink. The fixture also has an uncaptioned
+ * "Figure 1.1" (an F2 marker with a dotted number) in ch02. */
+static void step_inline_images(st_t *st, const app_opts_t *base)
+{
+    const char *id = "26";
+    int fb = st_step_begin(st, id, "Inline images (equation rows in the text flow, lazy load, freed on page change, never highlighted, light/dark)");
+    if(st->o->inline_package_dir == NULL || access(st->o->inline_package_dir, F_OK) != 0) {
+        st_check(st, 0, "inline fixture missing (%s): run fixture/make_inline_fixture.py",
+                 st->o->inline_package_dir ? st->o->inline_package_dir : "(none)");
+        return;
+    }
+    char root[1400], books[1500], statedir[1500], cmd[3400];
+    snprintf(root, sizeof(root), "%s/inline-lib", st->sandbox);
+    snprintf(books, sizeof(books), "%s/books", root);
+    snprintf(statedir, sizeof(statedir), "%s/state", root);
+    st_rm_rf_sandbox(root);
+    mkdir(root, 0755);
+    mkdir(books, 0755);
+    mkdir(statedir, 0755);
+    snprintf(cmd, sizeof(cmd), "cp -RL '%s' '%s/'", st->o->inline_package_dir, books);
+    st_check(st, system(cmd) == 0, "could not stage the inline package under %s", books);
+    ra_theme_set(RA_THEME_LIGHT);
+    const ra_palette_t *L = ra_theme_palette(RA_THEME_LIGHT);
+    const ra_palette_t *D = ra_theme_palette(RA_THEME_DARK);
+
+    app_opts_t ao = *base;
+    ao.package_dir = NULL;
+    ao.library_dir = books;
+    ao.state_dir = statedir;
+    ao.state_path = NULL;
+    ao.fresh = 1;
+    ao.start_playing = 0;
+    ao.theme = APP_THEME_FILE;
+    ao.headless = st->o->use_window ? 0 : 1;
+    char err[512];
+    err[0] = '\0';
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(!st_check(st, app != NULL, "inline library app failed: %s", err)) return;
+    lv_timer_handler();
+    do_click(st, app_library_row(app, 0), "open the book with equations");
+    lv_timer_handler();
+    ra_ui_t *ui = ui_of(app);
+    ra_loaded_chapter_t *lc = app_loaded(app);
+    const ra_chapter_t *ch = ch_of(app);
+    if(!st_check(st, ui != NULL && lc != NULL && ch != NULL, "reader open")) { app_destroy(app); return; }
+    ra_inline_view_t *v = ra_ui_inline(ui);
+    st_check(st, lc->inl.count == 2, "ch01 must list 2 inline images (got %d)", lc->inl.count);
+
+    /* 1. Both rows are bound to their "[Image K]" lines, carry no cue and
+     *    occupy a fixed-height row of the page. */
+    int rows[2] = { -1, -1 }, nrow = 0;
+    for(int s = 0; s < ch->sentence_count && nrow < 2; s++)
+        if(ra_ui_inline_slot(ui, s) >= 0) rows[nrow++] = s;
+    st_check(st, nrow == 2 && rows[0] >= 0 && rows[1] > rows[0], "two image rows mapped (%d, %d)", rows[0], rows[1]);
+    for(int i = 0; i < nrow; i++) {
+        int s = rows[i];
+        st_check(st, strncmp(lc->texts[s], "[Image ", 7) == 0 && ch->sentence_cue[s] < 0,
+                 "image line %d: '[Image K]' without a cue ('%s')", s, lc->texts[s]);
+    }
+    int eq = nrow ? rows[0] : 0;
+    int before = app_inline_loads(app);
+    lv_obj_t *w = fg_show_sentence(st, app, eq);
+    st_check(st, w != NULL, "equation row must be on a page");
+    st_check(st, ra_inline_page_rows(v) >= 1, "page lists its image rows (%d)", ra_inline_page_rows(v));
+    advance_ms(st, app, 300);
+    int loads = app_inline_loads(app) - before;
+    st_check(st, ra_inline_page_loaded(v) == ra_inline_page_rows(v) && ra_inline_page_rows(v) >= 1,
+             "every image row of the page loads lazily (%d of %d)", ra_inline_page_loaded(v), ra_inline_page_rows(v));
+    st_check(st, loads >= 1 && loads <= ra_inline_page_rows(v), "one file read per image row (%d reads)", loads);
+    int k0 = nrow ? ra_ui_inline_slot(ui, eq) : -1;
+    lv_obj_t *img = ra_inline_row_image(v, k0);
+    const ra_inline_img_t *im = k0 >= 0 ? &lc->inl.img[k0] : NULL;
+    st_check(st, img != NULL && lv_obj_check_type(img, &lv_image_class), "equation row draws an lv_image");
+    if(img && im && w) {
+        lv_obj_update_layout(img);
+        lv_area_t a, wa;
+        lv_obj_get_coords(img, &a);
+        lv_obj_get_coords(w, &wa);
+        st_check(st, lv_area_get_width(&a) == im->w && lv_area_get_height(&a) == im->h,
+                 "image at natural size %dx%d (got %dx%d)", im->w, im->h, (int)lv_area_get_width(&a), (int)lv_area_get_height(&a));
+        st_check(st, a.x1 >= 0 && a.x2 < 240 && a.y1 >= wa.y1 && a.y2 <= wa.y2,
+                 "image inside the screen and its row (%d,%d..%d,%d in row %d..%d)",
+                 (int)a.x1, (int)a.y1, (int)a.x2, (int)a.y2, (int)wa.y1, (int)wa.y2);
+        st_check(st, lv_color_eq(lv_obj_get_style_image_recolor(img, LV_PART_MAIN), lv_color_hex(L->ink_body)),
+                 "light: image ink is the body ink");
+    }
+    st_check(st, ra_ui_layout_overflow_px(ui) == 0, "page with image rows must not overflow (%d)", ra_ui_layout_overflow_px(ui));
+
+    /* 2. Narration walks past the rows: never highlighted, never tappable. */
+    ra_ui_on_play_pause(ui);
+    int hit = 0;
+    for(int t = 0; t < 40; t++) {
+        advance_ms(st, app, 250);
+        int h = ra_ui_highlighted_sentence(ui);
+        for(int i = 0; i < nrow; i++) hit |= h == rows[i];
+    }
+    st_check(st, !hit, "an image row is never the highlighted sentence");
+    if(ra_ui_state(ui)->playing) ra_ui_on_play_pause(ui);
+    w = fg_show_sentence(st, app, eq);
+    advance_ms(st, app, 300);
+    st_shot(st, app, "70_inline_reader_light");
+
+    /* 3. Dark: the same pixels, recoloured with the dark body ink. */
+    ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_DARK);
+    advance_ms(st, app, 200);
+    w = fg_show_sentence(st, app, eq);
+    advance_ms(st, app, 300);
+    img = ra_inline_row_image(v, k0);
+    st_check(st, img != NULL && lv_color_eq(lv_obj_get_style_image_recolor(img, LV_PART_MAIN), lv_color_hex(D->ink_body)),
+             "dark: image ink follows the theme");
+    st_check(st, ra_inline_page_loaded(v) == ra_inline_page_rows(v), "dark page shows its images");
+    st_shot(st, app, "71_inline_reader_dark");
+    ra_ui_choose_setting(ui, RA_UI_SET_THEME, RA_THEME_LIGHT);
+    advance_ms(st, app, 100);
+
+    /* 4. A page without image rows holds no pixels; coming back reloads. */
+    int freed = 0;
+    for(int g = 0; g < 8 && !freed; g++) {
+        ra_ui_browse(ui, g < 4 ? +1 : -1);
+        advance_ms(st, app, 80);
+        freed = ra_inline_page_rows(v) == 0;
+        st_out(st, "inline: browse -> page %d, %d image rows, %u bytes", ra_ui_built_page(ui), ra_inline_page_rows(v), (unsigned)ra_inline_live_bytes(v));
+    }
+    st_check(st, freed, "some page of ch01 has no image rows");
+    if(freed) {
+        st_check(st, ra_inline_live_bytes(v) == 0, "page change frees image pixels (%u bytes live)", (unsigned)ra_inline_live_bytes(v));
+        int l0 = app_inline_loads(app);
+        fg_show_sentence(st, app, eq);
+        advance_ms(st, app, 300);
+        st_check(st, app_inline_loads(app) > l0 && ra_inline_page_loaded(v) == ra_inline_page_rows(v),
+                 "returning to the page reloads its images");
+    }
+
+    /* 5. ch02: the uncaptioned "Figure 1.1" is an F2 figure marker. */
+    app_switch_chapter(app, 1);
+    advance_ms(st, app, 100);
+    lc = app_loaded(app);
+    int fs = -1;
+    for(int s = 0; lc && s < lc->ch.sentence_count; s++)
+        if(strncmp(lc->texts[s], "[Figure 1.1]", 12) == 0) fs = s;
+    st_check(st, lc != NULL && lc->fig_count == 1 && fs >= 0 && ra_ui_figure_slot(ui, fs) == 0,
+             "ch02: '[Figure 1.1]' marker opens figure 1 (s=%d)", fs);
+    {
+        lv_obj_t *fw = fs >= 0 ? fg_show_sentence(st, app, fs) : NULL;
+        const char *ft = fw ? lv_label_get_text(fw) : "";
+        st_check(st, fw != NULL && strcmp(ft, "Figure 1.1") == 0,
+                 "dotted marker row reads 'Figure 1.1' (got '%s')", ft);
+    }
+    st_check(st, lc != NULL && lc->inl.count == 0 && ra_inline_live_bytes(v) == 0, "ch02 has no inline images");
+    st_step_end(st, id, fb, app, "2 image rows, %d lazy reads, pages free on change=%d, dotted figure marker", loads, freed);
+    app_destroy(app);
+    ra_theme_set(RA_THEME_LIGHT);
+}
 
 static void step_figures(st_t *st, const app_opts_t *base)
 {
@@ -5895,6 +6053,9 @@ int selftest_run(const selftest_opts_t *opts)
 
     /* ---------------- Phase O: press rules (section 13) ---------------- */
     step_press_rules(&st, &base);
+
+    /* ---------------- Phase P: inline images ---------------- */
+    step_inline_images(&st, &base);
 
     /* ---------------- Summary ---------------- */
     if(opts->evidence_dir != NULL) st_out(&st, "evidence screenshots written (BMP): %d", st.evidence_count);

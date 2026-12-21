@@ -67,12 +67,16 @@ class DuetFigureTests(unittest.TestCase):
         self.assertEqual(report["figures"]["count"], 0)
         self.assertEqual(report["summary"]["sentences"], 5)
 
-    def test_no_figure_links_never_open_the_epub(self):
+    def test_no_figure_links_still_scan_the_epub(self):
+        # Images are found by walking the EPUB itself (tools/epub_images.py),
+        # not only through leaf-duet's caption links; an unreadable EPUB
+        # still packs the text.
         self.epub.write_bytes(b"epub hash test")
         del self.duet["paragraphs"][1]["figure"]
         out, report, err = self.pack()
-        self.assertNotIn("figures left out", err)
+        self.assertIn("figures left out", err)
         self.assertEqual(report["summary"]["sentences"], 5)
+        self.assertEqual(report["inline_images"]["count"], 0)
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
     def test_figure_marker_out_of_coverage(self):

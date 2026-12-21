@@ -28,6 +28,7 @@ LVLIB     := $(BUILD)/liblvgl.a
 
 PKG       ?= $(REPO_DIR)/fixture/dist/the-lantern-keeper
 FIGPKG    ?= $(REPO_DIR)/fixture/dist/the-lantern-keeper-figures
+INLPKG    ?= $(REPO_DIR)/fixture/dist/the-lantern-keeper-inline
 SANDBOX   ?= $(MOCK_DIR)/build/sandbox
 
 # ---- SDL2 (Homebrew): flags from sdl2-config --------------------------------
@@ -71,14 +72,14 @@ LV_SRCS  := $(shell find $(LVGL_DIR)/src -name '*.c' | sort)
 LV_OBJS  := $(patsubst $(LVGL_DIR)/src/%.c,$(LVOBJ)/%.o,$(LV_SRCS))
 
 CORE_SRCS := $(REPO_DIR)/core/readalong.c
-UI_SRCS   := $(REPO_DIR)/ui/ra_setpanel.c $(REPO_DIR)/ui/ra_widgets.c $(REPO_DIR)/ui/ra_ui.c $(REPO_DIR)/ui/ra_library.c $(REPO_DIR)/ui/ra_theme.c $(REPO_DIR)/ui/ra_figure.c
+UI_SRCS   := $(REPO_DIR)/ui/ra_setpanel.c $(REPO_DIR)/ui/ra_widgets.c $(REPO_DIR)/ui/ra_ui.c $(REPO_DIR)/ui/ra_library.c $(REPO_DIR)/ui/ra_theme.c $(REPO_DIR)/ui/ra_figure.c $(REPO_DIR)/ui/ra_inline.c $(REPO_DIR)/ui/ra_inline_map.c
 HOST_SRCS := $(MOCK_DIR)/mock_backend.c $(MOCK_DIR)/ra_package.c $(MOCK_DIR)/app.c \
              $(MOCK_DIR)/selftest.c $(MOCK_DIR)/main.c
 HOST_OBJS := $(patsubst $(MOCK_DIR)/%.c,$(OBJ)/%.o,$(HOST_SRCS))
 CORE_OBJS := $(OBJ)/core_readalong.o
 FONT_SRCS := $(sort $(wildcard $(REPO_DIR)/ui/fonts/*.c))
 FONT_OBJS := $(patsubst $(REPO_DIR)/ui/fonts/%.c,$(OBJ)/font_%.o,$(FONT_SRCS))
-UI_OBJS   := $(OBJ)/ui_ra_ui.o $(OBJ)/ui_ra_library.o $(OBJ)/ui_ra_theme.o $(OBJ)/ui_ra_figure.o $(OBJ)/ui_ra_icons.o $(OBJ)/ui_ra_widgets.o $(OBJ)/ui_ra_setpanel.o $(FONT_OBJS)
+UI_OBJS   := $(OBJ)/ui_ra_ui.o $(OBJ)/ui_ra_library.o $(OBJ)/ui_ra_theme.o $(OBJ)/ui_ra_figure.o $(OBJ)/ui_ra_inline.o $(OBJ)/ui_ra_inline_map.o $(OBJ)/ui_ra_icons.o $(OBJ)/ui_ra_widgets.o $(OBJ)/ui_ra_setpanel.o $(FONT_OBJS)
 
 .PHONY: all clean run selftest lvgl-only print-config
 
@@ -121,6 +122,14 @@ $(OBJ)/ui_ra_theme.o: $(REPO_DIR)/ui/ra_theme.c $(REPO_DIR)/ui/ra_theme.h $(MOCK
 $(OBJ)/ui_ra_figure.o: $(REPO_DIR)/ui/ra_figure.c $(REPO_DIR)/ui/ra_figure.h $(REPO_DIR)/ui/ra_theme.h $(MOCK_DIR)/lv_conf.h
 	@mkdir -p $(dir $@) $(DEPS)
 	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_figure.d -c $< -o $@
+
+$(OBJ)/ui_ra_inline_map.o: $(REPO_DIR)/ui/ra_inline_map.c $(REPO_DIR)/ui/ra_inline_map.h $(REPO_DIR)/core/readalong.h
+	@mkdir -p $(dir $@) $(DEPS)
+	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_inline_map.d -c $< -o $@
+
+$(OBJ)/ui_ra_inline.o: $(REPO_DIR)/ui/ra_inline.c $(REPO_DIR)/ui/ra_inline.h $(REPO_DIR)/ui/ra_inline_map.h $(REPO_DIR)/core/readalong.h $(MOCK_DIR)/lv_conf.h
+	@mkdir -p $(dir $@) $(DEPS)
+	$(CC) $(APP_CFLAGS) -MMD -MP -MF $(DEPS)/ui_ra_inline.d -c $< -o $@
 
 $(OBJ)/ui_ra_widgets.o: $(REPO_DIR)/ui/ra_widgets.c $(REPO_DIR)/ui/ra_widgets.h $(REPO_DIR)/ui/ra_theme.h $(REPO_DIR)/ui/icons/ra_icons.h $(MOCK_DIR)/lv_conf.h
 	@mkdir -p $(dir $@) $(DEPS)
@@ -172,7 +181,7 @@ book-pages: $(BUILD)/test-book
 selftest: $(BIN) $(BUILD)/test-contents
 	$(BUILD)/test-contents
 	@mkdir -p "$(SANDBOX)" "$(MOCK_DIR)/evidence/raw"
-	$(BIN) --selftest --package "$(PKG)" --figures-package "$(FIGPKG)" --evidence-dir "$(MOCK_DIR)/evidence/raw" --sandbox "$(SANDBOX)"
+	$(BIN) --selftest --package "$(PKG)" --figures-package "$(FIGPKG)" --inline-package "$(INLPKG)" --evidence-dir "$(MOCK_DIR)/evidence/raw" --sandbox "$(SANDBOX)"
 
 clean:
 	rm -rf $(BUILD)

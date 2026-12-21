@@ -237,6 +237,10 @@ typedef struct {
      * tappable row (figure icon, "Figure N", chevron, tinted with a rule),
      * are paginated as one item, never highlight and open the viewer. */
     const uint8_t *figure_slot;
+    /* Optional, borrowed: the chapter's inline images (ui/ra_inline.h).
+     * "[Image K]" lines listed there render as image rows of their own
+     * height; they are not sentences (no highlight, taps ignored). */
+    const struct ra_inline_map *inline_map;
 } ra_ui_open_opts_t;
 
 typedef struct ra_ui ra_ui_t;
@@ -258,6 +262,10 @@ int ra_ui_paginate(ra_chapter_t *ch, const char *const *texts,
 int ra_ui_paginate_with_figures(ra_chapter_t *ch, const char *const *texts,
                                 const uint8_t *para_start, const uint8_t *figure_slot,
                                 int *out_max_used_px);
+/* Same, with inline image rows (ui/ra_inline.h; NULL = none). */
+int ra_ui_paginate_ex(ra_chapter_t *ch, const char *const *texts,
+                      const uint8_t *para_start, const uint8_t *figure_slot,
+                      const struct ra_inline_map *inline_map, int *out_max_used_px);
 /* Same page map, one slice per call. Zero scratch at the start and after
  * a font or text change. Returns 1 for more, 0 on success, negative on error. */
 int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
@@ -434,6 +442,10 @@ const char *ra_ui_notice_text(const ra_ui_t *ui);
 int ra_ui_chapter_button_count(const ra_ui_t *ui);
 /* F2: figure slot of sentence (-1 when it is not a marker). */
 int ra_ui_figure_slot(const ra_ui_t *ui, int sentence);
+/* Inline images: the page's image rows (the host feeds their pixels, see
+ * ra_inline_wanted / ra_inline_deliver) and the image index of a line. */
+struct ra_inline_view *ra_ui_inline(const ra_ui_t *ui);
+int ra_ui_inline_slot(const ra_ui_t *ui, int sentence);
 
 /* Refresh stats (S1 change-driven refresh). ra_ui_refresh() only calls an
  * LVGL setter (label text, local text/bg color, bg opa, HIDDEN flag) when the

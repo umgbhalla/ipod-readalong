@@ -10,6 +10,7 @@ extern "C" {
 typedef struct {
     const char *package_dir;   /* ReadAlong v1 package folder */
     const char *figures_package_dir; /* F2: illustrated fixture (fixture/dist/the-lantern-keeper-figures) */
+    const char *inline_package_dir;  /* inline images fixture (fixture/dist/the-lantern-keeper-inline) */
     const char *evidence_dir;  /* optional: write step screenshots (BMP) here */
     const char *sandbox_dir;   /* optional: state files for the scripted phases */
     int use_window;            /* 0 = headless LVGL + virtual clock (default), 1 = SDL window + real time */

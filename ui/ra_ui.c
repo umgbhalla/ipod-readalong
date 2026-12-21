@@ -25,6 +25,7 @@
 #include "ra_icons.h"
 #include "ra_widgets.h"
 #include "ra_setpanel.h"
+#include "ra_inline.h"
 
 /* ---- Palette (current global theme, read at call time) ------------------- */
 #define PAL               (ra_theme())
@@ -59,6 +60,7 @@ typedef struct {
     lv_obj_t *icon;  /* figure rows: the figure icon */
     lv_obj_t *chev;  /* figure rows: the chevron at the right */
     int figure;      /* F2 marker row: never highlighted, opens the viewer */
+    int inl_h;       /* inline image row: fixed label height, 0 = text */
 } page_label_t;
 
 /* Top bar: Back 0..80 | 8 | Contents 88..188 | 8 | gear 196..240. */
@@ -194,6 +196,8 @@ struct ra_ui {
     const char *const *texts;
     const uint8_t *para_start;
     const uint8_t *figure_slot;
+    const ra_inline_map_t *inline_map;   /* "[Image K]" rows (ui/ra_inline.h) */
+    ra_inline_view_t *inl;
     int chapter_serial;
     int built_serial;
     int built_page;
@@ -254,7 +258,8 @@ static int str_has(const char *s, const char *needle)
     return 0;
 }
 
-/* "[Figure 12] caption" -> "caption" (the figure icon replaces the prefix). */
+/* "[Figure 12] caption" -> "caption" (the figure icon replaces the prefix).
+ * The number may be dotted or lettered ("[Figure 9.II]", "[Figure 3a]"). */
 static const char *figure_caption(const char *t)
 {
     if(t == NULL) return "";
@@ -262,43 +267,51 @@ static const char *figure_caption(const char *t)
     const char *pre = "[Figure ";
     while(*pre && *p == *pre) { p++; pre++; }
     if(*pre || *p < '0' || *p > '9') return t;
-    while(*p >= '0' && *p <= '9') p++;
-    if(*p != ']') return t;
-    p++;
+    int n = 0;
+    while(n < 15 && p[n] && p[n] != ']' && p[n] != ' ') n++;
+    if(p[n] != ']') return t;
+    p += n + 1;
     while(*p == ' ') p++;
     return p;
 }
 
-/* N of a "[Figure N]" marker line, 0 when it is not one. */
-static int figure_number(const char *t)
+/* N of a "[Figure N]" marker line as text ("12", "9.II", "3a"), "" when it
+ * is not one. */
+static void figure_number(const char *t, char *num, int cap)
 {
-    if(t == NULL || lv_strncmp(t, "[Figure ", 8) != 0) return 0;
-    int num = 0;
-    for(const char *p = t + 8; *p >= '0' && *p <= '9'; p++) num = num * 10 + (*p - '0');
-    return num;
+    int n = 0;
+    if(t != NULL && lv_strncmp(t, "[Figure ", 8) == 0)
+        for(const char *p = t + 8; *p && *p != ']' && *p != ' ' && n < cap - 1; p++) num[n++] = *p;
+    num[n] = 0;
 }
 
 /* The words of figure marker row i, before fitting to one line: always
  * "Figure N". When the book's next line is not that figure's own caption
- * ("Figure 1. The lighthouse ..."), the marker's caption follows after a
- * middle dot, so a bare image keeps its alt text. */
+ * ("Figure 1. The lighthouse ...", "Figure 9. II"), the marker's caption
+ * follows after a middle dot, so a bare image keeps its alt text. */
 static const char *marker_text(const char *const *texts, int count, int i, char *buf, int cap)
 {
     const char *t = texts[i] ? texts[i] : "";
     const char *caption = figure_caption(t);
     if(caption == t) return t;
-    int num = figure_number(t);
+    char num[16];
+    figure_number(t, num, (int)sizeof(num));
+    int nn = (int)lv_strlen(num);
     const char *nx = i + 1 < count ? texts[i + 1] : NULL;
     while(nx && (*nx == ' ' || *nx == '\n')) nx++;
     int captioned = 0;
-    if(nx && lv_strncmp(nx, "Figure ", 7) == 0) {
+    if(nx && nn && lv_strncmp(nx, "Figure ", 7) == 0) {
         const char *p = nx + 7;
-        int n2 = 0, digits = 0;
-        for(; *p >= '0' && *p <= '9'; p++, digits++) n2 = n2 * 10 + (*p - '0');
-        captioned = digits && n2 == num && (*p == '.' || *p == ':' || *p == ' ' || *p == 0);
+        int k = 0;
+        while(k < nn && *p) {
+            if(*p == ' ' && k > 0 && num[k - 1] == '.') { p++; continue; }   /* "9. II" */
+            if(*p != num[k]) break;
+            p++; k++;
+        }
+        captioned = k == nn && (*p == '.' || *p == ':' || *p == ' ' || *p == 0);
     }
-    if(captioned || !*caption) lv_snprintf(buf, (uint32_t)cap, "Figure %d", num);
-    else lv_snprintf(buf, (uint32_t)cap, "Figure %d \xC2\xB7 %s", num, caption);
+    if(captioned || !*caption) lv_snprintf(buf, (uint32_t)cap, "Figure %s", num);
+    else lv_snprintf(buf, (uint32_t)cap, "Figure %s \xC2\xB7 %s", num, caption);
     return buf;
 }
 
@@ -746,6 +759,7 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     if(ui->bm_prompt_timer) lv_timer_pause(ui->bm_prompt_timer);
 
     ra_state_init(&ui->st);
+    ui->inl = ra_inline_view_create();
     return ui;
 }
 
@@ -757,6 +771,8 @@ void ra_ui_destroy(ra_ui_t *ui)
         if(*timers[i]) lv_timer_delete(*timers[i]);
         *timers[i] = NULL;
     }
+    ra_inline_view_destroy(ui->inl);
+    ui->inl = NULL;
     if(ui->setp) {
         ra_setpanel_destroy(ui->setp);
         ui->setp = NULL;
@@ -845,6 +861,24 @@ static int place_sentence(ra_pagination_t *p, int para, int fig)
     return 0;
 }
 
+/* An inline image row: a fixed height, never split over pages. */
+static int place_image_row(ra_pagination_t *p, int row_h, int para)
+{
+    int height = row_h + item_padding(para);
+    if(p->used_px && p->used_px + RA_UI_SENT_GAP + height > RA_UI_PAGE_BUDGET) {
+        p->page++;
+        p->used_px = 0;
+    }
+    if(p->page >= INT16_MAX) return RA_ERR_FULL;
+    p->starts[p->sentence] = (uint16_t)p->page;
+    p->used_px += (p->used_px ? RA_UI_SENT_GAP : 0) + height;
+    if(p->used_px > p->max_px) p->max_px = p->used_px;
+    p->sentence++;
+    p->rows = 0;
+    p->byte_offset = 0;
+    return 0;
+}
+
 int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
                         const uint8_t *para_start, ra_pagination_t *p)
 {
@@ -856,6 +890,12 @@ int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,
 
     for(int line = 0; line < LINES_PER_SLICE && p->sentence < ch->sentence_count; line++) {
         int i = p->sentence;
+        int img_h = p->byte_offset ? 0 : ra_inline_row_h(p->inline_map, i);
+        if(img_h) {
+            int rc = place_image_row(p, img_h, para_start && para_start[i]);
+            if(rc < 0) return rc;
+            continue;
+        }
         /* A figure row is one fixed 44 px item (7.1): "Figure N" on one
          * line between the figure icon and a chevron. */
         int fig = p->figure_slot && p->figure_slot[i];
@@ -893,7 +933,14 @@ int ra_ui_paginate_with_figures(ra_chapter_t *ch, const char *const *texts,
                                 const uint8_t *para_start, const uint8_t *figure_slot,
                                 int *out_max_used_px)
 {
-    ra_pagination_t p = {.figure_slot = figure_slot};
+    return ra_ui_paginate_ex(ch, texts, para_start, figure_slot, NULL, out_max_used_px);
+}
+
+int ra_ui_paginate_ex(ra_chapter_t *ch, const char *const *texts,
+                      const uint8_t *para_start, const uint8_t *figure_slot,
+                      const struct ra_inline_map *inline_map, int *out_max_used_px)
+{
+    ra_pagination_t p = {.figure_slot = figure_slot, .inline_map = inline_map};
     int rc;
     while((rc = ra_ui_paginate_step(ch, texts, para_start, &p)) > 0) ra_w_yield();
     if(out_max_used_px) *out_max_used_px = rc == 0 ? p.max_px : 0;
@@ -1109,8 +1156,10 @@ static void rebuild_page(ra_ui_t *ui)
     ui->built_page = -1;
     ui->preview_sentence = -1;
     ui->pressed_sentence = -1;
+    ra_inline_page_begin(ui->inl);
 
     if(ch == NULL || ch->sentence_count <= 0 || ui->texts == NULL) {
+        ra_inline_page_end(ui->inl);
         lv_obj_clean(ui->text_area);
         ui->preview = NULL;
         ui->label_capacity = 0;
@@ -1165,7 +1214,20 @@ static void rebuild_page(ra_ui_t *ui)
         lv_obj_set_user_data(l, (void *)(intptr_t)s);
         int top = item_pad_top(para, fig);
         if(lv_obj_get_style_pad_top(l, LV_PART_MAIN) != top) lv_obj_set_style_pad_top(l, top, 0);
-        set_page_text(ui, l, s, page);
+        /* Inline image row (ra_inline.h): an empty label of the image's
+         * height holds the image; the pixels arrive later (lazy load). */
+        int img_h = fig ? 0 : ra_inline_row_h(ui->inline_map, s);
+        int box_h = img_h ? img_h + top + RA_UI_SENT_PAD_V : 0;
+        if(pl->inl_h != box_h) {
+            lv_obj_set_height(l, box_h ? box_h : LV_SIZE_CONTENT);
+            pl->inl_h = box_h;
+        }
+        if(img_h) {
+            ui_set_text(ui, l, "");
+            ra_inline_page_row(ui->inl, l, ra_inline_slot(ui->inline_map, s), RA_UI_TEXT_COL_W,
+                               RA_UI_SENT_PAD_H, RA_INLINE_PAD_V, COL_INK_BODY);
+        }
+        else set_page_text(ui, l, s, page);
         ui_set_hidden(ui, l, 0);
     }
 
@@ -1176,12 +1238,16 @@ static void rebuild_page(ra_ui_t *ui)
     for(int s = first; !tall && s < last; s++) {
         int para = (ui->para_start != NULL && ui->para_start[s]) ? 1 : 0;
         int fig = ui->figure_slot && ui->figure_slot[s];
-        used += (used == 0 ? 0 : RA_UI_SENT_GAP) + sentence_item_height((const char *const *)ui->texts, ch->sentence_count, s, para, fig);
+        int img_h = ra_inline_row_h(ui->inline_map, s);
+        used += (used == 0 ? 0 : RA_UI_SENT_GAP) +
+                (img_h ? img_h + item_padding(para)
+                       : sentence_item_height((const char *const *)ui->texts, ch->sentence_count, s, para, fig));
     }
     int next = last;
     int lines = 0;
     int preview_bytes = 0;
-    if(!tall && next < ch->sentence_count && !(ui->figure_slot && ui->figure_slot[next])) {
+    if(!tall && next < ch->sentence_count && !(ui->figure_slot && ui->figure_slot[next]) &&
+       ra_inline_slot(ui->inline_map, next) < 0) {
         int left = RA_UI_PAGE_BUDGET - used - RA_UI_SENT_GAP - 2 * RA_UI_SENT_PAD_V;
         int fh = preview_line_h();
         /* A single sentence can fill the text pool. Measure and copy
@@ -1236,6 +1302,7 @@ static void rebuild_page(ra_ui_t *ui)
         ui_set_text(ui, ui->preview, "");
     }
 
+    ra_inline_page_end(ui->inl);
     ui->built_serial = ui->chapter_serial;
     ui->built_page = page;
 
@@ -1417,6 +1484,7 @@ int ra_ui_apply_theme(ra_ui_t *ui)
      * panel redraw, not a full-tree restyle on top of it. */
     if(ui->settings_open) return writes;
     writes += ra_theme_recolor_tree(ui->root, ui->pal, to);
+    ra_inline_set_ink(ui->inl, to->ink_body);
     lv_obj_t *parent = lv_obj_get_parent(ui->root);
     if(parent != NULL) {
         lv_obj_set_style_bg_color(parent, HEX(to->paper), 0);
@@ -1448,7 +1516,7 @@ int ra_ui_apply_fonts(ra_ui_t *ui)
         int anchor = -1;
         if(follow && ui->st.active_sentence >= 0) anchor = ui->st.active_sentence;
         if(anchor < 0) anchor = ra_ui_first_sentence_on_page(ch, ui->st.page);
-        if(ra_ui_paginate_with_figures(ch, ui->texts, ui->para_start, ui->figure_slot, NULL) == 0) {
+        if(ra_ui_paginate_ex(ch, ui->texts, ui->para_start, ui->figure_slot, ui->inline_map, NULL) == 0) {
             int p = anchor >= 0 ? ra_chapter_page_for_sentence(ch, anchor) : 0;
             if(p < 0) p = 0;
             ui->st.page = (int16_t)p;
@@ -2190,6 +2258,8 @@ void ra_ui_open_chapter(ra_ui_t *ui, ra_chapter_t *ch,
     ui->texts = texts;
     ui->para_start = para_start;
     ui->figure_slot = opts->figure_slot;
+    ui->inline_map = opts->inline_map;
+    ra_inline_view_bind(ui->inl, ui->inline_map);
     ui->chapter_serial++;
     ui->built_serial = -1;
     ui->built_page = -1;
@@ -2302,6 +2372,7 @@ void ra_ui_on_tap_sentence(ra_ui_t *ui, int sentence)
 {
     if(ui == NULL || ui->st.chapter == NULL) return;
 
+    if(ra_inline_slot(ui->inline_map, sentence) >= 0) return;   /* an image row is not a sentence */
     int slot = ra_ui_figure_slot(ui, sentence);
     if(slot >= 0) {
         ui_status(ui, "open figure");
@@ -2391,6 +2462,7 @@ void ra_ui_on_hold_sentence(ra_ui_t *ui, int sentence)
     if(ui == NULL || ui->chapter == NULL || ui->texts == NULL) return;
     if(sentence < 0 || sentence >= ui->chapter->sentence_count) return;
     if(ra_ui_figure_slot(ui, sentence) >= 0) return;
+    if(ra_inline_slot(ui->inline_map, sentence) >= 0) return;
     int cur = current_chapter(ui);
     int k = bookmark_index(ui, cur, sentence);
     if(k >= 0) {
@@ -3227,6 +3299,17 @@ void ra_ui_reset_counters(ra_ui_t *ui)
     if(ui == NULL) return;
     ui->stat_lv_sets = 0;
     ui->stat_refreshes = 0;
+}
+
+ra_inline_view_t *ra_ui_inline(const ra_ui_t *ui)
+{
+    return ui ? ui->inl : NULL;
+}
+
+int ra_ui_inline_slot(const ra_ui_t *ui, int sentence)
+{
+    if(ui == NULL || ui->chapter == NULL || sentence < 0 || sentence >= ui->chapter->sentence_count) return -1;
+    return ra_inline_slot(ui->inline_map, sentence);
 }
 
 int ra_ui_figure_slot(const ra_ui_t *ui, int sentence)

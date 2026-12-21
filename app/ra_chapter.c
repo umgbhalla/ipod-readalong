@@ -111,6 +111,7 @@ static void start_pages(chapter_load_t *job)
     job->cursor = NULL;
     memset(&job->pagination, 0, sizeof job->pagination);
     job->pagination.figure_slot = job->view->fig_slot;
+    job->pagination.inline_map = job->view->inl.count ? &job->view->inl : 0;
     job->phase = CH_PAGES;
 }
 
@@ -155,8 +156,18 @@ int chapter_step(chapter_load_t *job, chapter_read_fn read, chapter_pages_fn pag
                 if (*line && *line != '#') parse_fig_line(v, line);
             }
         }
+        job->phase = CH_IMGS;
+        return 0;
+    case CH_IMGS: {
+        /* Optional, likewise: chapters/chNN.imgs next to the text. */
+        char rel[96];
+        ra_inline_map_reset(&v->inl);
+        if (m->inline_count && ra_inline_path_for_text(m->text, rel, (int)sizeof rel) &&
+            read(rel, job->cues, sizeof job->cues) > 0)
+            ra_inline_map_parse(&v->inl, job->cues);
         job->phase = CH_TEXT;
         return 0;
+    }
     case CH_TEXT:
         if (ra_chapter_init(ch, m->id, m->title, m->audio_id,
                             m->audio_duration_ms ? m->audio_duration_ms : m->end_ms,
@@ -174,6 +185,7 @@ int chapter_step(chapter_load_t *job, chapter_read_fn read, chapter_pages_fn pag
             int i = ra_chapter_add_sentence(ch, line);
             if (i < 0) goto fail;
             if (fig >= 0) { v->fig_slot[i] = (uint8_t)(fig + 1); v->figs[fig].sentence = (int16_t)i; }
+            else ra_inline_map_bind(&v->inl, ra_inline_map_find(&v->inl, m->id, line), i);
             v->lines[i] = line;
             v->para[i] = (uint8_t)job->paragraph;
             job->paragraph = 0;

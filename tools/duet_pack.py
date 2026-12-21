@@ -47,6 +47,7 @@ import stream_prep  # noqa: E402
 import cover_prep  # noqa: E402
 
 import duet_timing  # noqa: E402
+import epub_images  # noqa: E402
 
 TOKEN = duet_timing.TOKEN
 MAX_CHAPTERS = 128  # RA_MAX_CHAPTERS in core/readalong.h
@@ -159,18 +160,82 @@ def main(argv=None):
     chapters = []
     para_info = {}   # global paragraph index -> {ci, cid, sentences:[{tid,start,end}], words}
     duplicate_skipped = []
-    # F2 figures: leaf-duet links the last <img> before a caption paragraph as
-    # paragraphs[i]["figure"] (zip path in the EPUB). A marker paragraph goes in
-    # front of that caption; para_info is untouched, so no cue can anchor on it.
+    # Images. Preferred: walk the EPUB with leaf-duet's own paragraph rules
+    # (tools/epub_images.py), find every <img> and classify it: a display
+    # figure (next to a "Figure N" label / caption, or too big for the text
+    # column) gets a "[Figure N]" marker and the F2 viewer copies; an equation
+    # or symbol gets an "[Image K]" line drawn in the text flow. Neither has a
+    # cue, and para_info is untouched, so no cue can anchor on them.
+    # Fallback (the walk does not reproduce leaf-duet's paragraphs): F2 as
+    # before, from leaf-duet's paragraphs[i]["figure"] caption links.
     fig_zip = None
     fig_state = {"running": 0, "skipped": []}
-    if args.figures and args.epub and Path(args.epub).is_file() and any(p.get("figure") for p in paragraphs):
+    img_at = {}          # (para, "before"|"after"|"inside") -> [image record]
+    scan_ok = False
+    if args.figures and args.epub and Path(args.epub).is_file():
         import zipfile
         try:
             fig_zip = zipfile.ZipFile(args.epub)
         except (zipfile.BadZipFile, OSError) as exc:
             # Pack the text without figures rather than fail the book.
             print(f"warning: figures left out: cannot read --epub as a zip ({exc})", file=sys.stderr)
+    if fig_zip is not None:
+        try:
+            scanned, images = epub_images.scan(args.epub)
+            same = epub_images.check_paragraphs(scanned, paragraphs)
+            scan_ok = same == len(paragraphs) == len(scanned)
+            if not scan_ok:
+                print(f"warning: EPUB walk differs from leaf-duet's paragraphs at #{same} "
+                      f"({len(scanned)} vs {len(paragraphs)}): inline images left out, "
+                      "figures from leaf-duet caption links only", file=sys.stderr)
+        except Exception as exc:  # noqa: BLE001 - a malformed spine must not stop the text pack
+            print(f"warning: EPUB image scan failed ({exc}): inline images left out", file=sys.stderr)
+        if scan_ok:
+            epub_images.classify(scanned, images, lambda s: hp.image_size(fig_zip.read(s)))
+            for rec in images:
+                if rec["kind"] == "skip":
+                    fig_state["skipped"].append({"chapter": "-", "src": rec["src"], "reason": rec.get("reason", "")})
+                    continue
+                img_at.setdefault((rec["para"], rec["where"]), []).append(rec)
+        elif not any(p.get("figure") for p in paragraphs):
+            fig_zip = None
+    inline_cache = {}
+
+    def image_line(rec, cid, seen, chapter_figs, chapter_inline, unique_sentences):
+        """Prepare one scanned image; return its text line or None (skipped)."""
+        try:
+            data = fig_zip.read(rec["src"])
+            if rec["kind"] == "inline":
+                if len(chapter_inline) >= hp.INLINE_MAX_PER_CHAPTER:
+                    raise hp.PackError("chapter limit")
+                img = inline_cache.get(rec["src"])
+                if img is None:
+                    img = inline_cache[rec["src"]] = dict(hp.prepare_inline_image(data), src=rec["src"])
+                k = len(chapter_inline) + 1
+                line = hp.inline_marker_line(k)
+                while hp.normalize_text(line) in seen:
+                    k += 1
+                    line = hp.inline_marker_line(k)
+                chapter_inline.append({"line": line, "image": img, "src": rec["src"]})
+            else:
+                if len(chapter_figs) >= hp.FIGURE_MAX_PER_CHAPTER:
+                    raise hp.PackError("chapter limit")
+                img = hp.prepare_figure_image(data, min_px=hp.INLINE_MIN_SRC_PX)
+                fig_state["running"] += 1
+                num, short = hp.figure_caption(rec.get("caption", ""), "", fig_state["running"])
+                line = hp.figure_marker_line(num, short)
+                k = 2
+                while hp.normalize_text(line) in seen:
+                    line = hp.figure_marker_line(num, f"{short} ({k})".strip())
+                    k += 1
+                chapter_figs.append({"line": line, "image": img, "src": rec["src"]})
+        except (KeyError, OSError, hp.PackError) as exc:
+            fig_state["skipped"].append({"chapter": cid, "src": rec["src"], "reason": str(exc)})
+            return None
+        seen[hp.normalize_text(line)] = hp.make_text_id(cid, line)
+        unique_sentences.append(line)
+        return line
+
     for order, si in enumerate(narrated_sections):
         cid = f"ch{order + 1:02d}"
         p_start = sections[si]["p"]
@@ -179,9 +244,14 @@ def main(argv=None):
         unique_sentences = []
         out_paras = []
         chapter_figs = []
+        chapter_inline = []
         for p in range(p_start, p_end):
             par = paragraphs[p]
-            if fig_zip is not None and par.get("figure"):
+            for rec in img_at.get((p, "before"), []):
+                line = image_line(rec, cid, seen, chapter_figs, chapter_inline, unique_sentences)
+                if line:
+                    out_paras.append([line])
+            if fig_zip is not None and not scan_ok and par.get("figure"):
                 if len(chapter_figs) >= hp.FIGURE_MAX_PER_CHAPTER:
                     fig_state["skipped"].append({"chapter": cid, "src": par["figure"], "reason": "chapter limit"})
                 else:
@@ -202,6 +272,13 @@ def main(argv=None):
                         fig_state["skipped"].append({"chapter": cid, "src": par["figure"], "reason": str(exc)})
             pieces = split_with_words(par["text"])
             info_sentences, out_sent = [], []
+            # images inside this paragraph go after the sentence holding the
+            # last word before them (or first, when no word precedes them)
+            inside = sorted(img_at.get((p, "inside"), []), key=lambda r: r["word"])
+            while inside and inside[0]["word"] <= 0:
+                line = image_line(inside.pop(0), cid, seen, chapter_figs, chapter_inline, unique_sentences)
+                if line:
+                    out_sent.append(line)
             for sentence, w0, w1, total in pieces:
                 norm = hp.normalize_text(sentence)
                 if norm in seen:
@@ -213,16 +290,28 @@ def main(argv=None):
                     unique_sentences.append(sentence)
                     out_sent.append(sentence)
                 info_sentences.append({"tid": tid, "start": w0, "end": w1})
+                while inside and inside[0]["word"] <= w1:
+                    line = image_line(inside.pop(0), cid, seen, chapter_figs, chapter_inline, unique_sentences)
+                    if line:
+                        out_sent.append(line)
+            for rec in inside:   # words beyond the tokenizer's count: end of paragraph
+                line = image_line(rec, cid, seen, chapter_figs, chapter_inline, unique_sentences)
+                if line:
+                    out_sent.append(line)
             para_info[p] = {"ci": order, "cid": cid, "sentences": info_sentences,
                             "words": len(TOKEN.findall(par["text"]))}
             if out_sent:
                 out_paras.append(out_sent)
+            for rec in img_at.get((p, "after"), []):
+                line = image_line(rec, cid, seen, chapter_figs, chapter_inline, unique_sentences)
+                if line:
+                    out_paras.append([line])
         chapters.append({
             "text": "\n\n".join("\n".join(p) for p in out_paras) + "\n",
             "order": order + 1, "section": si, "cid": cid, "title": sections[si]["name"],
             "source": sections[si].get("src", ""), "t": float(sections[si]["t"]),
             "sentences": unique_sentences, "rows": [], "kind_counts": {},
-            "figures": chapter_figs,
+            "figures": chapter_figs, "inline": chapter_inline,
         })
 
     # Build ordered highlight rows by walking leaf-duet cues.
@@ -318,6 +407,7 @@ def main(argv=None):
     final_chapters, manifest_chapters = [], []
     fig_total = 0
     fig_report = []
+    inl_total, inl_state, inl_report = 0, {}, []
     for order, ch in enumerate(chapters):
         cid = ch["cid"]
         (out / f"chapters/{cid}.txt").write_text(ch["text"], encoding="utf-8")
@@ -345,6 +435,8 @@ def main(argv=None):
             (out / f"chapters/{cid}.figs").write_text(hp.format_figs(frows), encoding="utf-8")
             mc["figures"] = f"chapters/{cid}.figs"
             mc["figure_count"] = len(frows)
+        if ch.get("inline"):
+            inl_total += hp.write_chapter_inline(str(out), cid, mc["text"], ch["inline"], inl_state, mc, inl_report)
         manifest_chapters.append(mc)
         final_chapters.append({**ch, "cid": cid, "rows": rows, "narrated": narrated})
 
@@ -374,6 +466,8 @@ def main(argv=None):
             print(f"warning: cover not prepared: {exc}", file=sys.stderr)
     if fig_total:
         book_entry["figures"] = hp.figures_book_block(fig_total)
+    if inl_total:
+        book_entry["inline_images"] = hp.inline_book_block(inl_total, len(inl_state.get("files", {})))
     for sk in fig_state["skipped"]:
         print(f"warning: figure skipped ({sk['chapter']} {sk['src']}): {sk['reason']}", file=sys.stderr)
     manifest = {
@@ -409,8 +503,10 @@ def main(argv=None):
             "chapters": len(final_chapters),
             # Figure marker lines are never narrated: not in the coverage
             # denominator (manifest 'sentences' still counts every text line).
-            "sentences": sum(len(c["sentences"]) - len(c.get("figures") or []) for c in final_chapters),
+            "sentences": sum(len(c["sentences"]) - len(c.get("figures") or []) - len(c.get("inline") or [])
+                             for c in final_chapters),
             "figure_markers": fig_total,
+            "inline_images": inl_total,
             "narrated_sentences": sum(c["narrated"] for c in final_chapters),
             "leaf_duet_kind_counts": kind_counts,
             "duplicate_sentences_skipped": len(duplicate_skipped),
@@ -418,8 +514,9 @@ def main(argv=None):
         "chapters": [{
             "id": c["cid"], "title": c["title"], "source": c["source"],
             "start_ms": m["start_ms"], "end_ms": m["end_ms"],
-            "sentences": m["sentences"] - m.get("figure_count", 0),
+            "sentences": m["sentences"] - m.get("figure_count", 0) - m.get("inline_image_count", 0),
             "figure_markers": m.get("figure_count", 0),
+            "inline_images": m.get("inline_image_count", 0),
             "narrated_sentences": m["narrated_sentences"],
             "rows": len(c["rows"]),
             "kind_counts": {k: sum(1 for r in c["rows"] if r["dkind"] == k) for k in sorted({r["dkind"] for r in c["rows"]})},
@@ -427,14 +524,19 @@ def main(argv=None):
         "duplicate_sentences_skipped": duplicate_skipped,
         "glyphs": glyphs,
         "figures": {"count": fig_total, "figures": fig_report, "skipped": fig_state["skipped"]},
+        "inline_images": {"count": inl_total, "files": len(inl_state.get("files", {})),
+                          "bytes": inl_state.get("bytes", 0), "images": inl_report},
     }
     (out / "alignment-report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"packed from leaf-duet: {book_id} -> {out}")
     print(f"  {len(final_chapters)} chapters, {report['summary']['narrated_sentences']}/{report['summary']['sentences']} sentences narrated, "
           f"{len(cues)} leaf-duet cues -> {len(all_rows)} rows ({report['summary']['text_rows']} text, {report['summary']['unmatched_rows']} unmatched)")
     print("  lane counts:", kind_counts)
+    print(f"  images: {fig_total} figures, {inl_total} inline images "
+          f"({len(inl_state.get('files', {}))} files, {inl_state.get('bytes', 0)} bytes), "
+          f"{len(fig_state['skipped'])} skipped")
     for c, m in zip(final_chapters, manifest_chapters):
-        print(f"  {c['cid']} {c['title'][:48]:48} {m['start_ms']:>9}..{m['end_ms']:<9} ms  {m['narrated_sentences']:4}/{m['sentences'] - m.get('figure_count', 0):<4} sentences  rows={len(c['rows'])}")
+        print(f"  {c['cid']} {c['title'][:48]:48} {m['start_ms']:>9}..{m['end_ms']:<9} ms  {m['narrated_sentences']:4}/{m['sentences'] - m.get('figure_count', 0) - m.get('inline_image_count', 0):<4} sentences  rows={len(c['rows'])}")
 
 
 if __name__ == "__main__":

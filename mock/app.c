@@ -18,6 +18,7 @@
 #include "ra_theme.h"
 #include "ra_fonts.h"
 #include "ra_figure.h"
+#include "ra_inline.h"
 
 /* F2 figure loading in the mock mirrors the device: at most one bounded read
  * per timer tick, gated by the device's ra_figure_pace() (frame budget, no
@@ -118,6 +119,8 @@ struct app {
     int fig_load_detail;           /* the load in flight is the -2x copy */
     lv_image_dsc_t fig_detail_dsc;
     lv_timer_t *fig_timer;
+    lv_timer_t *inl_timer;         /* inline image loads (one file per tick) */
+    int inl_loads;
     uint32_t fig_heap_largest;     /* stand-in for hb_os_heap_largest() */
     size_t fig_live_bytes;
     uint32_t fig_view_bytes;
@@ -903,6 +906,32 @@ static void fig_timer_cb(lv_timer_t *t)
     a->fig_need = a->fig_got = 0;
 }
 
+/* Inline images (ui/ra_inline.h): one small file per timer tick, never while
+ * a figure is streaming, the way the device pumps them through its paced
+ * figure reader. */
+static void inl_timer_cb(lv_timer_t *t)
+{
+    app_t *a = (app_t *)lv_timer_get_user_data(t);
+    if(a == NULL || a->ui == NULL || a->loaded == NULL || a->fig_f != NULL) return;
+    ra_inline_view_t *v = ra_ui_inline(a->ui);
+    const ra_inline_img_t *im = NULL;
+    int k = ra_inline_wanted(v, &im);
+    if(k < 0 || im == NULL) return;
+    char path[RA_PKG_PATH_CAP + 512];
+    snprintf(path, sizeof(path), "%s/%s", a->current_package_dir, im->file);
+    static uint8_t buf[RA_INLINE_MAX_BYTES];
+    uint32_t want = ra_inline_packed_bytes(im);
+    FILE *f = want <= sizeof(buf) ? fopen(path, "rb") : NULL;
+    size_t got = f ? fread(buf, 1, want, f) : 0;
+    if(f) fclose(f);
+    if(ra_inline_deliver(v, k, buf, (uint32_t)got) != 0) {
+        ra_inline_fail(v, k);
+        app_log(a, "inline: %s could not be loaded (%zu/%u bytes)", im->file, got, (unsigned)want);
+        return;
+    }
+    a->inl_loads++;
+}
+
 /* Start a chunked load of rel (w x h RGB565). 0 = started, -1 = refused. */
 static int fig_start_load(app_t *a, const char *rel, int w, int h, int detail)
 {
@@ -1147,9 +1176,10 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
         ra_chapter_unload(tmp); free(tmp);
         return -1;
     }
-    int rc = ra_ui_paginate_with_figures(&a->loaded->ch, (const char *const *)a->loaded->texts,
-                                         a->loaded->para_start, a->loaded->figure_slot,
-                                         &a->loaded->max_page_used_px);
+    int rc = ra_ui_paginate_ex(&a->loaded->ch, (const char *const *)a->loaded->texts,
+                               a->loaded->para_start, a->loaded->figure_slot,
+                               a->loaded->inl.count ? &a->loaded->inl : NULL,
+                               &a->loaded->max_page_used_px);
     if(rc != 0) {
         set_err(err, err_cap, "chapter %s: pagination failed (%d pages?)", cm->id, rc);
         return -1;
@@ -1195,6 +1225,7 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
     ra_ui_callbacks_t cbs = make_callbacks(a);
     a->ui = ra_ui_create(lv_screen_active(), &cbs);
     if(a->ui == NULL) { set_err(err, err_cap, "cannot create UI"); return -1; }
+    if(a->inl_timer == NULL) a->inl_timer = lv_timer_create(inl_timer_cb, 10, a);
     {
         ra_settings_t s;
         mock_current_settings(a, &s);
@@ -1218,6 +1249,7 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
     uo.playing = m.playing;
     uo.start_following = 1;
     uo.figure_slot = a->loaded->fig_count > 0 ? a->loaded->figure_slot : NULL;
+    uo.inline_map = a->loaded->inl.count ? &a->loaded->inl : NULL;
     ra_ui_open_chapter(a->ui, &a->loaded->ch, (const char *const *)a->loaded->texts,
                        a->loaded->para_start, &uo);
 
@@ -1558,6 +1590,7 @@ void app_destroy(app_t *app)
         }
         if(app->fig) fig_close_now(app);
         if(app->fig_timer) { lv_timer_delete(app->fig_timer); app->fig_timer = NULL; }
+        if(app->inl_timer) { lv_timer_delete(app->inl_timer); app->inl_timer = NULL; }
         if(app->ui) {
             ra_ui_destroy(app->ui);
             app->ui = NULL;
@@ -1619,9 +1652,10 @@ int app_switch_chapter(app_t *app, int index)
     int ok = 0;
     if(next != NULL) {
         if(ra_chapter_load_ex(app->current_package_dir, cm, app->figures_on, next, e, sizeof(e)) == 0) {
-            int rc = ra_ui_paginate_with_figures(&next->ch, (const char *const *)next->texts,
-                                                 next->para_start, next->figure_slot,
-                                                 &next->max_page_used_px);
+            int rc = ra_ui_paginate_ex(&next->ch, (const char *const *)next->texts,
+                                       next->para_start, next->figure_slot,
+                                       next->inl.count ? &next->inl : NULL,
+                                       &next->max_page_used_px);
             if(rc == 0) ok = 1;
             else snprintf(e, sizeof(e), "pagination failed (%d)", rc);
         }
@@ -1673,6 +1707,7 @@ int app_switch_chapter(app_t *app, int index)
     uo.playing = m.playing;
     uo.start_following = 1;
     uo.figure_slot = next->fig_count > 0 ? next->figure_slot : NULL;
+    uo.inline_map = next->inl.count ? &next->inl : NULL;
     ra_ui_open_chapter(app->ui, &next->ch, (const char *const *)next->texts,
                        next->para_start, &uo);
     app->chapter_pos[index] = m.position_ms;
@@ -1808,6 +1843,7 @@ lv_obj_t *app_library_figures_button(const app_t *app)
                                  : NULL;
 }
 void app_close_figure(app_t *app) { if(app) fig_close_now(app); }
+int app_inline_loads(const app_t *app) { return app ? app->inl_loads : 0; }
 void app_set_frame_work_us(app_t *app, uint32_t us) { if(app) app->fig_frame_work_us = us; }
 const ra_figure_pace_t *app_figure_pace(const app_t *app) { return app ? &app->fig_pace : NULL; }
 size_t app_figure_got(const app_t *app) { return app ? app->fig_got : 0; }

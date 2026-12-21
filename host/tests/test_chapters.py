@@ -70,9 +70,9 @@ class ChapterTests(unittest.TestCase):
             exe = Path(tmp) / "manifest"
             subprocess.run([
                 "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
-                "-I", ROOT / "app", "-I", ROOT / "core",
+                "-I", ROOT / "app", "-I", ROOT / "core", "-I", ROOT / "ui",
                 ROOT / "host/tests/output/manifest.c", ROOT / "app/ra_manifest.c",
-                ROOT / "app/ra_chapter.c", ROOT / "core/readalong.c", "-o", exe,
+                ROOT / "app/ra_chapter.c", ROOT / "ui/ra_inline_map.c", ROOT / "core/readalong.c", "-o", exe,
             ], check=True)
             for n in (1, 32, 33, 64, 65, 128, 129):
                 with self.subTest(count=n):
@@ -102,8 +102,8 @@ class ChapterTests(unittest.TestCase):
             exe = Path(tmp) / "chapters"
             subprocess.run([
                 "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
-                "-I", ROOT / "app", "-I", ROOT / "core",
+                "-I", ROOT / "app", "-I", ROOT / "core", "-I", ROOT / "ui",
                 ROOT / "host/tests/output/chapters.c", ROOT / "app/ra_chapter.c",
-                ROOT / "core/readalong.c", "-o", exe,
+                ROOT / "ui/ra_inline_map.c", ROOT / "core/readalong.c", "-o", exe,
             ], check=True)
             subprocess.run([exe], check=True, timeout=5)

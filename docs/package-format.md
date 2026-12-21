@@ -161,7 +161,8 @@ text, placed where the image stood:
 [Figure N] short caption
 ```
 
-`N` is the number from the caption ("Figure 3.2" keeps `3`) or a running
+`N` is the number from the caption ("Figure 3a" keeps `3a`; a dotted number
+such as "Figure 1.1" or "Figure 9. II" keeps `1.1` / `9.II`) or a running
 count; the short caption is the first sentence of `<figcaption>` (or of a
 following "Figure N ..." / caption-class paragraph, or the `alt` text) cut to
 40 characters at a word boundary with "…". The full caption stays in the text
@@ -196,6 +197,59 @@ text_id<TAB>file<TAB>w<TAB>h[<TAB>file2x<TAB>w2<TAB>h2]
 leaves figures out entirely. On the device the Library setting
 `Figures: Off` drops the marker lines (those listed in `.figs`) when a
 chapter loads, so pages are laid out as if the book had no figures.
+
+## Inline images (optional, `chapters/chXX.imgs`, `images/inl-NNNN.bin`)
+
+Additive to v1 like figures: old readers show the `[Image K]` line as a
+short text line and ignore the files. Many EPUBs set equations, symbols and
+small tables as pictures without any caption markup (Hamming's *The Art of
+Doing Science and Engineering* has 220 of them). The packer classifies each
+`<img>` from the EPUB itself, never from the alignment, so cue timings do not
+change:
+
+- **figure** (F2 above): an image next to a short "Figure N" / "Fig. N"
+  paragraph (the paragraph after it first, else the one before; each label
+  captions one image), a block image taller than 150 px, or a block image
+  wider than 364 px (it needs the viewer's zoom); an image inside a sentence
+  only when taller than 150 px;
+- **inline**: every other image at least 3 × 3 px;
+- **skip**: smaller images (rules, spacers) and undecodable files.
+
+**Line.** An inline image is the line `[Image K]` (K counts from 1 per
+chapter). A block image is its own paragraph where it stood; an image inside
+a paragraph is a line of that paragraph after the sentence it follows, and
+the text after it continues the paragraph. Like a figure marker it never has
+a cue, is not a sentence for narration or highlight, and its text is unique.
+
+**Pixels.** `images/inl-NNNN.bin` (book-wide numbering, one file per source
+image, shared when the same image repeats) is an ink-coverage bitmap: the
+image is flattened onto white, converted to gray, kept at its natural size
+and scaled down only to fit 208 px wide and 160 px high. Each pixel is ink
+0..15 (0 = paper); `bpp` 1 stores 0/15 only, 4 stores every level. Rows are
+MSB first (4 bpp: even x in the high nibble), each padded to a whole byte, so
+the file is exactly `h * ceil(w * bpp / 8)` bytes. The reader draws it in the
+theme's body ink on the theme's paper, so dark mode inverts it.
+
+**Index.** `chapters/chXX.imgs` sits next to `chapters/chXX.txt` (same name,
+`.imgs`), UTF-8 TSV, LF, no header, one row per image line in text order:
+
+```
+text_id<TAB>file<TAB>w<TAB>h<TAB>bpp
+```
+
+At most 128 rows per chapter; `file` is at most 47 bytes. Manifest additions:
+
+```json
+"chapters": [ { ..., "inline_images": "chapters/ch01.imgs", "inline_image_count": 2 } ],
+"book": { ..., "inline_images": { "format": "ink-gray-packed", "count": 2,
+                                  "files": 2, "max_w": 208, "max_h": 160 } }
+```
+
+The reader loads the `.imgs` table with the chapter, gives each image line a
+fixed-height row (never split across pages) and reads a page's image files
+only after the page is built, one at a time through the paced figure reader,
+freeing them when the page changes. `--no-figures` leaves inline images out
+too.
 
 ## Cue table (`chapters/chXX.cues`)
 
