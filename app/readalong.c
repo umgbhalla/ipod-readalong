@@ -1110,6 +1110,14 @@ static void follow_chapter(const ra_audio_state_t *a)
         return;
     }
     if (!ra_ui_state(s_ui)->follow || ci == s_failed_follow) return;
+    /* A font tap can invalidate a ready layout just before the boundary.
+     * While the reader is hidden, keep paginating one step per frame.
+     * The next poll uses the current audio clock. A visible reader, pause
+     * or failed load still takes the normal catch-up path below. */
+    if (s_lib_narrating && a->playing && s_preparing == ci && s_loading.phase == CH_PAGES) {
+        hb_trace_log("RACHWAIT", ci, (uint32_t)a->pos_ms);
+        return;
+    }
     int ready = s_preparing == ci && s_loading.phase == CH_READY;
     if (!ready && prepare_chapter(ci, 1) < 0) {
         s_failed_follow = ci; /* no blocking retry loop on a bad file */
