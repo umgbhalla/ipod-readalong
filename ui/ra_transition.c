@@ -757,11 +757,34 @@ static void set_offset(int v)
     if(s.ov && !s.surface_display) lv_obj_invalidate(s.ov);
 }
 
+static int s_why_last;
+static uint32_t s_why_n[RA_TR_WHY_COUNT];
+
+const char *ra_trans_why_name(int why)
+{
+    static const char *const n[RA_TR_WHY_COUNT] = { "none", "setting", "disabled", "held", "late", "panel", "axis",
+                                                     "lead", "no_mem", "abort", "busy", "event" };
+    return why >= 0 && why < RA_TR_WHY_COUNT ? n[why] : "?";
+}
+
+void ra_trans_why(int kind, int why, uint32_t detail)
+{
+    if(why <= 0 || why >= RA_TR_WHY_COUNT) return;
+    s_why_last = why;
+    s_why_n[why]++;
+    trace("RATRANS", RA_TR_WHY_MARK | ((uint32_t)why << 8) | ((uint32_t)kind & 0xffu), detail);
+}
+
+int ra_trans_last_why(void) { return s_why_last; }
+uint32_t ra_trans_why_count(int why) { return why >= 0 && why < RA_TR_WHY_COUNT ? s_why_n[why] : 0; }
+
 static void refuse(int kind, int outcome)
 {
     s_st.kind = kind;
     s_st.outcome = outcome;
     publish();
+    ra_trans_why(kind, outcome == RA_TR_OUT_NO_MEM ? RA_TR_WHY_NO_MEM : outcome == RA_TR_OUT_LOW_LEAD ? RA_TR_WHY_LEAD
+                       : RA_TR_WHY_ABORT, outcome == RA_TR_OUT_NO_MEM ? heap_free() : 0);
 }
 
 static void init_kind(int kind)
@@ -816,7 +839,10 @@ static int make_overlay(int kind, lv_obj_t *screen)
 
 int ra_trans_begin(int kind, lv_obj_t *screen, ra_trans_dest_fn dest, void *ctx)
 {
-    if(s.busy) return 0;
+    if(s.busy) {
+        ra_trans_why(kind, RA_TR_WHY_BUSY, 0);
+        return 0;
+    }
     if(s.ov || s.cur) ra_trans_abort();
     lv_memzero(&s_st, sizeof(s_st));
     s_st.kind = kind;
@@ -1059,11 +1085,13 @@ static int play(int kind, int push, const lv_area_t *row, lv_obj_t *screen, ra_t
 {
     if(sw == NULL) return 0;
     if(s.busy) {                       /* a switch inside a switch: just do it */
+        ra_trans_why(kind, RA_TR_WHY_BUSY, 0);
         sw(ctx);
         return 0;
     }
     if(s.ov || s.cur) ra_trans_abort();
     if(!s_enabled || screen == NULL || kind < RA_TR_LIBRARY || kind > RA_TR_SHEET_DOWN) {
+        ra_trans_why(kind, s_enabled ? RA_TR_WHY_ABORT : RA_TR_WHY_DISABLED, 0);
         sw(ctx);
         return 0;
     }

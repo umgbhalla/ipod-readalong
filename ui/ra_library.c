@@ -15,6 +15,7 @@
 #include "ra_widgets.h"
 #include "ra_transition.h"
 #include "ra_depth.h"
+#include "ra_comp.h"
 
 #define PAL               (ra_theme())
 #define COL_PAPER         (PAL->paper)
@@ -895,7 +896,8 @@ static void create_row(ra_library_t *ui, int i)
     lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
     lv_obj_set_style_bg_color(row, COL_HEX(COL_MARK_TINT), 0);
     lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
-    ra_w_pressable(row, COL_ACCENT_FILL);
+    ra_w_press_events(row);           /* the card sinks to E1 (card_cb), no flood */
+    ra_w_follow_state(row);
     lv_obj_add_event_cb(row, card_cb, LV_EVENT_DRAW_MAIN_BEGIN, r);
     lv_obj_add_event_cb(row, card_cb, LV_EVENT_REFR_EXT_DRAW_SIZE, r);
     lv_obj_add_event_cb(row, row_event_cb, LV_EVENT_CLICKED, r);
@@ -932,49 +934,45 @@ static void create_row(ra_library_t *ui, int i)
      * labels clip instead of using LVGL's ASCII dots. */
     r->title = ra_w_label(row, RA_LIB_TEXT_X, RA_LIB_TITLE_Y, RA_LIB_TEXT_W, RA_LIB_TITLE_LINES * rh, "", FONT_ROW,
                           COL_INK, LV_LABEL_LONG_MODE_WRAP, LV_TEXT_ALIGN_LEFT);
-    ra_w_text_states(r->title, COL_INK, COL_ON_ACCENT);
+    ra_w_text_states(r->title, COL_INK, COL_INK);
     r->author = ra_w_label(row, RA_LIB_WIDE_X, RA_LIB_AUTHOR_Y, RA_LIB_WIDE_W, RA_LIB_LINE_H, "", FONT_UI, COL_INK_SOFT,
                            LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
-    ra_w_text_states(r->author, COL_INK_SOFT, COL_ON_ACCENT);
+    ra_w_text_states(r->author, COL_INK_SOFT, COL_INK_SOFT);
     r->meta_icon = ra_w_icon(row, RA_LIB_TEXT_X, 0, RA_ICON_CHECK, 16, COL_INK_SOFT);
-    ra_w_icon_states(r->meta_icon, COL_INK_SOFT, COL_ON_ACCENT);
+    ra_w_icon_states(r->meta_icon, COL_INK_SOFT, COL_INK_SOFT);
     lv_obj_add_flag(r->meta_icon, LV_OBJ_FLAG_HIDDEN);
     r->meta = ra_w_label(row, RA_LIB_TEXT_X, 0, RA_LIB_TEXT_W, RA_LIB_LINE_H, "", FONT_UI, COL_INK_SOFT,
                          LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
-    ra_w_text_states(r->meta, COL_INK_SOFT, COL_ON_ACCENT);
+    ra_w_text_states(r->meta, COL_INK_SOFT, COL_INK_SOFT);
     r->third = ra_w_label(row, RA_LIB_WIDE_X, RA_LIB_SNIPPET_Y, RA_LIB_WIDE_W, RA_LIB_LINE_H, "", FONT_UI, COL_INK_SOFT,
                           LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
-    ra_w_text_states(r->third, COL_INK_SOFT, COL_ON_ACCENT);
+    ra_w_text_states(r->third, COL_INK_SOFT, COL_INK_SOFT);
     r->track = ra_w_box(row, RA_LIB_BAR_X, RA_LIB_BAR_Y, RA_LIB_BAR_W, 2, COL_TRACK, LV_OPA_COVER);
     r->fill = ra_w_box(r->track, 0, 0, 0, 2, COL_ACCENT, LV_OPA_COVER);
     /* Pressed row (accent_fill): the track darkens and the fill turns
      * on_accent, so the progress still reads while the finger is down. */
-    lv_obj_set_style_bg_color(r->track, COL_HEX(PAL->accent_down), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_color(r->fill, COL_HEX(COL_ON_ACCENT), LV_STATE_PRESSED);
+
     r->chev = ra_w_icon(row, 216, RA_LIB_COVER_Y + (RA_LIB_COVER_H - 16) / 2, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
-    ra_w_icon_states(r->chev, COL_INK_SOFT, COL_ON_ACCENT);
-    ra_w_rule(row, 16, RA_LIB_ROW_H - 1, RA_LIB_W - 16);
+    ra_w_icon_states(r->chev, COL_INK_SOFT, COL_INK_SOFT);
     r->lines = 0;
     ra_skin_tree(row);
 }
 
-/* The Now reading row is an L2 card 8..232 x row+4..row+121 with its
- * shadow; pressed, it sinks (the well of ra_w_pressable, no shadow). */
+/* Every book is an L2 card (components.md 3.8: E2 r12 raised) 8..232 x
+ * row+4..row+121, no rules between them; pressed, it sinks to E1. */
 static void card_cb(lv_event_t *e)
 {
     ra_library_row_t *r = lv_event_get_user_data(e);
     if(lv_event_get_code(e) == LV_EVENT_REFR_EXT_DRAW_SIZE) {
-        lv_event_set_ext_draw_size(e, ra_depth_shadow_ext(RA_DS_L2_R8));
+        lv_event_set_ext_draw_size(e, ra_comp_reach(RA_E2, RA_R_L, RA_CORNERS_ALL, 0));
         return;
     }
-    if(r == NULL || r->ui == NULL || r->ui->now_row != r->row) return;
-    if(lv_obj_has_state(r->row, LV_STATE_PRESSED) || lv_obj_has_state(r->row, RA_W_STATE_HELD)) return;
+    if(r == NULL || r->ui == NULL) return;
+    int down = lv_obj_has_state(r->row, LV_STATE_PRESSED) || lv_obj_has_state(r->row, RA_W_STATE_HELD);
     lv_area_t a;
     lv_obj_get_coords(r->row, &a);
     a.x1 += 8; a.x2 -= 8; a.y1 += 4; a.y2 -= 5;
-    lv_layer_t *layer = lv_event_get_layer(e);
-    ra_depth_shadow(layer, &a, RA_DS_L2_R8);
-    ra_depth_body(layer, &a, RA_DK_CARD);
+    ra_comp_draw_body(lv_event_get_layer(e), &a, down ? RA_E1 : RA_E2, RA_R_L, RA_C_RAISED, RA_CORNERS_ALL);
 }
 
 static void ensure_rows(ra_library_t *ui, int n)
@@ -1009,10 +1007,10 @@ static void set_now_meta(ra_library_t *ui, ra_library_row_t *r, int chapter, int
     char s[48];
     lv_snprintf(s, sizeof(s), "Ch %d \xC2\xB7 %s", chapter + 1, playing ? "Playing" : "Paused");
     lv_label_set_text(r->meta, s);
-    ra_w_text_states(r->meta, COL_INK_SOFT, COL_ON_ACCENT);
+    ra_w_text_states(r->meta, COL_INK_SOFT, COL_INK_SOFT);
     /* The icon agrees with the word: speaker while playing, pause when paused. */
     ra_w_icon_set(r->meta_icon, playing ? RA_ICON_NOW_READING : RA_ICON_PAUSE, 16);
-    ra_w_icon_states(r->meta_icon, COL_ACCENT, COL_ON_ACCENT);
+    ra_w_icon_states(r->meta_icon, COL_ACCENT, COL_ACCENT);
     lv_obj_remove_flag(r->meta_icon, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_x(r->meta, RA_LIB_TEXT_X + 20);
 }
@@ -1120,7 +1118,7 @@ static void update_row(ra_library_t *ui, int i)
         ra_w_text_states(r->meta, meta_col, COL_ON_ACCENT);
         if(meta_icon >= 0) {
             ra_w_icon_set(r->meta_icon, meta_icon, 16);
-            ra_w_icon_states(r->meta_icon, COL_INK_SOFT, COL_ON_ACCENT);
+            ra_w_icon_states(r->meta_icon, COL_INK_SOFT, COL_INK_SOFT);
             lv_obj_remove_flag(r->meta_icon, LV_OBJ_FLAG_HIDDEN);
         }
         else lv_obj_add_flag(r->meta_icon, LV_OBJ_FLAG_HIDDEN);

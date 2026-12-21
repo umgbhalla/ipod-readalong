@@ -19,6 +19,7 @@
 #include "mock_backend.h"
 #include "ra_package.h"
 #include "ra_ui.h"
+#include "ra_comp.h"
 #include "ra_library.h"
 #include "ra_setpanel.h"
 #include "ra_widgets.h"
@@ -31,6 +32,8 @@
 #include "ra_transition.h"
 #include "ra_search.h"
 #include "src/misc/lv_text_private.h"   /* lv_text_encoded_get_char_id (word underline) */
+#include "src/core/lv_obj_private.h"    /* ext_click_pad (hit boxes) */
+#include "src/misc/lv_area_private.h"   /* lv_area_intersect / _increase */
 #include "ra_skin.h"
 #include "ra_classic_assets.h"
 
@@ -81,6 +84,7 @@ static void st_out(st_t *st, const char *fmt, ...)
     va_end(ap);
 }
 
+static int obj_shown(lv_obj_t *o);
 static int st_check(st_t *st, int cond, const char *fmt, ...)
 {
     st->checks++;
@@ -1224,6 +1228,43 @@ static void step_chapter_switch_unmatched(st_t *st, const app_opts_t *base)
 
     st_shot(st, app, "14_chapter_resume");
 
+    /* Feedback 7: a tap never changes the play state, also right after a
+     * chapter switch (one rule in the seek path). Paused here: a tap seeks
+     * and stays paused; then playing, across another switch, a tap seeks
+     * and keeps playing. */
+    {
+        int tgt = -1;
+        for(int k = ch->sentence_count - 1; k >= 0 && tgt < 0; k--)
+            if(ch->sentence_cue[k] >= 0 && k != (int)app_state(app)->active_sentence) tgt = k;
+        if(st_check(st, tgt >= 0 && app_state(app)->playing == 0, "a narrated sentence to tap, paused after the switch")) {
+            int32_t sk0 = mock_backend_seek_count(app_backend(app));
+            ra_ui_on_tap_sentence(ui, tgt);
+            advance_ms(st, app, 600);
+            st_check(st, mock_backend_seek_count(app_backend(app)) == sk0 + 1 && app_state(app)->playing == 0 &&
+                         app_state(app)->active_sentence == tgt,
+                     "paused + tap after a chapter switch: seeks to %d and stays paused (playing %d, active %d)", tgt,
+                     app_state(app)->playing, (int)app_state(app)->active_sentence);
+        }
+        do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "play before the next switch");
+        advance_ms(st, app, 200);
+        int other = back_to == 0 ? 1 : 0;
+        if(app_switch_chapter(app, other) == 0) {
+            advance_ms(st, app, 200);
+            ui = app_ui_mut(app);
+            ch = ch_of(app);
+            int was = app_state(app)->playing;
+            int tgt2 = -1;
+            for(int k = ch->sentence_count - 1; k >= 0 && tgt2 < 0; k--)
+                if(ch->sentence_cue[k] >= 0 && k != (int)app_state(app)->active_sentence) tgt2 = k;
+            if(st_check(st, tgt2 >= 0, "a narrated sentence in chapter %d", other)) {
+                ra_ui_on_tap_sentence(ui, tgt2);
+                advance_ms(st, app, 600);
+                st_check(st, app_state(app)->playing == was && was == 1,
+                         "playing + tap after a chapter switch: keeps playing (was %d, now %d)", was, app_state(app)->playing);
+            }
+        }
+    }
+
     st_step_end(st, id, fb, app,
                 "chapter %s -> %s: seek requested=%d actual=%d ms (start); un-narrated tap: seek delta=%d%s; back -> %s: seek requested=%d actual=%d ms (resume %d ms)",
                 old_id, meta_t->id, (int)exp_start, (int)exp_start, unmatched_seek_delta,
@@ -1541,8 +1582,9 @@ static void step_library(st_t *st, const app_opts_t *base)
 
     /* Play a little, then return to Library through the chrome Library button. */
     ra_ui_t *ui = (ra_ui_t *)app_ui(app);
-    st_check(st, ui == NULL || (ra_ui_chrome_library(ui) == NULL && ra_ui_button(ui, RA_UI_BTN_LIBRARY) == NULL),
-             "no on-screen Library button: the left-edge swipe goes back");
+    st_check(st, ui == NULL || (ra_ui_chrome_library(ui) != NULL && ra_ui_button(ui, RA_UI_BTN_LIBRARY) == ra_ui_chrome_library(ui) &&
+                                !obj_shown(ra_ui_chrome_library(ui))),
+             "Library is a drawer row (feedback 6), not on the page: the left-edge swipe or the drawer goes back");
     if(ui != NULL) {
         do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "library reader play (key)");
         advance_ms(st, app, 3200);
@@ -1829,7 +1871,8 @@ static void step_theme(st_t *st, const app_opts_t *base)
     st_check(st, th_text_is(other, D->ink_body), "dark inactive body text colour");
     st_check(st, ra_ui_strip_state(ui) == RA_UI_STRIP_FOLLOWING && ra_ui_strip_a_icon(ui) == RA_ICON_PAUSE,
              "dark state bar: following, playing (its dot is drawn from the theme at draw time)");
-    st_check(st, ra_ui_chrome_library(ui) == NULL, "dark drawer: no '< Library' button");
+    st_check(st, ra_ui_chrome_library(ui) != NULL && !obj_shown(ra_ui_chrome_library(ui)),
+             "dark: the Library row lives in the closed drawer, nothing on the page");
     st_check(st, ra_ui_layout_overflow_px(ui) == 0, "dark page must not overflow");
     st_shot(st, app, "24_theme_reader_dark");
 
@@ -2490,7 +2533,8 @@ static void step_figures(st_t *st, const app_opts_t *base)
     st_check(st, fset != NULL && figbtn != NULL, "Library Settings must show the Figures setting");
     st_check(st, figbtn && lv_obj_has_state(figbtn, LV_STATE_CHECKED), "Figures 'On' selected by default");
     if(figbtn) lv_obj_update_layout(figbtn);
-    st_check(st, figbtn != NULL && lv_obj_get_width(figbtn) >= 44 && lv_obj_get_height(figbtn) >= 44,
+    st_check(st, figbtn != NULL && lv_obj_get_width(figbtn) >= 44 &&
+                 lv_obj_get_height(figbtn) + 2 * (figbtn->spec_attr ? figbtn->spec_attr->ext_click_pad : 0) >= 44,
              "Figures segment must be a 44 px target");
     if(fset) do_click(st, ra_setpanel_back(fset), "Settings Back");
     st_check(st, ra_library_overflow_px(lib) == 0, "Library must not overflow (%d)", ra_library_overflow_px(lib));
@@ -3205,6 +3249,7 @@ static void step_rich_text(st_t *st, const app_opts_t *base)
         st_check(st, wn && lv_obj_get_style_pad_left(wn, LV_PART_MAIN) > RA_UI_SENT_PAD_H + RA_RICH_INDENT_QUOTE,
                  "stacked cell inset by its column");
         st_check(st, s_season > 0 && ra_ui_figure_slot(ui, s_season - 1) >= 0, "a figure row of the whole table before it");
+        if(s_log >= 0) fg_show_sentence(st, app, s_log);
         st_check(st, s_log >= 0 && ra_ui_sentence_widget(ui, s_log) != NULL &&
                  lv_obj_get_style_text_font(ra_ui_sentence_widget(ui, s_log), LV_PART_MAIN) == ra_font_head,
                  "<h2> from the host packer drawn as a heading");
@@ -3387,11 +3432,18 @@ static void sw_check_targets(st_t *st, lv_obj_t **t, const char **names, int n, 
     (void)unused;
     for(int i = 0; i < n; i++) {
         if(t[i] == NULL) { st_check(st, 0, "target %s missing", names[i]); continue; }
+        if(lv_obj_has_flag(t[i], LV_OBJ_FLAG_HIDDEN)) continue;    /* not a target (Settings closes by a swipe) */
         lv_obj_update_layout(t[i]);
-        int w = lv_obj_get_width(t[i]), h = lv_obj_get_height(t[i]);
+        /* the hit box: the body and its extended click area (a 32 px
+         * segment in a 36 px track reaches 44) */
+        int pad = t[i]->spec_attr ? t[i]->spec_attr->ext_click_pad : 0;
+        int w = lv_obj_get_width(t[i]) + 2 * pad, h = lv_obj_get_height(t[i]) + 2 * pad;
         st_check(st, w >= 44 && h >= 44, "%s must be >= 44x44 (is %dx%d)", names[i], w, h);
         for(int j = 0; j < i; j++) {
             if(t[j] == NULL) continue;
+            /* the segments of one segmented control abut by design */
+            if(ra_comp_is_segment(t[i]) && ra_comp_is_segment(t[j]) && lv_obj_get_parent(t[i]) == lv_obj_get_parent(t[j]))
+                continue;
             int g = sw_gap(t[i], t[j]);
             st_check(st, g >= RA_UI_TARGET_GAP, "%s and %s must be >= %d px apart (gap %d)", names[i], names[j],
                      RA_UI_TARGET_GAP, g);
@@ -3487,8 +3539,18 @@ static void step_swipes(st_t *st, const app_opts_t *base)
                      "state bar touch is 0..240 x 412..432 (got %d..%d x %d..%d)", (int)ba.x1, (int)ba.x2 + 1,
                      (int)ba.y1, (int)ba.y2 + 1);
         }
-        st_check(st, ra_ui_button(ui, RA_UI_BTN_FOLLOW) == bar && ra_ui_button(ui, RA_UI_BTN_STRIP) == bar,
-                 "Follow and the strip id are the state bar");
+        /* feedback 4: Follow and the strip id are the floating pill (the
+         * paper under it, 412..432, still opens the drawer) */
+        lv_obj_t *pill = ra_ui_button(ui, RA_UI_BTN_STRIP);
+        lv_area_t pa = { 0 };
+        if(pill) {
+            lv_obj_update_layout(pill);
+            lv_obj_get_coords(pill, &pa);
+        }
+        st_check(st, pill != NULL && ra_ui_button(ui, RA_UI_BTN_FOLLOW) == pill && pill != bar &&
+                     pa.y1 == RA_UI_PILL_Y && lv_area_get_height(&pa) == RA_PILL_H && LV_ABS(pa.x1 + pa.x2 - (RA_UI_W - 1)) <= 1 &&
+                     ra_comp_pill_kind(pill) >= 0,
+                 "Follow and the strip id are the floating status pill (centred, %d..%d)", (int)pa.y1, (int)pa.y2 + 1);
         lv_obj_t *sheet = ra_ui_sheet(ui);
         st_check(st, sheet && lv_obj_has_flag(sheet, LV_OBJ_FLAG_HIDDEN) && !ra_ui_sheet_open(ui), "the drawer is closed at rest");
         lv_obj_t *ctl[] = { ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE), ra_ui_button(ui, RA_UI_BTN_BOOKMARK_LIST),
@@ -3534,19 +3596,24 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     st_check(st, app_state(app)->playing == 0, "the state bar never plays or pauses by itself");
     {
         lv_obj_t *rows[] = { ra_ui_button(ui, RA_UI_BTN_DRAWER_TOGGLE), ra_ui_button(ui, RA_UI_BTN_BOOKMARK_LIST),
-                             ra_ui_button(ui, RA_UI_BTN_SEARCH) };
-        const char *nm[] = { "Contents", "Bookmarks", "Search" };
-        for(int i = 0; i < 3; i++) {
+                             ra_ui_button(ui, RA_UI_BTN_SEARCH), ra_ui_button(ui, RA_UI_BTN_LIBRARY),
+                             ra_ui_button(ui, RA_UI_BTN_SETTINGS) };
+        const char *nm[] = { "Contents", "Bookmarks", "Search", "Library", "Settings" };
+        for(int i = 0; i < 5; i++) {
+            if(!st_check(st, rows[i] != NULL && obj_shown(rows[i]), "the drawer has a %s row (feedback 6)", nm[i])) continue;
             lv_obj_update_layout(rows[i]);
             st_check(st, lv_obj_get_width(rows[i]) >= 44 && lv_obj_get_height(rows[i]) >= 44, "%s is >= 44x44", nm[i]);
             for(int j = 0; j < i; j++) st_check(st, sw_gap(rows[i], rows[j]) >= 0, "%s and %s never overlap", nm[i], nm[j]);
         }
         lv_area_t pa;
         lv_obj_get_coords(rows[2], &pa);
-        st_check(st, pa.y1 == 376 && pa.y2 == 419, "Search row is 376..420 (got %d..%d)", (int)pa.y1, (int)pa.y2 + 1);
-        st_check(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) == NULL && ra_ui_button(ui, RA_UI_BTN_LIBRARY) == NULL &&
-                     ra_ui_button(ui, RA_UI_BTN_SETTINGS) == NULL,
-                 "no Play row, Library button or gear in the drawer (the key and the edge swipes do those)");
+        st_check(st, pa.y1 == RA_UI_SHEET_ROW_Y + 2 * RA_UI_SHEET_ROW_H && pa.y2 == pa.y1 + RA_UI_SHEET_ROW_H - 1,
+                 "Search row is the third 44 px row (got %d..%d)", (int)pa.y1, (int)pa.y2 + 1);
+        if(rows[4]) {
+            lv_obj_get_coords(rows[4], &pa);
+            st_check(st, pa.y2 < RA_UI_H, "the Settings row ends on screen (%d)", (int)pa.y2 + 1);
+        }
+        st_check(st, ra_ui_button(ui, RA_UI_BTN_PLAY_PAUSE) == NULL, "no Play row in the drawer (the key does that)");
     }
     st_shot(st, app, "40_drawer_open");
     do_cmd(st, ui, RA_UI_BTN_PLAY_PAUSE, "the play/pause key with the drawer open");
@@ -3568,6 +3635,21 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     st_check(st, ra_ui_sheet_open(ui), "the drawer opens again");
     advance_ms(st, app, RA_UI_SHEET_IDLE_MS + 500);
     st_check(st, !ra_ui_sheet_open(ui) && app_state(app)->playing == 1, "6 s without a touch closes the drawer");
+    /* Feedback 6: the drawer's Settings row opens Settings (played), and its
+     * Back returns to the page. */
+    ptr_tap(app, 120, 428);
+    advance_ms(st, app, 400);
+    if(st_check(st, ra_ui_sheet_open(ui), "the drawer opens for its Settings row")) {
+        lv_area_t ga;
+        lv_obj_get_coords(ra_ui_button(ui, RA_UI_BTN_SETTINGS), &ga);
+        ptr_tap(app, 120, (ga.y1 + ga.y2) / 2);
+        advance_ms(st, app, 600);
+        st_check(st, ra_ui_settings_open(ui) && !ra_ui_sheet_open(ui) && app_state(app)->playing == 1,
+                 "the drawer's Settings row opens Settings and closes the drawer, play state kept");
+        do_cmd(st, ui, RA_UI_BTN_SETTINGS_DONE, "Settings Back");
+        advance_ms(st, app, 600);
+        st_check(st, !ra_ui_settings_open(ui), "Settings Back returns to the page");
+    }
 
     /* 3. F12: sideways swipes on the text do nothing while narration plays
      * (no pages, both recognisers), never seek and never leave the reader;
@@ -3755,7 +3837,7 @@ static void step_swipes(st_t *st, const app_opts_t *base)
     st_check(st, ra_ui_sheet_open(ui), "fast swipe up from the bottom edge opens the drawer");
     st_check(st, app_state(app)->playing == playing0, "nothing toggles at the start of a swipe");
     st_shot(st, app, "42_swipe_up_drawer");
-    ptr_tap(app, 120, 310);                        /* the Contents row */
+    ptr_tap(app, 120, RA_UI_SHEET_ROW_Y + 22);                        /* the Contents row */
     advance_ms(st, app, 400);
     st_check(st, ra_ui_drawer_open(ui) && !ra_ui_sheet_open(ui), "the drawer's Contents row opens Contents");
     do_click(st, ra_ui_button(ui, RA_UI_BTN_DRAWER_DONE), "Contents Back");
@@ -3809,7 +3891,9 @@ static void step_swipes(st_t *st, const app_opts_t *base)
             lv_area_t a;
             if(all[i] == NULL) continue;
             lv_obj_get_coords(all[i], &a);
-            st_check(st, a.x1 >= 0 && a.x2 < RA_UI_W && a.y2 < RA_UI_H, "%s must lie on screen", an[i]);
+            /* the rows scroll under the header: on screen within the scroll */
+            st_check(st, a.x1 >= 0 && a.x2 < RA_UI_W && a.y2 < RA_UI_H + ra_setpanel_scroll_y(ra_ui_settings_panel(ui)) +
+                         ra_setpanel_scroll_max(ra_ui_settings_panel(ui)), "%s must lie on screen", an[i]);
         }
     }
     const char *cfg = app_settings_path(app);
@@ -4119,7 +4203,7 @@ static void step_contents_figures(st_t *st, const app_opts_t *base)
             ra_ui_t *ui = ui_of(app);
             SWIPE_FAST(app, 120, RA_UI_H - 6, 120, RA_UI_H - 120);
             advance_ms(st, app, 400);
-            ptr_tap(app, 120, 310);                /* the drawer's Contents row */
+            ptr_tap(app, 120, RA_UI_SHEET_ROW_Y + 22);                /* the drawer's Contents row */
             advance_ms(st, app, 400);
             st_check(st, ra_ui_drawer_open(ui), "swipe up, then Contents, opens Contents (plain book)");
             st_check(st, ra_ui_figure_row_count(ui) == 0 && cf_label_prefix(ra_ui_root(ui), "Figures") == NULL,
@@ -4152,7 +4236,7 @@ static void step_contents_figures(st_t *st, const app_opts_t *base)
                 const char *t = th_button_text(ra_setpanel_segment(ra_ui_settings_panel(ui), k));
                 if(strcmp(t, "Animated") == 0 || strcmp(t, "Still") == 0) echo_rows++;
             }
-            st_check(st, echo_rows == 0 && cf_label_prefix(ra_ui_root(ui), "Play key") == NULL && RA_SETPANEL_SEGS == 21,
+            st_check(st, echo_rows == 0 && cf_label_prefix(ra_ui_root(ui), "Play key") == NULL && RA_SETPANEL_SEGS == 25,
                      "Settings has no key-press-at-screen-edge row (%d segments, %d echo)", RA_SETPANEL_SEGS, echo_rows);
             ra_ui_set_settings_open(ui, 0);
             advance_ms(st, app, 40);
@@ -4636,6 +4720,10 @@ static int pol_collect(lv_obj_t *o, lv_obj_t **out, int n)
 static void pol_hit_area(lv_obj_t *o, lv_area_t *a)
 {
     lv_obj_get_coords(o, a);
+    /* the extended click area takes touches too (a 32 px segment in its
+     * 36 px track, the 40 px pill: 44 and 48 px to the finger) */
+    int32_t pad = o->spec_attr ? o->spec_attr->ext_click_pad : 0;
+    if(pad > 0) lv_area_increase(a, pad, pad);
     if(!lv_obj_has_flag(o, LV_OBJ_FLAG_ADV_HITTEST)) return;
     lv_area_t c = *a;
     int32_t y1 = -1, y2 = -1;
@@ -4680,6 +4768,14 @@ static void pol_targets(st_t *st, lv_obj_t *root, const char *what)
              * other control, the top bar's included, keep 8 px. */
             int ri = pol_is_row(t[i]), rj = pol_is_row(t[j]);
             if(ri && rj) continue;
+            /* the segments of one control abut by design (components.md 3.5);
+             * the floating pill lies over the text column it serves */
+            if(ra_comp_is_segment(t[i]) && ra_comp_is_segment(t[j]) && lv_obj_get_parent(t[i]) == lv_obj_get_parent(t[j]))
+                continue;
+            if(ra_comp_pill_kind(t[i]) >= 0 || ra_comp_pill_kind(t[j]) >= 0) {
+                lv_area_t x;
+                if(lv_area_intersect(&x, &a, &b)) continue;
+            }
             int g = pol_gap(&a, &b);
             if(!st_check(st, g >= RA_UI_TARGET_GAP, "%s: targets at %d,%d and %d,%d are %d px apart (< %d)", what,
                          (int)a.x1, (int)a.y1, (int)b.x1, (int)b.y1, g, RA_UI_TARGET_GAP)) bad++;
@@ -4817,6 +4913,9 @@ static lv_obj_t *pol_find_cover(lv_obj_t *o, uint32_t fill)
 static int pol_idle_areas(st_t *st, app_t *app, int ms)
 {
     ui_settle(st, app);          /* F12: a follow glide is a change, then idle */
+    /* the scroll thumb's 1 s hold and fade belong to the scroll before */
+    ra_ui_t *iu = ui_of(app);
+    for(int i = 0; i < 15 && iu && ra_comp_scroll_thumb_opa(ra_ui_scrollbar(iu)) > 0; i++) advance_ms(st, app, 100);
     lv_refr_now(NULL);
     memset(&s_inv, 0, sizeof(s_inv));
     s_inv.on = 1;
@@ -4984,10 +5083,14 @@ static void pol_reader_matrix(st_t *st, app_t *app, const char *tn, const char *
         /* Rev 4: the state bar is the one target at the bottom (an edge
          * zone, 0..240 x 412..432); a press on it has no look of its own,
          * the drawer's motion is the feedback. */
-        lv_point_t bp = { 150, RA_UI_STRIP_Y + 10 };
+        lv_point_t bp = { 20, RA_UI_STRIP_Y + 14 };
         lv_obj_t *hb = lv_indev_search_obj(lv_screen_active(), &bp);
-        lv_obj_t *sb = ra_ui_button(ui, RA_UI_BTN_FOLLOW);
-        st_check(st, hb == sb, "the hit at the bottom edge is the state bar (%s %s)", tn, fn);
+        st_check(st, hb == ra_ui_state_bar(ui), "the hit at the bottom edge is the state bar (%s %s)", tn, fn);
+        lv_point_t pp = { RA_UI_W / 2, RA_UI_PILL_Y + RA_PILL_H / 2 };
+        lv_obj_t *hp = lv_indev_search_obj(lv_screen_active(), &pp);
+        st_check(st, hp != NULL && (hp == ra_ui_button(ui, RA_UI_BTN_FOLLOW) || lv_obj_get_parent(hp) == ra_ui_button(ui, RA_UI_BTN_FOLLOW) ||
+                                    lv_obj_get_parent(lv_obj_get_parent(hp)) == ra_ui_button(ui, RA_UI_BTN_FOLLOW)),
+                 "the hit on the floating pill is the pill (%s %s)", tn, fn);
     }
     /* The drawer open, then a press on its Contents row: the well. */
     ptr_tap(app, 120, 428);
@@ -4995,7 +5098,7 @@ static void pol_reader_matrix(st_t *st, app_t *app, const char *tn, const char *
     snprintf(nm, sizeof(nm), "76_reader_drawer%s%s_%s", fn[0] ? "_" : "", fn, tn);
     st_shot(st, app, nm);
     snprintf(nm, sizeof(nm), "76_reader_pressed_contents%s%s_%s", fn[0] ? "_" : "", fn, tn);
-    pol_pressed_shot(st, app, 120, 310, nm);
+    pol_pressed_shot(st, app, 120, RA_UI_SHEET_ROW_Y + 22, nm);
     snprintf(nm, sizeof(nm), "76_reader_pressed_play%s%s_%s", fn[0] ? "_" : "", fn, tn);
     pol_pressed_shot(st, app, 120, 398, nm);
     ra_ui_set_sheet_open(ui, 0);
@@ -5678,33 +5781,48 @@ static void step_polish(st_t *st, const app_opts_t *base)
         }
     }
 
-    /* Settings: the section 9 table, built exactly (spec and build agree). */
+    /* Settings (feedback 5, components.md 4): each setting is a heading on
+     * its own line, then a full-width segmented control (16..224) under it;
+     * segments split the track evenly, 32 tall in the 36 px track (44 to the
+     * finger), groups 76 px apart. */
     {
-        static const struct { int id, x, y, w; } want[] = {
-            { RA_UI_BTN_SET_LIGHT, 66, 52, 46 },       { RA_UI_BTN_SET_DARK, 120, 52, 46 },
-            { RA_UI_BTN_SET_CLASSIC, 174, 52, 58 },
-            { RA_UI_BTN_SET_FONT_VIBES, 84, 106, 70 }, { RA_UI_BTN_SET_FONT_INTER, 162, 106, 70 },
-            { RA_UI_BTN_SET_SPEED_HALF, 84, 160, 44 }, { RA_UI_BTN_SET_SPEED_1X, 136, 160, 44 },
-            { RA_UI_BTN_SET_SPEED_2X, 188, 160, 44 },  { RA_UI_BTN_SET_FIG_ON, 84, 214, 70 },
-            { RA_UI_BTN_SET_FIG_OFF, 162, 214, 70 },   { RA_UI_BTN_SET_SLEEP_OFF, 84, 268, 70 },
-            { RA_UI_BTN_SET_SLEEP_15, 162, 268, 70 },  { RA_UI_BTN_SET_SLEEP_30, 84, 320, 70 },
-            { RA_UI_BTN_SET_SLEEP_60, 162, 320, 70 },
+        static const int groups[][5] = {
+            { RA_UI_BTN_SET_LIGHT, RA_UI_BTN_SET_DARK, RA_UI_BTN_SET_AUTO, RA_UI_BTN_SET_CLASSIC, -1 },
+            { RA_UI_BTN_SET_ACCENT_BLUE, RA_UI_BTN_SET_ACCENT_TEAL, RA_UI_BTN_SET_ACCENT_INDIGO, -1, -1 },
+            { RA_UI_BTN_SET_FONT_VIBES, RA_UI_BTN_SET_FONT_INTER, -1, -1, -1 },
+            { RA_UI_BTN_SET_SPEED_HALF, RA_UI_BTN_SET_SPEED_1X, RA_UI_BTN_SET_SPEED_2X, -1, -1 },
+            { RA_UI_BTN_SET_SLEEP_OFF, RA_UI_BTN_SET_SLEEP_15, RA_UI_BTN_SET_SLEEP_30, RA_UI_BTN_SET_SLEEP_60, -1 },
+            { RA_UI_BTN_SET_FIG_ON, RA_UI_BTN_SET_FIG_OFF, -1, -1, -1 },
+            { RA_UI_BTN_SET_TRANS_SLIDE, RA_UI_BTN_SET_TRANS_INSTANT, -1, -1, -1 },
+            { RA_UI_BTN_SET_WORDS_ON, RA_UI_BTN_SET_WORDS_OFF, -1, -1, -1 },
         };
         ra_ui_set_settings_open(ui, 1);
         advance_ms(st, app, 40);
         lv_obj_update_layout(lv_screen_active());
-        int bad = 0;
-        for(unsigned k = 0; k < sizeof(want) / sizeof(want[0]); k++) {
-            lv_obj_t *b = ra_ui_button(ui, want[k].id);
-            lv_area_t a;
-            if(b) lv_obj_get_coords(b, &a);
-            if(!st_check(st, b && a.x1 == want[k].x && a.y1 == want[k].y && lv_area_get_width(&a) == want[k].w &&
-                             lv_area_get_height(&a) == 44,
-                         "Settings segment %d at %d,%d %dx44 (got %d,%d %dx%d)", want[k].id, want[k].x, want[k].y, want[k].w,
-                         b ? (int)a.x1 : -1, b ? (int)a.y1 : -1, b ? (int)lv_area_get_width(&a) : 0,
-                         b ? (int)lv_area_get_height(&a) : 0)) bad++;
+        int bad = 0, want[sizeof(groups) / sizeof(groups[0])];
+        (void)want;
+        int32_t prev_y = -1000;
+        for(unsigned g = 0; g < sizeof(groups) / sizeof(groups[0]); g++) {
+            int n = 0;
+            while(n < 5 && groups[g][n] >= 0) n++;
+            int32_t gy = -1;
+            for(int k = 0; k < n; k++) {
+                lv_obj_t *b = ra_ui_button(ui, groups[g][k]);
+                lv_area_t a = { 0 };
+                if(b) lv_obj_get_coords(b, &a);
+                int x1 = 18 + 204 * k / n, x2 = 18 + 204 * (k + 1) / n;
+                if(k == 0) gy = a.y1;
+                if(!st_check(st, b && a.x1 == x1 && a.x2 + 1 == x2 && lv_area_get_height(&a) == 32 && a.y1 == gy &&
+                                 ra_comp_is_segment(b) && b->spec_attr && b->spec_attr->ext_click_pad == 6,
+                             "Settings group %u segment %d spans %d..%d x 32 under its heading (got %d..%d x %d at y %d)", g, k,
+                             x1, x2, b ? (int)a.x1 : -1, b ? (int)a.x2 + 1 : -1, b ? (int)lv_area_get_height(&a) : 0,
+                             b ? (int)a.y1 : -1)) bad++;
+            }
+            if(!st_check(st, g == 0 || gy - prev_y == RA_COMP_SEG_PITCH, "Settings groups %d px apart (got %d)",
+                         RA_COMP_SEG_PITCH, (int)(gy - prev_y))) bad++;
+            prev_y = gy;
         }
-        st_out(st, "    Settings table: 14 segments, %d off the spec", bad);
+        st_out(st, "    Settings: 8 headed full-width groups, %d off the spec", bad);
 
         /* MISFIRE: a drift that goes out 30 px and comes back before the
          * release is a drift, not a tap: Dark is not chosen (no full-screen
@@ -6662,7 +6780,9 @@ static int tr_check_frame(st_t *st, const char *mid, const char *rest, const cha
             ef |= ((((base_f >> (8 * c)) & 255) * (uint32_t)(255 - dim) / 255) << (8 * c));
         }
         if(tr_lum(en) >= 60)
-            st_check(st, tr_lum(pn) * 10 <= tr_lum(en) * 8 && tr_lum(pf) + 8 >= tr_lum(ef),
+            /* components.md E3: the edge shadow is softer than rev 2's (Light
+             * at 116/255 of the Dark strength): >= 6 % off next to the edge */
+            st_check(st, tr_lum(pn) * 100 <= tr_lum(en) * 94 && tr_lum(pf) + 8 >= tr_lum(ef),
                      "%s: shadow strip next to the edge (lum %d of %d) and gone %d px in (lum %d of %d)",
                      what, tr_lum(pn), tr_lum(en), RA_TR_SHADOW_PX + 1, tr_lum(pf), tr_lum(ef));
     }
@@ -6760,8 +6880,8 @@ static void step_transitions(st_t *st, const app_opts_t *base)
             lv_obj_update_layout(sl);
             lv_obj_get_coords(sl, &a);
             lv_obj_get_coords(in, &b);
-            st_check(st, a.y1 == 374 && a.y2 == 417 && a.x1 == 84 && b.x1 == 162 && lv_area_get_width(&a) == 70,
-                     "Transitions row is 84..154 | 162..232 x 374..418 (got %d..%d x %d..%d)", (int)a.x1, (int)a.x2 + 1,
+            st_check(st, a.y1 == b.y1 && a.x1 == 18 && b.x1 == 120 && lv_area_get_width(&a) == 102 && lv_area_get_height(&a) == 32,
+                     "Transitions row is 18..120 | 120..222 x 32 (got %d..%d x %d..%d)", (int)a.x1, (int)a.x2 + 1,
                      (int)a.y1, (int)a.y2 + 1);
         }
         lv_obj_t *lab = cf_label_prefix(ra_setpanel_root(sp), "Motion");
@@ -6928,10 +7048,13 @@ static void step_transitions(st_t *st, const app_opts_t *base)
         env.alloc = tr_fail_alloc;
         ra_trans_set_env(&env);
         uint32_t no_mem0 = ra_trans_count(RA_TR_OUT_NO_MEM);
+        uint32_t why_mem0 = ra_trans_why_count(RA_TR_WHY_NO_MEM);
         int travel = e->kind == RA_TR_LIBRARY ? 100 : 150;
         tr_press_move(app, e, travel, 8, 16);
         st_check(st, !ra_trans_active() && ra_trans_count(RA_TR_OUT_NO_MEM) == no_mem0 + 1 && ra_trans_bytes_held() == 0,
                  "%s alloc failure: no overlay, nothing held (outcome %d)", e->name, ra_trans_last()->outcome);
+        st_check(st, ra_trans_why_count(RA_TR_WHY_NO_MEM) == why_mem0 + 1, "%s alloc failure names itself once: RATRANS reason=no_mem (%u)",
+                 e->name, (unsigned)(ra_trans_why_count(RA_TR_WHY_NO_MEM) - why_mem0));
         tr_hold_release(app, e, travel, 0);
         st_check(st, tr_dest_open(app, e->kind), "%s alloc failure: the release still switches instantly", e->name);
         ra_trans_set_env(&env0);
@@ -6949,6 +7072,8 @@ static void step_transitions(st_t *st, const app_opts_t *base)
         tr_press_move(app, e, 150, 8, 16);
         st_check(st, !ra_trans_active() && ra_trans_last()->outcome == RA_TR_OUT_LOW_LEAD,
                  "low lead at the start: no overlay (outcome %d)", ra_trans_last()->outcome);
+        st_check(st, ra_trans_last_why() == RA_TR_WHY_LEAD, "low lead names itself: RATRANS reason=%s",
+                 ra_trans_why_name(ra_trans_last_why()));
         tr_hold_release(app, e, 150, 0);
         st_check(st, ra_ui_settings_open(ui), "low lead at the start: Settings opens instantly");
         /* b. drops mid-drag: snapped at once, the release decides instantly. */
@@ -7542,7 +7667,9 @@ static void sb_check_slide(st_t *st, const sb_shot_t *s, int ymax, const char *w
                 }
                 if(floor_ok) continue;
             }
-            if(!ep_near(got, want, 14)) {
+            /* the fade strips' progressive blur is redone per render band
+             * in the 16-bit snapshot: up to 20 per channel there */
+            if(!ep_near(got, want, mov ? 20 : 14)) {
                 if(bad < 3) st_out(st, "    %s: (%d,%d) %s got %06x want %06x", what, x, y, mov ? "moving" : "under",
                                    (unsigned)got, (unsigned)want);
                 bad++;
@@ -8272,8 +8399,8 @@ static void step_landscape(st_t *st, const app_opts_t *base)
         lv_obj_t *seg = ra_ui_button(ui, RA_UI_BTN_SET_ORIENT_PORTRAIT);
         lv_area_t a;
         lv_obj_get_coords(seg, &a);
-        st_check(st, a.x1 == 72 && lv_area_get_width(&a) == 72 && a.y1 >= RA_W_BAR_H && a.y2 < RA_UI_H,
-                 "Orientation Portrait segment 72..144, on screen at the end of the rows (%d,%d..%d)", (int)a.x1,
+        st_check(st, a.x1 > 18 && a.x2 < 222 && lv_area_get_width(&a) >= 60 && a.y1 >= RA_COMP_HEADER_H && a.y2 < RA_UI_H,
+                 "Orientation Portrait segment in the full-width track, on screen at the end of the rows (%d,%d..%d)", (int)a.x1,
                  (int)a.y1, (int)a.y2);
         st_shot(st, app, "9x_settings_orientation_light");
         land_tap(st, app, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
@@ -8372,7 +8499,7 @@ static void step_scroll(st_t *st, const app_opts_t *base)
     st_out(st, "    column: %d rows, %d px, scroll max %d, %d row labels", ch->sentence_count, (int)ra_ui_column_h(ui), (int)max,
            ra_ui_row_objects(ui));
     st_check(st, max >= 80, "the fixture chapter scrolls (max %d; Rev 4 shows 400 px of it)", (int)max);
-    st_check(st, lv_obj_is_visible(ra_ui_scrollbar(ui)), "the scroll position bar shows");
+    st_check(st, !lv_obj_is_visible(ra_ui_scrollbar(ui)), "the scroll thumb hides at rest");
 
     /* 1. Slow drag: the column tracks the finger read by read; the release
      *    carries no speed, so it stops where the finger left it. */
@@ -8401,6 +8528,28 @@ static void step_scroll(st_t *st, const app_opts_t *base)
                  "slow drag: 100 px up scrolls %d px and stops there", (int)(ra_ui_scroll_y(ui) - y0));
         st_check(st, mock_backend_seek_count(app_backend(app)) == seeks, "a drag never seeks");
         st_shot(st, app, "95_scroll_dragged_light");
+        /* the scroll thumb shows under the finger, holds 1 s, fades out by
+         * 1.2 s; the edge strips blurred the moving text (real pointer) */
+        {
+            lv_obj_t *th = ra_ui_scrollbar(ui);
+            lv_area_t ta;
+            lv_obj_update_layout(th);
+            lv_obj_get_coords(th, &ta);
+            int opa0 = ra_comp_scroll_thumb_opa(th);
+            st_check(st, lv_obj_is_visible(th) && opa0 > 0 && lv_area_get_width(&ta) == 4 && ta.x1 == RA_UI_SCROLLBAR_X &&
+                         ta.y1 >= RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP &&
+                         ta.y2 < RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H - RA_UI_FADE_BOTTOM,
+                     "scroll thumb: shown after a drag (opa %d, %d..%d x %d..%d)", opa0, (int)ta.x1, (int)ta.x2 + 1,
+                     (int)ta.y1, (int)ta.y2 + 1);
+            advance_ms(st, app, 900);
+            st_check(st, ra_comp_scroll_thumb_opa(th) == opa0, "scroll thumb: held for 1 s");
+            advance_ms(st, app, 400);
+            st_check(st, !lv_obj_is_visible(th) && ra_comp_scroll_thumb_opa(th) == 0, "scroll thumb: faded out after 1.2 s");
+            const ra_comp_blur_stats_t *bs = ra_comp_blur_stats();
+            st_out(st, "    edge blur: %u passes, %u px, last %u us, max %u us", (unsigned)bs->passes, (unsigned)bs->px,
+                   (unsigned)bs->last_us, (unsigned)bs->max_us);
+            st_check(st, bs->passes > 0 && bs->px > 0, "the edge strips blur the text under them (%u passes)", (unsigned)bs->passes);
+        }
     }
 
     /* 2. Fling: a quick flick keeps going, slows and stops by itself. */
@@ -9240,7 +9389,7 @@ static void step_search(st_t *st, const app_opts_t *base)
  * and turns it off. Goldens light + dark.
  * ======================================================================== */
 
-static struct { int on, areas, tall, outside; lv_area_t box; } s_wd;
+static struct { int on, areas, tall, outside; lv_area_t box; lv_obj_t *edges; } s_wd;
 
 static void wd_invalidate_cb(lv_event_t *e)
 {
@@ -9248,6 +9397,11 @@ static void wd_invalidate_cb(lv_event_t *e)
     const lv_area_t *a = lv_event_get_param(e);
     if(a == NULL || (a->x1 == 0 && a->x2 == 0 && a->y1 == 0)) return;
     if(a->y2 < RA_UI_TEXT_COL_Y || a->y1 >= RA_UI_TEXT_COL_Y + RA_UI_TEXT_COL_H) return;   /* chrome */
+    /* a fade strip redrawn whole (its blur reads the text under it) */
+    lv_area_t st0, st1;
+    if(s_wd.edges && ra_comp_edges_strips(s_wd.edges, &st0, &st1) &&
+       (lv_area_is_in(a, &st0, 0) || lv_area_is_in(a, &st1, 0))) return;
+    if(getenv("RA_WD_DEBUG")) printf("WD area %d,%d..%d,%d\n", (int)a->x1, (int)a->y1, (int)a->x2, (int)a->y2);
     s_wd.areas++;
     if(lv_area_get_height(a) > RA_UI_WORD_BAR_H) s_wd.tall++;
     if(a->x1 < s_wd.box.x1 || a->x2 > s_wd.box.x2 || a->y1 < s_wd.box.y1 || a->y2 > s_wd.box.y2) s_wd.outside++;
@@ -9439,6 +9593,7 @@ static void step_words(st_t *st, const app_opts_t *base)
         ra_ui_word_area(ui, &a0);
         int w_before = ra_ui_word_index(ui);
         memset(&s_wd, 0, sizeof(s_wd));
+        s_wd.edges = ra_ui_edges(ui);
         /* The next word's strip: from its letter pos, on its line. */
         uint32_t b0 = 0, b1 = 0;
         ra_word_span(t0, 5, &b0, &b1);
@@ -9461,10 +9616,13 @@ static void step_words(st_t *st, const app_opts_t *base)
         st_out(st, "    word change frame: %.2f ms host (advance + redraw)", (double)(r1 - r0) / 1000.0);
         mock_backend_set_playing(mb, 0);
         advance_ms(st, app, 150);
+        /* the scroll thumb's hold and fade belong to the scroll before */
+        for(int i = 0; i < 15 && ra_comp_scroll_thumb_opa(ra_ui_scrollbar(ui)) > 0; i++) advance_ms(st, app, 100);
         lv_refr_now(NULL);
         ra_ui_word_stats_t i0, i1;
         ra_ui_word_stats(ui, &i0);
         memset(&s_wd, 0, sizeof(s_wd));
+        s_wd.edges = ra_ui_edges(ui);
         s_wd.box = (lv_area_t){ 0, 0, RA_UI_W - 1, RA_UI_H - 1 };
         s_wd.on = 1;
         advance_ms(st, app, 1000);
@@ -9515,13 +9673,18 @@ static void step_words(st_t *st, const app_opts_t *base)
         st_check(st, oa.y2 >= RA_UI_H && ra_setpanel_scroll_max(sp) > 0 && ra_setpanel_scroll_y(sp) == 0,
                  "the row starts below the fold (y %d, scroll max %d)", (int)oa.y1, (int)ra_setpanel_scroll_max(sp));
         /* Drag up on the rows (slow, past the slop): they follow the finger. */
-        ptr_drag_hold(app, 200, 330, 200, 230, 20, 16, 0);
-        advance_ms(st, app, 40);
+        for(int d = 0; d < 8; d++) {                /* until the row is clear of the bottom fade */
+            lv_obj_update_layout(lv_screen_active());
+            lv_obj_get_coords(off, &oa);
+            if(oa.y2 < RA_UI_H - 40) break;
+            ptr_drag_hold(app, 200, 330, 200, 230, 20, 16, 0);
+            advance_ms(st, app, 40);
+        }
         lv_obj_update_layout(lv_screen_active());
         lv_obj_get_coords(off, &oa);
         /* F13 appended Orientation below this row, so 100 px need not be the end. */
-        st_check(st, ra_ui_settings_open(ui) && ra_setpanel_scroll_y(sp) == 100 &&
-                     oa.y2 < RA_UI_H && oa.y1 >= RA_UI_HEADER_H,
+        st_check(st, ra_ui_settings_open(ui) && ra_setpanel_scroll_y(sp) > 0 &&
+                     ra_setpanel_scroll_y(sp) < ra_setpanel_scroll_max(sp) && oa.y2 < RA_UI_H && oa.y1 >= RA_COMP_HEADER_H,
                  "a drag up on the rows scrolls the row into view and keeps the panel open (scroll %d, Off y %d..%d)",
                  (int)ra_setpanel_scroll_y(sp), (int)oa.y1, (int)oa.y2);
         lv_obj_t *back = ra_setpanel_back(sp);
@@ -9612,7 +9775,8 @@ static int cl_ledge_gloss(st_t *st, app_t *app)
 {
     char p[1500];
     cl_grab(st, app, p, sizeof(p));
-    return cl_luma(ep_pixel(p, 4, RA_UI_BAR_Y + 1)) - cl_luma(ep_pixel(p, 4, RA_UI_BAR_Y + RA_UI_BAR_H - 1));
+    /* the floating status pill carries the reader's gloss (feedback 4) */
+    return cl_luma(ep_pixel(p, RA_UI_W / 2, RA_UI_PILL_Y + 3)) - cl_luma(ep_pixel(p, RA_UI_W / 2, RA_UI_PILL_Y + RA_PILL_H - 4));
 }
 
 /* Hold a real press at (x, y), grab the frame, shoot it, then drop the
@@ -9873,7 +10037,7 @@ static void step_classic(st_t *st, const app_opts_t *base)
             st_check(st, kinds == 2, "Classic drawer ground is the two-tone pinstripe (%d tones in 14 px)", kinds);
             st_check(st, ra_skin_stats()->sheets > 0, "the sheet body took the Classic skin (%u)", ra_skin_stats()->sheets);
         }
-        ptr_tap(app, 120, 310);                        /* the Contents row */
+        ptr_tap(app, 120, RA_UI_SHEET_ROW_Y + 22);                        /* the Contents row */
         advance_ms(st, app, 400);
     }
     st_check(st, ra_ui_drawer_open(ui), "Classic: the drawer's Contents row opens Contents");

@@ -5,6 +5,7 @@
 #include "ra_transition.h"
 #include "ra_present.h"
 #include "ra_skin.h"
+#include "ra_comp.h"
 
 #define HEX(c) lv_color_hex(c)
 
@@ -17,6 +18,7 @@ struct ra_setpanel {
     lv_obj_t *speed_label;
     int pause_hint;
     lv_obj_t *seg[RA_SETPANEL_SEGS];
+    lv_obj_t *header, *thumb, *edges;
     /* landscape-spec 7.2: the rows scroll under the fixed bar, by the finger
      * only (no momentum, no elastic). body is the clip, content moves. */
     lv_obj_t *body, *content;
@@ -52,6 +54,8 @@ static const struct { int what, value; } k_choice[RA_SETPANEL_SEGS] = {
     { RA_UI_SET_THEME, RA_THEME_CLASSIC },
     { RA_UI_SET_ORIENT, RA_ORIENT_AUTO }, { RA_UI_SET_ORIENT, RA_ORIENT_PORTRAIT },   /* F13 */
     { RA_UI_SET_ORIENT, RA_ORIENT_LANDSCAPE },
+    { RA_UI_SET_THEME, RA_THEME_AUTO },
+    { RA_UI_SET_ACCENT, RA_ACCENT_BLUE }, { RA_UI_SET_ACCENT, RA_ACCENT_TEAL }, { RA_UI_SET_ACCENT, RA_ACCENT_INDIGO },
 };
 
 void ra_setpanel_segment_choice(int k, int *what, int *value)
@@ -102,8 +106,24 @@ void ra_setpanel_scroll_to(ra_setpanel_t *p, int32_t y)
     int32_t lead = (env && env->lead_ms) ? env->lead_ms() : -1;
     lv_area_t view;
     lv_obj_get_coords(p->body, &view);
-    if(!(env && (lead < 0 || lead >= RA_TR_MIN_LEAD_MS) && ra_present_move(p->content, view, 0, -y, env->surface)))
-        lv_obj_set_y(p->content, -y);
+    /* The fades over the rows' top and bottom are stationary: shift only
+     * the rows between them, then the strips redraw (fade + blur). */
+    lv_area_t st_top, st_bot;
+    int strips = ra_comp_edges_strips(p->edges, &st_top, &st_bot);
+    lv_area_t inner = view;
+    if(strips) {
+        inner.y1 = st_top.y2 + 1;
+        inner.y2 = st_bot.y1 - 1;
+    }
+    if(env && (lead < 0 || lead >= RA_TR_MIN_LEAD_MS) && ra_present_move(p->content, inner, 0, -y, env->surface)) {
+        if(strips) {
+            lv_obj_invalidate_area(p->edges, &st_top);
+            lv_obj_invalidate_area(p->edges, &st_bot);
+        }
+    }
+    else lv_obj_set_y(p->content, -y);
+    ra_comp_header_raise(p->header, y > 0);
+    ra_comp_scroll_thumb_set(p->thumb, y, p->scroll_max, p->scroll_max + lv_obj_get_height(p->body));
 }
 
 int32_t ra_setpanel_scroll_y(const ra_setpanel_t *p) { return p ? p->scroll : 0; }
@@ -140,7 +160,7 @@ static void root_cb(lv_event_t *e)
         if(!p->sw_moved && lv_tick_elaps(p->sw_t0) >= RA_UI_LONG_PRESS_MS) p->still = 1;
         /* A vertical drag that went down on the rows scrolls them, when
          * they overflow; a drag on the bar never scrolls. */
-        if(!p->still && p->scroll_max > 0 && p->sw0.y >= RA_W_BAR_H &&
+        if(!p->still && p->scroll_max > 0 && p->sw0.y >= RA_COMP_HEADER_H &&
            (p->scrolling || (ay >= RA_UI_TAP_SLOP && ay > ax))) {
             p->scrolling = 1;
             ra_setpanel_scroll_to(p, p->scroll0 - (int32_t)(pt.y - p->sw0.y));
@@ -185,7 +205,7 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
     p->pal = ra_theme();
     const ra_palette_t *c = p->pal;
 
-    p->root = ra_w_box(parent, 0, 0, 240, 432, c->paper, LV_OPA_COVER);
+    p->root = ra_comp_page(parent, 0, 0, 240, 432);
     /* Opaque to touch: nothing under the panel can be hit (rule 4). */
     lv_obj_add_flag(p->root, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(p->root, LV_OBJ_FLAG_GESTURE_BUBBLE);
@@ -194,95 +214,73 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
     lv_obj_add_event_cb(p->root, root_cb, LV_EVENT_PRESSING, p);
     lv_obj_add_event_cb(p->root, root_cb, LV_EVENT_RELEASED, p);
     lv_obj_add_event_cb(p->root, root_cb, LV_EVENT_PRESS_LOST, p);
+    (void)c;
 
-    lv_obj_t *bar = ra_w_top_bar(p->root);
-    bubble(bar);
-    p->back = ra_w_back_button(bar, "Back", NULL);
-    bubble(p->back);
-    lv_obj_add_event_cb(p->back, back_cb, LV_EVENT_CLICKED, p);
-    /* Rev 3/4: no back arrow (a swipe up or the left-edge swipe closes the
-     * panel); the hidden button keeps the host API. Title at the left. */
-    lv_obj_add_flag(p->back, LV_OBJ_FLAG_HIDDEN);
-    p->title = ra_w_panel_title(bar, "Settings");
-    lv_obj_set_x(p->title, 16);
-    lv_obj_set_style_text_align(p->title, LV_TEXT_ALIGN_LEFT, 0);
-    /* Rows live in content (y relative to the bar's bottom) inside the body
-     * clip under the bar. The bar is drawn last so it stays on top. */
-    p->body = ra_w_box(p->root, 0, RA_W_BAR_H, 240, 432 - RA_W_BAR_H, c->paper, LV_OPA_TRANSP);
+    /* components.md 4: Page (list), Header "Settings", one Segmented
+     * control per setting, each a heading on its own line and the track full
+     * width under it (feedback 5), 76 px apart; the rows scroll under the
+     * header (it rises to E1 once they do) and fade into the paper at the
+     * bottom. */
+    const int W = 240, H = 432, top = RA_COMP_HEADER_H;
+    p->body = ra_comp_box(p->root, 0, top, W, H - top);
     bubble(p->body);
-    p->content = ra_w_box(p->body, 0, 0, 240, 432 - RA_W_BAR_H, c->paper, LV_OPA_TRANSP);
+    p->content = ra_comp_box(p->body, 0, 0, W, H - top);
     bubble(p->content);
-    lv_obj_move_to_index(bar, -1);
+    p->header = ra_comp_header(p->root, W, 20, "Settings", NULL, &p->title, NULL);
+    bubble(p->header);
+    /* The legacy hidden Back keeps the host API (a swipe closes the panel). */
+    p->back = ra_w_button(p->header, 0, 0, 1, 1);
+    lv_obj_add_flag(p->back, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(p->back, back_cb, LV_EVENT_CLICKED, p);
 
-    const lv_font_t *ui = RA_W_FONT_UI;
-    int lh = lv_font_get_line_height(ui);
-    /* One row design for every setting: the label at x 16 (ink_soft, one
-     * line in the 64 px slot, one style for all, centred on its segments), the segments in one column
-     * 84..232 (two of 70 or three of 44, 8 px apart). The sleep timer's four
-     * choices take two lines of two. Rows are 10 px apart. The Font segments
-     * are samples: each word is set in the face it picks. */
-    static const struct { const char *label; int y, first, n, w; } rows[] = {
-        { "Theme",              RA_SETPANEL_ROW0_Y,       0, 2, 70 },
-        { "Font",               RA_SETPANEL_ROW0_Y + 54,  11, 2, 70 },
-        { "Speed",              RA_SETPANEL_ROW0_Y + 108, 2, 3, 44 },
-        { "Figures",            RA_SETPANEL_ROW0_Y + 162, 9, 2, 70 },
-        { "Sleep",              RA_SETPANEL_ROW0_Y + 216, 5, 4, 70 },
-        { "Motion",             RA_SETPANEL_ROW0_Y + 322, 13, 2, 70 },
-        { "Words",              RA_SETPANEL_ROW0_Y + 376, 15, 2, 70 },
-        { "Orientation",        RA_SETPANEL_ROW0_Y + 430, RA_SETPANEL_SEG_ORIENT, 3, 0 },
-    };
     static const char *const names[RA_SETPANEL_SEGS] = {
         "Light", "Dark", "0.5\xC3\x97", "1\xC3\x97", "2\xC3\x97", "Off", "15 min", "30 min", "60 min",
-        "On", "Off", "Mono", "Sans", "Slide", "Instant", "On", "Off", "Classic", "Auto", "Portrait", "Landscape",
+        "On", "Off", "Mono", "Sans", "Slide", "Instant", "On", "Off", "Classic", "Auto", "Portrait", "Landscape", "Auto", "Blue", "Teal", "Indigo",
     };
-    const int top = RA_W_BAR_H;   /* row y in panel coordinates -> content */
-    int bottom = 0;
-    for(unsigned r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
-        int per = rows[r].n == 4 ? 2 : rows[r].n;            /* segments per line */
-        int lines = (rows[r].n + per - 1) / per;
-        int block = lines * 44 + (lines - 1) * 8;
-        int ll = 1;
-        for(const char *s = rows[r].label; *s; s++) ll += *s == '\n';
-        /* F13 Orientation: "Landscape" needs 80 px, so the label has a line
-         * of its own (18 px + 4) and three segments span 16..232. */
-        int orient = k_choice[rows[r].first].what == RA_UI_SET_ORIENT;
-        if(orient) block += 22;
-        if(rows[r].y + block > bottom) bottom = rows[r].y + block;
-        lv_obj_t *label = ra_w_label(p->content, 16,
-                                     rows[r].y - top + (orient ? 0 : (block - ll * lh) / 2),
-                                     orient ? 216 : RA_SETPANEL_SEG_X - 16 - 4, ll * lh, rows[r].label, ui,
-                                     c->ink_soft, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
-        if(k_choice[rows[r].first].what == RA_UI_SET_SPEED) p->speed_label = label;
-        int theme_row = k_choice[rows[r].first].what == RA_UI_SET_THEME;
-        for(int i = 0; i < rows[r].n + theme_row; i++) {
-            /* Theme: Light, Dark, Classic (F6). Three of 44 cannot hold
-             * "Classic" in Inter 14 (48 px), so this row alone starts at x 66
-             * (after "Theme", which ends at x 59): 46 + 46 + 58 + 2 x 8 = 166
-             * to x 232. */
-            static const int tw[3] = { 46, 46, 58 }, tx[3] = { 0, 54, 108 };
-            int k = (theme_row && i == 2) ? RA_SETPANEL_SEG_CLASSIC : rows[r].first + i;
-            int x = theme_row ? RA_SETPANEL_THEME_X + tx[i]
-                              : RA_SETPANEL_SEG_X + (i % per) * (rows[r].w + 8);
-            int y = rows[r].y - top + (theme_row ? 0 : (i / per) * 52);
-            int w = theme_row ? tw[i] : rows[r].w;
-            static const int ox[3] = { 16, 72, 152 }, ow[3] = { 48, 72, 80 };
-            if(orient) {
-                x = ox[i];
-                w = ow[i];
-                y = rows[r].y - top + 22;
+    static const struct { const char *heading; int n; int k[4]; } groups[] = {
+        { "Theme",          4, { 0, 1, RA_SETPANEL_SEG_AUTO, RA_SETPANEL_SEG_CLASSIC } },
+        { "Accent",         3, { RA_SETPANEL_SEG_ACCENT0, RA_SETPANEL_SEG_ACCENT0 + 1, RA_SETPANEL_SEG_ACCENT0 + 2 } },
+        { "Font",           2, { 11, 12 } },
+        { "Speed",          3, { 2, 3, 4 } },
+        { "Sleep",          4, { 5, 6, 7, 8 } },
+        { "Figures",        2, { 9, 10 } },
+        { "Motion",         2, { 13, 14 } },
+        { "Words",          2, { 15, 16 } },
+        { "Orientation",    3, { RA_SETPANEL_SEG_ORIENT, RA_SETPANEL_SEG_ORIENT + 1, RA_SETPANEL_SEG_ORIENT + 2 } },
+    };
+    uint32_t swatch[3];
+    for(int i = 0; i < 3; i++) swatch[i] = ra_theme_palette_ex(RA_THEME_LIGHT, i)->accent_fill;
+    int y = 12;
+    for(unsigned g = 0; g < sizeof(groups) / sizeof(groups[0]); g++) {
+        const char *labels[4];
+        lv_obj_t *segs[4];
+        for(int i = 0; i < groups[g].n; i++) labels[i] = names[groups[g].k[i]];
+        lv_obj_t *heading = NULL;
+        lv_obj_t *grp = ra_comp_segmented(p->content, 16, y, W - 32, 20, groups[g].heading, labels, groups[g].n,
+                                          g == 1 ? swatch : NULL, segs, &heading);
+        bubble(grp);
+        if(groups[g].k[0] == 2) p->speed_label = heading;
+        for(int i = 0; i < groups[g].n; i++) {
+            int k = groups[g].k[i];
+            p->seg[k] = segs[i];
+            /* Book font segments are samples: each word in the face it picks. */
+            if(k == RA_SETPANEL_SEG_FONT_VIBES) {
+                lv_obj_t *l = lv_obj_get_child(segs[i], 0);      /* the label is child 0 */
+                if(l) lv_obj_set_style_text_font(l, &ra_font_vibes14, 0);
             }
-            const lv_font_t *f = ui;
-            if(k == RA_SETPANEL_SEG_FONT_VIBES) f = &ra_font_vibes14;   /* a sample of each face */
-            p->seg[k] = ra_w_segment(p->content, x, y, w, names[k], f, -1, NULL, NULL);
-            bubble(p->seg[k]);
             lv_obj_add_event_cb(p->seg[k], seg_cb, LV_EVENT_CLICKED, p);
         }
+        y += RA_COMP_SEG_PITCH;
     }
-    /* Same 14 px of paper under the last row as before it scrolled. */
-    int content_h = bottom + 14 - top;
-    if(content_h < 432 - top) content_h = 432 - top;
+    int content_h = y + 40 - 16;               /* room for the bottom fade */
+    if(content_h < H - top) content_h = H - top;
     lv_obj_set_height(p->content, content_h);
-    p->scroll_max = content_h - (432 - top);
+    p->scroll_max = content_h - (H - top);
+    /* fades over the rows (24 px under the header, 40 px at the bottom) and
+     * the scroll thumb, above the rows and below nothing else */
+    p->edges = ra_comp_edges(p->root, 0, top, W, H - top, 0, 0, 40, 0);
+    p->thumb = ra_comp_scroll_thumb(p->root, W - 6, top, H - top);
+    lv_obj_move_to_index(p->header, -1);
     lv_obj_add_flag(p->root, LV_OBJ_FLAG_HIDDEN);
     ra_skin_grouped(p->root);     /* F6: pinstripe ground in Classic */
     ra_skin_tree(p->root);
@@ -300,10 +298,7 @@ void ra_setpanel_pause_hint(ra_setpanel_t *p, int show)
 {
     if(!p || !p->speed_label || p->pause_hint == !!show || (show && !p->open)) return;
     p->pause_hint = !!show;
-    int h = lv_font_get_line_height(RA_W_FONT_UI) * (show ? 2 : 1);
-    lv_obj_set_y(p->speed_label, RA_SETPANEL_ROW0_Y + 108 - RA_W_BAR_H + (44 - h) / 2);
-    lv_obj_set_height(p->speed_label, h);
-    lv_label_set_text_static(p->speed_label, show ? "Pause\nfirst" : "Speed");
+    lv_label_set_text_static(p->speed_label, show ? "Speed \xC2\xB7 pause first" : "Speed");
 }
 
 void ra_setpanel_show(ra_setpanel_t *p, int open)
@@ -337,6 +332,7 @@ int ra_setpanel_sync(ra_setpanel_t *p, const ra_settings_t *s)
         int v = k_choice[k].value, on = 0;
         switch(k_choice[k].what) {
             case RA_UI_SET_THEME:   on = s->theme == v; break;
+            case RA_UI_SET_ACCENT:  on = s->accent == v; break;
             case RA_UI_SET_SPEED:   on = s->speed == v; break;
             case RA_UI_SET_SLEEP:   on = s->sleep_min == v; break;
             case RA_UI_SET_FIGURES: on = (s->figures_on != 0) == (v != 0); break;
@@ -346,7 +342,7 @@ int ra_setpanel_sync(ra_setpanel_t *p, const ra_settings_t *s)
             case RA_UI_SET_ORIENT:  on = s->orientation == v; break;
             default: break;
         }
-        w += ra_w_set_checked(p->seg[k], on);
+        w += ra_comp_seg_select(p->seg[k], on);
     }
     return w;
 }
@@ -354,7 +350,8 @@ int ra_setpanel_sync(ra_setpanel_t *p, const ra_settings_t *s)
 int ra_setpanel_apply_theme(ra_setpanel_t *p)
 {
     if(p == NULL || p->pal == ra_theme()) return 0;
-    int w = ra_theme_recolor_tree(p->root, p->pal, ra_theme());
+    int w = ra_comp_restyle(p->root, p->pal);
+    ra_skin_tree(p->root);
     p->pal = ra_theme();
     return w;
 }

@@ -69,6 +69,19 @@ FONTS = [
 # to the Inter font of the same role, so coverage equals the Inter set.
 # name, ttf, size, fallback, aliases (same glyph data, distinct lv_font_t so a
 # font switch can tell the reader body from the UI labels)
+# Component type scale (docs/ux/components.md 1.5): SemiBold 14 / 16 for
+# selected labels, headings and card titles, Inter 12 for captions and
+# SemiBold 11 caps for overlines. name, ttf, size, glyph set ("ui": ASCII +
+# typography, "book": + every book codepoint, "caps": caps, digits, space,
+# dot, middle dot and the slash only).
+COMP_FONTS = [
+    ("ra_font_ui14sb", "Inter-SemiBold.ttf", 14, "ui"),
+    ("ra_font_row16sb", "Inter-SemiBold.ttf", 16, "book"),
+    ("ra_font_cap12", "Inter-Regular.ttf", 12, "ui"),
+    ("ra_font_over11", "Inter-SemiBold.ttf", 11, "caps"),
+]
+CAPS = [0x20, 0x25, 0x2E, 0x2F, 0x3A, 0xB7] + list(range(0x30, 0x3A)) + list(range(0x41, 0x5B))
+
 VIBES_FONTS = [
     ("ra_font_vibes14", "VibesMono-Regular.ttf", 14, "ra_font_ui14", ["ra_font_vibes_ui14"]),
     ("ra_font_vibes20b", "VibesMono-Bold.ttf", 20, "ra_font_head20", []),
@@ -174,13 +187,46 @@ def glyph_bytes(c_path: Path) -> int:
     return len(re.findall(r"0x[0-9a-fA-F]{1,2}\b", m.group(1))) if m else 0
 
 
+def comp_fonts(out: Path) -> int:
+    """The component type scale (COMP_FONTS), from the codepoints the last
+    full run recorded, without touching the reader fonts."""
+    meta_path = out / "ra_fonts.json"
+    meta = json.loads(meta_path.read_text())
+    book = {int(x[2:], 16) for x in meta.get("book_codepoints", [])}
+    sets = {"ui": set(ASCII) | set(TYPOGRAPHY), "caps": set(CAPS)}
+    sets["book"] = sets["ui"] | book
+    rows = [f for f in meta["fonts"] if f["name"] not in {c[0] for c in COMP_FONTS}]
+    for name, ttf_name, size, which in COMP_FONTS:
+        ttf = INTER_DIR / ttf_name
+        have = ttf_cmap(ttf)
+        cps = sorted(c for c in sets[which] - NON_GLYPH if c in have)
+        c_path = out / (name + ".c")
+        run_conv(name, ttf, size, cps, False, c_path, False)
+        src = c_path.read_text()
+        src = re.sub(r'#ifdef LV_LVGL_H_INCLUDE_SIMPLE\n#include "lvgl.h"\n#else\n#include "lvgl.h"\n#endif',
+                     '#include "lvgl.h"', src)
+        src = src.replace(str(REPO) + "/", "").replace(str(NANOAPPS), "$NANOAPPS")
+        c_path.write_text(src)
+        raw = glyph_bytes(c_path)
+        rows.append({"name": name, "source": ttf_name, "size": size, "bpp": 4, "glyphs": len(cps),
+                     "bitmap_bytes": raw, "compressed": False, "set": which})
+        print("%-16s %-20s %2d px  %3d glyphs  bitmap %6d B" % (name, ttf_name, size, len(cps), raw))
+    meta["fonts"] = rows
+    meta_path.write_text(json.dumps(meta, indent=1) + "\n")
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scan", nargs="*", default=None,
                     help="package dirs to scan (default: fixture/dist/* and private/*/package)")
     ap.add_argument("--out", default=str(REPO / "ui" / "fonts"))
     ap.add_argument("--fresh", action="store_true", help="ignore codepoints recorded by a previous run")
+    ap.add_argument("--comp-only", action="store_true",
+                    help="only (re)generate the component fonts (COMP_FONTS) from ra_fonts.json's codepoints")
     args = ap.parse_args(argv)
+    if args.comp_only:
+        return comp_fonts(Path(args.out))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
@@ -293,7 +339,7 @@ def main(argv=None):
     print("covered %d codepoints (%d non-ASCII), %d from books; missing in TTF: %s"
           % (len(cov), sum(1 for c in cov if c >= 0x80), len(book_cps),
              ", ".join("U+%04X" % c for c in sorted(missing)) or "none"))
-    return 0
+    return comp_fonts(out)
 
 
 if __name__ == "__main__":

@@ -1,74 +1,236 @@
 /*
- * ra_theme.c — Light/Dark palettes and the one-shot recolour walk.
- * See ra_theme.h. Only lvgl.h + stdint.h; no libc.
- *
- * Contrast (WCAG 2 relative luminance; every pair is a mock selftest check,
- * docs/ux/polish-spec.md section 3):           light    dark
- *   ink_body on paper (book text, >= 7)         12.11   11.03
- *   ink on paper (titles, >= 7)                 13.37   14.67
- *   mark_ink on mark_tint (current text, >= 7)  13.31   11.04
- *   mark_bar vs paper / tint (>= 3)              5.88 / 5.20   8.22 / 5.92
- *   ink_soft on paper / surface (>= 4.5)         5.12 / 4.63   6.65 / 6.00
- *   accent on paper / surface (>= 4.5)           5.89 / 5.34   8.21 / 7.42
- *   on_accent on accent_fill (>= 4.5)            6.44    6.97
- *   line_strong, ink_faint on paper (>= 3)       3.57, 3.76    3.65, 3.61
- *   warn on paper (>= 4.5)                       5.49    7.88
- * The highlight is a light tint behind the sentence plus a 4 px bar in the
- * margin: the bar carries the 3:1 against paper, the text on the tint 7:1.
+ * ra_theme.c — Graphite Light/Dark with three accents, Classic, the settings
+ * file and the one-shot recolour walk. See ra_theme.h. Only lvgl.h +
+ * stdint.h; no libc. Contrast: docs/ux/components.md 5.1 and the table above
+ * the Graphite palettes below (every pair is a mock selftest check).
  */
 #include "ra_theme.h"
 #include "ra_widgets.h"
 #include "ra_depth.h"
 #include "ra_skin.h"
 
-static const ra_palette_t s_light = {
-    .paper       = 0xF6F0E4u,
-    .surface     = 0xEDE5D4u,
-    .line        = 0xD6C9B0u,
-    .line_strong = 0x887D69u,
-    .ink         = 0x2A2520u,
-    .ink_body    = 0x332C25u,
-    .ink_soft    = 0x6E6455u,
-    .ink_faint   = 0x857964u,
-    .accent      = 0x4A5E73u,
-    .accent_fill = 0x4A5E72u,
-    .accent_down = 0x394A5Cu,
-    .on_accent   = 0xFFFAF0u,
-    .mark_tint   = 0xDCE4EBu,
-    .mark_ink    = 0x1F1B17u,
-    .mark_bar    = 0x4A5E74u,
-    .track       = 0xDDD0B8u,
-    .warn        = 0x9A4A1Eu,
-    .toast_bg    = 0xE5DBC8u,   /* raised panel + line_strong border */
-    .toast_ink   = 0x26211Cu,
-    .cream       = 0xFFF9EEu,
-    .check_ink   = 0x394A5Cu,
+/* Graphite (docs/ux/components.md 5.1), the one base palette, in Light and
+ * Dark, with the accent as a token swap (Settings > Accent): Blue (default),
+ * Teal (Slate's accent) and Indigo (Night's accent), each with its own
+ * accent_fill, mark_tint and mark_bar. Every value is RGB565-exact
+ * (generated from tools/component_mockups.py, the snapped hexes). Contrast
+ * on every Graphite fill (paper, raised, sheet, float, well), worst first:
+ *                     accent L / D    on_accent L / D   mark_ink on tint L / D
+ *   Blue              5.51 / 5.82      6.60 / 5.24        14.17 / 13.96
+ *   Teal              5.14 / 5.92      6.16 / 5.24        14.39 / 12.83
+ *   Indigo            6.12 / 5.84      7.34 / 6.60        13.43 / 15.74
+ * ink 7, ink_body 7, ink_soft 4.5, ink_faint and line_strong 3 hold on every
+ * fill as in components.md 5.1; mark_bar on paper 5.92 or more. */
+static const ra_palette_t s_light_blue = {
+    .paper       = 0xF7FBFFu,
+    .surface     = 0xE7EBEFu,
+    .line        = 0xDEE3E7u,
+    .line_strong = 0x7B828Cu,
+    .ink         = 0x181C21u,
+    .ink_body    = 0x293039u,
+    .ink_soft    = 0x5A616Bu,
+    .ink_faint   = 0x7B828Bu,
+    .accent      = 0x2155C6u,
+    .accent_fill = 0x2155C5u,
+    .accent_down = 0x2151B5u,
+    .on_accent   = 0xFFFFFFu,
+    .mark_tint   = 0xDEE7F7u,
+    .mark_ink    = 0x181821u,
+    .mark_bar    = 0x2155C3u,
+    .track       = 0xE7EBEEu,
+    .warn        = 0xB52821u,
+    .toast_bg    = 0xFFFFFFu,
+    .toast_ink   = 0x181C21u,
+    .cream       = 0xFFFFFFu,
+    .check_ink   = 0x2155C6u,
+    .raised      = 0xFFFFFFu,
+    .sheet       = 0xFFFFFFu,
+    .float_      = 0xFFFFFFu,
+    .well        = 0xE7EBEFu,
+    .shadow      = 0x081021u,
+    .scrim       = 0x081021u,
+    .edge        = 0x081021u,
+    .hi          = 0xFFFFFFu,
+    .scrim_opa   = 76,
+    .edge_opa    = 18,
+    .hi_opa      = 0,
+    .dark        = 0,
 };
-
-static const ra_palette_t s_dark = {
-    .paper       = 0x1B1916u,
-    .surface     = 0x25221Eu,
-    .line        = 0x3A352Eu,
-    .line_strong = 0x7A7163u,
-    .ink         = 0xF2EADBu,
-    .ink_body    = 0xD6CCBAu,
-    .ink_soft    = 0xA99E8Cu,
-    .ink_faint   = 0x7A7062u,
-    .accent      = 0x9DB4CCu,
-    .accent_fill = 0x3D5166u,   /* deep slate + light text: never reads disabled */
-    .accent_down = 0x2C3B4Bu,
-    .on_accent   = 0xF4ECDEu,
-    .mark_tint   = 0x2A3440u,
-    .mark_ink    = 0xF6EFE2u,
-    .mark_bar    = 0x9DB4CDu,
-    .track       = 0x3A342Cu,
-    .warn        = 0xE0A070u,
-    .toast_bg    = 0x36312Au,
-    .toast_ink   = 0xF3EBDCu,
-    .cream       = 0xFFF9EEu,
-    .check_ink   = 0x394A5Cu,   /* cream disc stays light: keep the dark ink */
+static const ra_palette_t s_dark_blue = {
+    .paper       = 0x101418u,
+    .surface     = 0x080C10u,
+    .line        = 0x293039u,
+    .line_strong = 0x7B8294u,
+    .ink         = 0xEFF3F7u,
+    .ink_body    = 0xC6CBD6u,
+    .ink_soft    = 0x9CA2ADu,
+    .ink_faint   = 0x7B8293u,
+    .accent      = 0x84AAFFu,
+    .accent_fill = 0x3965D6u,
+    .accent_down = 0x2951ADu,
+    .on_accent   = 0xFFFFFFu,
+    .mark_tint   = 0x212842u,
+    .mark_ink    = 0xF7FBFFu,
+    .mark_bar    = 0x84AAFEu,
+    .track       = 0x080C11u,
+    .warn        = 0xFF8E84u,
+    .toast_bg    = 0x293039u,
+    .toast_ink   = 0xEFF3F7u,
+    .cream       = 0xFFFFFFu,
+    .check_ink   = 0x3965D6u,
+    .raised      = 0x181C21u,
+    .sheet       = 0x212429u,
+    .float_      = 0x293039u,
+    .well        = 0x080C10u,
+    .shadow      = 0x000000u,
+    .scrim       = 0x000000u,
+    .edge        = 0xFFFFFFu,
+    .hi          = 0xFFFFFFu,
+    .scrim_opa   = 128,
+    .edge_opa    = 13,
+    .hi_opa      = 18,
+    .dark        = 1,
 };
-
+static const ra_palette_t s_light_teal = {
+    .paper       = 0xF7FBFFu,
+    .surface     = 0xE7EBEFu,
+    .line        = 0xDEE3E7u,
+    .line_strong = 0x7B828Cu,
+    .ink         = 0x181C21u,
+    .ink_body    = 0x293039u,
+    .ink_soft    = 0x5A616Bu,
+    .ink_faint   = 0x7B828Bu,
+    .accent      = 0x086D6Bu,
+    .accent_fill = 0x086D6Cu,
+    .accent_down = 0x106563u,
+    .on_accent   = 0xFFFFFFu,
+    .mark_tint   = 0xDEEBE7u,
+    .mark_ink    = 0x181821u,
+    .mark_bar    = 0x086D6Eu,
+    .track       = 0xE7EBEEu,
+    .warn        = 0xB52821u,
+    .toast_bg    = 0xFFFFFFu,
+    .toast_ink   = 0x181C21u,
+    .cream       = 0xFFFFFFu,
+    .check_ink   = 0x086D6Bu,
+    .raised      = 0xFFFFFFu,
+    .sheet       = 0xFFFFFFu,
+    .float_      = 0xFFFFFFu,
+    .well        = 0xE7EBEFu,
+    .shadow      = 0x081021u,
+    .scrim       = 0x081021u,
+    .edge        = 0x081021u,
+    .hi          = 0xFFFFFFu,
+    .scrim_opa   = 76,
+    .edge_opa    = 18,
+    .hi_opa      = 0,
+    .dark        = 0,
+};
+static const ra_palette_t s_dark_teal = {
+    .paper       = 0x101418u,
+    .surface     = 0x080C10u,
+    .line        = 0x293039u,
+    .line_strong = 0x7B8294u,
+    .ink         = 0xEFF3F7u,
+    .ink_body    = 0xC6CBD6u,
+    .ink_soft    = 0x9CA2ADu,
+    .ink_faint   = 0x7B8293u,
+    .accent      = 0x4ABEB5u,
+    .accent_fill = 0x107973u,
+    .accent_down = 0x10615Au,
+    .on_accent   = 0xFFFFFFu,
+    .mark_tint   = 0x183431u,
+    .mark_ink    = 0xF7FBFFu,
+    .mark_bar    = 0x4ABEB4u,
+    .track       = 0x080C11u,
+    .warn        = 0xFF8E84u,
+    .toast_bg    = 0x293039u,
+    .toast_ink   = 0xEFF3F7u,
+    .cream       = 0xFFFFFFu,
+    .check_ink   = 0x107973u,
+    .raised      = 0x181C21u,
+    .sheet       = 0x212429u,
+    .float_      = 0x293039u,
+    .well        = 0x080C10u,
+    .shadow      = 0x000000u,
+    .scrim       = 0x000000u,
+    .edge        = 0xFFFFFFu,
+    .hi          = 0xFFFFFFu,
+    .scrim_opa   = 128,
+    .edge_opa    = 13,
+    .hi_opa      = 18,
+    .dark        = 1,
+};
+static const ra_palette_t s_light_indigo = {
+    .paper       = 0xF7FBFFu,
+    .surface     = 0xE7EBEFu,
+    .line        = 0xDEE3E7u,
+    .line_strong = 0x7B828Cu,
+    .ink         = 0x181C21u,
+    .ink_body    = 0x293039u,
+    .ink_soft    = 0x5A616Bu,
+    .ink_faint   = 0x7B828Bu,
+    .accent      = 0x4A41C6u,
+    .accent_fill = 0x4A41C5u,
+    .accent_down = 0x4A41B5u,
+    .on_accent   = 0xFFFFFFu,
+    .mark_tint   = 0xDEDFF7u,
+    .mark_ink    = 0x181821u,
+    .mark_bar    = 0x4A41C3u,
+    .track       = 0xE7EBEEu,
+    .warn        = 0xB52821u,
+    .toast_bg    = 0xFFFFFFu,
+    .toast_ink   = 0x181C21u,
+    .cream       = 0xFFFFFFu,
+    .check_ink   = 0x4A41C6u,
+    .raised      = 0xFFFFFFu,
+    .sheet       = 0xFFFFFFu,
+    .float_      = 0xFFFFFFu,
+    .well        = 0xE7EBEFu,
+    .shadow      = 0x081021u,
+    .scrim       = 0x081021u,
+    .edge        = 0x081021u,
+    .hi          = 0xFFFFFFu,
+    .scrim_opa   = 76,
+    .edge_opa    = 18,
+    .hi_opa      = 0,
+    .dark        = 0,
+};
+static const ra_palette_t s_dark_indigo = {
+    .paper       = 0x101418u,
+    .surface     = 0x080C10u,
+    .line        = 0x293039u,
+    .line_strong = 0x7B8294u,
+    .ink         = 0xEFF3F7u,
+    .ink_body    = 0xC6CBD6u,
+    .ink_soft    = 0x9CA2ADu,
+    .ink_faint   = 0x7B8293u,
+    .accent      = 0xA5A2FFu,
+    .accent_fill = 0x5245D6u,
+    .accent_down = 0x4238ADu,
+    .on_accent   = 0xFFFFFFu,
+    .mark_tint   = 0x181C42u,
+    .mark_ink    = 0xF7FBFFu,
+    .mark_bar    = 0xA5A2FEu,
+    .track       = 0x080C11u,
+    .warn        = 0xFF8E84u,
+    .toast_bg    = 0x293039u,
+    .toast_ink   = 0xEFF3F7u,
+    .cream       = 0xFFFFFFu,
+    .check_ink   = 0x5245D6u,
+    .raised      = 0x181C21u,
+    .sheet       = 0x212429u,
+    .float_      = 0x293039u,
+    .well        = 0x080C10u,
+    .shadow      = 0x000000u,
+    .scrim       = 0x000000u,
+    .edge        = 0xFFFFFFu,
+    .hi          = 0xFFFFFFu,
+    .scrim_opa   = 128,
+    .edge_opa    = 13,
+    .hi_opa      = 18,
+    .dark        = 1,
+};
 /* Classic (2012), F6. Cream paper, near-black ink, a period blue for links
  * and selection, a yellow highlighter with an amber margin bar. surface is
  * the flat stand-in for the silver gloss bars (ra_skin.h): every pair is
@@ -105,18 +267,43 @@ static const ra_palette_t s_classic = {
     .toast_ink   = 0x1E1B17u,
     .cream       = 0xFFF9EEu,
     .check_ink   = 0x394A5Cu,
+    .raised      = 0xFFFDF8u,
+    .sheet       = 0xFFFDF8u,
+    .float_      = 0xFFFDF8u,
+    .well        = 0xE0D8C6u,
+    .shadow      = 0x3A2A18u,
+    .scrim       = 0x000000u,
+    .edge        = 0x3A2A18u,
+    .hi          = 0xFFFFFFu,
+    .scrim_opa   = 64,
+    .edge_opa    = 20,
+    .hi_opa      = 0,
+    .dark        = 0,
 };
 
 static int s_theme = RA_THEME_LIGHT;
+static int s_accent = RA_ACCENT_BLUE;
+
+static const ra_palette_t *const k_graphite[2][RA_ACCENT_COUNT] = {
+    { &s_light_blue, &s_light_teal, &s_light_indigo },
+    { &s_dark_blue, &s_dark_teal, &s_dark_indigo },
+};
+
+const ra_palette_t *ra_theme_palette_ex(int theme, int accent)
+{
+    if(theme == RA_THEME_CLASSIC) return &s_classic;
+    if(accent < 0 || accent >= RA_ACCENT_COUNT) accent = RA_ACCENT_BLUE;
+    return k_graphite[theme == RA_THEME_DARK ? 1 : 0][accent];
+}
 
 const ra_palette_t *ra_theme_palette(int theme)
 {
-    return theme == RA_THEME_DARK ? &s_dark : theme == RA_THEME_CLASSIC ? &s_classic : &s_light;
+    return ra_theme_palette_ex(theme, s_accent);
 }
 
 const ra_palette_t *ra_theme(void)
 {
-    return ra_theme_palette(s_theme);
+    return ra_theme_palette_ex(s_theme, s_accent);
 }
 
 int ra_theme_get(void)
@@ -131,9 +318,34 @@ void ra_theme_set(int theme)
     ra_depth_set_skin(s_theme == RA_THEME_CLASSIC ? ra_skin_depth : NULL);
 }
 
+int ra_theme_accent(void)
+{
+    return s_accent;
+}
+
+void ra_theme_set_accent(int accent)
+{
+    s_accent = (accent >= 0 && accent < RA_ACCENT_COUNT) ? accent : RA_ACCENT_BLUE;
+}
+
+int ra_theme_resolve(int setting, int hour)
+{
+    if(setting != RA_THEME_AUTO) return setting == RA_THEME_DARK || setting == RA_THEME_CLASSIC ? setting : RA_THEME_LIGHT;
+    /* Auto: as the system's "auto" (NanoApps hb_prefs.h), dark from 18:00 to
+     * 06:00 local; without a clock (hour < 0), Light. */
+    if(hour < 0 || hour > 23) return RA_THEME_LIGHT;
+    return (hour >= 18 || hour < 6) ? RA_THEME_DARK : RA_THEME_LIGHT;
+}
+
 const char *ra_theme_name(int theme)
 {
-    return theme == RA_THEME_DARK ? "dark" : theme == RA_THEME_CLASSIC ? "classic" : "light";
+    return theme == RA_THEME_DARK ? "dark" : theme == RA_THEME_CLASSIC ? "classic" :
+           theme == RA_THEME_AUTO ? "auto" : "light";
+}
+
+const char *ra_accent_name(int accent)
+{
+    return accent == RA_ACCENT_TEAL ? "teal" : accent == RA_ACCENT_INDIGO ? "indigo" : "blue";
 }
 
 static int is_space(char c)
@@ -175,6 +387,7 @@ int ra_theme_parse(const char *buf, int len, int fallback)
         if(word_eq(buf + vs, le - vs, "dark")) result = RA_THEME_DARK;
         else if(word_eq(buf + vs, le - vs, "light")) result = RA_THEME_LIGHT;
         else if(word_eq(buf + vs, le - vs, "classic")) result = RA_THEME_CLASSIC;
+        else if(word_eq(buf + vs, le - vs, "auto")) result = RA_THEME_AUTO;
     }
     return result;
 }
@@ -245,6 +458,7 @@ void ra_settings_defaults(ra_settings_t *s)
     s->hints = RA_HINTS_ALL;
     s->words = 1;
     s->orientation = RA_ORIENT_AUTO;
+    s->accent = RA_ACCENT_BLUE;
 }
 
 int ra_settings_valid_sleep(int minutes)
@@ -304,6 +518,11 @@ void ra_settings_parse(const char *buf, int len, ra_settings_t *s)
             if(word_eq(v, vn, "instant")) s->transitions = RA_TRANS_INSTANT;
             else if(word_eq(v, vn, "slide")) s->transitions = RA_TRANS_SLIDE;
         }
+        else if(word_eq(buf + ls, ke - ls, "accent")) {
+            if(word_eq(v, vn, "blue")) s->accent = RA_ACCENT_BLUE;
+            else if(word_eq(v, vn, "teal")) s->accent = RA_ACCENT_TEAL;
+            else if(word_eq(v, vn, "indigo")) s->accent = RA_ACCENT_INDIGO;
+        }
         else if(word_eq(buf + ls, ke - ls, "words")) {
             if(word_eq(v, vn, "off")) s->words = 0;
             else if(word_eq(v, vn, "on")) s->words = 1;
@@ -346,6 +565,8 @@ int ra_settings_write(const ra_settings_t *s, char *buf, int cap)
     if(!s->words) o = put_str(buf, cap, o, "words=off\n");
     if(s->orientation == RA_ORIENT_PORTRAIT) o = put_str(buf, cap, o, "orientation=portrait\n");
     else if(s->orientation == RA_ORIENT_LANDSCAPE) o = put_str(buf, cap, o, "orientation=landscape\n");
+    if(s->accent == RA_ACCENT_TEAL) o = put_str(buf, cap, o, "accent=teal\n");
+    else if(s->accent == RA_ACCENT_INDIGO) o = put_str(buf, cap, o, "accent=indigo\n");
     if(o < 0) { buf[0] = 0; return 0; }
     return o;
 }

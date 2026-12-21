@@ -35,6 +35,17 @@ extern "C" {
 #define RA_THEME_DARK  1
 #define RA_THEME_CLASSIC 2   /* F6: Classic (2012), a light palette + ra_skin.h textures */
 #define RA_THEME_COUNT 3
+/* Settings value only (never current): Light by day, Dark from 18:00 to
+ * 06:00 by the host's clock, as the system's own "auto" theme. The host
+ * resolves it with ra_theme_resolve() and calls ra_theme_set(). */
+#define RA_THEME_AUTO  3
+
+/* Accent (Settings > Accent, components.md 5 + the human decision): a token
+ * swap on the Graphite base. One restyle pass, no relayout. */
+#define RA_ACCENT_BLUE   0   /* Graphite #2155C6 / #84AAFF (default) */
+#define RA_ACCENT_TEAL   1   /* Slate's  #086D6B / #4ABEB5 */
+#define RA_ACCENT_INDIGO 2   /* Night's  #4A41C6 / #A5A2FF */
+#define RA_ACCENT_COUNT  3
 
 /* All colours are 0xRRGGBB. The first RA_THEME_RECOLOR_FIELDS members are
  * the "reader set": every reader widget colour is one of them and each value
@@ -64,19 +75,41 @@ typedef struct {
     uint32_t toast_ink;
     uint32_t cream;        /* text on generated covers / check badge disc    */
     uint32_t check_ink;    /* check on the cream disc (real covers)          */
+    /* -- component roles (docs/ux/components.md 1.1), drawn by ra_comp.c at
+     *    draw time, never set as a style, so they need not be unique -- */
+    uint32_t raised;       /* E1 / E2 body: card, segmented thumb (Light)   */
+    uint32_t sheet;        /* E3 body: drawer                               */
+    uint32_t float_;       /* E4 body: pill, toast; thumb (Dark)            */
+    uint32_t well;         /* sunk: segmented track, progress track, press  */
+    uint32_t shadow;       /* the colour every shadow mask is drawn in      */
+    uint32_t scrim;        /* the dim under a sheet                         */
+    uint32_t edge;         /* 1 px hairline ring on raised bodies           */
+    uint32_t hi;           /* 1 px lit top rim (Dark)                       */
+    uint8_t scrim_opa, edge_opa, hi_opa;
+    uint8_t dark;          /* 1: shadows at full asset strength             */
 } ra_palette_t;
 
 #define RA_THEME_RECOLOR_FIELDS 17
 
 /* Current palette (never NULL). Default is light. */
 const ra_palette_t *ra_theme(void);
-/* Palette for RA_THEME_LIGHT / _DARK / _CLASSIC (anything else: light). */
+/* Palette for RA_THEME_LIGHT / _DARK / _CLASSIC (anything else: light) in
+ * the current accent; _ex names the accent. */
 const ra_palette_t *ra_theme_palette(int theme);
+const ra_palette_t *ra_theme_palette_ex(int theme, int accent);
+/* Current accent (RA_ACCENT_*) and its setter. Like ra_theme_set, it does not
+ * touch widgets: callers restyle once (ra_ui_apply_theme and friends). */
+int ra_theme_accent(void);
+void ra_theme_set_accent(int accent);
+const char *ra_accent_name(int accent);   /* "blue" / "teal" / "indigo" */
+/* The theme to show for a Theme setting (RA_THEME_AUTO resolves by hour,
+ * 0..23, or Light when hour < 0). */
+int ra_theme_resolve(int setting, int hour);
 int ra_theme_get(void);
 /* Select the current theme. Does not touch widgets: callers restyle with
  * ra_library_apply_theme() / ra_ui_apply_theme(). */
 void ra_theme_set(int theme);
-const char *ra_theme_name(int theme);      /* "light" / "dark" / "classic" */
+const char *ra_theme_name(int theme);      /* "light" / "dark" / "classic" / "auto" */
 
 /* Settings file helpers (key=value lines, '#' comments, unknown keys kept
  * out of the way for later settings such as F2's "images=on").
@@ -97,7 +130,7 @@ int ra_settings_format(int theme, int figures_on, char *buf, int cap);
 /* All global settings in settings.cfg (Reader Settings panel + Library).
  * Lines are written only when they differ from the default, so a light,
  * figures-on, 1x, no-sleep file stays exactly "theme=light\n":
- *   theme=light|dark|classic   figures=off   speed=0.5|2   sleep=15|30|60   font=inter
+ *   theme=light|dark|classic|auto   accent=teal|indigo   figures=off   speed=0.5|2   sleep=15|30|60   font=inter
  *   transitions=instant (F11; slide is the default)   hints=0..3 (Rev 4)
  *   words=off (word underline)
  *   orientation=portrait|landscape (F13; auto is the default, ui/ra_orient.h)
@@ -120,6 +153,7 @@ typedef struct {
                        * default both; hints=N is written when not the default */
     int words;        /* 1 (default) / 0: the word underline in the spoken sentence, words= */
     int orientation;  /* RA_ORIENT_AUTO (default) / _PORTRAIT / _LANDSCAPE: orientation= (F13) */
+    int accent;       /* RA_ACCENT_BLUE (default) / _TEAL / _INDIGO: accent= */
 } ra_settings_t;
 #define RA_HINT_OVERLAY 1   /* the three edge cards, once */
 #define RA_HINT_TOAST   2   /* the toast on the first tap that hits no sentence */

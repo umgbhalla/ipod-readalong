@@ -20,6 +20,12 @@ extern const lv_font_t ra_font_head20;   /* Inter SemiBold 20: headings, titles 
 extern const lv_font_t ra_font_vibes14;     /* Regular 14: reader text, Contents   */
 extern const lv_font_t ra_font_vibes_ui14;  /* same glyphs, UI role (own address)  */
 extern const lv_font_t ra_font_vibes20b;    /* Bold 20: headings, titles           */
+/* Component type scale (docs/ux/components.md 1.5, tools/font_prep.py
+ * COMP_FONTS): always Inter, whatever the book family. */
+extern const lv_font_t ra_font_ui14sb;      /* SemiBold 14: t_ui_sb (selected, headings, pill) */
+extern const lv_font_t ra_font_row16sb;     /* SemiBold 16: t_row_sb (card titles)            */
+extern const lv_font_t ra_font_cap12;       /* Regular 12: t_caption                          */
+extern const lv_font_t ra_font_over11;      /* SemiBold 11 caps: t_overline                   */
 
 /* Font family (F8): RA_FONT_VIBES (default) or RA_FONT_INTER, chosen in
  * Settings and kept in settings.cfg as font=. The role pointers below always

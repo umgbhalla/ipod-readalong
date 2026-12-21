@@ -67,14 +67,17 @@ extern "C" {
  * then Contents, Bookmarks and Search rows. No Library button (the left-edge
  * swipe), no gear (the pull down from the top edge), no Play/Pause row (the
  * physical play/pause key). */
-#define RA_UI_SHEET_Y           144
+#define RA_UI_SHEET_Y           72    /* feedback 6: five rows (Library, Settings added) */
 #define RA_UI_SHEET_H           (RA_UI_H - RA_UI_SHEET_Y)
-#define RA_UI_SHEET_ROW_Y       288   /* Contents, Bookmarks, Search rows, 44 tall, to 420 */
+#define RA_UI_SHEET_ROW_Y       212   /* Contents, Bookmarks, Search, Library, Settings rows, 44 tall, to 432 */
 #define RA_UI_SHEET_ROW_H       44
 #define RA_UI_SHEET_IDLE_MS     6000
 #define RA_UI_BAND_MS           4000
 #define RA_UI_BAND_Y            352   /* the error band 12..228 x 352..412 */
-#define RA_UI_TOAST_Y           380   /* notices: an L4 pill 380..412 */
+#define RA_UI_TOAST_Y           332   /* notices: an L4 pill 332..364, above the status pill */
+#define RA_UI_PILL_Y            376   /* the floating status pill 376..416 */
+#define RA_UI_FADE_TOP          24    /* text fades under the top inset 12..36 */
+#define RA_UI_FADE_BOTTOM       56    /* and into the paper above the pill 356..412 */
 #define RA_UI_SIDE_MARGIN       16    /* paper beside the text; part of the column target */
 #define RA_UI_TARGET_GAP        8
 #define RA_UI_MARK_BAR_X        8     /* 4 px current-sentence bar 8..12 */
@@ -145,6 +148,7 @@ extern "C" {
 #define RA_UI_FOLLOW_TOP        24
 #define RA_UI_FOLLOW_ZONE       (RA_UI_TEXT_COL_H / 3)
 #define RA_UI_GLIDE_MS          240
+#define RA_UI_SEEK_PLAY_MS      1500  /* how long a tap-to-seek holds the play state across a chapter switch */
 #define RA_UI_BOUNCE_MS         260
 #define RA_UI_OVERSCROLL_MAX    64
 #define RA_UI_FLING_MIN_PX_S    150
@@ -199,6 +203,8 @@ typedef struct {
 
     /* Chapter list accessors (static for the lifetime of the UI). */
     int (*chapter_count)(void *ctx);
+    /* Optional: the local hour 0..23 (Theme Auto), -1 without a clock. */
+    int (*clock_hour)(void *ctx);
     const char *(*chapter_title)(void *ctx, int index);
     int (*current_chapter)(void *ctx);
 
@@ -288,6 +294,7 @@ typedef struct ra_ui_figure_info {
 #define RA_UI_SET_HINTS   8   /* Rev 4: a first-launch hint was seen (s->hints) */
 #define RA_UI_SET_WORDS   9   /* word underline in the spoken sentence: 1 on / 0 off */
 #define RA_UI_SET_ORIENT  10  /* F13: RA_ORIENT_AUTO / _PORTRAIT / _LANDSCAPE (the host rotates) */
+#define RA_UI_SET_ACCENT  11  /* RA_ACCENT_BLUE / _TEAL / _INDIGO: one restyle, no relayout */
 
 typedef enum {
     RA_UI_BTN_DRAWER_TOGGLE = 0,
@@ -321,6 +328,10 @@ typedef enum {
     RA_UI_BTN_SET_ORIENT_AUTO,  /* F13: Orientation Auto (default) */
     RA_UI_BTN_SET_ORIENT_PORTRAIT,
     RA_UI_BTN_SET_ORIENT_LANDSCAPE,
+    RA_UI_BTN_SET_AUTO,         /* Theme: Auto (dark 18:00..06:00) */
+    RA_UI_BTN_SET_ACCENT_BLUE,  /* Accent: Blue, Teal, Indigo (components.md 5) */
+    RA_UI_BTN_SET_ACCENT_TEAL,
+    RA_UI_BTN_SET_ACCENT_INDIGO,
     RA_UI_BTN_STRIP_A,          /* = RA_UI_BTN_PLAY_PAUSE (no widget: the play/pause key) */
     RA_UI_BTN_BOOKMARK_LIST,    /* the drawer's Bookmarks row (Contents at Bookmarks) */
     RA_UI_BTN_SEARCH,           /* the drawer's Search row: the Search panel */
@@ -443,6 +454,9 @@ int ra_ui_live_rows(const ra_ui_t *ui);          /* rows bound now */
 int ra_ui_live_rows_max(const ra_ui_t *ui);      /* most ever bound at once */
 int ra_ui_row_objects(const ra_ui_t *ui);        /* row labels created (pool) */
 lv_obj_t *ra_ui_scrollbar(const ra_ui_t *ui);
+/* The fades with their blur over the text (ra_comp_edges), the status pill. */
+lv_obj_t *ra_ui_edges(const ra_ui_t *ui);
+lv_obj_t *ra_ui_pill(const ra_ui_t *ui);
 lv_obj_t *ra_ui_mark_bar(const ra_ui_t *ui);
 /* Word underline (Settings: Word underline): a 2 px mark_bar strip under
  * the spoken word of the highlighted sentence, drawn by that row's label and
