@@ -21,6 +21,8 @@ static uint32_t us;
 static uint32_t largest = 1024u * 1024u;
 static uint32_t voltage = 4100, level = 14, charger;
 static uint32_t initial_battery, latest_battery, busy_ms, passes;
+static int checking_overflow;
+static unsigned periodic, critical, omitted;
 uint32_t hb_battery_voltage_mv(void) { return voltage; }
 uint32_t hb_battery_level_0_to_15(void) { return level; }
 uint32_t hb_battery_charger_state(void) { return charger; }
@@ -30,6 +32,15 @@ uint32_t hb_time_uptime_us(void) { return us; }
 void hb_trace_log(const char *tag, uint32_t a, uint32_t b)
 {
     assert(pthread_equal(pthread_self(), ui));
+    if (checking_overflow) {
+        static const char *const order[] = {"RAHWERR", "RADEC", "RAERR", "RAEND", "RASTOP", "RAUND"};
+        if (!strcmp(tag, "RAPERF")) { assert(a == periodic++); return; }
+        if (!strcmp(tag, "RALOST")) { omitted = a; return; }
+        assert(critical < sizeof order / sizeof order[0] && !strcmp(tag, order[critical]));
+        if (!strcmp(tag, "RAUND")) assert(a == 9 && b == 3u << 16);
+        ++critical;
+        return;
+    }
     if (!strcmp(tag, "RATEST")) flushed++;
     if (!strcmp(tag, "RABATT")) { initial_battery = a; latest_battery = b; }
     if (!strcmp(tag, "RACUM")) { busy_ms = a; passes = b; }
@@ -83,6 +94,23 @@ int main(int argc, char **argv)
     (void)argv;
     fail_spawn = argc > 1;
     ui = pthread_self();
+    /* Defer more than a dark interval before the UI next runs. A repeat
+     * should replace only its own earlier overflow record. */
+    checking_overflow = in_pump = 1;
+    for (unsigned i = 0; i < LOG_CAP + 4096; ++i) ra_refill_log("RAPERF", i, 0);
+    ra_refill_log("RAUND", 1, 0);
+    ra_refill_log("RAHWERR", 2, 0);
+    ra_refill_log("RADEC", 3, 0);
+    ra_refill_log("RAERR", 4, 0);
+    ra_refill_log("RAEND", 5, 0);
+    ra_refill_log("RASTOP", 6, 0);
+    ra_refill_log("RAUND", 9, 3u << 16);
+    assert(!periodic && !critical && !omitted);
+    in_pump = 0;
+    drain();
+    drain();
+    assert(periodic == LOG_CAP && critical == 6 && omitted == 4097);
+    checking_overflow = 0;
     us = UINT32_MAX - 500;
     uint32_t prev = ra_refill_ms();
     us += 3000;

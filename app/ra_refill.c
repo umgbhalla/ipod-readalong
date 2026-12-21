@@ -11,7 +11,13 @@
 #include <string.h>
 
 #define STACK_BYTES 65536u
-#define LOG_CAP 32u
+/* About two minutes of normal worker reports. Leave space in the SDK's
+ * 256-entry ring for UI events and cumulative counters on wake. */
+#define LOG_CAP 128u
+static const char *const retained[] = {
+    "RAUND", "RAHWERR", "RADEC", "RAERR", "RAEND", "RASTOP"
+};
+#define RETAINED_COUNT (sizeof retained / sizeof retained[0])
 
 /* Only the scheduler and the task lifetime handshake cross the gate. */
 static uint32_t gate, quitting;
@@ -19,7 +25,7 @@ static uint32_t thread;
 static ra_audio_state_t last; /* UI task only */
 static int in_pump;
 static int owned_media;
-static struct { const char *tag; uint32_t a, b; } logbuf[LOG_CAP];
+static struct { const char *tag; uint32_t a, b; } logbuf[LOG_CAP + RETAINED_COUNT];
 static unsigned nlog, lost;
 
 #if defined(RA_REFILL_HOST)
@@ -129,7 +135,20 @@ uint32_t ra_refill_ms(void)
 void ra_refill_log(const char *tag, uint32_t a, uint32_t b)
 {
     if (!in_pump) { hb_trace_log(tag, a, b); return; }
-    if (nlog == LOG_CAP) { lost++; return; }
+    if (nlog >= LOG_CAP) {
+        /* The UI may be absent for hours. Preserve the latest fault or
+         * terminal event of each kind, in order, and count every omission. */
+        unsigned k = 0;
+        while (k < RETAINED_COUNT && strcmp(tag, retained[k])) ++k;
+        if (k == RETAINED_COUNT) { ++lost; return; }
+        for (unsigned i = LOG_CAP; i < nlog; ++i) {
+            if (strcmp(logbuf[i].tag, tag)) continue;
+            --nlog;
+            memmove(logbuf + i, logbuf + i + 1, (nlog - i) * sizeof *logbuf);
+            ++lost;
+            break;
+        }
+    }
     logbuf[nlog].tag = tag;
     logbuf[nlog].a = a;
     logbuf[nlog++].b = b;
