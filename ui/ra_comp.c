@@ -188,12 +188,6 @@ static void body_paint(lv_layer_t *l, const lv_area_t *a, ra_elev_t e, int radiu
     const ra_palette_t *p = PAL;
     int h = lv_area_get_height(a);
     int k = shadow_kind(e, radius, corners, h);
-    /* F6 Classic: a raised thumb is the silver button gloss. */
-    if(thumb && e == RA_E1 && ra_depth_skin(l, a, RA_DK_SEG_RAISED)) return;
-    if(thumb == 2 && ra_depth_skin(l, a, RA_DK_SEG_RAISED)) return;          /* the pill */
-    /* F6 Classic: the sheet's pinstripe ground and the sunk silver wells */
-    if(e == RA_E3 && fill_role == RA_C_SHEET && ra_depth_skin(l, a, RA_DK_SHEET)) return;
-    if(e == RA_E_SUNK && ra_depth_skin(l, a, radius >= RA_R_L ? RA_DK_WELL12 : RA_DK_WELL8)) return;
     if(k >= 0) ra_depth_shadow(l, a, k, p->shadow);
     uint32_t f = e == RA_E_SUNK ? p->well : thumb == 1 && p->dark ? p->float_ : ra_comp_hex(fill_role);
     round_some(l, a, radius, corners, f);
@@ -342,11 +336,7 @@ static void body_cb(lv_event_t *e)
     lv_obj_get_coords(o, &a);
     int sunk = is_sunk(o);
     int on = lv_obj_has_state(o, LV_STATE_CHECKED);
-    if((flags & RA_B_SELECT) && ra_theme_get() == RA_THEME_CLASSIC &&
-       ra_depth_skin(l, &a, on ? (sunk ? RA_DK_SEG_ACCENT_DOWN : RA_DK_SEG_ACCENT) : sunk ? RA_DK_SEG_PRESS : RA_DK_SEG_RAISED)) {
-        /* F6 Classic: every segment is a silver button, the chosen one blue */
-    }
-    else if((flags & RA_B_SELECT) && !on) {
+    if((flags & RA_B_SELECT) && !on) {
         /* an unselected segment: only the pressed patch (well 8 % toward ink) */
         if(sunk) ra_comp_draw_round(l, &a, r, PAL->ink, 20);
     }
@@ -743,8 +733,7 @@ static void icon_btn_cb(lv_event_t *e)
     int sunk = is_sunk(o), off = lv_obj_has_state(o, LV_STATE_DISABLED);
     if(kind == RA_BTN_PRIMARY) {
         lv_area_t d = { a.x1 + 4, a.y1 + 4, a.x2 - 4, a.y2 - 4 };
-        if(!ra_depth_skin(l, &d, sunk ? RA_DK_SEG_ACCENT_DOWN : RA_DK_SEG_ACCENT))
-            ra_comp_draw_round(l, &d, RA_R_PILL, off ? p->well : sunk ? p->accent_down : p->accent_fill, LV_OPA_COVER);
+        ra_comp_draw_round(l, &d, RA_R_PILL, off ? p->well : sunk ? p->accent_down : p->accent_fill, LV_OPA_COVER);
     }
     else if(sunk) {
         lv_area_t w = { a.x1 + 2, a.y1 + 2, a.x2 - 2, a.y2 - 2 };
@@ -1179,7 +1168,7 @@ static void edges_cb(lv_event_t *e)
 {
     lv_obj_t *o = lv_event_get_current_target(e);
     edges_t *g = edges_of(o);
-    if(g == NULL || ra_theme_get() == RA_THEME_CLASSIC) return;   /* F6 keeps its own grounds */
+    if(g == NULL) return;
     lv_layer_t *l = lv_event_get_layer(e);
     lv_area_t t, b;
     if(!ra_comp_edges_strips(o, &t, &b)) return;

@@ -450,11 +450,9 @@ int main(int argc, char **argv)
     REQUIRE(n > 0 && ra_manifest_parse(&book, manifest, n));
 
     lv_init();
-    /* RA_THEME=classic|dark: build the reader in that theme (F6: Classic
-     * hooks attached through the whole book). Default light. */
+    /* RA_THEME=dark: build the reader in that theme. Default light. */
     const char *theme = getenv("RA_THEME");
-    if (theme && !strcmp(theme, "classic")) ra_theme_set(RA_THEME_CLASSIC);
-    else if (theme && !strcmp(theme, "dark")) ra_theme_set(RA_THEME_DARK);
+    if (theme && !strcmp(theme, "dark")) ra_theme_set(RA_THEME_DARK);
     lv_display_t *display = lv_display_create(RA_UI_W, RA_UI_H);
     REQUIRE(display);
     ra_ui_callbacks_t callbacks = {

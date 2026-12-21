@@ -7,7 +7,6 @@
 #include "ra_figure.h"
 #include "src/core/lv_obj_event_private.h"   /* lv_hit_test_info_t (body touch area) */
 #include "ra_theme.h"
-#include "ra_skin.h"
 #include "ra_fonts.h"
 #include "ra_icons.h"
 #include "ra_widgets.h"
@@ -479,7 +478,6 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
 
     ra_figure_set_message(f, "Loading figure\xE2\x80\xA6");
     update_controls(f);
-    ra_skin_tree(f->root);
     return f;
 }
 

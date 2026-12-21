@@ -4,7 +4,6 @@
 #include "ra_widgets.h"
 #include "ra_transition.h"
 #include "ra_present.h"
-#include "ra_skin.h"
 #include "ra_comp.h"
 
 #define HEX(c) lv_color_hex(c)
@@ -52,7 +51,6 @@ static const struct { int what, value; } k_choice[RA_SETPANEL_SEGS] = {
     { RA_UI_SET_FONT, RA_FONT_VIBES }, { RA_UI_SET_FONT, RA_FONT_INTER },
     { RA_UI_SET_TRANS, RA_TRANS_SLIDE }, { RA_UI_SET_TRANS, RA_TRANS_INSTANT },
     { RA_UI_SET_WORDS, 1 }, { RA_UI_SET_WORDS, 0 },
-    { RA_UI_SET_THEME, RA_THEME_CLASSIC },
     { RA_UI_SET_ORIENT, RA_ORIENT_AUTO }, { RA_UI_SET_ORIENT, RA_ORIENT_PORTRAIT },   /* F13 */
     { RA_UI_SET_ORIENT, RA_ORIENT_LANDSCAPE },
     { RA_UI_SET_THEME, RA_THEME_AUTO },
@@ -253,10 +251,10 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
 
     static const char *const names[RA_SETPANEL_SEGS] = {
         "Light", "Dark", "0.5\xC3\x97", "1\xC3\x97", "2\xC3\x97", "Off", "15 min", "30 min", "60 min",
-        "On", "Off", "Mono", "Sans", "Slide", "Instant", "On", "Off", "Classic", "Auto", "Portrait", "Landscape", "Auto", "Blue", "Teal", "Indigo",
+        "On", "Off", "Mono", "Sans", "Slide", "Instant", "On", "Off", "Auto", "Portrait", "Landscape", "Auto", "Blue", "Teal", "Indigo",
     };
     static const struct { const char *heading; int n; int k[4]; } groups[] = {
-        { "Theme",          4, { 0, 1, RA_SETPANEL_SEG_AUTO, RA_SETPANEL_SEG_CLASSIC } },
+        { "Theme",          3, { 0, 1, RA_SETPANEL_SEG_AUTO } },
         { "Accent",         3, { RA_SETPANEL_SEG_ACCENT0, RA_SETPANEL_SEG_ACCENT0 + 1, RA_SETPANEL_SEG_ACCENT0 + 2 } },
         { "Font",           2, { 11, 12 } },
         { "Speed",          3, { 2, 3, 4 } },
@@ -309,8 +307,6 @@ ra_setpanel_t *ra_setpanel_create(lv_obj_t *parent, const ra_setpanel_cbs_t *cbs
     p->thumb = ra_comp_scroll_thumb(p->root, W - 6, top, H - top);
     lv_obj_move_to_index(p->header, -1);
     lv_obj_add_flag(p->root, LV_OBJ_FLAG_HIDDEN);
-    ra_skin_grouped(p->root);     /* F6: pinstripe ground in Classic */
-    ra_skin_tree(p->root);
     return p;
 }
 
@@ -379,7 +375,6 @@ int ra_setpanel_apply_theme(ra_setpanel_t *p)
 {
     if(p == NULL || p->pal == ra_theme()) return 0;
     int w = ra_comp_restyle(p->root, p->pal);
-    ra_skin_tree(p->root);
     p->pal = ra_theme();
     return w;
 }

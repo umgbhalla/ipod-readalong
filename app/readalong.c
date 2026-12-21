@@ -2483,9 +2483,12 @@ static void on_frame(void)
     else if (!s_fig) inl_pump();         /* inline images of the page, same pacing */
 }
 
+static void auto_theme_tick(uint32_t now);
+
 static void on_frame_work(void)
 {
     uint32_t now = hb_time_uptime_ms();
+    auto_theme_tick(now);
     if (s_slide_save.bytes && (!ra_trans_active() ||
             now - s_slide_save.since_ms >= RA_TR_SETTLE_MAX_MS))
         flush_slide_save();
@@ -2689,7 +2692,8 @@ static void lib_resume_reader(void *ctx)
 /* ---- global settings (theme) --------------------------------------------- */
 
 /* Read once at launch, before any widget exists. Missing file: light. */
-/* The local hour for Theme Auto (dark 18:00..06:00, as hb_prefs "auto"). */
+/* The local hour for Theme Auto (Dark 20:00..07:00, ra_theme_resolve): the
+ * RetailOS clock the status bar shows. The nano has no light sensor. */
 static int clock_hour(void)
 {
     hb_rtc_time_t t;
@@ -2702,6 +2706,38 @@ static int cb_clock_hour(void *ctx)
 {
     (void)ctx;
     return clock_hour();
+}
+
+/* Theme Auto while the app runs: look at the clock every 30 s and restyle
+ * once when it crosses 20:00 or 07:00. The crossing waits (checked every
+ * frame) for a screen that restyles in place: not under a slide or a
+ * finger, not over Search or the figure viewer (built in one palette). */
+static uint32_t s_auto_look_ms;
+static int s_auto_pending;
+
+static void auto_theme_tick(uint32_t now)
+{
+    if (s_cfg.theme != RA_THEME_AUTO) {
+        s_auto_pending = 0;
+        return;
+    }
+    if (!s_auto_pending) {
+        if (now - s_auto_look_ms < 30000u) return;
+        s_auto_look_ms = now;
+        if (ra_theme_resolve(RA_THEME_AUTO, clock_hour()) == ra_theme_get()) return;
+        s_auto_pending = 1;
+    }
+    if (ra_trans_active() || s_fig || (s_ui && (ra_ui_search(s_ui) || ra_ui_busy(s_ui)))) return;
+    s_auto_pending = 0;
+    int shown = ra_theme_resolve(RA_THEME_AUTO, clock_hour());
+    if (shown == ra_theme_get()) return;
+    uint32_t t0 = hb_time_uptime_us();
+    ra_theme_set(shown);
+    lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(ra_theme()->paper), 0);
+    if (s_lib_set) ra_setpanel_apply_theme(s_lib_set);
+    if (s_lib) ra_library_apply_theme(s_lib);
+    if (s_ui) ra_ui_apply_theme(s_ui);
+    hb_trace_log("RAAUTO", (uint32_t)shown, hb_time_uptime_us() - t0);
 }
 
 static void load_theme_setting(void)
