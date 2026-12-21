@@ -1,12 +1,21 @@
 /* Two real threads. No frames are pumped during the simulated UI stall. */
 #define _POSIX_C_SOURCE 200809L
 #define RA_REFILL_HOST
+#define HB_SERVICE_AUDIO_POWER 8u
 #include "ra_refill.c"
 
 static ra_audio_state_t engine;
 static hb_shared_t shared;
 hb_shared_t *hb_shared = &shared;
 static atomic_int holding, stall, hits, stopped;
+static atomic_int power, powered_ticks, end_on_tick;
+int hb_audio_power(int playing)
+{
+    assert(__atomic_load_n(&gate, __ATOMIC_RELAXED));
+    if (playing) atomic_fetch_add(&powered_ticks, 1);
+    atomic_store(&power, playing);
+    return 1;
+}
 static int flushed;
 static uint32_t us;
 static uint32_t largest = 1024u * 1024u;
@@ -38,6 +47,7 @@ void ra_audio_tick(void)
     atomic_store(&holding, 1);
     while (atomic_load(&stall)) sleep_us(1000);
     engine.pos_ms += 20;
+    if (atomic_exchange(&end_on_tick, 0)) engine.playing = 0;
     us += 555;  /* sub-ms work must survive aggregation */
     ra_refill_log("RATEST", 1, 2);
     atomic_fetch_add(&hits, 1);
@@ -101,15 +111,21 @@ int main(int argc, char **argv)
     assert(ra_refill_set_speed(200));
     assert(!ra_refill_set_speed(0));
     assert(ra_refill_start_at(500));
+    assert(atomic_load(&power));
     if (fail_spawn) {
         ra_refill_frame();
         assert(atomic_load(&hits) == 1 && flushed == 1);
         ra_refill_checkpoint();
         assert(atomic_load(&hits) == 2 && flushed == 2);
         assert(ra_refill_pause());
+        assert(!atomic_load(&power) && atomic_load(&powered_ticks) >= 3);
         ra_refill_checkpoint();
         assert(atomic_load(&hits) == 2);
         assert(!heap.passes && !heap.busy_us);
+        assert(ra_refill_start_at(800) && atomic_load(&power));
+        atomic_store(&end_on_tick, 1);
+        ra_refill_frame();
+        assert(!atomic_load(&power));
         ra_refill_close();
         assert(ra_refill_shutdown());
         assert(!atomic_load(&detached));
@@ -119,6 +135,7 @@ int main(int argc, char **argv)
     assert(atomic_load(&hits) >= 8 && !flushed);
     ra_refill_frame();
     assert(ra_refill_pause());
+    assert(!atomic_load(&power) && atomic_load(&powered_ticks) >= 9);
     assert(atomic_load(&hits) == flushed);
     while (!ra_refill_try_hold()) sleep_us(1000);
     assert(heap.passes == (uint32_t)flushed && heap.busy_us == 555u * heap.passes);
@@ -145,7 +162,7 @@ int main(int argc, char **argv)
         for (int i = 0; i < 500 && atomic_load(&stopped) != (int)claim; ++i) sleep_us(1000);
         assert(atomic_load(&stopped) == (int)claim);
         while (!ra_refill_get_state(&a)) sleep_us(1000);
-        assert(!a.playing);
+        assert(!a.playing && !atomic_load(&power));
         ra_refill_close();
     }
     assert(ra_refill_open("next", NULL));
@@ -163,6 +180,7 @@ int main(int argc, char **argv)
     atomic_store(&stall, 0);
     while (!atomic_load(&task_returned)) sleep_us(1000);
     assert(ra_refill_shutdown());
+    assert(!atomic_load(&power));
     assert(atomic_load(&detached) && atomic_load(&hits) == flushed);
     assert(ra_refill_shutdown());
     assert(!ra_refill_start_at(0));
