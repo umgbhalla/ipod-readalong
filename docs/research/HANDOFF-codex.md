@@ -28,14 +28,15 @@ runs and older controls. The newest sections supersede older trials.
 | G3 | Human reported sleep and wake on 4b43e8a. Guest r1f31ee crossed into chapter two while dark, resumed the correct page and matched PCM with 77440 us reserve. | A dark chapter crossing on the actual nano. |
 | G4 | Single release confirmed by operator. Multi-click uses the shared P2 dispatcher with v1 fallback. r0a9586 executed the relocated app and dispatcher in Unicorn. | Human tests of double and triple clicks, holds, wired center and Music ownership. No platform install by this agent. |
 | G5 | Two staged chapter views, bounded page-map work and marker-aware continuations. 22359 page visits in r6e2582. Three rates passed a 600-sentence transition and kept the Library current. | Listen across real segment and chapter boundaries. |
-| G6 | 56 additions reviewed by ear. Thinking 3129/3354, Art 4516/5217. Across 76 joins the recordings omit 74 and 190 printed sentences. Best possible in order 97.79% and 96.36%. | Reaching 98% requires different sources. Earlier automatic matches have no whole-book listening guarantee. |
+| G6 | 100 additions reviewed by ear. Thinking 3147/3354, Art 4542/5217 (244264d). Across 76 joins the recordings omit 74 and 190 printed sentences. Best possible in order 97.79% and 96.36%. | Reaching 98% requires different sources. Earlier automatic matches have no whole-book listening guarantee. |
 | G7 | re25ae6 decoded both books at three rates. 48788 snapshots over 67.75 simulated hours, stable 3402656-byte audio block and 1% peak LVGL fragmentation. | At least two hours of physical playback with RAHEAP, RAHEXT and RAHSPAN. |
 | G8 | 45 ms sleeps only on safe ahead-of-time work, 20 ms at 2x. A controlled 1x guest pair cut worker iterations 2142 to 965. See G8. | Physical CPU and battery comparison. RABUSY reports worker wall occupancy, including preemption. |
 
 Keep sentence highlighting. The two Duet word-index sets have no word
-clocks. Only 6/48 sampled alternate word intervals isolated the whole
-target. See G6 for selection, listening and coverage limits. The
-reviewed inputs remain private under private/g6. No stash is needed.
+clocks. Only 25/7797 cues have complete alternative word timing.
+The two listening checks isolated 6/48 and 3/48 targets. See G6
+for selection and limits. Use private/g6/join-exact-umnfpban for the
+updated local review sidecars and both books.
 
 ## Checks to repeat
 
