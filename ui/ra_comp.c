@@ -1026,10 +1026,14 @@ static void inv_hook(lv_event_t *e)
             lv_area_t s;
             if(!lv_area_intersect(&s, &st[k], &scr)) continue;
             if(lv_area_intersect(&x, a, &s) && !lv_area_is_in(&s, a, 0)) {
-                /* the whole strip as an area of its own (a join would grow
-                 * to the bounding box), so the blur never reads its own
-                 * output; re-entry sees the strip inside itself and stops */
-                if(!d->rendering_in_progress) lv_inv_area(d, &s);
+                /* Grow this area over the whole strip, so one pass draws
+                 * all that is under the strip and then blurs it whole. The
+                 * strip queued as an area of its own was drawn first, then
+                 * this area redrew part of it with the blur clamped at its
+                 * own edges and reading the strip's earlier output: a seam
+                 * row a few levels off (y 23 under a bookmark toggle, rows
+                 * 401..404 at the Back pill after a scroll copy). */
+                if(!d->rendering_in_progress) lv_area_join(a, a, &s);
             }
         }
     }
