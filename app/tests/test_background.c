@@ -223,6 +223,7 @@ int main(void)
     unavailable = 1; check_local(100); unavailable = 0;
     check_local(50); check_local(200);
     book.chapters[0].figs = "a.figs"; check_local(100); book.chapters[0].figs = "";
+    book.chapters[0].inline_count = 1; check_local(100); book.chapters[0].inline_count = 0;
     file->sha256[0] = 0; check_local(100); file->sha256[0] = 'a';
     book.file_count = 2; check_local(100); book.file_count = 1;
     assert(!opens && !ra_live_recording());

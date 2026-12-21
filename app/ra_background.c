@@ -74,11 +74,12 @@ uint32_t ra_live_recording(void)
 
 static int can_delegate(const package_t *pkg)
 {
-    /* The service has neither a tempo command nor a gate for figure
-     * reads. Keep those streams on the local worker. */
+    /* Both image readers use the local refill gate for their 8 KiB reads.
+     * A service worker cannot see that gate. */
     for (int i = 0; i < pkg->chapter_count; ++i) {
         const chapter_meta_t *c = &pkg->chapters[i];
-        if ((c->figs && c->figs[0]) || strcmp(c->audio_id, pkg->files[0].id)) return 0;
+        if (c->inline_count || (c->figs && c->figs[0]) ||
+            strcmp(c->audio_id, pkg->files[0].id)) return 0;
     }
     return 1;
 }
