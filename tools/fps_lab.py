@@ -176,7 +176,9 @@ def emulate(run, app, out, timeout):
     steps, marks = steps_for(run)
     readalong.validate(steps)
     dense_from = len(PREFIX)
-    assert schedule(steps) == readalong_replay.schedule(steps), "replay schedule drifted"
+    original = getattr(readalong_replay, "stock_schedule", readalong_replay.schedule)
+    assert schedule(steps) == original(steps), "replay schedule drifted"
+    readalong_replay.stock_schedule = original
     readalong_replay.schedule = lambda s: schedule(s, dense_from)
     scen = out / f"scenario-{run}.json"
     scen.write_text(json.dumps(steps))
@@ -349,6 +351,7 @@ def main(argv=None):
         else:
             guest = emulate(run, args.app.resolve(), args.out, args.timeout)
         results[run] = analyze(run, guest, args.out)
+        (args.out / f"results-{run}.json").write_text(json.dumps(results[run], indent=2))
         if not args.keep_frames and not args.analyze:
             shutil.rmtree(guest / "frames", ignore_errors=True)
     (args.out / "results.json").write_text(json.dumps(results, indent=2))
