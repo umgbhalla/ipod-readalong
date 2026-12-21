@@ -773,6 +773,14 @@ def build(args):
             "--book-id", book_id, "--dedupe-sentences"])
         stream = stream_prep.prepare(audio, pkg / "audio")
         hp.cmd_pack(pack, stream=stream)
+        # Fresh Whisper words already carry absolute offsets across audio chunks.
+        # Subtitle windows also have parts, but their times cover entire captions.
+        timed = [(p.text, p.start_ms, p.end_ms) for w in raw for p in w.parts
+                 if isinstance(p, hp.TimedWord)]
+        if timed:
+            hp.build_package_words(str(pkg), str(args.transcript or "whisper"), timed=timed)
+        elif args.transcript and fmt != "srt":
+            hp.build_package_words(str(pkg), str(args.transcript))
         report = pkg / "alignment-report.json"
         data = json.loads(report.read_text(encoding="utf-8"))
         data["quality"] = quality

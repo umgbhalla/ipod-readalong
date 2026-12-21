@@ -4410,7 +4410,9 @@ def load_timed_words(path: str) -> list:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         data = None
-    if isinstance(data, dict) and isinstance(data.get("transcription"), list):
+    if (isinstance(data, dict) and isinstance(data.get("transcription"), list)
+            and all(isinstance(item, dict) and "offsets" in item
+                    and len(str(item.get("text", "")).split()) <= 1 for item in data["transcription"])):
         # whisper.cpp -ml 1: one token per item; a token that does not start
         # with a space continues the word before it ("Don" "ella", "1993" ",").
         for it in data["transcription"]:
@@ -4592,13 +4594,14 @@ def words_path_for(text_rel: str) -> str:
     return base + ".words"
 
 
-def build_package_words(pkg_dir: str, transcript: str, write: bool = True) -> dict:
+def build_package_words(pkg_dir: str, transcript: str, write: bool = True, *, timed=None) -> dict:
     """Write chapters/chNN.words from a transcript's word times for every text cue
     the transcript confirms, and the manifest keys; chapters with none lose
-    theirs. Returns a report."""
+    theirs. Importers can pass preloaded (word, start_ms, end_ms) rows in time order."""
     mpath = os.path.join(pkg_dir, "manifest.json")
     manifest = _read_json(mpath, "manifest.json")
-    timed = load_timed_words(transcript)
+    if timed is None:
+        timed = load_timed_words(transcript)
     keys = [w[1] for w in timed]
     report = dict(transcript=os.path.basename(transcript), transcript_words=len(timed),
                   text_cues=0, timed_cues=0, dropped_for_size=0, timed_words=0, chapters=[])
