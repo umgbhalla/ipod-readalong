@@ -82,7 +82,13 @@ static inline int hb_speech_book(hb_speech_book_t *m) { (void)m; return 0; }
 #define MOCK_FLAG      PKG_ROOT "/.mock_clock"
 #define SETTINGS_FILE  STATE_DIR "/settings.cfg"   /* global: theme=light|dark, figures=off */
 
-static chapter_view_t s_primary;
+/* Both chapter views live in the OS heap, not in .bss. The resident loads
+ * the image only when the largest free block holds its whole span (code,
+ * data and .bss) plus 256 KB, and the device reports a 2 MiB largest block
+ * (rc1/rc2a traces: HEAPMAX 0x00200000), so .bss must stay small: a 230 KB
+ * view in it pushed 7593ae6 past the gate (HEAVYNO, the app never opened).
+ * s_primary is taken at the first book open and freed at unload. */
+static chapter_view_t *s_primary;
 static chapter_view_t *s_view, *s_extra;
 static chapter_load_t s_loading;
 static int s_preparing = -1;
@@ -741,7 +747,7 @@ static void bfig_caption(book_fig_t *b, const char *marker, const char *next)
 static void bfig_scan_chapter(int ci)
 {
     const chapter_meta_t *m = &s_pkg.chapters[ci];
-    chapter_view_t *spare = s_view == &s_primary ? s_extra : &s_primary;
+    chapter_view_t *spare = s_view == s_primary ? s_extra : s_primary;
     /* The .figs rows of this chapter, parsed by the loader's own rules. */
     static fig_meta_t rows[RA_FIG_MAX];
     int nrows = 0;
@@ -761,7 +767,7 @@ static void bfig_scan_chapter(int ci)
     uint32_t cap = spare ? sizeof spare->text : 0;
     void *heap = 0;
     if (!text) {
-        cap = sizeof s_primary.text;
+        cap = sizeof s_primary->text;
         if (hb_os_heap_largest() < cap + 128u * 1024u) return;
         heap = hb_os_alloc(cap);
         if (!heap) return;
@@ -887,6 +893,25 @@ static void open_fig_meta(const fig_meta_t *meta, int number, int slot, int sent
 /* Reserve only after audio has had first use of the OS heap. Keep a
  * stable second view for the lifetime of the UI. The resident owns its
  * release on Home or unload, including cached relaunch. */
+/* The first view, at the first book open; kept until unload. */
+static void reserve_primary(void)
+{
+    if (s_primary) return;
+    uint32_t largest = hb_os_heap_largest();
+    if (largest >= sizeof *s_primary + 128u * 1024u)
+        s_primary = hb_os_alloc(sizeof *s_primary);
+    if (s_primary) memset(s_primary, 0, sizeof *s_primary);
+    hb_trace_log("RAVIEW", s_primary ? (uint32_t)sizeof *s_primary : 0u, largest);
+}
+
+static void release_primary(void)
+{
+    if (!s_primary) return;
+    if (s_view == s_primary) s_view = NULL;
+    hb_os_free(s_primary);
+    s_primary = NULL;
+}
+
 static void reserve_chapter(void)
 {
     if (s_extra || s_pkg.chapter_count < 2 || !hb_shared || HB_APP_AUX_BLOCK) return;
@@ -902,8 +927,9 @@ static int prepare_chapter(int index, int synchronous)
 {
     if (index < 0 || index >= s_pkg.chapter_count) return -1;
     if (index != s_preparing || (synchronous && s_loading.phase == CH_FAILED)) {
-        chapter_view_t *target = &s_primary;
-        if (s_view == &s_primary) {
+        reserve_primary();
+        chapter_view_t *target = s_primary;
+        if (s_primary && s_view == s_primary) {
             reserve_chapter();
             target = s_extra;
         }
@@ -1054,7 +1080,7 @@ static int cb_line_text(void *ctx, int ch, int line, char *buf, int cap)
         int32_t lead = tr_lead_ms();
         uint32_t now = hb_time_uptime_ms();
         if ((lead >= 0 && lead < RA_TR_MIN_LEAD_MS) || (s_lt_ch >= 0 && now - s_lt_ms < 30u)) return 1;
-        uint32_t cap_text = sizeof s_primary.text;
+        uint32_t cap_text = sizeof s_primary->text;
         if (!s_lt_text) {
             if (hb_os_heap_largest() < cap_text + 128u * 1024u) return -1;
             s_lt_text = hb_os_alloc(cap_text);
@@ -2679,6 +2705,7 @@ static void free_app_buffers(void)
     flush_slide_save();
     flush_export();                         /* Home or unload: the reader goes */
     if (s_pkg.vocalizer && s_current_book >= 0) save_position_file("home");
+    release_primary();                      /* last: the save above reads s_view */
 }
 
 /* Queued lead in ms while our own voice plays, else -1 (nothing to guard). */
@@ -2929,7 +2956,8 @@ static void open_book_index(int i, int auto_start)
     s_view = NULL;
     s_preparing = -1;
     if (prepare_chapter(start, 1) < 0) {
-        if (s_lib) ra_library_set_notice(s_lib, "Chapter missing or invalid");
+        if (s_lib) ra_library_set_notice(s_lib, s_primary ? "Chapter missing or invalid"
+                                                          : "Not enough memory to open the book");
         return;
     }
     ra_ui_callbacks_t cbs = make_reader_cbs();

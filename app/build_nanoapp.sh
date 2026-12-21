@@ -47,6 +47,21 @@ cp "$REPO/core/readalong.h" "$REPO/core/readalong_player.h" "$TARGET/"
 # JOBS=1 on a shared machine (default 2).
 make -j"${JOBS:-2}" -C "$TARGET" clean
 make -j"${JOBS:-2}" -C "$TARGET" all
+# Launch budget. The resident loads an app only when the OS heap's largest
+# free block holds span (code + data + .bss) + alignment + 256 KB
+# (hb_reloc_file.c HB_RELOC_HEAP_MARGIN, logged HEAVYNO when it refuses).
+# The nano reports a 2 MiB largest block at launch (device traces rc1/rc2a:
+# HEAPMAX 0x00200000), so a span above 1,834,992 bytes never launches there
+# even though NanoEmu (4 MiB) runs it. Keep big buffers in the OS heap.
+python3 - "$TARGET/build/readalong.hbapp" <<'PY'
+import struct, sys
+h = struct.unpack("<6I", open(sys.argv[1], "rb").read(24))
+span, align = h[3], h[5]
+limit = 2 * 1024 * 1024 - 256 * 1024 - align
+print("Launch budget: span %d of %d bytes (%d to spare)" % (span, limit, limit - span))
+if span > limit:
+    sys.exit("app span %d exceeds the device launch budget %d: the resident refuses it (HEAVYNO)" % (span, limit))
+PY
 mkdir -p "$REPO/dist"
 ( cd "$NANOAPPS" && python3 ./start package readalong --output "$REPO/dist/ReadAlong.zip" )
 echo "Built: $REPO/dist/ReadAlong.zip"
