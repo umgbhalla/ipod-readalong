@@ -170,6 +170,9 @@ struct app {
     /* F13 orientation: the simulated platform angle (hb_orientation(): 0,
      * 90, 180 or 270; -1 = no sample), the choice and the applied layout */
     int tilt;
+    int accel_on;                  /* a raw sample stands in for tilt (app_set_accel) */
+    int32_t accel[3];
+    ra_orient_sense_t sense;       /* the app's vote and learned sign, as the device's */
     ra_orient_t orient;
     int layout;                    /* RA_LAYOUT_* the display is rotated to */
     uint32_t rot_count;
@@ -483,6 +486,7 @@ static void cb_exit_to_library(void *ctx)
  * reader, the Library, its Settings panel and the figure viewer lay out
  * again from the layout table (ui/ra_layout.h): every screen has both. */
 static void mock_current_settings(const app_t *a, ra_settings_t *s);
+static int mock_save_settings(app_t *a);
 
 static void mock_apply_layout(app_t *a, int layout)
 {
@@ -536,7 +540,15 @@ static void mock_orient_frame(app_t *a)
 {
     uint32_t now = lv_tick_get();
     int busy = motion_busy(a);
-    int c = ra_orient_poll(&a->orient, ra_orient_wants_sensor(&a->orient) ? a->tilt : -1, now, busy);
+    int angle = a->tilt;
+    if(a->accel_on) {
+        if(ra_orient_learning(&a->orient, a->layout) && ra_orient_learn(&a->sense, a->accel, now * 1000u)) {
+            app_log(a, "RAORIENT home_x=%d", a->sense.home_x);
+            mock_save_settings(a);
+        }
+        if(ra_orient_wants_sensor(&a->orient)) angle = ra_orient_sense(&a->sense, a->accel, now * 1000u);
+    }
+    int c = ra_orient_poll(&a->orient, ra_orient_wants_sensor(&a->orient) ? angle : -1, now, busy);
     if(c >= 0) ra_orient_committed(&a->orient, c, now);
     int want = mock_layout_target(a);
     if(want != a->layout && !busy) mock_apply_layout(a, want);
@@ -550,7 +562,20 @@ static void mock_orient_setting(app_t *a, int value)
     if(c >= 0) ra_orient_committed(&a->orient, c, lv_tick_get());
 }
 
-void app_set_tilt(app_t *app, int angle) { if(app) app->tilt = angle; }
+void app_set_tilt(app_t *app, int angle)
+{
+    if(app == NULL) return;
+    app->tilt = angle;
+    app->accel_on = 0;
+}
+void app_set_accel(app_t *app, int x_mg, int y_mg, int z_mg)
+{
+    if(app == NULL) return;
+    app->accel[0] = x_mg * 65536 / 1000;
+    app->accel[1] = y_mg * 65536 / 1000;
+    app->accel[2] = z_mg * 65536 / 1000;
+    app->accel_on = 1;
+}
 const uint32_t *app_panel_pixels(app_t *app)
 {
     if(app == NULL || !app->opts.direct || app->disp == NULL) return NULL;
@@ -879,6 +904,7 @@ static void mock_current_settings(const app_t *a, ra_settings_t *s)
     s->speed = a->speed;
     s->sleep_min = a->sleep_min;
     s->font = ra_font_family_get();
+    s->home_x = a->sense.home_x;
 }
 
 /* One small write of the whole settings.cfg, only on a user choice. */
@@ -908,6 +934,7 @@ static void cb_settings_changed(void *ctx, const ra_settings_t *s, int what)
     a->sleep_min = s->sleep_min;
     if(a->backend) mock_backend_set_speed(a->backend, ra_speed_permille(a->speed));
     if((what == RA_UI_SET_THEME || what == RA_UI_SET_ACCENT) && a->lib_narrating && a->lib) ra_library_apply_theme(a->lib);
+    if(what == RA_UI_SET_THEME || what == RA_UI_SET_ACCENT) ra_figure_apply_theme(a->fig);    /* no Settings over a figure: the sweep only */
     if(what == RA_UI_SET_FONT && a->lib_narrating) ra_library_apply_fonts(a->lib);
     if(what == RA_UI_SET_ORIENT) mock_orient_setting(a, s->orientation);
     int ok = mock_save_settings(a);
@@ -1105,6 +1132,7 @@ static void mock_apply_theme_all(app_t *a)
     if(a->lib_set) ra_setpanel_apply_theme(a->lib_set);
     if(a->lib) ra_library_apply_theme(a->lib);
     if(a->ui) ra_ui_apply_theme(a->ui);
+    if(a->fig) ra_figure_apply_theme(a->fig);
 }
 
 /* Theme Auto: Dark from 20:00 to 07:00 by the clock (ra_theme_resolve).
@@ -1990,6 +2018,7 @@ static void mock_load_theme(app_t *a)
         ra_settings_t s;
         ra_settings_parse(buf, (int)n, &s);
         a->cfg = s;
+        a->sense.home_x = s.home_x;
         theme = ra_theme_resolve(s.theme, mock_hour());
         ra_theme_set_accent(s.accent);
         font = s.font;

@@ -35,6 +35,11 @@ typedef struct {
     /* Reader: the state pill (play state, %, time left), the notice pill
      * above it and the error band. */
     int pill_y;
+    /* Playing and following for pill_hide_ms, the pill leaves and the text
+     * takes its rows down to h - away_foot, fading over away_fade above
+     * that; a touch, a pause, a notice or an error brings it back. 0: the
+     * pill always shows (portrait has the height for it). */
+    int pill_hide_ms, away_foot, away_fade;
     int toast_y;
     ra_rect_t band;
     /* The drawer (sheet): its top, the info block (chapter, title,
@@ -42,6 +47,7 @@ typedef struct {
      * info left of the rows. */
     int sheet_y;
     ra_rect_t sheet_info;     /* in sheet coordinates */
+    int sheet_title_lines;    /* the chapter title wraps to at most this many */
     ra_rect_t sheet_rows;     /* in sheet coordinates; rows are 44 tall */
     /* First-launch hints: three cards near the edges they explain. */
     ra_rect_t hint[3];

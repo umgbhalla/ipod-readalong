@@ -2693,9 +2693,9 @@ static void step_figures(st_t *st, const app_opts_t *base)
     st_check(st, lv_obj_has_flag(ra_ui_root(ui), LV_OBJ_FLAG_HIDDEN), "reader is hidden under the opaque viewer");
     st_check(st, ra_figure_zoom(fig) == ra_figure_fit_zoom(fig) && ra_figure_fit_zoom(fig) == 256, "opens at Fit (1:1 for a fitted figure)");
     st_check(st, fig && th_bg_is(ra_figure_root(fig), L->paper), "light viewer background");
-    st_check(st, fig && ra_figure_back_button(fig) == NULL && ra_figure_fit_button(fig) == NULL &&
+    st_check(st, fig && ra_figure_back_button(fig) != NULL && ra_figure_fit_button(fig) == NULL &&
                  ra_figure_zoom_in_button(fig) == NULL && ra_figure_zoom_out_button(fig) == NULL,
-             "the viewer has no Back, Fit or zoom buttons (swipe back, pinch, double tap)");
+             "the viewer has a Back arrow and no Fit or zoom buttons (pinch, double tap)");
     {
         int targets = 0;
         lv_obj_t *fr = fig ? ra_figure_root(fig) : NULL;
@@ -2708,15 +2708,15 @@ static void step_figures(st_t *st, const app_opts_t *base)
     {
         /* One header system: the title is set like every screen title and
          * stands alone (no unexplained speaker beside it). */
-        lv_obj_t *tl = fig ? lib_row_label(ra_figure_root(fig), ra_figure_title_text(fig)) : NULL;
+        lv_obj_t *hd = fig ? lv_obj_get_parent(ra_figure_back_button(fig)) : NULL;
+        lv_obj_t *tl = hd ? lib_row_label(hd, ra_figure_title_text(fig)) : NULL;
         int icons = 0;
         for(uint32_t i = 0; fig && i < lv_obj_get_child_count(ra_figure_root(fig)); i++) {
             lv_obj_t *c = lv_obj_get_child(ra_figure_root(fig), (int32_t)i);
             if(lv_obj_check_type(c, &lv_image_class) && pol_shown(c)) icons++;
         }
-        st_check(st, tl != NULL && lv_obj_get_style_text_font(tl, LV_PART_MAIN) == RA_W_FONT_TITLE && lv_obj_get_x(tl) == RA_W_TITLE_X &&
-                     lv_obj_get_width(tl) == RA_W_TITLE_W && icons == 0,
-                 "viewer title '%s' is a screen title centred in 64..176, no status icon (%d icons)", fig ? ra_figure_title_text(fig) : "?",
+        st_check(st, tl != NULL && lv_obj_get_style_text_font(tl, LV_PART_MAIN) == RA_W_FONT_TITLE && lv_obj_get_x(tl) == 44 && icons == 0,
+                 "viewer title '%s' is a header title right of the back arrow, no status icon (%d icons)", fig ? ra_figure_title_text(fig) : "?",
                  icons);
     }
     advance_ms(st, app, 400);
@@ -2968,7 +2968,7 @@ static void step_figures(st_t *st, const app_opts_t *base)
     fg_wait_loaded(st, app, 2000);
     st_check(st, fig && th_bg_is(ra_figure_root(fig), D->paper) && th_bg_is(ra_figure_body(fig), D->paper),
              "dark viewer background");
-    st_check(st, fig && ra_figure_back_button(fig) == NULL && ra_figure_zoom_in_button(fig) == NULL, "dark viewer: no controls");
+    st_check(st, fig && ra_figure_back_button(fig) != NULL && ra_figure_zoom_in_button(fig) == NULL, "dark viewer: only the back arrow");
     st_shot(st, app, "38_figures_viewer_dark");
     /* 16.3 in the dark theme too: at Fit and zoomed. */
     if(fig != NULL) {
@@ -4776,6 +4776,11 @@ static int pol_gap(const lv_area_t *A, const lv_area_t *B)
     return LV_MAX(gx, gy);
 }
 
+static int pol_is_canvas(const lv_area_t *a)
+{
+    return a->x1 == 0 && a->y1 == 44 && lv_area_get_width(a) == ra_layout()->w && lv_area_get_height(a) >= 180;
+}
+
 static void pol_targets(st_t *st, lv_obj_t *root, const char *what)
 {
     lv_obj_t *t[POL_MAX_T];
@@ -4811,6 +4816,8 @@ static void pol_targets(st_t *st, lv_obj_t *root, const char *what)
                 lv_area_t x;
                 if(lv_area_intersect(&x, &a, &b)) continue;
             }
+            /* the figure's pan surface fills the screen under the header */
+            if(pol_is_canvas(&a) || pol_is_canvas(&b)) continue;
             int g = pol_gap(&a, &b);
             if(!st_check(st, g >= RA_UI_TARGET_GAP, "%s: targets at %d,%d and %d,%d are %d px apart (< %d)", what,
                          (int)a.x1, (int)a.y1, (int)b.x1, (int)b.y1, g, RA_UI_TARGET_GAP)) bad++;
@@ -11639,6 +11646,8 @@ static void lt_tap_obj(st_t *st, app_t *app, lv_obj_t *o, const char *what)
 /* The state pill (both layouts: bottom centre, from the layout table). */
 static void lt_tap_bar(st_t *st, app_t *app)
 {
+    ra_ui_show_pill(app_ui_mut(app));       /* it leaves while playing in landscape */
+    lt_tick(st, app, 20);
     lt_tap(st, app, lt_w() / 2, ra_layout()->pill_y + 20);
 }
 
@@ -11819,6 +11828,10 @@ static void lt_run(st_t *st, const app_opts_t *base, int land, int dark)
     lt_snap(st, app, "reader_just_played", 0);
     lt_tick(st, app, 4000);
     lt_snap(st, app, "reader_playing", 0);
+    ra_ui_show_pill(ui);
+    lt_tick(st, app, 100);
+    lt_snap(st, app, "reader_playing_touched", 0);
+    lt_tick(st, app, 3200);
     W = lt_w(); H = lt_h();
     lt_drag(st, app, W / 2, H * 3 / 4, W / 2, H / 5, NULL, 200);
     lt_tick(st, app, 600);
@@ -12037,6 +12050,228 @@ static void step_landtour(st_t *st, const app_opts_t *base)
     st_step_end(st, id, fb, NULL, "%d shots", lt_shots);
 }
 
+/* ---- landfix: the status pill leaves while playing in landscape, the
+ *      hints' tap acts on nothing, Bookmarks, and the learned tilt sign --- */
+static app_t *lf_app(st_t *st, const app_opts_t *base, const char *dir, int fresh, int hints, int play)
+{
+    char path[1500];
+    snprintf(path, sizeof(path), "%s/%s.state", st->sandbox, dir);
+    char books[1400], state[1400];
+    app_opts_t ao = *base;
+    ao.state_path = path;
+    if(strcmp(dir, "lf_tilt") == 0) {       /* a Library: it has a settings.cfg */
+        snprintf(books, sizeof(books), "%s/lf_tilt/books", st->sandbox);
+        snprintf(state, sizeof(state), "%s/lf_tilt/state", st->sandbox);
+        ao.package_dir = NULL;
+        ao.state_path = NULL;
+        ao.library_dir = books;
+        ao.state_dir = state;
+    }
+    if(fresh) {                             /* bookmarks of an earlier run too */
+        char bm[1520];
+        snprintf(bm, sizeof(bm), "%s.bm", path);
+        remove(bm);
+    }
+    ao.fresh = fresh;
+    ao.hints = hints;
+    ao.start_playing = play;
+    ao.headless = 1;
+    ao.direct = 1;
+    ao.theme = APP_THEME_LIGHT;
+    char err[512] = "";
+    app_t *app = app_create(&ao, err, sizeof(err));
+    if(st_check(st, app != NULL, "landfix app: %s", err)) ptr_attach();
+    return app;
+}
+
+/* The pointer goes with its display. */
+static void lf_close(app_t *app)
+{
+    ptr_detach();
+    app_destroy(app);
+}
+
+static int lf_file_has(app_t *app, const char *line)
+{
+    char buf[256] = "";
+    FILE *f = fopen(app_settings_path(app), "rb");
+    size_t n = f ? fread(buf, 1, sizeof(buf) - 1, f) : 0;
+    if(f) fclose(f);
+    buf[n] = 0;
+    return strstr(buf, line) != NULL;
+}
+
+static int lf_shown_bottom(ra_ui_t *ui)     /* where the reader's text ends, view px */
+{
+    lv_area_t a;
+    lv_obj_update_layout(lv_screen_active());
+    if(ra_ui_veil(ui)) { lv_obj_get_coords(ra_ui_veil(ui), &a); return a.y1; }
+    lv_obj_get_coords(lv_obj_get_child(ra_ui_text_area(ui), 0), &a);
+    return a.y2 + 1;
+}
+
+static void step_landfix(st_t *st, const app_opts_t *base)
+{
+    const char *id = "landfix";
+    int fb = st_step_begin(st, id, "landscape: the pill leaves while playing and never moves the text, the hints' tap acts on nothing, Bookmarks opens at its section, the tilt sign is learned (both signs)");
+    for(int land = 0; land < 2; land++) {
+        const char *ln = land ? "landscape" : "portrait";
+        /* 1. The hints' tap and hold: gone, and nothing else. */
+        app_t *app = lf_app(st, base, "lf", 1, 1, 0);
+        if(app == NULL) return;
+        if(land) app_set_tilt(app, 270);
+        lt_tick(st, app, 1200);
+        ra_ui_t *ui = app_ui_mut(app);
+        mock_backend_t *be = app_backend(app);
+        int W = lt_w(), H = lt_h(), sk = mock_backend_seek_count(be), pos = mock_backend_position(be);
+        st_check(st, ra_ui_hints(ui) != NULL && ra_ui_layout(ui) == land, "%s: the hints show", ln);
+        lt_tap(st, app, W / 2, H / 3);
+        lt_tick(st, app, 300);
+        st_check(st, ra_ui_hints(ui) == NULL && mock_backend_seek_count(be) == sk && mock_backend_position(be) == pos &&
+                     !mock_backend_playing(be), "%s: the tap that dismisses the hints neither seeks nor plays", ln);
+        lt_tap(st, app, W / 2, H / 3);
+        lt_tick(st, app, 300);
+        st_check(st, mock_backend_seek_count(be) == sk + 1, "%s: the next tap seeks", ln);
+        lf_close(app);
+        app = lf_app(st, base, "lf", 1, 1, 0);
+        if(app == NULL) return;
+        if(land) app_set_tilt(app, 270);
+        lt_tick(st, app, 1200);
+        ui = app_ui_mut(app);
+        lt_hold(st, app, W / 2, H / 3);
+        st_check(st, ra_ui_hints(ui) == NULL && ra_ui_bookmark_count(ui) == 0, "%s: a hold on the hints adds no bookmark", ln);
+        lf_close(app);
+
+        /* 2. The pill while playing. */
+        app = lf_app(st, base, "lf", 1, 0, 1);
+        if(app == NULL) return;
+        if(land) app_set_tilt(app, 270);
+        lt_tick(st, app, 900);
+        ui = app_ui_mut(app);
+        be = app_backend(app);
+        ra_ui_show_pill(ui);
+        lt_tick(st, app, 2800);
+        int bot0 = lf_shown_bottom(ui);
+        st_check(st, obj_shown(ra_ui_pill(ui)), "%s: the pill still shows 2.8 s after the last touch", ln);
+        int moved = 0;
+        int32_t y = ra_ui_scroll_y(ui);
+        for(int t = 0; t < 1200 && land && !ra_ui_pill_away(ui); t += 5) {
+            y = ra_ui_scroll_y(ui);
+            lt_tick(st, app, 5);
+        }
+        moved = ra_ui_scroll_y(ui) != y;
+        if(!land) {
+            lt_tick(st, app, 3000);
+            st_check(st, obj_shown(ra_ui_pill(ui)) && !ra_ui_pill_away(ui), "portrait: the pill always shows");
+            lf_close(app);
+            continue;
+        }
+        int bot1 = lf_shown_bottom(ui);
+        st_check(st, ra_ui_pill_away(ui) && !obj_shown(ra_ui_pill(ui)) && !moved, "playing: the pill leaves, the text stays (moved %d)", moved);
+        st_check(st, bot1 >= bot0 + 40 && ra_ui_view_cut_px(ui, 1) == 0, "the text gains whole lines (%d -> %d px, cut %d)", bot0,
+                 bot1, ra_ui_view_cut_px(ui, 1));
+        /* The device's framebuffer after it: nothing left behind. */
+        lt_tick(st, app, 60);
+        int sw = 0, sh = 0;
+        uint32_t *px = app_surface(app, &sw, &sh);
+        static uint32_t was[432 * 240];
+        if(px) {
+            memcpy(was, px, sizeof(was));
+            lv_obj_invalidate(lv_screen_active());
+            lv_refr_now(NULL);
+            int bad = 0;
+            for(int i = 0; i < 432 * 240; i++) bad += ((was[i] ^ px[i]) & 0xffffffu) != 0;
+            st_check(st, bad == 0, "the framebuffer equals a fresh render (%d px differ)", bad);
+        }
+        /* Follow over the whole chapter: with the pill away no line is cut. */
+        /* Each thing that brings it back, at the same scroll. */
+        static const char *how[] = { "a pause", "a touch", "an error" };
+        for(int k = 0; k < 3; k++) {
+            for(int t = 0; t < 8000 && !ra_ui_pill_away(ui); t += 50) lt_tick(st, app, 50);
+            for(int t = 0; t < 3000 && ra_ui_scroll_moving(ui); t += 5) lt_tick(st, app, 5);
+            st_check(st, ra_ui_pill_away(ui), "away before %s", how[k]);
+            y = ra_ui_scroll_y(ui);
+            if(k == 0) app_key_press(app, APP_KEY_TOGGLE, 0);
+            else if(k == 1) { ptr_step(app, 200, 8, 1, 0); lv_timer_handler(); }
+            else ra_ui_set_error(ui, "Audio doesn't match", "Text only, no sound");
+            lt_tick(st, app, k ? 20 : 200);
+            st_check(st, obj_shown(ra_ui_pill(ui)) && ra_ui_scroll_y(ui) == y && ra_ui_view_cut_px(ui, 1) == 0,
+                     "%s brings the pill back; the text stays (%d -> %d, cut %d)", how[k], (int)y, (int)ra_ui_scroll_y(ui),
+                     ra_ui_view_cut_px(ui, 1));
+            if(k == 0) {
+                lt_tick(st, app, 5000);
+                st_check(st, obj_shown(ra_ui_pill(ui)) && ra_ui_scroll_y(ui) == y, "paused: it stays, and so does the text");
+                app_key_press(app, APP_KEY_TOGGLE, 0);
+            }
+            else if(k == 1) {
+                for(int t = 0; t < 400; t += 20) { ptr_step(app, 200, 8, 1, 20); lv_timer_handler(); }
+                ptr_step(app, 200, 30, 1, 20);
+                lv_timer_handler();
+                ptr_step(app, 200, 30, 0, 20);
+                lv_timer_handler();
+            }
+            else ra_ui_set_error(ui, NULL, NULL);
+            lt_tick(st, app, 200);
+        }
+        /* 3. The drawer's Bookmarks row. */
+        ra_ui_on_hold_sentence(ui, 0);
+        lt_tick(st, app, 100);
+        ra_ui_command(ui, RA_UI_BTN_BOOKMARK_LIST);
+        lt_tick(st, app, 800);
+        lv_obj_t *row = ra_ui_button(ui, RA_UI_BTN_BOOKMARK_ROW0);
+        lv_area_t ra = { 0 };
+        if(row) lv_obj_get_coords(row, &ra);
+        st_check(st, row && ra.y1 >= 80 && ra.y1 <= 92, "Bookmarks starts at its section (first row at y %d)", (int)ra.y1);
+        lf_close(app);
+    }
+
+    /* 4. The tilt sign, learned while Landscape is locked. */
+    char cmd[4600];
+    snprintf(cmd, sizeof(cmd), "rm -rf '%s/lf_tilt' && mkdir -p '%s/lf_tilt/books' '%s/lf_tilt/state' && cp -RL '%s' '%s/lf_tilt/books/'",
+             st->sandbox, st->sandbox, st->sandbox, base->package_dir, st->sandbox);
+    if(!st_check(st, system(cmd) == 0, "landfix: stage a Library")) return;
+    for(int sign = -1; sign <= 1; sign++) {
+        app_t *app = lf_app(st, base, "lf_tilt", 1, 0, 0);
+        if(app == NULL) return;
+        remove(app_settings_path(app));
+        lf_close(app);
+        app = lf_app(st, base, "lf_tilt", 1, 0, 0);
+        if(app == NULL) return;
+        app_set_accel(app, 0, 950, 300);
+        lt_tick(st, app, 400);
+        int left = sign ? sign : -1;            /* never learned: the default */
+        if(sign) {
+            app_choose_setting(app, RA_UI_SET_ORIENT, RA_ORIENT_LANDSCAPE);
+            lt_tick(st, app, 400);
+            app_set_accel(app, sign * 500, 100, 840);
+            lt_tick(st, app, 2500);
+            st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE && !lf_file_has(app, "home_x="), "sign %+d: 0.5 g teaches nothing", sign);
+            app_set_accel(app, sign * 900, 100, 300);
+            lt_tick(st, app, 1300);
+            st_check(st, lf_file_has(app, sign > 0 ? "home_x=1\n" : "home_x=-1\n"), "sign %+d: held upright in Landscape: saved", sign);
+            /* another choice keeps it, a relaunch reads it */
+            app_choose_setting(app, RA_UI_SET_ORIENT, RA_ORIENT_AUTO);
+            st_check(st, lf_file_has(app, "home_x="), "sign %+d: a Settings choice keeps it", sign);
+            lf_close(app);
+            app = lf_app(st, base, "lf_tilt", 0, 0, 0);
+            if(app == NULL) return;
+        }
+        app_set_accel(app, 0, 950, 300);
+        lt_tick(st, app, 1500);
+        st_check(st, app_layout(app) == RA_LAYOUT_PORTRAIT, "sign %+d: Auto, upright: portrait", sign);
+        app_set_accel(app, -left * 900, 100, 300);
+        lt_tick(st, app, 1500);
+        st_check(st, app_layout(app) == RA_LAYOUT_PORTRAIT, "sign %+d: Auto, Home on the right: stays", sign);
+        app_set_accel(app, left * 900, 100, 300);
+        lt_tick(st, app, 1500);
+        st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE, "sign %+d: Auto, Home on the left: landscape", sign);
+        remove(app_settings_path(app));
+        lf_close(app);
+    }
+    ra_theme_set(RA_THEME_LIGHT);
+    st_step_end(st, id, fb, NULL, "pill, hints, Bookmarks and tilt sign");
+}
+
 int selftest_run(const selftest_opts_t *opts)
 {
     if(opts == NULL || opts->package_dir == NULL) {
@@ -12141,6 +12376,12 @@ int selftest_run(const selftest_opts_t *opts)
     /* RA_SELFTEST_ONLY=landscape: just the F13 landscape step (iteration). */
     if(only != NULL && strcmp(only, "landscape") == 0) {
         step_landscape(&st, &base);
+        st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps, only %s)", st.failures ? "FAIL" : "PASS", st.checks,
+               st.failures, st.steps, only);
+        return st.failures ? 1 : 0;
+    }
+    if(only != NULL && strcmp(only, "landfix") == 0) {
+        step_landfix(&st, &base);
         st_out(&st, "RESULT: %s (%d checks, %d failures, %d steps, only %s)", st.failures ? "FAIL" : "PASS", st.checks,
                st.failures, st.steps, only);
         return st.failures ? 1 : 0;
@@ -12264,6 +12505,7 @@ int selftest_run(const selftest_opts_t *opts)
     step_home_swipe(&st, &base);
     /* ---------------- Phase T: F13 landscape ---------------- */
     step_landscape(&st, &base);
+    step_landfix(&st, &base);
     /* ---------------- Phase T: toasts on the device framebuffer, bookmark removal ---------------- */
     step_toast_pixels(&st, &base);
     /* ---------------- Phase V: permutation sweep (artifacts) ---------------- */

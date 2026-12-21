@@ -334,6 +334,7 @@ static ra_orient_t s_orient;
 static int s_layout;                /* RA_LAYOUT_* the display shows */
 static int s_rot_draw;              /* 1: trace the next frame's draw time */
 static ra_orient_sense_t s_sense;   /* the app's accelerometer vote */
+static int s_home_learned;          /* s_sense.home_x is new: save it when nothing moves */
 static uint32_t s_sense_log_ms;     /* last RAORIENT sample line */
 static uint32_t s_rot_retry_ms;     /* after a refused turn: not before this */
 static int s_rot_noticed;           /* the refusal notice was shown */
@@ -2206,6 +2207,7 @@ static int shot_describe(char *out, int cap)
         hb_accel_read_raw(raw);
         shot_kv(&b, "orientation", ra_orient_name(s_orient.setting));
         shot_s(&b, "orient_vote="); shot_u(&b, (uint32_t)s_sense.angle, 1); shot_s(&b, "\n");
+        shot_kv(&b, "home_x", s_sense.home_x > 0 ? "1" : s_sense.home_x < 0 ? "-1" : "0");
         shot_s(&b, "accel_mg=");
         for (int i = 0; i < 3; i++) {
             int mg = ra_orient_mg(raw[i]);
@@ -2566,8 +2568,25 @@ static int motion_busy(void)
     return ra_trans_active() || ra_ui_busy(s_ui) || ra_library_busy(s_lib) || ra_setpanel_busy(s_lib_set);
 }
 
+static int save_settings(void);
+
 static void orient_frame(void)
 {
+    if (ra_orient_learning(&s_orient, s_layout)) {
+        /* Landscape locked: the way it is held gives the sensor's sign. */
+        int32_t raw[3];
+        hb_accel_read_raw(raw);
+        if (ra_orient_learn(&s_sense, raw, hb_time_uptime_us())) {
+            s_home_learned = 1;
+            orient_trace(RA_ORIENT_EV_HOME, s_sense.home_x & 0xffff, raw);
+        }
+    }
+    if (s_home_learned && !motion_busy()) {
+        s_home_learned = 0;
+        playback_checkpoint();
+        save_settings();
+        playback_checkpoint();
+    }
     int sensor = ra_orient_wants_sensor(&s_orient);
     if (!sensor && s_orient.layout == s_layout && s_layout == RA_LAYOUT_PORTRAIT) return;   /* locked, nothing to do */
     uint32_t now = hb_time_uptime_ms();
@@ -2872,6 +2891,7 @@ static void auto_theme_tick(uint32_t now)
     if (s_lib_set) ra_setpanel_apply_theme(s_lib_set);
     if (s_lib) ra_library_apply_theme(s_lib);
     if (s_ui) ra_ui_apply_theme(s_ui);
+    if (s_fig) ra_figure_apply_theme(s_fig);
     hb_trace_log("RAAUTO", (uint32_t)shown, hb_time_uptime_us() - t0);
 }
 
@@ -2893,6 +2913,7 @@ static void load_theme_setting(void)
     s_speed = s.speed;
     s_sleep_min = s.sleep_min;
     ra_trans_set_enabled(s.transitions == RA_TRANS_SLIDE);
+    s_sense.home_x = s.home_x;
     {
         /* A launch sample has no 200 ms history: it votes portrait, and the
          * frames after it turn a sideways device. */
@@ -2934,6 +2955,7 @@ static void current_settings(ra_settings_t *s)
     s->speed = s_speed;
     s->sleep_min = s_sleep_min;
     s->font = ra_font_family_get();
+    s->home_x = s_sense.home_x;            /* learned here, never a panel's */
 }
 
 /* The whole settings.cfg in one tiny write, only on a user choice. */

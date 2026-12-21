@@ -11,6 +11,7 @@
 #include "ra_fonts.h"
 #include "ra_icons.h"
 #include "ra_widgets.h"
+#include "ra_comp.h"
 
 /* LVGL 9 exports this from misc/cache/instance/lv_image_cache.h, which lvgl.h
  * does not pull in; declare it here so the build needs no private include. */
@@ -21,7 +22,10 @@ void lv_image_cache_drop(const void *src);
 struct ra_figure {
     ra_figure_cbs_t cbs;
     lv_obj_t *root;
+    lv_obj_t *header;                  /* back arrow and title, as every full screen */
     lv_obj_t *back_btn, *back_label;
+    const ra_palette_t *pal;           /* what the tree is drawn in */
+    ra_w_tap_t back_tap;
     lv_obj_t *fit_btn, *fit_label;     /* fit_label: the fit icon */
     lv_obj_t *title, *msg_icon;
     lv_obj_t *bottom;                  /* zoom bar: shown only with a figure */
@@ -46,6 +50,7 @@ struct ra_figure {
     lv_image_dsc_t view_dsc;
     int view_refused;
     uint16_t xmap[RA_FIG_BODY_MAX_W];
+    uint16_t xmap2[RA_FIG_BODY_MAX_W];      /* half a pixel right (a view smaller than its source) */
     int w, h, bx0, by0, bw, bh, bottom_y;   /* F13: from the layout table (ra_layout.h) */
     int ox, oy;               /* scroll offset into the displayed figure     */
 
@@ -124,6 +129,24 @@ static lv_obj_t *mk_box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t b
     return o;
 }
 
+/* The whole figure in the body (landscape shrinks a figure packed for
+ * 240 x 340); tiny figures at most 2x. Zoom goes on from Fit or 1:1,
+ * whichever is larger, so landscape reaches the same detail. */
+static void fit_zoom(ra_figure_t *f)
+{
+    int fw = f->bw * 256 / f->base_w, fh = f->bh * 256 / f->base_h;
+    f->fit = clampi(fw < fh ? fw : fh, 32, 512);
+    f->max = (f->fit > 256 ? f->fit : 256) * RA_FIG_MAX_MUL;
+}
+
+/* The mean of four RGB565 pixels. */
+static uint16_t mean4(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+    uint32_t rb = (a & 0xF81Fu) + (b & 0xF81Fu) + (c & 0xF81Fu) + (d & 0xF81Fu) + 0x1002u;
+    uint32_t g = (a & 0x07E0u) + (b & 0x07E0u) + (c & 0x07E0u) + (d & 0x07E0u) + 0x0040u;
+    return (uint16_t)(((rb >> 2) & 0xF81Fu) | ((g >> 2) & 0x07E0u));
+}
+
 /* Icon control state: accent and clickable, or ink_faint and not clickable
  * (a disabled control has no pressed state). */
 /* Disabled controls are ink_faint at full strength (3.4:1 or more, the
@@ -169,6 +192,24 @@ static void render_view(ra_figure_t *f)
         f->xmap[x] = (uint16_t)(sx < sw ? sx : sw - 1);
     }
     uint16_t *out = f->view_px;
+    if(f->disp_w < sw && f->disp_h < sh) {
+        /* Smaller than the source: four samples per pixel, so thin lines
+         * and lettering are not dropped. */
+        for(int x = 0; x < vw; x++) {
+            int sx = (int)(((int64_t)(2 * (f->ox + x) + 1) * sw) / (2 * f->disp_w));
+            f->xmap2[x] = (uint16_t)(sx < sw ? sx : sw - 1);
+        }
+        for(int y = 0; y < vh; y++) {
+            int s0 = (int)(((int64_t)(f->oy + y) * sh) / f->disp_h);
+            int s1 = (int)(((int64_t)(2 * (f->oy + y) + 1) * sh) / (2 * f->disp_h));
+            const uint16_t *r0 = src + (int32_t)(s0 < sh ? s0 : sh - 1) * sstride;
+            const uint16_t *r1 = src + (int32_t)(s1 < sh ? s1 : sh - 1) * sstride;
+            for(int x = 0; x < vw; x++)
+                out[x] = mean4(r0[f->xmap[x]], r0[f->xmap2[x]], r1[f->xmap[x]], r1[f->xmap2[x]]);
+            out += vw;
+        }
+        return;
+    }
     for(int y = 0; y < vh; y++) {
         int sy = (int)(((int64_t)(f->oy + y) * sh) / f->disp_h);
         if(sy >= sh) sy = sh - 1;
@@ -394,6 +435,12 @@ static void root_input_cb(lv_event_t *e)
     }
 }
 
+static void back_cb(lv_event_t *e)
+{
+    ra_figure_t *f = lv_event_get_user_data(e);
+    if(ra_w_tap_ok(&f->back_tap)) ra_figure_back(f);    /* destroys f */
+}
+
 static void note_timer_cb(lv_timer_t *t)
 {
     ra_figure_t *f = lv_timer_get_user_data(t);
@@ -412,18 +459,15 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     ra_figure_t *f = lv_malloc_zeroed(sizeof(*f));
     if(f == NULL) return NULL;
     const ra_palette_t *p = ra_theme();
+    f->pal = p;
     f->cbs = *cbs;
     f->base_w = base_w;
     f->base_h = base_h;
     geometry(f);
-    int fw = f->bw * 256 / base_w;
-    int fh = f->bh * 256 / base_h;
-    f->fit = fw < fh ? fw : fh;
-    /* Packed to fit 240 x 340, so fit >= 256; an older 240 x 352 copy fits
-     * just below 1:1 through the sampled view (1:1, cropped, without it). */
-    if(f->fit < 192) f->fit = 192;
-    if(f->fit > 512) f->fit = 512;          /* tiny figures: at most 2x at Fit */
-    f->max = f->fit * RA_FIG_MAX_MUL;
+    /* Packed to fit 240 x 340, so fit >= 256 in portrait; an older 240 x 352
+     * copy and any landscape body fit below 1:1 through the sampled view
+     * (1:1, cropped, without it). */
+    fit_zoom(f);
     f->zoom = f->fit;
 
     f->root = mk_box(parent, 0, 0, f->w, f->h, p->paper);
@@ -488,12 +532,14 @@ ra_figure_t *ra_figure_create(lv_obj_t *parent, const ra_figure_cbs_t *cbs, int 
     f->note_timer = lv_timer_create(note_timer_cb, RA_FIG_NOTE_MS, f);
     if(f->note_timer) lv_timer_pause(f->note_timer);
 
-    /* Title "Figure N" over the paper at the top (Inter SemiBold 20, centred
-     * in 64..176), a label, not a bar: no Back or Fit beside it. */
-    int th = lv_font_get_line_height(RA_W_FONT_TITLE);
-    f->title = ra_w_label(f->root, (f->w - RA_W_TITLE_W) / 2, (RA_FIG_BAR_H - th) / 2, RA_W_TITLE_W, th, "", RA_W_FONT_TITLE, p->ink,
-                          LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_CENTER);
-    f->back_btn = f->back_label = f->fit_btn = f->fit_label = NULL;
+    /* The compact header of every full screen: a back arrow, then the title
+     * "Figure N". No Fit: the double tap does it. */
+    f->header = ra_comp_header(f->root, f->w, 16, "", NULL, &f->title, NULL);
+    f->back_btn = ra_comp_header_back(f->header);
+    lv_obj_add_flag(f->back_btn, LV_OBJ_FLAG_EVENT_BUBBLE);     /* the edge swipe may start on it */
+    ra_w_tap_track(f->back_btn, &f->back_tap);
+    lv_obj_add_event_cb(f->back_btn, back_cb, LV_EVENT_CLICKED, f);
+    f->back_label = f->fit_btn = f->fit_label = NULL;
 
     ra_figure_set_message(f, "Loading figure\xE2\x80\xA6");
     update_controls(f);
@@ -794,17 +840,13 @@ int ra_figure_set_layout(ra_figure_t *f)
     lv_obj_set_pos(f->bottom, 0, f->bottom_y);
     lv_obj_set_width(f->bottom, f->w);
     lv_obj_set_width(f->note, f->w);
-    lv_obj_set_x(f->title, (f->w - RA_W_TITLE_W) / 2);
+    lv_obj_set_width(f->header, f->w);
     (void)bh;
     lv_obj_set_width(f->msg, f->bw - 32);
     lv_obj_set_width(f->msg_detail, f->bw - 32);
     lv_obj_set_x(f->msg_icon, (f->bw - 20) / 2);
     /* Fit again for the new body, back at Fit (as after a double tap). */
-    int fw = f->bw * 256 / f->base_w, fh = f->bh * 256 / f->base_h;
-    f->fit = fw < fh ? fw : fh;
-    if(f->fit < 192) f->fit = 192;
-    if(f->fit > 512) f->fit = 512;
-    f->max = f->fit * RA_FIG_MAX_MUL;
+    fit_zoom(f);
     if(f->dsc) {
         f->disp_w = f->disp_h = 0;
         layout_at(f, f->fit, 32768, 32768, f->bw / 2, f->bh / 2);
@@ -820,6 +862,14 @@ int ra_figure_set_layout(ra_figure_t *f)
 lv_obj_t *ra_figure_root(const ra_figure_t *f) { return f ? f->root : NULL; }
 lv_obj_t *ra_figure_body(const ra_figure_t *f) { return f ? f->body : NULL; }
 lv_obj_t *ra_figure_image(const ra_figure_t *f) { return f ? f->img : NULL; }
+int ra_figure_apply_theme(ra_figure_t *f)
+{
+    if(f == NULL || f->pal == ra_theme()) return 0;
+    int w = ra_comp_restyle(f->root, f->pal);
+    f->pal = ra_theme();
+    return w;
+}
+
 lv_obj_t *ra_figure_back_button(const ra_figure_t *f) { return f ? f->back_btn : NULL; }
 lv_obj_t *ra_figure_fit_button(const ra_figure_t *f) { return f ? f->fit_btn : NULL; }
 lv_obj_t *ra_figure_zoom_in_button(const ra_figure_t *f) { return f ? f->in_btn : NULL; }

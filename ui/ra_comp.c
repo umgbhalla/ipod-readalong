@@ -531,7 +531,9 @@ lv_obj_t *ra_comp_header_back(lv_obj_t *header)
         int32_t x = lv_obj_get_style_x(t, LV_PART_MAIN), w = lv_obj_get_style_width(t, LV_PART_MAIN);
         int32_t hw = lv_obj_get_style_width(header, LV_PART_MAIN), room = hw - RA_COMP_HEADER_H - x;
         int32_t want = w - (RA_COMP_HEADER_H - x), tw = ra_w_text_w(lv_label_get_text(t), lv_obj_get_style_text_font(t, 0)) + 2;
-        if(want < tw) want = tw < room ? tw : room;
+        lv_obj_t *m = lv_obj_get_child(header, 1);
+        if(m && lv_label_get_text(m)[0] == 0) want = room;      /* a title that can change (Contents, Bookmarks) */
+        else if(want < tw) want = tw < room ? tw : room;
         lv_obj_set_x(t, RA_COMP_HEADER_H);
         lv_obj_set_width(t, want);
     }

@@ -651,7 +651,8 @@ static const ra_layout_t k_layouts[2] = {
     {   /* portrait 240 x 432: polish-spec 7.1, Rev 4 */
         .land = 0, .w = 240, .h = 432, .bar_h = 44, .edge_px = 16, .top_zone = 20, .bottom_zone = 20,
         .pill_y = 376, .toast_y = 332, .band = { 12, 352, 216, 60 },
-        .sheet_y = 72, .sheet_info = { 0, 0, 240, 140 }, .sheet_rows = { 0, 140, 240, 220 },
+        .sheet_y = 72, .sheet_info = { 0, 0, 240, 140 }, .sheet_title_lines = 2,
+        .sheet_rows = { 0, 140, 240, 220 },
         .hint = { { 16, 28, 208, 48 }, { 16, 184, 208, 48 }, { 16, 344, 208, 48 } },
         .hint_text = { "Pull down from the top: Settings", "Swipe in from the left edge: Library",
                        "Pull up from the bottom, or tap the status: chapter, contents, search" },
@@ -660,13 +661,14 @@ static const ra_layout_t k_layouts[2] = {
     },
     {   /* landscape 432 x 240: the same edges in the user's frame */
         .land = 1, .w = 432, .h = 240, .bar_h = 44, .edge_px = 16, .top_zone = 20, .bottom_zone = 20,
-        .pill_y = 190, .toast_y = 146, .band = { 56, 128, 320, 60 },
-        .sheet_y = 16, .sheet_info = { 0, 0, 192, 224 }, .sheet_rows = { 192, 2, 240, 220 },
+        .pill_y = 190, .pill_hide_ms = 3000, .away_foot = 4, .away_fade = 20, .toast_y = 146, .band = { 56, 128, 320, 60 },
+        .sheet_y = 16, .sheet_info = { 0, 0, 192, 224 }, .sheet_title_lines = 4,
+        .sheet_rows = { 192, 2, 240, 220 },
         .hint = { { 112, 16, 208, 48 }, { 16, 96, 176, 48 }, { 208, 176, 208, 48 } },
         .hint_text = { "Pull down from the top: Settings", "Swipe in from the left: Library",
                        "Pull up from the bottom or tap the status: chapter, contents" },
         .key_w = 43, .key_h = 36, .key_cols = 10, .key_rows = 3, .search_status_h = 20,
-        .fig_body = { 8, 44, 416, 196 },
+        .fig_body = { 8, 44, 416, 188 },
     },
 };
 static int s_layout_land;

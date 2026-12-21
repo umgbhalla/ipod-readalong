@@ -506,6 +506,11 @@ lv_obj_t *ra_ui_scrollbar(const ra_ui_t *ui);
 /* The fades over the text (ra_comp_edges), the status pill. */
 lv_obj_t *ra_ui_edges(const ra_ui_t *ui);
 lv_obj_t *ra_ui_pill(const ra_ui_t *ui);
+/* Landscape: 1 while the pill has left its rows to the text (playing and
+ * followed for ra_layout()->pill_hide_ms). show_pill: what a touch does,
+ * bring it back and wait again. */
+int ra_ui_pill_away(const ra_ui_t *ui);
+void ra_ui_show_pill(ra_ui_t *ui);
 lv_obj_t *ra_ui_mark_bar(const ra_ui_t *ui);
 /* Word underline (Settings: Word underline): a 2 px mark_bar strip under
  * the spoken word of the highlighted sentence, drawn by that row's label and

@@ -74,8 +74,9 @@ int ra_orient_sense(ra_orient_sense_t *s, const int32_t raw[3], uint32_t now_us)
     int vote = s->angle;
     if(a0 >= -81920 && a0 <= 81920 && a1 >= -81920 && a1 <= 81920 && a2 >= -81920 && a2 <= 81920) {
         int32_t x = a0, y = a1 < 0 ? -a1 : a1, ax = x < 0 ? -x : x;
-        if(x <= -26214 && ax > y + 9830) vote = RA_ORIENT_NEG_X_ANGLE;
-        if(x >= 26214 && ax > y + 9830) vote = 360 - RA_ORIENT_NEG_X_ANGLE;
+        int neg = s->home_x > 0 ? 360 - RA_ORIENT_NEG_X_ANGLE : RA_ORIENT_NEG_X_ANGLE;
+        if(x <= -26214 && ax > y + 9830) vote = neg;
+        if(x >= 26214 && ax > y + 9830) vote = 360 - neg;
         if(y >= 26214 && y > ax + 9830) vote = 0;
     }
     if(vote != s->candidate || now_us - s->last_us > 150000u) {
@@ -88,6 +89,30 @@ int ra_orient_sense(ra_orient_sense_t *s, const int32_t raw[3], uint32_t now_us)
     }
     s->last_us = now_us;
     return s->angle;
+}
+
+int ra_orient_learning(const ra_orient_t *o, int shown_layout)
+{
+    return o != 0 && o->setting == RA_ORIENT_LANDSCAPE && shown_layout == RA_LAYOUT_LANDSCAPE;
+}
+
+int ra_orient_learn(ra_orient_sense_t *s, const int32_t raw[3], uint32_t now_us)
+{
+    if(s == 0 || raw == 0) return 0;
+    int32_t x = raw[0], y = raw[1] < 0 ? -raw[1] : raw[1], ax = x < 0 ? -x : x;
+    s->raw[0] = raw[0]; s->raw[1] = raw[1]; s->raw[2] = raw[2];
+    s->samples++;
+    int sign = ax >= 39322 && ax <= 81920 && ax > y + 9830 ? (x < 0 ? -1 : 1) : 0;
+    if(sign == 0 || sign != s->learn || now_us - s->learn_last_us > 150000u) {
+        s->learn = sign;
+        s->learn_since_us = now_us;
+    }
+    s->learn_last_us = now_us;
+    if(sign == 0 || sign == s->home_x) return 0;
+    if(now_us - s->learn_since_us < (s->home_x ? RA_ORIENT_RELEARN_MS : RA_ORIENT_LEARN_MS) * 1000u) return 0;
+    s->home_x = sign;
+    s->angle = s->candidate = RA_ORIENT_LAND_ANGLE;     /* the pose it was learned in */
+    return 1;
 }
 
 int ra_orient_mg(int32_t raw)

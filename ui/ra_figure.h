@@ -165,6 +165,8 @@ lv_obj_t *ra_figure_root(const ra_figure_t *f);
 lv_obj_t *ra_figure_body(const ra_figure_t *f);
 lv_obj_t *ra_figure_image(const ra_figure_t *f);
 /* Rev 4: always NULL (no Back, Fit or zoom buttons). */
+/* Restyle an open viewer for the current palette, once. */
+int ra_figure_apply_theme(ra_figure_t *f);
 lv_obj_t *ra_figure_back_button(const ra_figure_t *f);
 lv_obj_t *ra_figure_fit_button(const ra_figure_t *f);
 lv_obj_t *ra_figure_zoom_in_button(const ra_figure_t *f);

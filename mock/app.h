@@ -225,6 +225,9 @@ void app_log(app_t *app, const char *fmt, ...);
  * 180, 270; -1 none), the applied layout (RA_LAYOUT_*), the controller and
  * the number of display rotations. */
 void app_set_tilt(app_t *app, int angle);
+/* Instead of an angle: a raw accelerometer sample (milli-g, held until the
+ * next call) through the app's own vote and sign learning (ra_orient.h). */
+void app_set_accel(app_t *app, int x_mg, int y_mg, int z_mg);
 int app_layout(const app_t *app);
 uint32_t app_rotations(const app_t *app);
 /* opts.direct: app_set_heap_largest also gates the landscape canvas: a

@@ -55,6 +55,41 @@ static void test_sense(void)
            0x04202000u + 270u);
 }
 
+/* The Home-left sign of x, learned while Landscape is locked: both signs,
+ * and unlearned (the default: x < 0 is Home on the left). */
+static uint32_t learn(ra_orient_sense_t *s, double x, double y, double z, uint32_t *t, uint32_t ms)
+{
+    int32_t a[3] = { G(x), G(y), G(z) };
+    uint32_t n = 0;
+    for(uint32_t e = 0; e < ms; e += 10) { *t += 10000u; n += (uint32_t)ra_orient_learn(s, a, *t); }
+    return n;
+}
+
+static void test_learn(void)
+{
+    ra_orient_t o;
+    ra_orient_init(&o, RA_ORIENT_AUTO, -1);
+    assert(!ra_orient_learning(&o, RA_LAYOUT_LANDSCAPE));
+    ra_orient_init(&o, RA_ORIENT_LANDSCAPE, -1);
+    assert(ra_orient_learning(&o, RA_LAYOUT_LANDSCAPE) && !ra_orient_learning(&o, RA_LAYOUT_PORTRAIT));
+    for(int sign = -1; sign <= 1; sign += 2) {
+        ra_orient_sense_t s;
+        memset(&s, 0, sizeof s);
+        uint32_t t = 0xffff0000u;                                    /* across the clock's wrap */
+        assert(learn(&s, sign * 0.55, 0, 0.8, &t, 3000) == 0);       /* tilted: under 0.6 g */
+        assert(learn(&s, sign * 0.7, 0.6, 0.2, &t, 3000) == 0);      /* diagonal */
+        assert(learn(&s, sign * 0.9, 0.1, 0.3, &t, 900) == 0);       /* not steady for 1 s yet */
+        assert(learn(&s, 0, 1, 0, &t, 50) == 0);
+        assert(learn(&s, sign * 0.9, 0.1, 0.3, &t, 1100) == 1 && s.home_x == sign);
+        assert(learn(&s, sign * 0.9, 0.1, 0.3, &t, 3000) == 0);      /* once */
+        assert(feed(&s, 0, 1, 0, &t, 300, 10) == 0);
+        assert(feed(&s, sign * 0.9, 0.1, 0.3, &t, 300, 10) == 270);  /* Auto: Home on the left */
+        assert(feed(&s, sign * -0.9, 0.1, 0.3, &t, 300, 10) == 90);
+        assert(learn(&s, sign * -0.9, 0, 0.3, &t, 4000) == 0 && s.home_x == sign);   /* a passing pose */
+        assert(learn(&s, sign * -0.9, 0, 0.3, &t, 1200) == 1 && s.home_x == -sign);
+    }
+}
+
 static void test_copy(void)
 {
     static uint32_t canvas[H * W];
@@ -169,6 +204,7 @@ static void test_display(void)
 int main(void)
 {
     test_sense();
+    test_learn();
     test_copy();
     test_display();
     printf("test-rotate: sensor vote, turned copy, touch, refusal and release OK\n");

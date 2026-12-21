@@ -5,6 +5,7 @@
 #include "ra_layout.h"
 #include "ra_theme.h"
 #include "ra_widgets.h"
+#include "ra_comp.h"
 
 #define PAL      (ra_theme())
 #define HEX(c)   lv_color_hex(c)
@@ -43,17 +44,8 @@
 #define ROW_KEY   32      /* bytes of a line kept to find it again */
 #define ROW_TEXT  160
 
-/* Depth tones (docs/ux/depth-system.md 3.2): a key is a raised L2 body
- * with a 2 px ledge under it; pressed it sinks into the well. */
-static uint32_t tone_key(void)  { return ra_theme_get() == RA_THEME_DARK ? 0x2A2723 : 0xFDFAF5; }
-static uint32_t tone_well(void) { return ra_theme_get() == RA_THEME_DARK ? 0x181410 : 0xEFE3D6; }
-static uint32_t tone_l1(void)   { return ra_theme_get() == RA_THEME_DARK ? 0x211C18 : 0xFFF7EF; }
-static uint32_t tone_cap(void)     { return tone_key(); }
-static uint32_t tone_cap_down(void) { return tone_well(); }
-static uint32_t tone_field(void)   { return tone_well(); }
-static uint32_t tone_tray(void)    { return tone_l1(); }
-static uint32_t tone_header(void)  { return PAL->paper; }
-
+/* Every body here is a component's (ra_comp.c) in palette roles: the field
+ * is a well, a key a raised E1 body that sinks into one, on a surface tray. */
 static const char KEYS[KEY_COUNT + 1] = "abcdefghijklmnopqrstuvwxyz \b";
 
 typedef struct {
@@ -149,9 +141,9 @@ static void build_rows(ra_search_t *s, int n)
         lv_obj_add_flag(r->btn, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
         lv_obj_add_flag(r->btn, LV_OBJ_FLAG_EVENT_BUBBLE);
         /* Press: the row sinks into the well (depth 5), content follows. */
-        lv_obj_set_style_bg_color(r->btn, HEX(tone_well()), RA_W_STATE_DOWN);
+        lv_obj_set_style_bg_color(r->btn, HEX(PAL->surface), RA_W_STATE_DOWN);
         lv_obj_set_style_bg_opa(r->btn, LV_OPA_COVER, RA_W_STATE_DOWN);
-        lv_obj_set_style_bg_color(r->btn, HEX(tone_well()), RA_W_STATE_HELD);
+        lv_obj_set_style_bg_color(r->btn, HEX(PAL->surface), RA_W_STATE_HELD);
         lv_obj_set_style_bg_opa(r->btn, LV_OPA_COVER, RA_W_STATE_HELD);
         ra_w_press_events(r->btn);   /* delayed look: a scroll from a row never flashes it */
         ra_w_follow_state(r->btn);
@@ -316,7 +308,13 @@ static void key_event(lv_event_t *e)
     int k = 0;
     while(k < KEY_COUNT && s->keys[k] != b) k++;
     if(k == KEY_COUNT) return;
-    if(code == LV_EVENT_PRESSED) { s->bs_held = 0; return; }
+    if(code == LV_EVENT_PRESSED) {
+        s->bs_held = 0;
+        /* A key sinks at once (typing has no scroll to wait out); the
+         * mirrored state change of the release raises it (ra_w_follow_state). */
+        lv_obj_add_state(lv_obj_get_child(b, 0), RA_W_STATE_DOWN);
+        return;
+    }
     if(code == LV_EVENT_LONG_PRESSED) {
         if(KEYS[k] == RA_SEARCH_KEY_BS) {            /* hold delete: clear the query */
             s->bs_held = 1;
@@ -344,15 +342,9 @@ static lv_obj_t *build_key(ra_search_t *s, int k)
     lv_obj_t *b = ra_w_button(s->kbd, x, y, RA_SEARCH_KEY_W, RA_SEARCH_KEY_H);
     lv_obj_add_flag(b, LV_OBJ_FLAG_EVENT_BUBBLE);    /* the root sees a left-edge swipe that starts on a key */
     ra_w_follow_state(b);
-    lv_obj_t *cap = ra_w_box(b, KEY_CAP_IN_X, KEY_CAP_IN_Y, RA_SEARCH_KEY_W - 2 * KEY_CAP_IN_X,
-                             RA_SEARCH_KEY_H - 2 * KEY_CAP_IN_Y, tone_cap(), LV_OPA_COVER);
-    lv_obj_set_style_radius(cap, 6, 0);
-    lv_obj_set_style_border_color(cap, HEX(PAL->line_strong), 0);
-    lv_obj_set_style_border_width(cap, 2, 0);
-    lv_obj_set_style_border_side(cap, LV_BORDER_SIDE_BOTTOM, 0);
-    /* Pressed: the key loses its height (well, wall on top, no ledge). */
-    lv_obj_set_style_bg_color(cap, HEX(tone_cap_down()), LV_STATE_PRESSED);
-    lv_obj_set_style_border_side(cap, LV_BORDER_SIDE_TOP, LV_STATE_PRESSED);
+    lv_obj_t *cap = ra_comp_box(b, KEY_CAP_IN_X, KEY_CAP_IN_Y, RA_SEARCH_KEY_W - 2 * KEY_CAP_IN_X,
+                                RA_SEARCH_KEY_H - 2 * KEY_CAP_IN_Y);
+    ra_comp_paint(cap, RA_E1, RA_R_M, RA_C_RAISED, RA_CORNERS_ALL, RA_B_PRESS);
     int cw = RA_SEARCH_KEY_W - 2 * KEY_CAP_IN_X, chh = RA_SEARCH_KEY_H - 2 * KEY_CAP_IN_Y;
     char c = KEYS[k];
     lv_obj_t *content;
@@ -362,7 +354,7 @@ static lv_obj_t *build_key(ra_search_t *s, int k)
     }
     else if(c == ' ') {
         /* A small open bracket: the classic space mark. */
-        content = ra_w_box(cap, (cw - 16) / 2, chh / 2 + 1, 16, 6, tone_key(), LV_OPA_TRANSP);
+        content = ra_w_box(cap, (cw - 16) / 2, chh / 2 + 1, 16, 6, PAL->paper, LV_OPA_TRANSP);
         lv_obj_set_style_border_color(content, HEX(PAL->ink), 0);
         lv_obj_set_style_border_width(content, 2, 0);
         lv_obj_set_style_border_side(content, LV_BORDER_SIDE_LEFT | LV_BORDER_SIDE_RIGHT | LV_BORDER_SIDE_BOTTOM, 0);
@@ -462,7 +454,7 @@ ra_search_t *ra_search_open(lv_obj_t *parent, const ra_search_cbs_t *cbs)
     lv_obj_add_event_cb(s->root, root_event, LV_EVENT_RELEASED, s);
 
     /* Header: back, then the field (a well: the place text sinks into). */
-    lv_obj_t *bar = ra_w_box(s->root, 0, 0, RA_SEARCH_W, RA_SEARCH_HEADER_H, tone_header(), LV_OPA_COVER);
+    lv_obj_t *bar = ra_w_box(s->root, 0, 0, RA_SEARCH_W, RA_SEARCH_HEADER_H, PAL->paper, LV_OPA_COVER);
     lv_obj_add_flag(bar, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_flag(bar, LV_OBJ_FLAG_CLICKABLE);
     /* F13: the compact header of every list, a back arrow then the field;
@@ -476,16 +468,11 @@ ra_search_t *ra_search_open(lv_obj_t *parent, const ra_search_cbs_t *cbs)
     lv_obj_add_flag(s->back, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_event_cb(s->back, back_event, LV_EVENT_CLICKED, s);
     s->field = ra_w_button(bar, FIELD_X, FIELD_Y, FIELD_W, FIELD_H);
-    lv_obj_set_style_bg_color(s->field, HEX(tone_field()), 0);
-    lv_obj_set_style_bg_opa(s->field, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s->field, 8, 0);
-    lv_obj_set_style_border_color(s->field, HEX(PAL->line_strong), 0);
-    lv_obj_set_style_border_width(s->field, 2, 0);
-    lv_obj_set_style_border_side(s->field, LV_BORDER_SIDE_TOP, 0);    /* inner wall: it is sunk */
+    ra_comp_paint(s->field, RA_E_SUNK, RA_R_M, RA_C_WELL, RA_CORNERS_ALL, 0);
     lv_obj_add_flag(s->field, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_event_cb(s->field, field_event, LV_EVENT_CLICKED, s);
-    s->field_icon = ra_w_icon(s->field, 8, (FIELD_H - 16) / 2 - 1, RA_ICON_SEARCH, 16, PAL->ink_soft);
-    s->field_text = ra_w_label(s->field, 30, (FIELD_H - lh_row) / 2 - 1, FIELD_W - 38, lh_row, "", FONT_ROW,
+    s->field_icon = ra_w_icon(s->field, 8, (FIELD_H - 16) / 2, RA_ICON_SEARCH, 16, PAL->ink_soft);
+    s->field_text = ra_w_label(s->field, 30, (FIELD_H - lh_row) / 2, FIELD_W - 38, lh_row, "", FONT_ROW,
                                PAL->ink_soft, LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
     ra_w_rule(bar, 0, RA_SEARCH_HEADER_H - 1, RA_SEARCH_W);
 
@@ -505,8 +492,8 @@ ra_search_t *ra_search_open(lv_obj_t *parent, const ra_search_cbs_t *cbs)
     lv_obj_add_event_cb(s->list, list_event, LV_EVENT_SCROLL_BEGIN, s);
     lv_obj_add_event_cb(s->list, list_event, LV_EVENT_SCROLL, s);
 
-    /* Keyboard: an L1 tray with a lit top line; keys raised on it. */
-    s->kbd = ra_w_box(s->root, 0, RA_SEARCH_KBD_Y, RA_SEARCH_W, RA_SEARCH_KBD_H, tone_tray(), LV_OPA_COVER);
+    /* Keyboard: a surface tray; keys raised on it. */
+    s->kbd = ra_w_box(s->root, 0, RA_SEARCH_KBD_Y, RA_SEARCH_W, RA_SEARCH_KBD_H, PAL->surface, LV_OPA_COVER);
     lv_obj_add_flag(s->kbd, LV_OBJ_FLAG_CLICKABLE);                  /* gaps between keys do nothing */
     lv_obj_add_flag(s->kbd, LV_OBJ_FLAG_EVENT_BUBBLE);               /* ...but the edge swipe still closes */
     ra_w_rule(s->kbd, 0, 0, RA_SEARCH_W);

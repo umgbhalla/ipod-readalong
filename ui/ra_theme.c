@@ -406,6 +406,7 @@ void ra_settings_defaults(ra_settings_t *s)
     s->words = 1;
     s->orientation = RA_ORIENT_AUTO;
     s->accent = RA_ACCENT_BLUE;
+    s->home_x = 0;
 }
 
 int ra_settings_valid_sleep(int minutes)
@@ -477,6 +478,10 @@ void ra_settings_parse(const char *buf, int len, ra_settings_t *s)
         else if(word_eq(buf + ls, ke - ls, "orientation")) {
             s->orientation = ra_orient_parse(v, vn);
         }
+        else if(word_eq(buf + ls, ke - ls, "home_x")) {
+            if(word_eq(v, vn, "1")) s->home_x = 1;
+            else if(word_eq(v, vn, "-1")) s->home_x = -1;
+        }
     }
 }
 
@@ -514,6 +519,7 @@ int ra_settings_write(const ra_settings_t *s, char *buf, int cap)
     else if(s->orientation == RA_ORIENT_LANDSCAPE) o = put_str(buf, cap, o, "orientation=landscape\n");
     if(s->accent == RA_ACCENT_TEAL) o = put_str(buf, cap, o, "accent=teal\n");
     else if(s->accent == RA_ACCENT_INDIGO) o = put_str(buf, cap, o, "accent=indigo\n");
+    if(s->home_x) o = put_str(buf, cap, o, s->home_x > 0 ? "home_x=1\n" : "home_x=-1\n");
     if(o < 0) { buf[0] = 0; return 0; }
     return o;
 }

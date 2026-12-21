@@ -145,6 +145,7 @@ typedef struct {
 #define BM_HEADER_H    36
 #define BM_CHIP_W      88     /* bookmark row: note chip target at the right */
 #define BM_TEXT_W      (geo.w - 16 - BM_CHIP_W)
+#define FIG_ROW_TEXT_W (geo.w - 52)   /* Contents figure row: up to its chevron */
 #define BM_MARKS       RA_UI_MAX_BOOKMARKS
 /* Bookmark marks in the right margin, clear of the scroll bar: the 16 px
  * icon box 220..236 (its ink 224..233), the bar 236..239. */
@@ -243,6 +244,10 @@ struct ra_ui {
     lv_obj_t *col;              /* F12: the chapter column, moved by the scroll */
     lv_obj_t *sbar;             /* the scroll thumb (ra_comp): shown while scrolling, 1 s fade */
     lv_obj_t *pill;             /* the floating status pill (components.md 3.11) */
+    int pill_away;              /* hidden while playing (ra_layout.h pill_hide_ms): the text has its rows */
+    int pill_wait;              /* pill_timer is counting down to that */
+    int pill_hold;              /* follow_hold was set by the pill's return */
+    lv_timer_t *pill_timer;
     lv_obj_t *edges;            /* fixed paper gradients over the moving text */
     lv_obj_t *sheet_grab;       /* the drawer's grabber: a different field per theme */
     lv_obj_t *veil;             /* paper over a cut last line at rest, or the text under the pill */
@@ -324,6 +329,9 @@ struct ra_ui {
     int32_t keep_list_y;        /* Contents scroll kept across a relayout, -1 */
     int keep_bm_prompt;         /* Delete revealed kept across a relayout, -1 */
     int keep_at_bm;             /* the list stood at Bookmarks */
+    int want_bm, contents_bm;   /* the next open / this one is the drawer's Bookmarks row */
+    int bm_y;                   /* list y of the Bookmarks header */
+    lv_obj_t *bm_tail;          /* room so that header can stand at the top */
     lv_timer_t *bm_prompt_timer;
     /* the last removal, while the notice offers Undo */
     ra_ui_bookmark_t undo_bm;
@@ -873,11 +881,12 @@ static void build_sheet(ra_ui_t *ui)
     ui->sh_over = ra_w_label(ui->sheet, ix, iy + 24, iw, lh, "", FONT_UI, COL_INK_SOFT, LV_LABEL_LONG_MODE_CLIP,
                              LV_TEXT_ALIGN_LEFT);
     /* The title follows the font family (ra_font_head), as screen titles do. */
-    ui->sh_title = ra_w_label(ui->sheet, ix, iy + 45, iw, 48, "", ra_font_head, COL_INK, LV_LABEL_LONG_MODE_WRAP,
+    ui->sh_title = ra_w_label(ui->sheet, ix, iy + 45, iw, 24 * L->sheet_title_lines, "", ra_font_head, COL_INK, LV_LABEL_LONG_MODE_WRAP,
                               LV_TEXT_ALIGN_LEFT);
     lv_obj_set_style_text_line_space(ui->sh_title, 24 - lv_font_get_line_height(ra_font_head), 0);
     ui->sh_title_ch = -2;
-    /* Progress 20..220 x 106..108 (sheet y), labels at 114. */
+    /* Progress 20..220 x 106..108 (sheet y), labels at 114; under a title of
+     * more than two lines all three move down (render_sheet). */
     ui->sh_track = ra_w_box(ui->sheet, ix, iy + 106, iw, 2, COL_TRACK_, LV_OPA_COVER);
     ui->sh_fill = ra_w_box(ui->sh_track, 0, 0, 0, 2, COL_ACCENT, LV_OPA_COVER);
     /* "35% of book" and "0:30 left" side by side when the column has the
@@ -1014,22 +1023,28 @@ static void hints_seen(ra_ui_t *ui, int bits)
 /* The pill and its shadow sit over a solid paper inset (components 3.1).
  * Keep the full touch target, but never move a pixel of the chrome. In
  * landscape too (the layout table's pill). */
-static int32_t text_bottom(void)
+static int32_t text_bottom(const ra_ui_t *ui)
 {
+    if(ui->pill_away) return LAY->h - LAY->away_foot;
     return LAY->pill_y - ra_depth_shadows[RA_DS_E4_R20_H40].et;
+}
+
+static int fade_bottom(const ra_ui_t *ui)
+{
+    return ui->pill_away ? LAY->away_fade : RA_UI_FADE_BOTTOM;
 }
 
 /* The fades over the text and the scroll thumb's lane follow the layout
  * (portrait and the F13 landscape page): built once, re-placed on a turn. */
 static void overlays_place(ra_ui_t *ui)
 {
-    int foot = geo.h - text_bottom();
+    int foot = geo.h - text_bottom(ui);
     if(ui->edges)
         ra_comp_edges_place(ui->edges, 0, 0, geo.text_w, geo.h, RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP, RA_UI_TEXT_COL_Y,
-                            RA_UI_FADE_BOTTOM + foot, foot);
+                            fade_bottom(ui) + foot, foot);
     if(ui->sbar)
         ra_comp_scroll_thumb_place(ui->sbar, RA_UI_SCROLLBAR_X, RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP,
-                                   text_bottom() - RA_UI_TEXT_COL_Y - RA_UI_FADE_TOP - RA_UI_FADE_BOTTOM);
+                                   text_bottom(ui) - RA_UI_TEXT_COL_Y - RA_UI_FADE_TOP - fade_bottom(ui));
 }
 
 static void build_reader(ra_ui_t *ui)
@@ -1048,7 +1063,7 @@ static void build_reader(ra_ui_t *ui)
 
     /* Bind the full window ahead of the moving edge. Clipping at the
      * solid inset also clips every invalidation from a recycled line. */
-    ui->text_clip = ra_w_box(ui->text_area, 0, 0, geo.text_w, text_bottom() - RA_UI_TEXT_COL_Y,
+    ui->text_clip = ra_w_box(ui->text_area, 0, 0, geo.text_w, text_bottom(ui) - RA_UI_TEXT_COL_Y,
                              COL_PAPER, LV_OPA_TRANSP);
     lv_obj_remove_flag(ui->text_clip, LV_OBJ_FLAG_CLICKABLE);
     ui->col = ra_w_box(ui->text_clip, 0, 0, geo.text_w, RA_UI_TEXT_COL_H, COL_PAPER, LV_OPA_TRANSP);
@@ -1077,7 +1092,7 @@ static void build_reader(ra_ui_t *ui)
                               RA_UI_FADE_BOTTOM + (geo.h - RA_UI_TEXT_COL_Y - RA_UI_TEXT_COL_H),
                               geo.h - RA_UI_TEXT_COL_Y - RA_UI_TEXT_COL_H);
     ui->sbar = ra_comp_scroll_thumb(ui->root, RA_UI_SCROLLBAR_X, RA_UI_TEXT_COL_Y + RA_UI_FADE_TOP,
-                                    text_bottom() - RA_UI_TEXT_COL_Y - RA_UI_FADE_TOP - RA_UI_FADE_BOTTOM);
+                                    text_bottom(ui) - RA_UI_TEXT_COL_Y - RA_UI_FADE_TOP - RA_UI_FADE_BOTTOM);
     overlays_place(ui);
     ui->marks_page = -1;
     ui->marks_serial = -1;
@@ -1159,7 +1174,7 @@ static void build_drawer(ra_ui_t *ui)
     ui->fig_known = -1;
     ui->fig_section_h = 0;
     /* Bookmarks section (built when the list has bookmarks). */
-    ui->bm_header = NULL;
+    ui->bm_header = ui->bm_tail = NULL;
     ui->bm_built_serial = -1;
     ui->bm_built_count = 0;
     ui->bm_prompt = -1;
@@ -1175,6 +1190,7 @@ static void setp_chose(void *ctx, int what, int value)
 }
 
 static int sw_settings(void *ctx);
+static void pill_timer_cb(lv_timer_t *t);
 
 static void setp_close(void *ctx)
 {
@@ -1245,6 +1261,8 @@ ra_ui_t *ra_ui_create(lv_obj_t *parent, const ra_ui_callbacks_t *cbs)
     if(ui->back_timer) lv_timer_pause(ui->back_timer);
     ui->resumed_timer = lv_timer_create(resumed_timer_cb, RA_UI_RESUMED_MS, ui);
     if(ui->resumed_timer) lv_timer_pause(ui->resumed_timer);
+    ui->pill_timer = lv_timer_create(pill_timer_cb, RA_UI_NOTICE_MS, ui);
+    if(ui->pill_timer) lv_timer_pause(ui->pill_timer);
     ui->keep_list_y = -1;
     ui->keep_bm_prompt = -1;
     ui->bm_prompt_timer = lv_timer_create(bm_prompt_timer_cb, RA_UI_BM_REVEAL_MS, ui);
@@ -1262,10 +1280,10 @@ void ra_ui_destroy(ra_ui_t *ui)
     if(ui->sw.tr == 1 && ra_trans_dragging()) ra_trans_abort();
     motion_stop(ui);
     ra_list_stop(&ui->contents);
-    lv_timer_t **timers[7] = { &ui->notice_timer, &ui->back_timer, &ui->resumed_timer, &ui->bm_prompt_timer,
-                               &ui->sheet_timer, &ui->band_timer, &ui->fig_wait_timer };
+    lv_timer_t **timers[8] = { &ui->notice_timer, &ui->back_timer, &ui->resumed_timer, &ui->bm_prompt_timer,
+                               &ui->sheet_timer, &ui->band_timer, &ui->fig_wait_timer, &ui->pill_timer };
     ra_w_clear_held();
-    for(int i = 0; i < 7; i++) {
+    for(int i = 0; i < 8; i++) {
         if(*timers[i]) lv_timer_delete(*timers[i]);
         *timers[i] = NULL;
     }
@@ -1831,6 +1849,9 @@ int ra_ui_last_sentence_on_page(const ra_chapter_t *ch, int page)
  * column ends with that much paper so its last sentence can sit above it. */
 #define PILL_Y     (LAY->toast_y)   /* where the notice pill shows (the layout table) */
 #define PILL_FIELD (PILL_Y - RA_UI_TEXT_COL_Y - 6)
+/* Where a followed sentence must end (view y): above that field, or with the
+ * status pill away the whole text, since a notice brings the pill back. */
+#define TEXT_FIELD(ui) ((ui)->pill_away ? text_bottom(ui) - RA_UI_TEXT_COL_Y : PILL_FIELD)
 #define COL_TAIL   (VIEW_H - PILL_FIELD)
 
 /* Column items (paragraph flow): item k's top, height and kind. */
@@ -2575,7 +2596,7 @@ static int32_t line_cut(const ra_ui_t *ui, int32_t lim)
 static void veil_sync(ra_ui_t *ui)
 {
     if(ui->veil == NULL) return;
-    int32_t bottom = text_bottom() - RA_UI_TEXT_COL_Y;
+    int32_t bottom = text_bottom(ui) - RA_UI_TEXT_COL_Y;
     int32_t top = bottom;
     if(row_count(ui) > 0 && !ui_panel(ui)) {
         int moving = ui->ep.on || ui->sw.scroll || ui->mo.mode != MO_NONE;
@@ -3191,7 +3212,7 @@ static int row_in_view(const ra_ui_t *ui, int s)
     int32_t y = row_top(ui, s) - ui->scroll;
     int h = row_h(ui, s);
     if(h > VIEW_H) return y < VIEW_H && y + h > 0;
-    return y >= 0 && y + h <= PILL_FIELD;     /* above the notice field, including the last line */
+    return y >= 0 && y + h <= TEXT_FIELD(ui);     /* above the notice field, including the last line */
 }
 
 /* Where a follow puts the column for spoken sentence s (force: always
@@ -3207,7 +3228,7 @@ static int32_t follow_target(const ra_ui_t *ui, int s, int force)
     int h = row_h(ui, s);
     int32_t want;
     if(h <= VIEW_H - RA_UI_FOLLOW_ZONE) {
-        if(!force && rel >= 0 && rel <= RA_UI_FOLLOW_ZONE && rel + h <= PILL_FIELD) return -1;
+        if(!force && rel >= 0 && rel <= RA_UI_FOLLOW_ZONE && rel + h <= TEXT_FIELD(ui)) return -1;
         want = y - RA_UI_FOLLOW_TOP;
     }
     else {
@@ -3537,6 +3558,9 @@ static int32_t chapter_ms(const ra_ui_t *ui, int i)
     return ui->cbs.chapter_duration_ms ? ui->cbs.chapter_duration_ms(ui->cbs.ctx, i) : -1;
 }
 
+static int32_t chapter_left_ms(const ra_ui_t *ui);
+static int chapter_permille(const ra_ui_t *ui);
+
 /* Chapter row i into its slot: number (or now_reading on the current row),
  * title, second line ("18:02", "12:40 left · 22%", check + "18:02"). */
 static void bind_chapter_row(ra_ui_t *ui, int i, int cur)
@@ -3581,7 +3605,12 @@ static void bind_chapter_row(ra_ui_t *ui, int i, int cur)
     int32_t d = chapter_ms(ui, i);
     int done = cur >= 0 && i < cur;
     sub[0] = 0;
-    if(is_cur && d > 0) {
+    if(is_cur && ui->chapter && ui->st.has_audio && ui->chapter->audio_duration_ms > 0) {
+        /* The same clock as the status pill and the drawer. */
+        fmt_clock(tb, sizeof(tb), chapter_left_ms(ui));
+        lv_snprintf(sub, sizeof(sub), "%s left \xC2\xB7 %d%%", tb, chapter_permille(ui) / 10);
+    }
+    else if(is_cur && d > 0) {
         int32_t at = ui->st.media_ms;
         int32_t base = 0;
         /* media_ms is the book clock when the host shares one audio file; the
@@ -3640,15 +3669,26 @@ static void display_figures(ra_ui_t *ui)
         char title[40], fit[96];
         if(fi.number > 0) lv_snprintf(title, sizeof(title), "Figure %d \xC2\xB7 Ch %d", fi.number, fi.chapter + 1);
         else lv_snprintf(title, sizeof(title), "Figure \xC2\xB7 Ch %d", fi.chapter + 1);
-        ra_w_fit_text(fit, (int)sizeof(fit), fi.caption, FONT_UI, 188, 1);
+        ra_w_fit_text(fit, (int)sizeof(fit), fi.caption, FONT_UI, FIG_ROW_TEXT_W, 1);
         ui_set_text(ui, lv_obj_get_child(row, 0), title);
         ui_set_text(ui, lv_obj_get_child(row, 1), fit);
     }
 }
 
+/* Opened from the drawer's Bookmarks row the panel is titled Bookmarks
+ * while that section stands at the top; scrolled up to the chapters it is
+ * Contents again. */
+static void contents_title(ra_ui_t *ui)
+{
+    int bm = ui->contents_bm && ui->bm_header &&
+             lv_obj_get_scroll_y(ui->chapter_list) + BM_HEADER_H >= ui->bm_y;
+    ui_set_text(ui, ui->drawer_title, bm ? "Bookmarks" : "Contents");
+}
+
 static void chapter_scroll_cb(lv_event_t *e)
 {
     ra_ui_t *ui = lv_event_get_user_data(e);
+    contents_title(ui);
     int first = ra_list_first(&ui->contents, 0, CHAPTER_ROW_H, ui->chapter_btn_count, CONTENTS_SLOTS);
     if(first != ui->chapter_first) display_chapters(ui, current_chapter(ui));
     display_figures(ui);
@@ -3713,13 +3753,13 @@ static void refresh_figure_rows(ra_ui_t *ui)
         lv_obj_set_style_bg_color(row, HEX(COL_PAPER), 0);
         ra_w_pressable(row, COL_ACCENT_FILL);
         bubble(row);
-        lv_obj_t *title = ra_w_label(row, 16, 9, 188, 20, "", FONT_ROW, COL_INK, LV_LABEL_LONG_MODE_DOTS,
+        lv_obj_t *title = ra_w_label(row, 16, 9, FIG_ROW_TEXT_W, 20, "", FONT_ROW, COL_INK, LV_LABEL_LONG_MODE_DOTS,
                                      LV_TEXT_ALIGN_LEFT);
         ra_w_text_states(title, COL_INK, COL_ON_ACCENT);
-        lv_obj_t *sub = ra_w_label(row, 16, 31, 188, lh, "", FONT_UI, COL_INK_SOFT,
+        lv_obj_t *sub = ra_w_label(row, 16, 31, FIG_ROW_TEXT_W, lh, "", FONT_UI, COL_INK_SOFT,
                                    LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
         ra_w_text_states(sub, COL_INK_SOFT, COL_ON_ACCENT);
-        lv_obj_t *chev = ra_w_icon(row, 216, 21, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
+        lv_obj_t *chev = ra_w_icon(row, geo.w - 24, 21, RA_ICON_CHEVRON_RIGHT, 16, COL_INK_SOFT);
         ra_w_icon_states(chev, COL_INK_SOFT, COL_ON_ACCENT);
         ra_w_rule(row, 16, BM_ROW_H - 1, geo.w - 16);
         wire_button(ui, row, RA_UI_BTN_FIGURE_ROW0 + i);
@@ -3827,10 +3867,18 @@ static void refresh_bookmark_rows(ra_ui_t *ui)
         lv_obj_delete(ui->bm_header);
         ui->bm_header = NULL;
     }
+    if(ui->bm_tail) {
+        lv_obj_delete(ui->bm_tail);
+        ui->bm_tail = NULL;
+    }
     if(ui->bm_count <= 0) return;
     int y = ui->chapter_btn_count * CHAPTER_ROW_H + ui->fig_section_h;
     int lh = lv_font_get_line_height(FONT_UI);
+    ui->bm_y = y;
     ui->bm_header = ra_w_box(ui->chapter_list, 0, y, geo.w, BM_HEADER_H, COL_SURFACE, LV_OPA_COVER);
+    /* A short list could not scroll the section to the top. */
+    if(ui->contents_bm && BM_HEADER_H + ui->bm_count * BM_ROW_H < geo.h - LIST_Y)
+        ui->bm_tail = ra_w_box(ui->chapter_list, 0, y + geo.h - LIST_Y - 1, 1, 1, COL_PAPER, LV_OPA_TRANSP);
     ra_w_icon(ui->bm_header, 16, 10, RA_ICON_BOOKMARK, 16, COL_ACCENT);
     ra_w_label(ui->bm_header, 38, (BM_HEADER_H - lh) / 2, 160, lh, "Bookmarks", FONT_UI, COL_INK_SOFT,
                LV_LABEL_LONG_MODE_CLIP, LV_TEXT_ALIGN_LEFT);
@@ -4048,8 +4096,20 @@ static void render_sheet(ra_ui_t *ui, int state)
             lv_obj_set_style_text_font(ui->sh_title, ra_font_head, 0);
             lv_obj_set_style_text_line_space(ui->sh_title, 24 - lv_font_get_line_height(ra_font_head), 0);
         }
-        ra_w_fit_text(fit, (int)sizeof(fit), t ? t : ui->book_title, ra_font_head, LAY->sheet_info.w - 40, 2);
+        ra_w_fit_text(fit, (int)sizeof(fit), t ? t : ui->book_title, ra_font_head, LAY->sheet_info.w - 40,
+                      LAY->sheet_title_lines);
         ui_set_text(ui, ui->sh_title, fit);
+        /* The progress block sits under the title as wrapped (two lines are
+         * always kept free, so most titles leave it where it is). */
+        lv_point_t sz;
+        lv_text_get_size(&sz, fit, ra_font_head, 0, 0, LAY->sheet_info.w - 40, LV_TEXT_FLAG_NONE);
+        int lines = sz.y / lv_font_get_line_height(ra_font_head);
+        int dy = LAY->sheet_info.y + (lines > 2 ? (lines - 2) * 24 : 0);
+        int under = lv_obj_get_style_x(ui->sh_left, LV_PART_MAIN) == lv_obj_get_style_x(ui->sh_pct, LV_PART_MAIN);
+        ui_set_pos(ui, ui->sh_track, lv_obj_get_style_x(ui->sh_track, LV_PART_MAIN), dy + 106);
+        ui_set_pos(ui, ui->sh_pct, lv_obj_get_style_x(ui->sh_pct, LV_PART_MAIN), dy + 114);
+        ui_set_pos(ui, ui->sh_left, lv_obj_get_style_x(ui->sh_left, LV_PART_MAIN),
+                   dy + 114 + (under ? lv_font_get_line_height(FONT_UI) + 2 : 0));
     }
     /* % of the book and the time left in it (chapter lengths from the host;
      * without them the chapter). */
@@ -4094,6 +4154,88 @@ static void band_hide(ra_ui_t *ui)
     ui_set_hidden(ui, ui->band, 1);
 }
 
+/* ---- The status pill leaves while playing (ra_layout.h pill_hide_ms) --------
+ * In landscape the pill and its paper take 63 of 240 rows. While narration
+ * plays and is followed they go to the text after 3 s; a touch, a pause, an
+ * error, a notice or a panel gives them back. The column never moves: only
+ * the clip, the fade and the veil do, and the veil ends the text on a whole
+ * line, so lines appear or go below the ones being read. The same holds
+ * when it returns: follow waits (follow_hold) for the next sentence. */
+static void pill_set_away(ra_ui_t *ui, int away)
+{
+    if(ui->pill_away == away) return;
+    if(!away) {
+        int s = spoken_sentence(ui);
+        if(s >= 0 && ui->follow_hold < 0) {
+            ui->follow_hold = s;
+            ui->pill_hold = 1;
+        }
+    }
+    else if(ui->pill_hold) {
+        ui->follow_hold = -1;
+        ui->pill_hold = 0;
+    }
+    ui->pill_away = away;
+    lv_obj_set_height(ui->text_clip, text_bottom(ui) - RA_UI_TEXT_COL_Y);
+    overlays_place(ui);
+    veil_sync(ui);
+    ui_set_hidden(ui, ui->pill, away || ui_panel(ui) || ui->sheet_open);
+}
+
+static void pill_wait(ra_ui_t *ui, int on)
+{
+    ui->pill_wait = on && ui->pill_timer;
+    if(ui->pill_timer == NULL) return;
+    if(!on) { lv_timer_pause(ui->pill_timer); return; }
+    lv_timer_set_period(ui->pill_timer, (uint32_t)LAY->pill_hide_ms);
+    lv_timer_reset(ui->pill_timer);
+    lv_timer_resume(ui->pill_timer);
+}
+
+static int pill_may_hide(const ra_ui_t *ui, int state)
+{
+    return LAY->pill_hide_ms > 0 && state == RA_UI_STRIP_FOLLOWING && ui->st.playing && ui->st.audio_ok &&
+           ui->st.follow && !ui->band_on && !ui->hints && !ui->sheet_open && !ui_panel(ui);
+}
+
+/* Every refresh: start the wait when it may go, bring it back when not. */
+static void pill_sync(ra_ui_t *ui, int state)
+{
+    int may = pill_may_hide(ui, state);
+    if(!may) {
+        if(ui->pill_wait) pill_wait(ui, 0);
+        pill_set_away(ui, 0);
+    }
+    else if(!ui->pill_away && !ui->pill_wait) pill_wait(ui, 1);
+}
+
+/* A touch (or a host): show it now, and wait again from here. */
+void ra_ui_show_pill(ra_ui_t *ui)
+{
+    if(ui == NULL || LAY->pill_hide_ms <= 0) return;
+    pill_set_away(ui, 0);
+    if(pill_may_hide(ui, ui->strip_state)) pill_wait(ui, 1);
+}
+
+int ra_ui_pill_away(const ra_ui_t *ui) { return ui ? ui->pill_away : 0; }
+
+static void pill_timer_cb(lv_timer_t *t)
+{
+    ra_ui_t *ui = lv_timer_get_user_data(t);
+    if(ui == NULL || !pill_may_hide(ui, ui->strip_state)) {
+        if(ui) pill_wait(ui, 0);
+        return;
+    }
+    if(ui->sw.down) { lv_timer_reset(t); return; }
+    /* Never under a glide, a fling or a slide: just after it. */
+    if(ui->ep.on || ui->mo.mode != MO_NONE || ra_trans_active()) {
+        lv_timer_set_period(t, 100);
+        return;
+    }
+    pill_wait(ui, 0);
+    pill_set_away(ui, 1);
+}
+
 static void render_chrome(ra_ui_t *ui, int state, int icon, const char *t1, const char *t2, const char *time)
 {
     (void)time;
@@ -4113,10 +4255,8 @@ static void render_chrome(ra_ui_t *ui, int state, int icon, const char *t1, cons
         ra_pill_state_t ps;
         char pct[8], left[24];
         ra_chapter_t *ch = ui->chapter;
-        int32_t cl = ch ? (int32_t)ch->audio_duration_ms - ui->st.media_ms : 0;
-        if(cl < 0) cl = 0;
         char c[16];
-        fmt_clock(c, sizeof(c), cl);
+        fmt_clock(c, sizeof(c), chapter_left_ms(ui));
         lv_snprintf(pct, sizeof(pct), "%d%%", pm / 10);
         lv_snprintf(left, sizeof(left), "%s left", c);
         ps.kind = dot == BAR_DOT_BROWSE ? RA_PILL_BROWSING
@@ -4125,7 +4265,8 @@ static void render_chrome(ra_ui_t *ui, int state, int icon, const char *t1, cons
         ps.pct = pct;
         ps.left = ui->st.has_audio && ch && ch->audio_duration_ms > 0 ? left : "";
         ui->stat_lv_sets += (uint32_t)ra_comp_pill_set(ui->pill, &ps);
-        ui_set_hidden(ui, ui->pill, panel || ui->sheet_open);
+        pill_sync(ui, state);
+        ui_set_hidden(ui, ui->pill, panel || ui->sheet_open || ui->pill_away);
         ui->pill_kind = ps.kind;
     }
     /* The pill says "Back" while browsing; nothing else at the bottom edge
@@ -4439,6 +4580,7 @@ void ra_ui_refresh(ra_ui_t *ui)
         display_chapters(ui, cur);
         refresh_figure_rows(ui);
         refresh_bookmark_rows(ui);
+        contents_title(ui);
     }
 }
 
@@ -4717,7 +4859,7 @@ uint32_t ra_ui_scroll_to(ra_ui_t *ui, int32_t y)
 uint32_t ra_ui_browse(ra_ui_t *ui, int delta)
 {
     if(ui == NULL || row_count(ui) <= 0) return RA_CHANGE_NONE;
-    int32_t step = PILL_FIELD - lv_font_get_line_height(ra_font_body) - RA_UI_TEXT_LINE_SPACE;
+    int32_t step = TEXT_FIELD(ui) - lv_font_get_line_height(ra_font_body) - RA_UI_TEXT_LINE_SPACE;
     uint32_t change = ra_ui_scroll_to(ui, line_snap(ui, ui->scroll + delta * step));
     if(change) ui_status(ui, delta > 0 ? "browse next" : "browse prev");
     return change;
@@ -5115,6 +5257,7 @@ static int ui_play(ra_ui_t *ui, int kind, int push, ra_trans_switch_fn sw, int a
 static int sw_drawer(void *ctx)
 {
     ra_ui_t *ui = ctx;
+    ui->want_bm = ui->tr_arg == 2;
     ra_ui_set_drawer_open(ui, ui->tr_arg);
     if(ui->tr_arg == 2 && ui->drawer_open && ui->bm_header) {    /* at Bookmarks */
         lv_obj_update_layout(ui->chapter_list);
@@ -5444,7 +5587,7 @@ int ra_ui_view_cut_px(const ra_ui_t *ui, int bottom)
     if(ui == NULL || row_count(ui) <= 0) return 0;
     int32_t t, b;
     if(!bottom) return line_box_at(ui, ui->scroll, &t, &b) && t < ui->scroll ? (int)(ui->scroll - t) : 0;
-    int32_t lim = text_bottom() - RA_UI_TEXT_COL_Y;
+    int32_t lim = text_bottom(ui) - RA_UI_TEXT_COL_Y;
     if(ra_ui_veil(ui)) lim = lv_obj_get_style_y(ui->veil, LV_PART_MAIN) - RA_UI_TEXT_COL_Y;
     int32_t y = ui->scroll + lim - 1;          /* the last visible px row */
     return line_box_at(ui, y, &t, &b) && b > y + 1 ? (int)(y + 1 - t) : 0;
@@ -5492,6 +5635,12 @@ void ra_ui_set_drawer_open(ra_ui_t *ui, int open)
 {
     if(ui == NULL || ui->drawer == NULL) return;
     open = open ? 1 : 0;
+    int bm = open && ui->want_bm;
+    ui->want_bm = 0;
+    if(open && bm != ui->contents_bm) {
+        ui->contents_bm = bm;
+        ui->bm_built_serial = -1;       /* with or without its tail */
+    }
     if(open && ui->settings_open) hide_settings(ui);
     if(open && ui->sheet_open) {
         ui->sheet_open = 0;
@@ -5796,6 +5945,8 @@ static int tr_dest(void *ctx, int kind, int on)
             ui->drawer_open = on;
             ui->scrolled_cur = -1;
             if(on) {
+                if(ui->contents_bm) ui->bm_built_serial = -1;
+                ui->contents_bm = 0;
                 lv_obj_remove_flag(ui->drawer, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_move_to_index(ui->drawer, -1);
             }
@@ -5998,6 +6149,7 @@ static void root_event_cb(lv_event_t *e)
             ui->sw.eaten = ui->hints != NULL;
             if(ui->hints) hints_seen(ui, RA_HINT_OVERLAY);
             if(ui->sheet_open && ui->sheet_timer) lv_timer_reset(ui->sheet_timer);
+            ra_ui_show_pill(ui);
             ui->sw.down = 1;
             ui->sw.done = 0;
             ui->sw.held = 0;
@@ -6079,6 +6231,7 @@ static void root_event_cb(lv_event_t *e)
         case LV_EVENT_RELEASED: {
             if(!ui->sw.down) break;
             ui->sw.down = 0;
+            ra_ui_show_pill(ui);            /* 3 s from the finger leaving */
             if(ui->sw.done) break;
             int dx = (int)(p.x - ui->sw.x0);
             int dy = (int)(p.y - ui->sw.y0);
@@ -6427,7 +6580,7 @@ static void text_area_event_cb(lv_event_t *e)
                 drag_begin(ui, p.y);
             return;
         }
-        if(!ui->sw.held && ui->sw.down && lv_tick_elaps(ui->sw.t0) >= RA_UI_LONG_PRESS_MS) {
+        if(!ui->sw.held && !ui->sw.eaten && ui->sw.down && lv_tick_elaps(ui->sw.t0) >= RA_UI_LONG_PRESS_MS) {
             ui->sw.held = 1;
             set_pressed_sentence(ui, -1);
             /* Text that moved under the finger (a follow jump) is not the
@@ -6451,7 +6604,7 @@ static void text_area_event_cb(lv_event_t *e)
         /* Still and released on the first read at or past the hold time:
          * no PRESSING read fired the hold, and the release makes the press
          * a long tap (CLICKED dropped), so the hold acts here. */
-        if(indev != NULL && !ui->sw.held && ui->sw.down && lv_tick_elaps(ui->sw.t0) >= RA_UI_LONG_PRESS_MS) {
+        if(indev != NULL && !ui->sw.held && !ui->sw.eaten && ui->sw.down && lv_tick_elaps(ui->sw.t0) >= RA_UI_LONG_PRESS_MS) {
             lv_point_t p;
             lv_indev_get_point(indev, &p);
             int32_t moved = ui->sw.moved;
@@ -7368,13 +7521,15 @@ int ra_ui_set_layout(ra_ui_t *ui, int layout)
 
     /* 2. Geometry: pos/size writes on the existing objects; the panels
      *    follow the layout table (relayout_panels). */
+    pill_wait(ui, 0);
+    ui->pill_away = ui->pill_hold = 0;      /* placed from the start below */
     geo = land ? GEO_LANDSCAPE : GEO_PORTRAIT;
     ra_layout_set(land);
     ra_trans_set_size(geo.w, geo.h);
     lv_obj_set_size(ui->root, geo.w, geo.h);
     lv_obj_set_pos(ui->text_area, 0, geo.view_y);
     lv_obj_set_size(ui->text_area, geo.text_w, geo.view_h);
-    lv_obj_set_size(ui->text_clip, geo.text_w, text_bottom() - geo.view_y);
+    lv_obj_set_size(ui->text_clip, geo.text_w, text_bottom(ui) - geo.view_y);
     lv_obj_set_width(ui->col, geo.text_w);
     for(int i = 0; i < ui->label_capacity; i++) {
         page_label_t *pl = &ui->page_labels[i];
@@ -7430,6 +7585,7 @@ int ra_ui_set_layout(ra_ui_t *ui, int layout)
         ui->rot.before = old_scroll;
         ui->rot.after = y;
         ui->follow_hold = following ? anchor : -1;
+        ui->pill_hold = 0;
         ui->layout_stats.last_rel_after = row_top(ui, anchor) - ui->scroll;
     }
     else ui->built_serial = -1;    /* laid out when a chapter binds */

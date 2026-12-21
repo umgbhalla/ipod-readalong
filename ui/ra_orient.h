@@ -82,8 +82,8 @@ const char *ra_orient_name(int setting);   /* "auto" | "portrait" | "landscape" 
  * fixed y on a nano that way, x was already so), the nano's SDRAM snapshot
  * reads y -0.66 g, z +0.81 g held up, and "screen up reads +1 g z". Home on
  * the left puts the right edge down, so x reads about -1 g: that is 270.
- * Not yet seen on a device: the sidecar's accel_mg and orient_vote settle
- * it from one capture held Home-left (docs/device-debugging.md). */
+ * Device captures 0010 / 0011 read x > 0 below 0.6 g, so this is only the
+ * start value: ra_orient_learn finds the true sign on the device. */
 #define RA_ORIENT_NEG_X_ANGLE 270
 typedef struct {
     int angle;              /* 0, 90, 270 */
@@ -92,7 +92,22 @@ typedef struct {
     uint32_t since_us, last_us;
     int32_t raw[3];         /* last sample */
     uint32_t samples;
+    int home_x;             /* sign of x with Home on the left: -1, 1, or 0 not
+                             * learned (then RA_ORIENT_NEG_X_ANGLE's) */
+    int learn;              /* sign seen now, since / last for its hold */
+    uint32_t learn_since_us, learn_last_us;
 } ra_orient_sense_t;
+/* The sign, learned. While Settings holds Landscape the picture is upright
+ * only with Home on the left, so the person holds it that way: a steady
+ * |x| of 0.6 g or more (0.15 g over |y|) for RA_ORIENT_LEARN_MS is the true
+ * Home-left sign, whatever the sensor's mounting. The host feeds samples
+ * while ra_orient_learning(), saves home_x in settings.cfg (home_x=1|-1)
+ * when ra_orient_learn returns 1, and Auto votes with it. A sign already
+ * learned turns over only after RA_ORIENT_RELEARN_MS. */
+#define RA_ORIENT_LEARN_MS   1000
+#define RA_ORIENT_RELEARN_MS 5000
+int ra_orient_learning(const ra_orient_t *o, int shown_layout);
+int ra_orient_learn(ra_orient_sense_t *s, const int32_t raw[3], uint32_t now_us);
 int ra_orient_sense(ra_orient_sense_t *s, const int32_t raw[3], uint32_t now_us);
 int ra_orient_mg(int32_t raw);             /* 1/65536 g -> milli-g */
 
@@ -105,13 +120,15 @@ int ra_orient_mg(int32_t raw);             /* 1/65536 g -> milli-g */
  *   3 vote     the sensor's angle changed (0, 90, 270)
  *   4 apply    angle | result << 12 (RA_ROTATE_*: 1 ok, 2 no memory, 3 bad)
  *   5 sample   z milli-g; every 2 s while Auto reads the sensor
- *   6 commit   the controller's committed layout (RA_LAYOUT_*) */
+ *   6 commit   the controller's committed layout (RA_LAYOUT_*)
+ *   7 home     the learned Home-left sign of x (1, 0xffff for -1) */
 #define RA_ORIENT_EV_LAUNCH  1
 #define RA_ORIENT_EV_SETTING 2
 #define RA_ORIENT_EV_VOTE    3
 #define RA_ORIENT_EV_APPLY   4
 #define RA_ORIENT_EV_SAMPLE  5
 #define RA_ORIENT_EV_COMMIT  6
+#define RA_ORIENT_EV_HOME    7
 #define RA_ORIENT_SAMPLE_MS  2000u
 uint32_t ra_orient_trace_a(int event, int setting, int layout, int value);
 uint32_t ra_orient_trace_b(const int32_t *raw);   /* NULL: no sample */
