@@ -41,13 +41,13 @@ One screen, 240 × 432. From top to bottom:
 | Area | Shows |
 | --- | --- |
 | Top | Nothing: the reader is pure text (Rev 4, no top bar). A pull down from the top 20 px opens Settings |
-| Text | The current page in Vibes Mono 14 by default, or Inter 16 when Settings → Font is Inter (the book font set, docs/fonts.md): curly quotes, dashes, ellipsis and the accents the packaged books use draw as themselves, never as boxes. The narrated sentence is highlighted with a solid marker. The narrated sentence has a tint and a 4 px bar on its left. The text is set in x 20..220 in 12..412 (the tint spans 16..224, the bar 8..12); there are no tap margins, and the sentences own the full 240 px width as tap targets. A tap picks the sentence under the finger or within 8 px of it, so a one-line sentence gets a 44 px band; a tap more than 8 px below the last sentence does nothing. Each page fills from the top bar to the strip: a sentence that does not fit continues on the next page at a line boundary (no preview lines, no "...") |
+| Text | The current page in Vibes Mono 14 by default, or Inter 16 when Settings → Font is Inter (the book font set, docs/fonts.md): curly quotes, dashes, ellipsis and the accents the packaged books use draw as themselves, never as boxes. The narrated sentence is highlighted with a solid marker. The narrated sentence has a tint and a 4 px bar on its left. The text is set in x 20..220 in 12..412 (the tint spans 16..224, the bar 8..12); there are no tap margins, and the sentences own the full 240 px width as tap targets. A tap picks the sentence under the finger or within 8 px of it, so a one-line sentence gets a 44 px band; a tap more than 8 px below the last sentence does nothing. The chapter is one continuous column that scrolls vertically (F12): no pages, no preview lines, no "...". At rest no line is cut by the screen edge or the pill |
 | State bar (8 px, 424..432; touch 412..432) | Only state, never buttons: a 2 px chapter progress line with the play-state dot as its head (accent playing, ink_soft paused, warn after an audio error). After browsing away the head shows the accent now-reading glyph. A tap opens the drawer, or glides back to the voice while it shows the glyph; a drag up from the bottom edge opens the drawer under the finger |
 | Drawer (Rev 4, the only control surface) | Rises from the bottom over the dimmed page (0..240 x 144..432): `Chapter N of M` and the chapter title (two lines, then "…"), a progress line with `41% of book` and the book's time left, then the rows Contents, Bookmarks (with their count) and Search. No Library button, gear or Play/Pause row: the left-edge swipe, the pull down from the top and the play/pause key do those. It closes by a drag down on it, a tap on the dimmed page, or 6 s without a touch. Narration keeps playing and following under it |
 | Band and pill | An audio error shows once as a band over the last text rows (warning, `Audio doesn't match` / `Text only, no sound`) for 4 s, a tap or the next scroll; then the state bar's dot turns warn. Notices (`Bookmark added`, `Not narrated`, sleep timer), `Back to where I was` (5 s after a jump; tap to go back), `Resumed · 12:04` (3 s) and `The end` show as a pill at 380..412 |
 | First launch | Three hint cards over the dimmed page name the three edges (pull down: Settings; from the left: Library; pull up or tap the bar: the drawer). Any touch dismisses them and still acts; the first tap that hits no sentence shows a one-time hint pill. Seen hints are saved as `hints=N` in settings.cfg |
 
-Every tappable control is at least 44 × 44 px with at least 8 px to its neighbour. There is no page bar and no page-turn tap zone: pages turn only with a horizontal swipe in the page. Contents and Settings open as full-screen panels with no sliding animation. A swipe right that starts within 16 px of the left edge and travels 60 px or more goes to the Library (40..59 px turns back a page); any other horizontal swipe turns the page, along the dominant axis. Swipes are recognised from LVGL gestures and, as a fallback, from the press/release movement (≥ 40 px within 1 s), so slow swipes count too. A press that travels under 10 px is a tap (or a hold at 600 ms); 10..39 px does nothing, so a drift never seeks or turns. A hold has one meaning: a drag after it is not a swipe, and a button held 600 ms does not act as a tap. A hold on a sentence adds a bookmark (on one that has a bookmark it says `Already bookmarked`; with 16 it says `Bookmarks full`); bookmarks are saved per book and come back when the book reopens. Removing one is done from Contents, which asks first.
+Every tappable control is at least 44 × 44 px with at least 8 px to its neighbour. There are no pages, no page bar and no sideways swipes in the text: an up or down drag on the text scrolls the column under the finger, and a flick flies on with momentum. Contents, Settings and the Library slide in and out under the finger (Motion: Slide) or cut (Instant). A swipe right that starts within 16 px of the left edge and travels 60 px or more goes to the Library; a shorter one springs back. A press that travels under 10 px is a tap (or a hold at 600 ms); a drift of 10 px or more never seeks. One tap is one action: a second tap on the state bar right after it glided back to the voice does not open the drawer. A hold has one meaning: a drag after it is not a swipe, and a button held 600 ms does not act as a tap. A hold on a sentence adds a bookmark (on one that has a bookmark it says `Already bookmarked`; with 16 it says `Bookmarks full`); bookmarks are saved per book and come back when the book reopens. Removing one is done from Contents, which asks first.
 
 A figure shows in the text as its own 44 px row across the text column: a
 1 px `line` border on `surface`, the 16 px picture icon, `Figure N` in the
@@ -55,18 +55,15 @@ accent colour (with `· caption` cut to one line when the book has no caption
 line after it) and a chevron on the right. It is never highlighted; it darkens
 to `line` while pressed. The whole row height, at any x, opens the figure.
 
-During audio-only passages the highlight clears and the page stays put.
-Pages are worked out when the chapter loads (and again on a font change), by
-line: each page fills from the top bar to the strip, and a sentence that does
-not fit continues on the next page at a line boundary. Inline image rows and
-figure rows are never split; one that does not fit starts the next page. The
-two parts of a split sentence are one sentence: one highlight, one tap target
-(a tap on either part seeks to the sentence and shows the page it starts on),
-one bookmark. While narration follows, the page turns inside a split sentence
-when the spoken share of its cue reaches the share of its text before the page
-break (the cue's time is spread over the sentence's text), so the continued
-part is on screen as it is read. "Now reading · p N", Follow and resume use
-the page of the spoken part.
+During audio-only passages the highlight clears and the column stays put.
+Row heights are measured when the chapter loads (and again on a font change);
+only rows in view own a label. While narration follows, the column glides so
+the spoken sentence sits in the upper third (a sentence taller than that
+follows its spoken line); a low audio lead, the Instant setting or a far move
+jump instead. Scrolling away pauses follow and the state bar shows the
+now-reading glyph; a tap on it glides back. A drag that leaves the spoken
+sentence in full view keeps following. The column ends with room for the pill,
+so a resumed or followed last sentence is never under it.
 
 ## Controls
 
@@ -74,7 +71,7 @@ the page of the spoken part.
 | --- | --- |
 | Physical Play/Pause (the only play control on screen or off) | Play or pause |
 | Tap a sentence | Seek to its narration and follow it. Unnarrated sentence: shows `Not narrated` |
-| Swipe left / right in the page | Next / previous page (the only way to turn a page). Audio keeps playing, follow turns off |
+| Drag up / down on the text | Scroll the column (a flick keeps going). Audio keeps playing, follow pauses |
 | The state bar while it shows the now-reading glyph | Glide back to the spoken sentence |
 | Tap the state bar, or drag up from the bottom edge | The drawer (chapter, progress, Contents, Bookmarks, Search) |
 | Contents (drawer) | Contents, full screen, no back arrow (a left-edge swipe or a pull down at the list top closes it). Pick a chapter to jump there, a figure to open it, or a bookmark; the drawer's Bookmarks row opens it at Bookmarks |
@@ -83,7 +80,7 @@ the page of the spoken part.
 | Tap a `Figure N` row in the text, or a figure in Contents → Figures | Open the figure viewer. Audio keeps playing; a swipe right from the left edge returns to where it was opened |
 
 The sleep timer counts uninterrupted playback. When it pauses, the pill
-shows `Sleep timer · Paused`; Play in the drawer (or the key) resumes.
+shows `Sleep timer · Paused`; the Play/Pause key resumes.
 The settings file stores non-default choices such as `font=inter`,
 `speed=0.5` or `speed=2`, `sleep=15`, `sleep=30` or `sleep=60`,
 and `figures=off`. Older `motion=` and `key_y_*=` lines are ignored and dropped on the next save.

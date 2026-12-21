@@ -23,6 +23,17 @@ void ra_font_family_set(int family)
     ra_font_head = k_roles[s_family][2];
 }
 
+const lv_font_t *ra_font_row(void)
+{
+    static lv_font_t row;          /* a copy of the descriptor, not of the glyphs */
+    static int made;
+    if(!made) {
+        row = ra_font_body16;
+        made = 1;
+    }
+    return &row;
+}
+
 int ra_font_family_get(void)
 {
     return s_family;

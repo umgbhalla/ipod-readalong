@@ -69,8 +69,9 @@ static void usage(FILE *f)
         "  Headless selftest and --screenshot do not need SDL video at all.\n"
         "\n"
         "Mouse/touch in the window:\n"
-        "  tap sentence = seek to its narration | swipe left/right = browse pages\n"
-        "  Follow button = return to playhead | Menu = playback drawer (Play/Pause, Rewind 15s, Chapters, Save position)\n"
+        "  tap sentence = seek to its narration | drag up/down = scroll the chapter | hold = bookmark\n"
+        "  left-edge swipe = Library | pull down from the top = Settings | tap or pull up the state bar = drawer\n"
+        "  state bar with the now-reading glyph = glide back to the voice | Space or P = play/pause (the key)\n"
         "  Close window = save position and quit\n");
 }
 

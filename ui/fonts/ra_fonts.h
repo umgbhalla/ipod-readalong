@@ -44,6 +44,10 @@ const lv_font_t *ra_font_family_font(int family, int role);
 /* Move every local text_font of root's subtree from family `from` to the
  * current family's font of the same role. Returns the number of writes. */
 int ra_font_family_restyle(lv_obj_t *root, int from);
+/* Inter 16 for list rows (Contents, Library, Search, the drawer): the same
+ * glyphs as ra_font_body16 at its own address, so a Font change that moves
+ * the body role never restyles a row. */
+const lv_font_t *ra_font_row(void);
 
 /* 1 when every ReadAlong font has a glyph for codepoint cp. */
 int ra_font_covers(uint32_t cp);

@@ -515,7 +515,10 @@ static void check_column(int family, int theme)
         if(para[s] || figs[s] || figs[s - 1]) assert(ra_ui_row_top(ui, s) == prev_bot + RA_UI_SENT_GAP);
         else assert(ra_ui_row_top(ui, s) >= ra_ui_row_top(ui, s - 1) && ra_ui_row_top(ui, s) <= prev_bot);
     }
-    assert(ra_ui_column_h(ui) == ra_ui_row_top(ui, N - 1) + ra_ui_row_height(ui, N - 1) + RA_UI_COL_PAD_V);
+    {
+        int32_t body = ra_ui_row_top(ui, N - 1) + ra_ui_row_height(ui, N - 1) + RA_UI_COL_PAD_V;
+        assert(ra_ui_column_h(ui) == body + (body > RA_UI_TEXT_COL_H ? RA_UI_COL_TAIL : 0));
+    }
     static int seen[N];
     memset(seen, 0, sizeof seen);
     int steps = 0, last_pct = -1;
