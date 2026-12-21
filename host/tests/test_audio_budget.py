@@ -18,6 +18,30 @@ def fixture(stem):
 
 
 class BudgetTests(unittest.TestCase):
+    def test_hidden_chapter_relayout_during_font_change(self):
+        base = "library/gear/"
+        control = ab.records(fixture(base + "rc31-double"))
+        self.assertEqual([ch for ch, _ in control["RACHMISS"]], [1])
+        for rate, margin in (("half", 450157), ("normal", 474744), ("double", 433979)):
+            with self.subTest(rate=rate):
+                rows = fixture(base + "sliced-" + rate)
+                by = ab.records(rows)
+                self.assertEqual([k & 255 for k, saved in by["RASET"] if saved],
+                                 [17, 1, 17, 1, 17, 1, 6, 17])
+                self.assertEqual(by["RACHWAIT"], [(1, 28529)] if rate == "double" else [])
+                self.assertEqual([ch for ch, _ in by["RACHHIT"]], [1])
+                self.assertFalse(by["RACHMISS"] or by["RACHERR"] or by["RAUND"])
+                self.assertEqual(by["RAOPEN"][-1], (0, 0x80000000))
+                self.assertEqual(by["RAEND"], [(48692, 1073664)])
+                if rate == "double":
+                    sequence = [k for k, _, _ in rows if k in
+                                ("RACHWAIT", "RACHRDY", "RACHHIT", "RAOPEN", "RAEND")]
+                    self.assertEqual(sequence[-5:], ["RACHWAIT", "RACHRDY", "RACHHIT",
+                                                     "RAOPEN", "RAEND"])
+                report = ab.budget(rows)
+                self.assertEqual(report["errors"], [])
+                self.assertEqual(report["margin_us"], margin)
+
     def test_two_hour_figure_replay(self):
         root = ROOT / "evidence/emulator/audio/g7"
         with gzip.open(root / "after.txt.gz", "rt") as f:
