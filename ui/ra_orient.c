@@ -65,6 +65,51 @@ int ra_orient_set_setting(ra_orient_t *o, int setting, int angle)
     return want >= 0 && want != o->layout ? want : -1;
 }
 
+int ra_orient_sense(ra_orient_sense_t *s, const int32_t raw[3], uint32_t now_us)
+{
+    if(s == 0 || raw == 0) return 0;
+    int32_t a0 = raw[0], a1 = raw[1], a2 = raw[2];
+    s->raw[0] = a0; s->raw[1] = a1; s->raw[2] = a2;
+    s->samples++;
+    int vote = s->angle;
+    if(a0 >= -81920 && a0 <= 81920 && a1 >= -81920 && a1 <= 81920 && a2 >= -81920 && a2 <= 81920) {
+        int32_t x = a0, y = a1 < 0 ? -a1 : a1, ax = x < 0 ? -x : x;
+        if(x <= -26214 && ax > y + 9830) vote = RA_ORIENT_NEG_X_ANGLE;
+        if(x >= 26214 && ax > y + 9830) vote = 360 - RA_ORIENT_NEG_X_ANGLE;
+        if(y >= 26214 && y > ax + 9830) vote = 0;
+    }
+    if(vote != s->candidate || now_us - s->last_us > 150000u) {
+        s->candidate = vote;
+        s->since_us = now_us;
+    }
+    else if(vote != s->angle && now_us - s->since_us >= 200000u) {
+        s->angle = vote;
+        s->changed = 1;
+    }
+    s->last_us = now_us;
+    return s->angle;
+}
+
+int ra_orient_mg(int32_t raw)
+{
+    int64_t v = (int64_t)raw * 1000;
+    return (int)(v >= 0 ? v >> 16 : -((-v) >> 16));
+}
+
+uint32_t ra_orient_trace_a(int event, int setting, int layout, int value)
+{
+    return ((uint32_t)event & 0xffu) << 24 | ((uint32_t)setting & 0xfu) << 20 |
+           ((uint32_t)layout & 0xfu) << 16 | ((uint32_t)value & 0xffffu);
+}
+
+static uint32_t clamp16(int v) { return (uint32_t)(v < -32767 ? -32767 : v > 32767 ? 32767 : v) & 0xffffu; }
+
+uint32_t ra_orient_trace_b(const int32_t *raw)
+{
+    if(raw == 0) return 0x80008000u;
+    return clamp16(ra_orient_mg(raw[0])) << 16 | clamp16(ra_orient_mg(raw[1]));
+}
+
 static int eq(const char *a, int len, const char *b)
 {
     int i = 0;

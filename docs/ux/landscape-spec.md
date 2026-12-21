@@ -585,8 +585,14 @@ redrawn in its new place. No timer restarts.
 
 ### 9.1 Detection and debounce
 
-- Auto only. Each UI frame calls `hb_orientation()` (A2: three words read
-  from the sensor dispatcher's buffer, a vote, no syscalls). That is the only
+- Auto only. Each UI frame reads the accelerometer (`hb_accel_read_raw`:
+  three words from the sensor dispatcher's buffer, no syscalls) and votes
+  in the app (`ra_orient_sense`, A2's thresholds; the device SDK has no
+  `hb_orientation`). Home on the left reads -X on the nano (ui/ra_orient.h
+  gives the evidence; one capture confirms it), the opposite of A2's
+  assumed sign. The display turn is the app's too (ui/ra_rotate.c: the
+  432 x 240 canvas comes from the OS heap while landscape, never .bss, so
+  the launch span stays under the device gate). That is the only
   per-frame cost of F13: under 2 us, and zero when the setting is a lock or
   the screen is off.
 - **Platform debounce (A2):** the dominant gravity axis must exceed 0.4 g

@@ -213,6 +213,10 @@ void app_log(app_t *app, const char *fmt, ...);
 void app_set_tilt(app_t *app, int angle);
 int app_layout(const app_t *app);
 uint32_t app_rotations(const app_t *app);
+/* opts.direct: app_set_heap_largest also gates the landscape canvas: a
+ * canvas that does not fit is refused, as on the device. */
+/* opts.direct: the 240 x 432 panel as scanned out (landscape turned). */
+const uint32_t *app_panel_pixels(app_t *app);
 const ra_orient_t *app_orient(const app_t *app);
 
 #ifdef __cplusplus

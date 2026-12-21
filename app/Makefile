@@ -1,19 +1,16 @@
 APP_NAME := readalong
 SRCS     := readalong.c ra_manifest.c ra_chapter.c ra_ui.c ra_library.c ra_theme.c ra_figure.c ra_inline.c ra_inline_map.c ra_rich_map.c ra_rich.c ra_fonts.c ra_font_body16.c ra_font_ui14.c ra_font_head20.c ra_font_vibes14.c ra_font_vibes20b.c ra_font_ui14sb.c ra_font_row16sb.c ra_font_cap12.c ra_font_over11.c ra_font_family.c ra_icons.c ra_widgets.c ra_setpanel.c ra_transition.c readalong_core.c ra_audio.c ra_audio_out.c ra_refill.c minimp3_impl.c
 LV_SURFACE := 1
-SRCS += ra_shot.c ra_tempo.c ra_background.c ra_present.c ra_depth.c ra_depth_assets.c ra_comp.c ra_search.c ra_search_idx.c ra_skin.c ra_classic_assets.c ra_orient.c
+SRCS += ra_shot.c ra_tempo.c ra_background.c ra_present.c ra_depth.c ra_depth_assets.c ra_comp.c ra_search.c ra_search_idx.c ra_skin.c ra_classic_assets.c ra_orient.c ra_rotate.c
 EXTRA_CFLAGS += -DRA_REFILL_WORKER
 # Recorded in each screen capture's sidecar (build_nanoapp.sh passes it).
 ifneq ($(RA_APP_SHA),)
 EXTRA_CFLAGS += -DRA_APP_SHA='"$(RA_APP_SHA)"'
 endif
-# F13 landscape: on when the SDK has the A2 rotation API (NanoApps-platform
-# RC5.3+). It reserves the SDK's 414,720-byte logical canvas. RA_LANDSCAPE=0
-# builds without it; the orientation setting then has no effect.
-RA_LANDSCAPE ?= $(if $(shell grep -l hb_display_set_rotation ../../sdk/hb_lv_surface.h 2>/dev/null),1,0)
-ifeq ($(RA_LANDSCAPE),1)
-EXTRA_CFLAGS += -DHB_LV_ROTATE
-endif
+# F13 landscape is the app's own (ui/ra_rotate.c): it works on any SDK and
+# takes its 414,720-byte canvas from the OS heap only while landscape. Never
+# build with -DHB_LV_ROTATE: that SDK option reserves the same canvas in
+# .bss, which puts the span over the device launch gate (HEAVYNO).
 # One extra record per changed slide position, for short LCD audit runs.
 ifeq ($(RA_TR_PROFILE),1)
 EXTRA_CFLAGS += -DRA_TR_PROFILE

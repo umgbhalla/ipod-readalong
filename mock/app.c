@@ -23,6 +23,7 @@
 #include "ra_figure.h"
 #include "ra_inline.h"
 #include "ra_transition.h"
+#include "ra_rotate.h"
 
 /* F2 figure loading in the mock mirrors the device: at most one bounded read
  * per timer tick, gated by the device's ra_figure_pace() (frame budget, no
@@ -168,6 +169,7 @@ struct app {
     int layout;                    /* RA_LAYOUT_* the display is rotated to */
     uint32_t rot_count;
     uint32_t rot_last_us;
+    uint32_t rot_retry_ms;         /* direct: a refused turn asks again then */
 };
 
 static void set_err(char *err, size_t cap, const char *fmt, ...)
@@ -225,12 +227,17 @@ static void direct_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *
     lv_display_flush_ready(disp);
 }
 
-static void direct_buffers(app_t *a, int w, int h)
+/* opts.direct turns like the device (ui/ra_rotate.c): a malloc'd canvas
+ * stands for the OS heap block, refused when the hb_os_heap_largest()
+ * stand-in (app_set_heap_largest, shared with the figures) is short. */
+static app_t *s_rot_app;
+static void *mock_rot_alloc(uint32_t n) { return malloc(n); }
+static void mock_rot_free(void *p) { free(p); }
+static uint32_t mock_rot_largest(void)
 {
-    lv_display_set_resolution(a->disp, w, h);
-    lv_display_set_buffers(a->disp, a->draw_buf, NULL, (uint32_t)a->draw_buf_size, LV_DISPLAY_RENDER_MODE_DIRECT);
-    memset(a->draw_buf, 0, a->draw_buf_size);
-    lv_obj_invalidate(lv_screen_active());
+    const app_t *a = s_rot_app;
+    if(a == NULL) return 0xffffffffu;
+    return a->fig_heap_largest > a->fig_live_bytes ? a->fig_heap_largest - (uint32_t)a->fig_live_bytes : 0;
 }
 
 /* ---- SDL window teardown / quit hooks (windowed mode only) --------------- */
@@ -478,13 +485,20 @@ static void mock_apply_layout(app_t *a, int layout)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     t0 = (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
-    a->layout = layout;
+    int angle = layout == RA_LAYOUT_LANDSCAPE ? RA_ORIENT_LAND_ANGLE : 0;
     if(a->opts.direct && a->opts.headless) {
-        /* as hb_display_set_rotation: the logical framebuffer turns */
-        if(layout == RA_LAYOUT_LANDSCAPE) direct_buffers(a, RA_UI_H, RA_UI_W);
-        else direct_buffers(a, RA_UI_W, RA_UI_H);
+        /* as the device: the app's own canvas, copied turned onto the panel */
+        /* as the device: after a refusal, ask again in 2 s, not every frame */
+        uint32_t now = lv_tick_get();
+        if(angle && a->rot_retry_ms && (int32_t)(now - a->rot_retry_ms) < 0) return;
+        s_rot_app = a;
+        int r = ra_rotate_set(angle);
+        app_log(a, "RAORIENT apply angle=%d result=%d setting=%s", angle, r, ra_orient_name(a->orient.setting));
+        if(r != RA_ROTATE_OK) { a->rot_retry_ms = (now + 2000u) ? now + 2000u : 1u; return; }
+        a->rot_retry_ms = 0;
     }
-    else lv_display_set_rotation(a->disp, layout == RA_LAYOUT_LANDSCAPE ? LV_DISPLAY_ROTATION_270 : LV_DISPLAY_ROTATION_0);
+    else lv_display_set_rotation(a->disp, ra_rotate_lv(angle));
+    a->layout = layout;
     if(a->ui) ra_ui_set_layout(a->ui, layout);
     clock_gettime(CLOCK_MONOTONIC, &ts);
     a->rot_last_us = (uint32_t)((uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u - t0);
@@ -520,10 +534,18 @@ static void mock_orient_frame(app_t *a)
 static void mock_orient_setting(app_t *a, int value)
 {
     int c = ra_orient_set_setting(&a->orient, value, a->tilt);
+    a->rot_retry_ms = 0;                     /* a new choice tries at once */
+    app_log(a, "RAORIENT setting=%s commit=%d", ra_orient_name(a->orient.setting), c);
     if(c >= 0) ra_orient_committed(&a->orient, c, lv_tick_get());
 }
 
 void app_set_tilt(app_t *app, int angle) { if(app) app->tilt = angle; }
+const uint32_t *app_panel_pixels(app_t *app)
+{
+    if(app == NULL || !app->opts.direct || app->disp == NULL) return NULL;
+    lv_refr_now(app->disp);
+    return (const uint32_t *)app->draw_buf;
+}
 int app_layout(const app_t *app) { return app ? app->layout : 0; }
 const ra_orient_t *app_orient(const app_t *app) { return app ? &app->orient : NULL; }
 uint32_t app_rotations(const app_t *app) { return app ? app->rot_count : 0; }
@@ -2034,6 +2056,13 @@ app_t *app_create(const app_opts_t *opts, char *err, size_t err_cap)
         lv_display_set_color_format(a->disp, LV_COLOR_FORMAT_XRGB8888);
         lv_display_set_buffers(a->disp, a->draw_buf, NULL, (uint32_t)a->draw_buf_size, LV_DISPLAY_RENDER_MODE_DIRECT);
         lv_display_set_flush_cb(a->disp, direct_flush_cb);
+        /* the panel, as hb_lv_surface keeps it in the display's user data */
+        lv_display_set_user_data(a->disp, a->draw_buf);
+        ra_rotate_env_t renv = { mock_rot_alloc, mock_rot_free, mock_rot_largest, NULL, NULL };
+        s_rot_app = a;
+        if(!ra_rotate_attach(a->disp, (uint32_t *)a->draw_buf, &renv)) {
+            set_err(err, err_cap, "ra_rotate_attach failed"); app_destroy(a); return NULL;
+        }
         ra_trans_env_t env = *ra_trans_env();
         env.surface = a->draw_buf;           /* the pixel shift moves these pixels */
         ra_trans_set_env(&env);
@@ -2198,6 +2227,11 @@ void app_destroy(app_t *app)
     /* If our display is still alive, tear the UI down in order. If LVGL was
      * already deinitialized (SDL window closed), LVGL has freed its objects and
      * timers for us: only free our own host memory. */
+    if(app->opts.direct && app->opts.headless) {
+        /* the canvas back to the allocator, the panel forgotten */
+        if(lv_ok && app->disp != NULL) ra_rotate_detach();
+        if(s_rot_app == app) s_rot_app = NULL;
+    }
     if(lv_ok && app->disp != NULL) {
         if(app->poll_timer) {
             lv_timer_delete(app->poll_timer);

@@ -104,6 +104,25 @@ trace:
 ...
 ```
 
+**Orientation (F13).** Every sidecar also says what the Orientation
+setting asked, what the accelerometer reads and what the turn did:
+
+```
+orientation=landscape        # settings.cfg: auto | portrait | landscape
+orient_vote=0                # the app's sensor vote: 0, 90, 270
+accel_mg=-12,-998,40         # x,y,z in milli-g, read at the copy
+accel_samples=1834           # votes taken (Auto only, one per frame)
+rotate=270 attached=1 result=1 turns=1 refused=0 flush_us_max=5210
+```
+
+`attached=0` means the app could not take over the display flush (the SDK
+does not draw DIRECT into the panel), `result` is the last turn: 1 shown,
+2 no memory for the 414,720-byte canvas (the reader stays portrait and asks
+again in 2 s), 3 bad angle. The trace has one `RAORIENT` line per launch,
+Settings choice, vote change, commit and turn, and one every 2 s while Auto
+reads the sensor: `a = event << 24 | setting << 20 | layout << 16 |
+value`, `b = x mg << 16 | y mg` (ui/ra_orient.h lists the events).
+
 The app finds the resident's ring once. It logs a `RASHOTMK` marker, then
 looks for the `HBTR` ring whose newest entry is that marker. It searches
 outward from `hb_shared` first, because that is a static of the same

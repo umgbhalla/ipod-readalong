@@ -64,6 +64,7 @@ static inline int hb_speech_book(hb_speech_book_t *m) { (void)m; return 0; }
 #include "ra_transition.h"
 #include "ra_present.h"
 #include "ra_orient.h"
+#include "ra_rotate.h"
 #include "ra_shot.h"
 #include "hb_heap.h"
 #if defined(__has_include)
@@ -312,9 +313,12 @@ static ra_settings_t s_cfg = {       /* the rest of settings.cfg (font=) */
 };
 
 /* ---- F13 orientation (docs/ux/landscape-spec.md 9) -------------------------
- * Built with -DHB_LV_ROTATE (an SDK with hb_orientation and
- * hb_display_set_rotation, app/Makefile turns it on when the SDK has them).
- * Each UI frame reads the platform's voted orientation (only in Auto), the
+ * The app turns the display itself (ui/ra_rotate.c: a 432 x 240 canvas from
+ * the OS heap while landscape, copied turned onto the panel) and votes the
+ * accelerometer itself (ra_orient_sense over hb_accel_read_raw), so it
+ * works on any SDK: the device SDK has neither hb_orientation nor
+ * hb_display_set_rotation, which left F13 compiled out on the nano.
+ * Each UI frame reads the sensor vote (only in Auto), the
  * pure controller (ui/ra_orient.c) adds the 300 ms settle, the 1000 ms
  * lockout and the never-mid-gesture rule, and the reader re-lays out on its
  * existing objects. Screens with a portrait layout only (Library, Contents,
@@ -322,6 +326,10 @@ static ra_settings_t s_cfg = {       /* the rest of settings.cfg (font=) */
 static ra_orient_t s_orient;
 static int s_layout;                /* RA_LAYOUT_* the display shows */
 static int s_rot_draw;              /* 1: trace the next frame's draw time */
+static ra_orient_sense_t s_sense;   /* the app's accelerometer vote */
+static uint32_t s_sense_log_ms;     /* last RAORIENT sample line */
+static uint32_t s_rot_retry_ms;     /* after a refused turn: not before this */
+static int s_rot_noticed;           /* the refusal notice was shown */
 static void apply_layout(int layout);
 
 static ra_figure_t *s_fig;
@@ -2171,6 +2179,30 @@ static int shot_describe(char *out, int cap)
         shot_s(&b, "chapter="); shot_u(&b, (uint32_t)(s_chapter_index < 0 ? 0 : s_chapter_index), 1); shot_s(&b, "\n");
     }
     shot_kv(&b, "layout", s_layout == RA_LAYOUT_LANDSCAPE ? "landscape" : "portrait");
+    {
+        /* F13: what the setting asked, what the sensor says, what the turn did */
+        ra_rotate_stats_t rs;
+        ra_rotate_stats(&rs);
+        int32_t raw[3];
+        hb_accel_read_raw(raw);
+        shot_kv(&b, "orientation", ra_orient_name(s_orient.setting));
+        shot_s(&b, "orient_vote="); shot_u(&b, (uint32_t)s_sense.angle, 1); shot_s(&b, "\n");
+        shot_s(&b, "accel_mg=");
+        for (int i = 0; i < 3; i++) {
+            int mg = ra_orient_mg(raw[i]);
+            if (i) shot_s(&b, ",");
+            if (mg < 0) { shot_s(&b, "-"); mg = -mg; }
+            shot_u(&b, (uint32_t)mg, 1);
+        }
+        shot_s(&b, "\n");
+        shot_s(&b, "accel_samples="); shot_u(&b, s_sense.samples, 1); shot_s(&b, "\n");
+        shot_s(&b, "rotate="); shot_u(&b, (uint32_t)rs.angle, 1);
+        shot_s(&b, " attached="); shot_u(&b, (uint32_t)rs.attached, 1);
+        shot_s(&b, " result="); shot_u(&b, (uint32_t)rs.last_result, 1);
+        shot_s(&b, " turns="); shot_u(&b, rs.turns, 1);
+        shot_s(&b, " refused="); shot_u(&b, rs.refused, 1);
+        shot_s(&b, " flush_us_max="); shot_u(&b, rs.flush_us_max, 1); shot_s(&b, "\n");
+    }
     shot_kv(&b, "theme", ra_theme_name(s_cfg.theme));
     shot_kv(&b, "theme_shown", ra_theme_name(ra_theme_resolve(s_cfg.theme, clock_hour())));
     shot_kv(&b, "accent", ra_accent_name(ra_theme_accent()));
@@ -2387,11 +2419,16 @@ static void after_frame(void)
 
 static void on_frame_work(void);
 
-#ifdef HB_LV_ROTATE
 static int32_t orient_lead(void)
 {
     const ra_trans_env_t *env = ra_trans_env();
     return (env && env->lead_ms && s_audio_active) ? env->lead_ms() : -1;
+}
+
+/* RAORIENT (ra_orient.h): every request, result and vote, with the sample. */
+static void orient_trace(int event, int value, const int32_t *raw)
+{
+    hb_trace_log("RAORIENT", ra_orient_trace_a(event, s_orient.setting, s_layout, value), ra_orient_trace_b(raw));
 }
 
 /* The layout the screen can show now: landscape only for a visible reader
@@ -2402,19 +2439,56 @@ static int layout_target(void)
     if (lv_obj_has_flag(ra_ui_root(s_ui), LV_OBJ_FLAG_HIDDEN) || !ra_ui_landscape_ok(s_ui)) return RA_LAYOUT_PORTRAIT;
     return RA_LAYOUT_LANDSCAPE;
 }
-#endif
+
+/* The OS heap block for the landscape canvas, when the largest block is
+ * short: the Home picture goes first (it is taken again at the next Home). */
+static int rot_reclaim(uint32_t bytes)
+{
+    if (hb_os_heap_largest() >= bytes || !s_home_px) return 0;
+    home_snapshot_free();
+    hb_trace_log("RAHOMESN", 0x0E000000u, hb_os_heap_largest());
+    return 1;
+}
+static void *rot_alloc(uint32_t n) { return hb_os_alloc(n); }
+static void rot_free(void *p) { hb_os_free(p); }
+static uint32_t rot_largest(void) { return hb_os_heap_largest(); }
+static uint32_t rot_now_us(void) { return hb_time_uptime_us(); }
+
+/* Before any turn: the SDK must draw DIRECT into the panel (the display's
+ * user data), which ra_rotate then owns. Else F13 stays portrait and the
+ * apply lines say why (result 3). */
+static void orient_attach(void)
+{
+    lv_display_t *d = lv_display_get_default();
+    void *panel = d ? lv_display_get_user_data(d) : NULL;
+    ra_rotate_env_t env = { rot_alloc, rot_free, rot_largest, rot_reclaim, rot_now_us };
+    int ok = panel && hb_lv_framebuffer() == panel && ra_rotate_attach(d, (uint32_t *)panel, &env);
+    hb_trace_log("RAROTATT", (uint32_t)ok, (uint32_t)(uintptr_t)panel);
+}
 
 static void apply_layout(int layout)
 {
-#ifdef HB_LV_ROTATE
     if (layout == s_layout) return;
+    uint32_t now = hb_time_uptime_ms();
+    if (layout == RA_LAYOUT_LANDSCAPE && s_rot_retry_ms && (int32_t)(now - s_rot_retry_ms) < 0) return;
     int32_t lead = orient_lead();
     uint32_t t0 = hb_time_uptime_us();
     int angle = layout == RA_LAYOUT_LANDSCAPE ? RA_ORIENT_LAND_ANGLE : 0;
-    if (!hb_display_set_rotation(angle) && hb_lv_fb_width() != (layout == RA_LAYOUT_LANDSCAPE ? 432 : 240)) {
-        hb_trace_log("RAROTERR", (uint32_t)angle, (uint32_t)hb_lv_fb_width());
+    int r = ra_rotate_set(angle);
+    orient_trace(RA_ORIENT_EV_APPLY, angle | r << 12, s_sense.samples ? s_sense.raw : NULL);
+    if (r != RA_ROTATE_OK) {
+        /* Nothing changed: the reader stays portrait and asks again in 2 s
+         * (a figure or a book open may have taken the room). */
+        hb_trace_log("RAROTERR", (uint32_t)angle | (uint32_t)r << 12, hb_os_heap_largest());
+        s_rot_retry_ms = now + 2000u;
+        if (!s_rot_retry_ms) s_rot_retry_ms = 1;
+        if (!s_rot_noticed && s_ui && r == RA_ROTATE_NOMEM) {
+            ra_ui_set_notice(s_ui, "Not enough memory to turn");
+            s_rot_noticed = 1;
+        }
         return;
     }
+    s_rot_retry_ms = 0;
     s_layout = layout;
     uint32_t t1 = hb_time_uptime_us();
     if (s_ui) ra_ui_set_layout(s_ui, layout);
@@ -2423,9 +2497,6 @@ static void apply_layout(int layout)
     hb_trace_log("RAROT", (uint32_t)angle | ((uint32_t)(lead < 0 ? 0xfffff : lead) << 12),
                  ((t1 - t0) & 0xffffu) | ((t2 - t1) << 16));
     s_rot_draw = 1;
-#else
-    (void)layout;
-#endif
 }
 
 static void cb_need_portrait(void *ctx)
@@ -2434,29 +2505,50 @@ static void cb_need_portrait(void *ctx)
     apply_layout(RA_LAYOUT_PORTRAIT);
 }
 
+/* Auto: one accelerometer read and vote per UI frame (three words, no
+ * syscall), a RAORIENT line on each vote change and every 2 s. */
+static int orient_sample(uint32_t now_ms)
+{
+    int32_t raw[3];
+    hb_accel_read_raw(raw);
+    int angle = ra_orient_sense(&s_sense, raw, hb_time_uptime_us());
+    if (s_sense.changed) {
+        s_sense.changed = 0;
+        orient_trace(RA_ORIENT_EV_VOTE, angle, raw);
+    }
+    if (now_ms - s_sense_log_ms >= RA_ORIENT_SAMPLE_MS) {
+        s_sense_log_ms = now_ms;
+        orient_trace(RA_ORIENT_EV_SAMPLE, ra_orient_mg(raw[2]), raw);
+    }
+    return angle;
+}
+
 static void orient_frame(void)
 {
-#ifdef HB_LV_ROTATE
     int sensor = ra_orient_wants_sensor(&s_orient);
     if (!sensor && s_orient.layout == s_layout && s_layout == RA_LAYOUT_PORTRAIT) return;   /* locked, nothing to do */
     uint32_t now = hb_time_uptime_ms();
     int32_t lead = orient_lead();
     int busy = (s_ui && ra_ui_busy(s_ui)) || ra_trans_active() || (lead >= 0 && lead < RA_TR_MIN_LEAD_MS);
-    int c = ra_orient_poll(&s_orient, sensor ? hb_orientation() : -1, now, busy);
-    if (c >= 0) ra_orient_committed(&s_orient, c, now);
+    int c = ra_orient_poll(&s_orient, sensor ? orient_sample(now) : -1, now, busy);
+    if (c >= 0) {
+        ra_orient_committed(&s_orient, c, now);
+        orient_trace(RA_ORIENT_EV_COMMIT, c, s_sense.samples ? s_sense.raw : NULL);
+    }
     int want = layout_target();
     if (want != s_layout && !busy) apply_layout(want);
-#endif
 }
 
 static void orient_setting(int value)
 {
-#ifdef HB_LV_ROTATE
     int c = ra_orient_set_setting(&s_orient, value, -1);
-    if (c >= 0) ra_orient_committed(&s_orient, c, hb_time_uptime_ms());
-#else
-    (void)value;
-#endif
+    orient_trace(RA_ORIENT_EV_SETTING, s_orient.setting, s_sense.samples ? s_sense.raw : NULL);
+    s_rot_retry_ms = 0;                     /* a new choice tries at once */
+    s_rot_noticed = 0;
+    if (c >= 0) {
+        ra_orient_committed(&s_orient, c, hb_time_uptime_ms());
+        orient_trace(RA_ORIENT_EV_COMMIT, c, s_sense.samples ? s_sense.raw : NULL);
+    }
 }
 
 static void on_frame(void)
@@ -2725,11 +2817,15 @@ static void load_theme_setting(void)
     s_speed = s.speed;
     s_sleep_min = s.sleep_min;
     ra_trans_set_enabled(s.transitions == RA_TRANS_SLIDE);
-#ifdef HB_LV_ROTATE
-    ra_orient_init(&s_orient, s.orientation, s.orientation == RA_ORIENT_AUTO ? hb_orientation() : -1);
-#else
-    ra_orient_init(&s_orient, s.orientation, -1);
-#endif
+    {
+        /* A launch sample has no 200 ms history: it votes portrait, and the
+         * frames after it turn a sideways device. */
+        int32_t raw[3];
+        hb_accel_read_raw(raw);
+        int angle = s.orientation == RA_ORIENT_AUTO ? ra_orient_sense(&s_sense, raw, hb_time_uptime_us()) : -1;
+        ra_orient_init(&s_orient, s.orientation, angle);
+        orient_trace(RA_ORIENT_EV_LAUNCH, angle < 0 ? 0xffff : angle, raw);
+    }
     hb_trace_log("RATHEME", (uint32_t)theme | ((uint32_t)!s_figures_on << 4), n);
 }
 
@@ -3014,6 +3110,7 @@ static void free_app_buffers(void)
     flush_export();                         /* Home or unload: the reader goes */
     if (s_pkg.vocalizer && s_current_book >= 0) save_position_file("home");
     release_primary();                      /* last: the save above reads s_view */
+    ra_rotate_release();                    /* the panel back to portrait, canvas freed */
 }
 
 /* Queued lead in ms while our own voice plays, else -1 (nothing to guard). */
@@ -3403,6 +3500,7 @@ HB_APP_ENTRY(payload_entry)
     s_last_poll_ms = hb_time_uptime_ms();
     s_last_autosave_ms = s_last_poll_ms;
     lv_display_add_event_cb(lv_display_get_default(), measure_display, LV_EVENT_ALL, NULL);
+    orient_attach();
     transitions_env();
     shot_env();
     hb_lv_set_frame_cb(on_frame);

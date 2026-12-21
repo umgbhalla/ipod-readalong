@@ -15,6 +15,7 @@
 #include "selftest.h"
 
 #include "app.h"
+#include "ra_rotate.h"
 #include "lvgl.h"
 #include "mock_backend.h"
 #include "ra_package.h"
@@ -3049,8 +3050,21 @@ static void ptr_detach(void)
     s_ptr = NULL;
 }
 
+/* Tests give logical points. A turned display reads the panel point (as
+ * the device's touch mailbox) and LVGL rotates it once, so send the panel
+ * point: the inverse of lv_display_rotate_point. */
 static void ptr_step(app_t *app, int x, int y, int down, int ms)
 {
+    lv_display_t *d = lv_display_get_default();
+    lv_display_rotation_t r = d ? lv_display_get_rotation(d) : LV_DISPLAY_ROTATION_0;
+    if(r == LV_DISPLAY_ROTATION_90) {
+        int px = y, py = (int)lv_display_get_original_vertical_resolution(d) - 1 - x;
+        x = px; y = py;
+    }
+    else if(r == LV_DISPLAY_ROTATION_270) {
+        int px = (int)lv_display_get_original_horizontal_resolution(d) - 1 - y, py = x;
+        x = px; y = py;
+    }
     s_ptr_pt.x = x;
     s_ptr_pt.y = y;
     s_ptr_down = down;
@@ -8232,8 +8246,7 @@ static int sc_advance(st_t *st, app_t *app, int ms, int *live_max)
  * on the device), so the test sends the physical point. */
 static void land_step(app_t *app, int lx, int ly, int down, int ms)
 {
-    if(app_layout(app) == RA_LAYOUT_LANDSCAPE) ptr_step(app, RA_UI_W - 1 - ly, lx, down, ms);
-    else ptr_step(app, lx, ly, down, ms);
+    ptr_step(app, lx, ly, down, ms);   /* ptr_step sends the panel point */
 }
 static void land_tap(st_t *st, app_t *app, int lx, int ly)
 {
@@ -10744,6 +10757,21 @@ static void bf_hold(st_t *st, app_t *app, int x, int y, int hold_ms, const char 
     lv_timer_handler();
 }
 
+/* F13 device parity: the panel (as scanned out) holds the logical canvas
+ * turned for Home on the left, logical (x, y) at panel (y, 431 - x).
+ * Returns the pixels that differ, -1 when there is no landscape canvas. */
+static int land_panel_bad(app_t *app)
+{
+    int w = 0, h = 0, sp = 0, bad = 0;
+    const uint32_t *c = app_fb_pixels(app, &w, &h, &sp);
+    const uint32_t *p = app_panel_pixels(app);
+    if(!c || !p || w != RA_UI_H || h != RA_UI_W || c == p) return -1;
+    for(int y = 0; y < h; y++)
+        for(int x = 0; x < w; x++)
+            if((p[(RA_UI_H - 1 - x) * RA_UI_W + y] & 0xffffffu) != (c[y * sp + x] & 0xffffffu)) bad++;
+    return bad;
+}
+
 static void bf_tap(app_t *app, int x, int y)
 {
     ptr_step(app, x, y, 1, 0);
@@ -11196,6 +11224,8 @@ static void step_toast_pixels(st_t *st, const app_opts_t *base)
         app_set_tilt(app, 270);
         advance_ms(st, app, 700);
         if(st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE, "%s: landscape", tn)) {
+            int pb = land_panel_bad(app);
+            st_check(st, pb == 0, "%s landscape: the panel is the canvas turned for Home on the left (%d pixels differ)", tn, pb);
             snprintf(tag, sizeof(tag), "land_rest_%s", tn);
             bf_watch(st, app, 90, tag);
             int lx = 200, ly = 100;
@@ -11218,8 +11248,45 @@ static void step_toast_pixels(st_t *st, const app_opts_t *base)
             bf_fb_shot(st, app, tag);
             snprintf(tag, sizeof(tag), "land_toast_hide_%s", tn);
             bf_watch(st, app, RA_UI_UNDO_MS + 300, tag);
+            pb = land_panel_bad(app);
+            st_check(st, pb == 0, "%s landscape: the panel still matches after the hold and the toast (%d differ)", tn, pb);
             app_set_tilt(app, 0);
             advance_ms(st, app, 1600);
+            /* a heap too short for the canvas: the turn is refused, the
+             * reader stays portrait and usable, and turns once it fits */
+            uint32_t r0 = app_rotations(app);
+            app_set_heap_largest(app, RA_ROTATE_CANVAS);
+            app_set_tilt(app, 270);
+            advance_ms(st, app, 1600);
+            st_check(st, app_layout(app) == RA_LAYOUT_PORTRAIT && app_rotations(app) == r0,
+                     "%s: no canvas memory refuses the turn and stays portrait", tn);
+            app_set_heap_largest(app, 0);
+            advance_ms(st, app, 2100);           /* a refused turn asks again in 2 s */
+            st_check(st, app_layout(app) == RA_LAYOUT_LANDSCAPE && land_panel_bad(app) == 0,
+                     "%s: and turns once the canvas fits", tn);
+            app_set_tilt(app, 0);
+            advance_ms(st, app, 1600);
+            /* the device report: Settings > Orientation > Landscape with the
+             * device upright, by a real tap, turns the panel */
+            ra_ui_set_settings_open(ui, 1);
+            advance_ms(st, app, 400);
+            ra_setpanel_scroll_to(ra_ui_settings_panel(ui), 10000);
+            lv_obj_update_layout(lv_screen_active());
+            lv_obj_t *land = ra_ui_button(ui, RA_UI_BTN_SET_ORIENT_LANDSCAPE);
+            if(st_check(st, land != NULL, "%s: the Landscape choice", tn)) {
+                lv_area_t la;
+                lv_obj_get_coords(land, &la);
+                bf_tap(app, (la.x1 + la.x2) / 2, (la.y1 + la.y2) / 2);
+                ra_ui_set_settings_open(ui, 0);
+                advance_ms(st, app, 600);
+                pb = land_panel_bad(app);
+                st_check(st, ra_ui_settings(ui)->orientation == RA_ORIENT_LANDSCAPE && app_layout(app) == RA_LAYOUT_LANDSCAPE && pb == 0,
+                         "%s: the Landscape lock turns the panel while upright (orientation %d, %d differ)", tn,
+                         ra_ui_settings(ui)->orientation, pb);
+                ra_ui_choose_setting(ui, RA_UI_SET_ORIENT, RA_ORIENT_AUTO);
+                advance_ms(st, app, 1600);
+                st_check(st, app_layout(app) == RA_LAYOUT_PORTRAIT, "%s: Auto upright is portrait again", tn);
+            }
         }
         ptr_detach();
         app_destroy(app);
