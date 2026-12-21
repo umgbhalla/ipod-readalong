@@ -69,6 +69,7 @@ static int read_text(const char *name, char *buf, int cap)
 #include "ra_manifest.h"
 #include "ra_ui.h"
 #include "ra_fonts.h"
+#include "ra_icons.h"
 
 static chapter_view_t primary;
 static chapter_load_t load;
@@ -104,7 +105,18 @@ static int check_pages(ra_ui_t *ui, chapter_view_t *v)
 {
     ra_chapter_t *ch = &v->chapter;
     const char *cursor[RA_MAX_SENTENCES];
-    for (int i = 0; i < ch->sentence_count; i++) cursor[i] = v->lines[i];
+    for (int i = 0; i < ch->sentence_count; i++) {
+        cursor[i] = v->lines[i];
+        /* A registered marker replaces its numeric prefix with an icon.
+         * A lookalike in plain text must retain the original prefix. */
+        if (v->fig_slot[i]) {
+            int prefix = 0;
+            sscanf(cursor[i], "[Figure %*[0-9]]%n", &prefix);
+            REQUIRE(prefix > 0);
+            cursor[i] += prefix;
+            while (*cursor[i] == ' ') cursor[i]++;
+        }
+    }
     show_chapter(ui, v, ch->start_ms);
     REQUIRE(ch->page_count > 0);
     for (int page = 0; page < ch->page_count; ++page) {
@@ -113,12 +125,34 @@ static int check_pages(ra_ui_t *ui, chapter_view_t *v)
         int end = first + ra_ui_sentence_widget_count(ui);
         REQUIRE(first >= 0 && end > first && end <= ch->sentence_count);
         REQUIRE(ra_ui_built_page(ui) == page && !ra_ui_layout_overflow_px(ui));
+        if (ra_ui_preview_sentence(ui) >= 0) {
+            REQUIRE(ra_ui_preview_sentence(ui) == end && end < ch->sentence_count && !v->fig_slot[end]);
+            lv_obj_t *row = ra_ui_sentence_widget(ui, first);
+            REQUIRE(row);
+            lv_obj_t *preview = lv_obj_get_child(lv_obj_get_parent(row), -1);
+            REQUIRE(preview && lv_obj_is_visible(preview));
+            REQUIRE(lv_obj_get_y(preview) + lv_obj_get_height(preview) <= RA_UI_PAGE_BUDGET);
+            REQUIRE(lv_label_get_long_mode(preview) == LV_LABEL_LONG_MODE_WRAP);
+            const char *prefix = lv_label_get_text(preview);
+            REQUIRE(*prefix && !strncmp(v->lines[end], prefix, strlen(prefix)));
+            lv_point_t size;
+            lv_text_get_size(&size, prefix, ra_font_body, 0, RA_UI_TEXT_LINE_SPACE,
+                             RA_UI_SENT_TEXT_W, LV_TEXT_FLAG_NONE);
+            REQUIRE(size.y + 2 * RA_UI_SENT_PAD_V <= lv_obj_get_height(preview));
+        }
         for (int i = first; i < end; ++i) {
             lv_obj_t *label = ra_ui_sentence_widget(ui, i);
             REQUIRE(label && lv_obj_is_visible(label));
+            if (v->fig_slot[i]) {
+                lv_obj_t *icon = lv_obj_get_child(label, 0);
+                REQUIRE(icon && lv_obj_is_visible(icon));
+                REQUIRE(lv_image_get_src(icon) == ra_icon(RA_ICON_FIGURE, 16));
+                REQUIRE(ra_ui_figure_slot(ui, i) == v->fig_slot[i] - 1);
+            }
+            else REQUIRE(ra_ui_figure_slot(ui, i) == -1);
             const char *part = lv_label_get_text(label);
             size_t bytes = strlen(part);
-            REQUIRE(bytes && !strncmp(cursor[i], part, bytes));
+            REQUIRE((bytes || (v->fig_slot[i] && !*cursor[i])) && !strncmp(cursor[i], part, bytes));
             cursor[i] += bytes;
         }
     }

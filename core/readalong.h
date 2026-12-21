@@ -64,6 +64,7 @@ typedef struct {
 typedef struct {
     int sentence, rows, page, used_px, max_px;
     uint32_t byte_offset;
+    const uint8_t *figure_slot;  /* borrowed for this pass, NULL for plain text */
     uint16_t starts[RA_MAX_SENTENCES];
 } ra_pagination_t;
 

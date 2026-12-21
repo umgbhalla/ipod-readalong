@@ -218,6 +218,11 @@ void ra_ui_destroy(ra_ui_t *ui);
  * *out_max_used_px (optional) receives the tallest page content height. */
 int ra_ui_paginate(ra_chapter_t *ch, const char *const *texts,
                    const uint8_t *para_start, int *out_max_used_px);
+/* Supply the same marker map as ra_ui_open_opts_t for illustrated text.
+ * For incremental pagination set scratch->figure_slot after zeroing it. */
+int ra_ui_paginate_with_figures(ra_chapter_t *ch, const char *const *texts,
+                                const uint8_t *para_start, const uint8_t *figure_slot,
+                                int *out_max_used_px);
 /* Same page map, one slice per call. Zero scratch at the start and after
  * a font or text change. Returns 1 for more, 0 on success, negative on error. */
 int ra_ui_paginate_step(ra_chapter_t *ch, const char *const *texts,

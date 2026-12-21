@@ -1039,8 +1039,9 @@ static int load_book_into_reader(app_t *a, const char *pkg_dir, const char *stat
         ra_chapter_unload(tmp); free(tmp);
         return -1;
     }
-    int rc = ra_ui_paginate(&a->loaded->ch, (const char *const *)a->loaded->texts,
-                            a->loaded->para_start, &a->loaded->max_page_used_px);
+    int rc = ra_ui_paginate_with_figures(&a->loaded->ch, (const char *const *)a->loaded->texts,
+                                         a->loaded->para_start, a->loaded->figure_slot,
+                                         &a->loaded->max_page_used_px);
     if(rc != 0) {
         set_err(err, err_cap, "chapter %s: pagination failed (%d pages?)", cm->id, rc);
         return -1;
@@ -1498,8 +1499,9 @@ int app_switch_chapter(app_t *app, int index)
     int ok = 0;
     if(next != NULL) {
         if(ra_chapter_load_ex(app->current_package_dir, cm, app->figures_on, next, e, sizeof(e)) == 0) {
-            int rc = ra_ui_paginate(&next->ch, (const char *const *)next->texts,
-                                    next->para_start, &next->max_page_used_px);
+            int rc = ra_ui_paginate_with_figures(&next->ch, (const char *const *)next->texts,
+                                                 next->para_start, next->figure_slot,
+                                                 &next->max_page_used_px);
             if(rc == 0) ok = 1;
             else snprintf(e, sizeof(e), "pagination failed (%d)", rc);
         }

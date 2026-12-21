@@ -101,6 +101,7 @@ static void start_pages(chapter_load_t *job)
 {
     job->cursor = NULL;
     memset(&job->pagination, 0, sizeof job->pagination);
+    job->pagination.figure_slot = job->view->fig_slot;
     job->phase = CH_PAGES;
 }
 

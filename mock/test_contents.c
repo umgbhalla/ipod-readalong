@@ -89,8 +89,7 @@ static void seek(void *ctx, int32_t ms) { (void)ctx; taps++; tapped_ms = ms; }
 static void deleted(lv_event_t *e) { (void)e; row_deleted++; }
 static void open_figure(void *ctx, int slot, int sentence)
 {
-    (void)ctx;
-    assert(slot == 2 && sentence == 1);
+    assert(slot == 2 && sentence == (ctx ? 0 : 1));
     figures++;
 }
 
@@ -155,6 +154,51 @@ static void check_pages(void)
     assert(second && lv_obj_get_child_count(second) == 0);
     lv_obj_send_event(second, LV_EVENT_CLICKED, NULL);
     assert(figures == 1 && taps == 21 && tapped_ms == 1000);
+    ra_ui_destroy(ui);
+}
+
+/* A registered figure consumes the icon's width on every continuation.
+ * A literal prefix in a sentence has neither the icon nor a figure tap. */
+static void check_caption(int family, int illustrated)
+{
+    ra_font_family_set(family);
+    char tall[4096] = "[Figure 5] ";
+    for(int i = 0; i < 65; i++) strcat(tall, "Café lights and rain — 80% at dawn. ");
+    const char *text[] = {tall, "End."};
+    const uint8_t slots[] = {3, 0};
+    assert(!ra_chapter_init(&chapter, "ch1", "Title", "main", 1000, 0, 1000));
+    assert(ra_chapter_add_sentence(&chapter, text[0]) == 0);
+    assert(ra_chapter_add_sentence(&chapter, text[1]) == 1);
+    assert(ra_chapter_add_cue(&chapter, chapter.text_id[1], 0, 1000, RA_CUE_TEXT) == 0);
+    assert(!ra_chapter_finish(&chapter));
+    const uint8_t *markers = illustrated ? slots : NULL;
+    assert(!ra_ui_paginate_with_figures(&chapter, text, NULL, markers, NULL));
+    ra_ui_callbacks_t cb = {.open_figure = open_figure, .ctx = &chapter};
+    ra_ui_open_opts_t opts = {.book_title = "Book", .chapter_id = "ch1",
+                              .audio_id = "main", .figure_slot = markers};
+    ra_ui_t *ui = ra_ui_create(lv_screen_active(), &cb);
+    ra_ui_open_chapter(ui, &chapter, text, NULL, &opts);
+    int parts = chapter.sentence_page[1];
+    assert(parts > 5);
+    const char *cursor = illustrated ? tall + strlen("[Figure 5] ") : tall;
+    for(int page = 0; page < parts; ++page) {
+        ra_ui_browse(ui, page - ra_ui_built_page(ui));
+        lv_obj_t *label = ra_ui_sentence_widget(ui, 0);
+        assert(label && !ra_ui_layout_overflow_px(ui));
+        const char *part = lv_label_get_text(label);
+        assert(*part && !strncmp(cursor, part, strlen(part)));
+        cursor += strlen(part);
+        if(!illustrated) {
+            assert(!lv_obj_get_child_count(label));
+            continue;
+        }
+        lv_obj_t *icon = lv_obj_get_child(label, 0);
+        assert(icon && lv_obj_is_visible(icon) && lv_image_get_src(icon) == ra_icon(RA_ICON_FIGURE, 16));
+        int before = figures;
+        lv_obj_send_event(label, LV_EVENT_CLICKED, NULL);
+        assert(figures == before + 1);
+    }
+    assert(!*cursor);
     ra_ui_destroy(ui);
 }
 
@@ -234,6 +278,19 @@ static void check_continuations(int family)
     };
     ra_ui_t *ui = ra_ui_create(lv_screen_active(), &cb);
     ra_ui_open_chapter(ui, &chapter, text, para, &opts);
+    /* The preview may copy only the complete lines that fit. Loading
+     * the whole following sentence can consume a chapter's worth of RAM. */
+    assert(ra_ui_preview_sentence(ui) == 1);
+    lv_obj_t *area = lv_obj_get_parent(ra_ui_sentence_widget(ui, 0));
+    lv_obj_t *preview = lv_obj_get_child(area, -1);
+    assert(preview && lv_obj_is_visible(preview));
+    assert(lv_label_get_long_mode(preview) == LV_LABEL_LONG_MODE_WRAP);
+    const char *prefix = lv_label_get_text(preview);
+    assert(*prefix && strlen(prefix) < strlen(tall) && !strncmp(prefix, tall, strlen(prefix)));
+    lv_point_t size;
+    lv_text_get_size(&size, prefix, ra_font_body, 0, RA_UI_TEXT_LINE_SPACE,
+                     RA_UI_SENT_TEXT_W, LV_TEXT_FLAG_NONE);
+    assert(size.y + 2 * RA_UI_SENT_PAD_V == lv_obj_get_height(preview));
     for(int s = 1; s <= 2; s++) {
         ra_ui_update(ui, "main", s*1000+100, 1);
         ra_ui_follow(ui);
@@ -296,6 +353,10 @@ int main(void)
     check_line_count(RA_FONT_INTER);
     check_continuations(RA_FONT_VIBES);
     check_continuations(RA_FONT_INTER);
+    for(int illustrated = 0; illustrated <= 1; illustrated++) {
+        check_caption(RA_FONT_VIBES, illustrated);
+        check_caption(RA_FONT_INTER, illustrated);
+    }
     lv_display_delete(display);
     lv_deinit();
     puts("Contents passed at 1, 11, 12, 128 and 2 chapters");
