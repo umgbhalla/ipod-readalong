@@ -27,28 +27,50 @@ import readalong_pack as hp
 SMALL = ("zero one two three four five six seven eight nine ten eleven twelve "
          "thirteen fourteen fifteen sixteen seventeen eighteen nineteen").split()
 TENS = "zero ten twenty thirty forty fifty sixty seventy eighty ninety".split()
-NUMBERS = frozenset(SMALL + TENS)
+NUMBERS = frozenset(SMALL + TENS + ["hundred", "thousand", "million", "billion", "percent"])
 CALLOUT = re.compile(
     r"\b(?:fig(?:ure)?s?\.?|tables?)\s+\d+(?:[.\-–]\d+)*[a-z]?"
     r"(?:\s*(?:and|&|to|[-–])\s*\d+(?:[.\-–]\d+)*[a-z]?)*\b", re.I)
 NOTE = re.compile(r"""(?<=[a-zA-Z][.!?,;:])(?:[”"’'])?\d{1,3}(?=\s|$)|\[\d{1,3}\]""")
 
 
+def quantity_text(text):
+    """Punctuation can specify a quantity. Expand it before tokenization."""
+    if not any(c.isdigit() for c in text) and "per cent" not in text.casefold():
+        return text
+    text = re.sub(r"\b\d{1,3}(?:,\d{3})+\b", lambda m: m[0].replace(",", ""), text)
+    text = re.sub(r"(?<=\d)\s*%", " percent ", text)
+    text = re.sub(r"\bper cent\b", "percent", text, flags=re.I)
+    return re.sub(r"\b(\d+)\.(\d+)\b", lambda m: m[1] + " point " + " ".join(m[2]), text)
+
+
+def cardinal(n):
+    if n < 20:
+        return [SMALL[n]]
+    if n < 100:
+        return [TENS[n // 10]] + ([SMALL[n % 10]] if n % 10 else [])
+    for unit, word in ((1_000_000_000, "billion"), (1_000_000, "million"),
+                       (1_000, "thousand"), (100, "hundred")):
+        if n >= unit:
+            before, after = divmod(n, unit)
+            return cardinal(before) + [word] + (cardinal(after) if after else [])
+
+
 def spoken_words(text, english=True):
     """Use cardinal forms in prose only. Keep the published text and IDs intact."""
+    if english:
+        text = quantity_text(text)
     tokens = hp.norm_words(text.replace("’", "").replace("'", ""))
     if not english:
         return tokens
     result = []
     for token in tokens:
-        if re.fullmatch(r"[1-9]?[0-9]", token):
+        if re.fullmatch(r"0|[1-9][0-9]{0,11}", token):
             n = int(token)
-            if n < 20:
-                result.append(SMALL[n])
+            if 1100 <= n < 2000 and n % 100 >= 10:
+                result.extend(cardinal(n // 100) + cardinal(n % 100))
             else:
-                result.append(TENS[n // 10])
-                if n % 10:
-                    result.append(SMALL[n % 10])
+                result.extend(cardinal(n))
         else:
             result.append(token)
     return result
@@ -65,13 +87,15 @@ def narration_text(text, spoken_labels):
     return CALLOUT.sub(keep_if_read, text)
 
 
-def excluded(text):
+def excluded(text, english=False):
     """An equation or a detached marker cannot advance the prose cursor."""
     if (re.search(r"[=∫∑√±≤≥≠×÷^]|\d\s*[+*/−]\s*\d", text)
             or re.fullmatch(r"\[(?:Image|Figure) .+\]", text.strip())):
         return "equation_or_marker"
     if not any(c.isalpha() for c in text):
         return "standalone_number_or_symbol"
+    if english:
+        text = quantity_text(text)
     if re.search(r"\d[.,:]\d|[−-]\d|\d\s*%", text):
         return "complex_number"
     return None
@@ -191,13 +215,13 @@ def align(book, windows):
         if len(tokens) >= 12 and max(Counter(tokens).values()) * 2 > len(tokens):
             repeats += 1
             tokens = []
-        spoken.append([] if excluded(w.text) else tokens)
+        spoken.append([] if excluded(w.text, english) else tokens)
 
     spoken_labels = {(a, b) for words in spoken for a, b in zip(words, words[1:])
                      if a in ("figure", "figures", "fig", "figs", "table", "tables")}
     for s in sentences:
         text = narration_text(s.text, spoken_labels) if english else s.text
-        reason = excluded(text) or ("repeated_text" if seen[s.text_id] > 1 else None)
+        reason = excluded(text, english) or ("repeated_text" if seen[s.text_id] > 1 else None)
         if reason:
             reasons[s.text_id] = reason
         printed.append([] if reason else spoken_words(text, english))
@@ -205,7 +229,13 @@ def align(book, windows):
     windows, spoken = sentence_windows(printed, windows, spoken, english)
 
     def numbers(tokens):
-        return [t for t in tokens if t.isdigit() or (english and t in NUMBERS)]
+        result = []
+        previous = None
+        for t in tokens:
+            if t.isdigit() or (english and (t in NUMBERS or (t == "point" and previous in NUMBERS))):
+                result.append(t)
+            previous = t
+        return result
 
     pairs = []
     for i, a, b, similarity in hp.match_windows(printed, spoken):
