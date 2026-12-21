@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Build one offline ReadAlong package from a DRM-free EPUB and audiobook."""
+from __future__ import annotations
+
+import argparse
+from bisect import bisect_left
+from collections import Counter
+from dataclasses import replace
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+if __package__:
+    from . import stream_prep
+else:
+    import stream_prep
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
+import readalong_pack as hp
+
+
+SMALL = ("zero one two three four five six seven eight nine ten eleven twelve "
+         "thirteen fourteen fifteen sixteen seventeen eighteen nineteen").split()
+TENS = "zero ten twenty thirty forty fifty sixty seventy eighty ninety".split()
+NUMBERS = frozenset(SMALL + TENS)
+
+
+def spoken_words(text, english=True):
+    """Use cardinal forms in prose only. Keep the published text and IDs intact."""
+    tokens = hp.norm_words(text.replace("’", "").replace("'", ""))
+    if not english:
+        return tokens
+    result = []
+    for token in tokens:
+        if re.fullmatch(r"[1-9]?[0-9]", token):
+            n = int(token)
+            if n < 20:
+                result.append(SMALL[n])
+            else:
+                result.append(TENS[n // 10])
+                if n % 10:
+                    result.append(SMALL[n % 10])
+        else:
+            result.append(token)
+    return result
+
+
+def excluded(text):
+    """An equation or a detached marker cannot advance the prose cursor."""
+    if (re.search(r"[=∫∑√±≤≥≠×÷^]|\d\s*[+*/−]\s*\d", text)
+            or re.fullmatch(r"\[(?:Image|Figure) .+\]", text.strip())):
+        return "equation_or_marker"
+    if not any(c.isalpha() for c in text):
+        return "standalone_number_or_symbol"
+    if re.search(r"\d[.,:]\d|[−-]\d|\d\s*%", text):
+        return "complex_number"
+    return None
+
+
+def exact_asides(sentences, printed, spoken, pairs):
+    """A narrator may read a boxed aside out of print order within a chapter."""
+    targets = Counter(map(tuple, printed))
+    readings = Counter(map(tuple, spoken))
+    remaining = {tuple(tokens): i for i, tokens in enumerate(printed)
+                 if len(tokens) >= 5 and targets[tuple(tokens)] == 1}
+    for i, *_ in pairs:
+        remaining.pop(tuple(printed[i]), None)
+    for left, right in zip(pairs, pairs[1:]):
+        chapter = sentences[left[0]].chapter_idx
+        if sentences[right[0]].chapter_idx != chapter:
+            continue
+        for j in range(left[2] + 1, right[1]):
+            key = tuple(spoken[j])
+            i = remaining.get(key)
+            if i is not None and readings[key] == 1 and sentences[i].chapter_idx == chapter:
+                yield (i, j, j, 1.0)
+
+
+def align(book, windows):
+    sentences = hp.build_align_sentences(book)
+    if not sentences:
+        raise hp.PackError("EPUB has no narratable sentences")
+    english = (book.language or "en").lower().split("-")[0] == "en"
+    seen = Counter(s.text_id for s in sentences)
+    reasons = {}
+    printed, spoken = [], []
+    for s in sentences:
+        reason = excluded(s.text) or ("repeated_text" if seen[s.text_id] > 1 else None)
+        if reason:
+            reasons[s.text_id] = reason
+        printed.append([] if reason else spoken_words(s.text, english))
+    repeats = 0
+    for w in windows:
+        tokens = spoken_words(w.text, english)
+        if len(tokens) >= 12 and max(Counter(tokens).values()) * 2 > len(tokens):
+            repeats += 1
+            tokens = []
+        spoken.append([] if excluded(w.text) else tokens)
+
+    def numbers(tokens):
+        return [t for t in tokens if t.isdigit() or (english and t in NUMBERS)]
+
+    pairs = []
+    for i, a, b, similarity in hp.match_windows(printed, spoken):
+        # Short matches must be exact. Never absorb a failed transcription
+        # or bridge a long pause to complete a sentence.
+        if (similarity < (1 if len(printed[i]) < 5 else .72)
+                or any(not spoken[j] for j in range(a, b+1))
+                or any(windows[j+1].start_ms - windows[j].end_ms > hp.PAUSE_SPLIT_MS
+                       for j in range(a, b))):
+            reasons[sentences[i].text_id] = "weak_or_discontinuous"
+            continue
+        if numbers(printed[i]) != numbers(t for w in spoken[a:b+1] for t in w):
+            reasons[sentences[i].text_id] = "number_mismatch"
+            continue
+        pairs.append((i, a, b, similarity))
+    asides = list(exact_asides(sentences, printed, spoken, pairs))
+    pairs.extend(asides)
+    alignment, stats = hp.alignment_from_pairs(book, sentences, windows, pairs)
+    stats["exact_recoveries"] = len(asides)
+    for s in sentences:
+        reasons.setdefault(s.text_id, "no_reliable_match")
+    return alignment, reasons, repeats, stats
+
+
+def score(alignment, reasons, reference=None, tolerance_ms=500, duplicates=0):
+    """Count every printed sentence, including silent and repeated prose."""
+    rows = {q["text_id"]: q for ch in alignment["chapters"] for q in ch["cues"]}
+    if reference is not None and (not reference or set(reference) - set(reasons)):
+        raise hp.PackError("empty timing reference or text IDs from another edition")
+    failures = Counter()
+    if duplicates:
+        failures["repeated_text"] += duplicates
+    for tid, reason in reasons.items():
+        if tid not in rows:
+            failures[reason] += 1
+        elif reference is not None:
+            if tid not in reference:
+                failures["unexpected_highlight"] += 1
+            elif any(abs(rows[tid][k] - reference[tid][k]) > tolerance_ms
+                     for k in ("start_ms", "end_ms")):
+                failures["mistimed"] += 1
+    total = len(reasons) + duplicates
+    correct = total - sum(failures.values())
+    return dict(score_pct=round(100 * correct / total, 2), credited=correct, sentences=total,
+                basis="reference" if reference is not None else "transcript_estimate",
+                tolerance_ms=tolerance_ms if reference is not None else None,
+                failures=dict(sorted(failures.items())))
+
+
+def playable(alignment):
+    """The C reader requires a nonempty audio range for each chapter.
+
+    Keep silent sentences in every narrated chapter. A wholly silent
+    chapter has no place on the playback clock. Leave it in the denominator
+    and let cmd_pack report it among the skipped spine items.
+    """
+    return {**alignment, "chapters": [ch for ch in alignment["chapters"] if ch["cues"]]}
+
+
+def overlay_reference(book, epub, audio):
+    """Only trust a publisher clock for the identical recording."""
+    if not all(c.media_overlay_id for c in book.chapters):
+        return None
+    try:
+        cues, tracks = hp.parse_smil_overlays(book, str(epub))
+    except hp.PackError:
+        return None
+    if len(tracks) != 1:
+        return None
+    with zipfile.ZipFile(epub) as archive:
+        if tracks[0] not in archive.namelist():
+            return None
+        digest = hashlib.sha256()
+        with archive.open(tracks[0]) as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                digest.update(block)
+        if digest.hexdigest() != hp.sha256_file(str(audio)):
+            return None
+    return {c["text_id"]: c for group in cues.values() for c in group}
+
+
+def trim_pauses(windows, silences):
+    """Split adjoining ASR windows at a nearby measured pause, preserving silence."""
+    ends = [b for _, b in silences]
+    result = list(windows)
+    for j in range(1, len(result)):
+        left, right = result[j-1:j+1]
+        if right.start_ms - left.end_ms > 200:
+            continue
+        k = bisect_left(ends, right.start_ms - 350)
+        if k == len(ends):
+            continue
+        start, end = silences[k]
+        if (end > right.start_ms + 350 or start < left.start_ms + 120
+                or end > right.end_ms - 120 or start > left.end_ms):
+            continue
+        result[j-1] = replace(left, end_ms=start)
+        result[j] = replace(right, start_ms=end)
+    return result
+
+
+def word_windows(entries, limit=None):
+    """Rejoin whisper.cpp -sow -ml 1 fragments before splitting sentences."""
+    words = []
+    for entry in entries:
+        raw = entry["text"]
+        if not raw.strip() or raw.strip().startswith("[_"):
+            continue
+        times = hp._get_times_ms(entry, "ASR word")
+        if times is None:
+            raise hp.PackError("missing ASR word timestamps")
+        a, b = times
+        if a < 0 or b < a:
+            raise hp.PackError("invalid ASR word timestamps")
+        if limit is not None:
+            if a >= limit:
+                break
+            b = min(limit, b)
+        if words and not raw[0].isspace():
+            words[-1].text += raw
+            words[-1].end_ms = max(words[-1].end_ms, b)
+        elif a < b:
+            words.append(hp.TimedWord(raw.strip(), a, b))
+    windows = []
+    for w in hp._stream_words_to_windows(words):
+        # ASR can emit multiple punctuation boundaries at the very same
+        # instant. Keep them together instead of inventing an intervening time.
+        if windows and windows[-1].start_ms == w.start_ms:
+            prev = windows.pop()
+            w = hp.Window(prev.text + " " + w.text, prev.words + w.words,
+                          prev.start_ms, max(prev.end_ms, w.end_ms))
+        windows.append(w)
+    return windows
+
+
+def cached_windows(path):
+    if path.suffix.lower() == ".json":
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        entries = data.get("transcription") if isinstance(data, dict) else None
+        if (isinstance(entries, list) and entries
+                and all(isinstance(e, dict) and isinstance(e.get("text"), str)
+                        and len(e["text"].split()) <= 1 and "offsets" in e for e in entries)
+                and any(e["text"][:1].isspace() for e in entries)):
+            return word_windows(entries)
+    # A subtitle line commonly ends mid-sentence. Join consecutive fragments
+    # without crossing the same pauses used for word-level input.
+    return hp._stream_words_to_windows(hp.load_transcript(str(path)))
+
+
+def transcribe(audio, model, language, duration, work):
+    """Bound local decoding to ten minutes of PCM, discarding each chunk."""
+    if not model.is_file():
+        raise hp.PackError("supply --model with a local whisper.cpp model or --transcript")
+    wav = work / "speech.wav"
+    result = []
+    for offset in range(0, duration, 600000):
+        length = min(duration - offset, 600000)
+        proc = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-y",
+                               "-ss", str(offset / 1000), "-i", str(audio), "-t", str(length / 1000),
+                               "-vn", "-ar", "16000", "-ac", "1", "-af",
+                               "silencedetect=noise=-40dB:d=0.30", str(wav)],
+                              stderr=subprocess.PIPE, text=True, check=True)
+        marks = re.findall(r"silence_(?:start|end): ([\d.]+)", proc.stderr)
+        quiet = [(round(float(a)*1000), round(float(b)*1000)) for a, b in zip(marks[::2], marks[1::2])]
+        output = work / "speech"
+        subprocess.run(["whisper-cli", "-ng", "-t", "2", "-m", str(model), "-l", language,
+                        "-sow", "-ml", "1", "-ojf", "-of", str(output), str(wav)],
+                       check=True, stdout=subprocess.DEVNULL)
+        data = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
+        if language == "auto" and data["transcription"]:
+            language = data.get("result", {}).get("language") or "auto"
+        for w in trim_pauses(word_windows(data["transcription"], length), quiet):
+            result.append(replace(w, start_ms=offset + w.start_ms, end_ms=offset + w.end_ms))
+    return result, language
+
+
+def build(args):
+    epub, audio, out = args.epub, args.audio, args.out
+    if out.exists():
+        raise hp.PackError("choose a new output directory")
+    if audio.suffix.lower() in (".m4p", ".aax", ".aa"):
+        raise hp.PackError("DRM-protected audio is not accepted")
+    book = hp.read_epub(str(epub))
+    if args.language:
+        book.language = args.language
+    if not any(c.doc.sentences for c in book.chapters):
+        raise hp.PackError("EPUB has no narratable sentences")
+    if args.book_id:
+        book_id = hp.slugify_book_id(args.book_id)
+    else:
+        try:
+            book_id = hp.slugify_book_id(epub.stem)
+        except hp.PackError:
+            book_id = "book-" + hp.sha256_file(str(epub))[:12]
+    duration = hp.resolve_pack_duration(str(audio), None)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent) as td:
+        work = Path(td)
+        source = "whisper"
+        if args.transcript:
+            raw = cached_windows(args.transcript)
+            fmt = hp._detect_transcript_format(str(args.transcript),
+                                               args.transcript.read_text(encoding="utf-8-sig"))
+            source = fmt if fmt in hp.ALIGNMENT_SOURCES else "manual"
+        else:
+            language = (args.language or "auto").lower().split("-")[0]
+            raw, book.language = transcribe(audio, args.model, language, duration, work)
+        windows, _ = hp.normalize_windows(raw, duration)
+        alignment, reasons, repeats, stats = align(book, windows)
+        if args.reference:
+            truth = hp.load_alignment_file(str(args.reference))
+            reference = {c["text_id"]: c for ch in truth for c in ch["cues"]}
+            if any(c["end_ms"] > duration for c in reference.values()):
+                raise hp.PackError("reference exceeds the duration of this recording")
+        else:
+            reference = overlay_reference(book, epub, audio)
+        quality = score(alignment, reasons, reference, duplicates=stats["sentences"] - len(reasons))
+        quality["unmatched_narration_spans"] = stats["unmatched_narration_spans"]
+        quality["repetitive_captions"] = repeats
+        quality["exact_recoveries"] = stats["exact_recoveries"]
+        quality["language"] = book.language
+        if {"unexpected_highlight", "mistimed"}.intersection(quality["failures"]):
+            raise hp.PackError("timing reference rejected highlights " + json.dumps(quality, sort_keys=True))
+        text = work / "alignment.json"
+        text.write_text(json.dumps(playable(alignment)), encoding="utf-8")
+        pkg = work / "package"
+        pack = hp.build_parser().parse_args([
+            "pack", "--alignment", str(text), "--alignment-source", source,
+            "--epub", str(epub), "--audio", str(audio), "--out", str(pkg),
+            "--book-id", book_id, "--dedupe-sentences"])
+        stream = stream_prep.prepare(audio, pkg / "audio")
+        hp.cmd_pack(pack, stream=stream)
+        report = pkg / "alignment-report.json"
+        data = json.loads(report.read_text(encoding="utf-8"))
+        data["quality"] = quality
+        report.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        hp.validate_reader_package(str(pkg))
+        pkg.rename(out)
+    return quality
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--epub", required=True, type=Path)
+    parser.add_argument("--audio", required=True, type=Path)
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--book-id")
+    parser.add_argument("--language", help="override automatic speech language or cached transcript's EPUB language")
+    parser.add_argument("--reference", type=Path, help="independent full-book ALIGNMENT.json to grade against")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--transcript", type=Path, help="existing timed JSON or SRT instead of local ASR")
+    source.add_argument("--model", type=Path, default=Path.home()/".whisper-models/ggml-base.bin")
+    try:
+        quality = build(parser.parse_args(argv))
+    except (OSError, ValueError, hp.PackError, stream_prep.Mp3Error, subprocess.CalledProcessError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(quality, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
