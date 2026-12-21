@@ -234,6 +234,88 @@ class DuetTimingTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     self.pack(review)
 
+    def test_correction_requires_two_transcripts_and_never_changes_default_pack(self):
+        for printed, caption in (("Sail home.", "Sale home."),
+                                 ("Sail home now.", "Sail home."),
+                                 ("See seagulls.", "See sea gulls."),
+                                 ("See sea gulls.", "See seagulls.")):
+            with self.subTest(printed=printed):
+                self.duet["paragraphs"][0]["text"] = f"{self.first} {printed} {self.last}"
+                self.duet["cues"][0]["text"] = f"{self.first} {caption}"
+                self.target = duet_pack.hp.make_text_id("ch01", printed)
+                audit, before = self.pack()
+                self.assertEqual(len(before), 2)
+                self.assertEqual(audit["recovered"], [])
+                review = self.reviewed()
+                item = review["intervals"][0]
+                item.update(heard=printed, end_ms=4200)
+                with self.assertRaises(SystemExit):
+                    self.pack(review)
+                item.update(caption=caption)
+                result, rows = self.pack(review)
+                self.assertEqual(rows[1], [self.target, "2800", "4200", "text"])
+                self.assertEqual((rows[0][2], rows[2][1]), ("2800", "4200"))
+                self.assertEqual(result["recovered"], [
+                    dict(tid=self.target, start_ms=2800, end_ms=4200, corrected_caption=True)
+                ])
+                self.assertEqual(result["caption_omissions"], [])
+                self.assertEqual(self.pack(), (audit, before))
+
+    def test_correction_rejects_an_unverified_transcript(self):
+        self.duet["cues"][0]["text"] = f"{self.first} Sale home."
+        review = self.reviewed()
+        row = review["intervals"][0]
+        row.update(end_ms=4200, caption="Sale home.")
+        with self.assertRaises(SystemExit):
+            self.pack(review)  # no listener transcript
+        row.update(heard="Sale home.")
+        with self.assertRaises(SystemExit):
+            self.pack(review)  # wrong listener transcript
+        for bad in (None, 1, "..", "Sail away.", "Sail home."):
+            with self.subTest(caption=bad):
+                row.update(heard=self.mid, caption=bad)
+                with self.assertRaises(SystemExit):
+                    self.pack(review)
+
+    def test_correction_rejects_an_unrelated_or_extra_caption(self):
+        for caption in ("Gone fishing.", "Sale homes.", "Sail the home.",
+                        "Sail home.", "Sail.", "Sail home today."):
+            with self.subTest(caption=caption):
+                self.duet["cues"][0]["text"] = f"{self.first} {caption}"
+                review = self.reviewed()
+                row = review["intervals"][0]
+                row.update(end_ms=4200, caption=caption, heard=self.mid)
+                with self.assertRaises(SystemExit):
+                    self.pack(review)
+
+    def test_correction_needs_exact_unique_flanks_and_a_single_confirmed_join(self):
+        original = self.duet
+        for bad in ("gap", "near", "repeat book", "repeat caption", "flank", "one cue", "cut"):
+            with self.subTest(bad=bad):
+                self.duet = json.loads(json.dumps(original))
+                left, right = self.duet["cues"]
+                left["text"] = f"{self.first} Sale"
+                right["text"] = f"home. {self.last}"
+                if bad == "gap":
+                    right["t"] += 0.01
+                elif bad == "near":
+                    right["kind"] = "near"
+                elif bad == "repeat book":
+                    self.duet["paragraphs"][0]["text"] += " Again, " + self.first
+                elif bad == "repeat caption":
+                    right["text"] += " " + self.first
+                elif bad == "flank":
+                    left["text"] = left["text"].replace("Early", "Young")
+                elif bad == "one cue":
+                    left.update(text=left["text"] + " " + right["text"], end=8)
+                    self.duet["cues"].pop()
+                count = 4 if bad == "repeat book" else 3
+                review = self.reviewed(sentences=count)
+                review["intervals"][0].update(heard=self.mid, caption="Sale home.",
+                                               end_ms=4000 if bad == "cut" else 4200)
+                with self.assertRaises(SystemExit):
+                    self.pack(review, sentences=count)
+
     def test_heard_cannot_bypass_missing_context(self):
         original = self.duet
         for bad in ("near", "gap", "same", "captioned", "repeat", "multiple"):

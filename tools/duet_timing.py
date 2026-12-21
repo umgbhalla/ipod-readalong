@@ -58,6 +58,7 @@ class Review:
     start: int
     end: int
     heard: str | None
+    caption: str | None = None
 
 
 def read_review(path, hashes):
@@ -73,8 +74,9 @@ def read_review(path, hashes):
     result = {}
     fields = {"tid", "start_ms", "end_ms"}
     for row in data["intervals"]:
-        if not isinstance(row, dict) or set(row) not in (fields, fields | {"heard"}):
-            raise ValueError("expected tid, start_ms, end_ms and optional heard transcript")
+        if not isinstance(row, dict) or set(row) not in (
+                fields, fields | {"heard"}, fields | {"heard", "caption"}):
+            raise ValueError("expected tid, start_ms, end_ms and optional heard or heard + caption")
         tid, start, end = row["tid"], row["start_ms"], row["end_ms"]
         if not isinstance(tid, str) or not tid or tid in result:
             raise ValueError(f"missing or duplicate text ID {tid}")
@@ -83,8 +85,44 @@ def read_review(path, hashes):
         heard = row.get("heard")
         if "heard" in row and (not isinstance(heard, str) or not words(heard)):
             raise ValueError(f"empty or invalid heard transcript for {tid}")
-        result[tid] = Review(start, end, heard)
+        caption = row.get("caption")
+        if "caption" in row and (not isinstance(caption, str) or not words(caption)):
+            raise ValueError(f"empty or invalid caption for {tid}")
+        result[tid] = Review(start, end, heard, caption)
     return result
+
+
+def _one_correction(heard, caption):
+    """Allow one substituted, omitted, split or joined word in a manual review."""
+    if min(len(heard), len(caption)) < 2 or heard == caption:
+        return False
+    i = 0
+    while i < min(len(heard), len(caption)) and heard[i] == caption[i]:
+        i += 1
+    if len(heard) == len(caption):
+        return heard[i+1:] == caption[i+1:]
+    if len(heard) == len(caption) + 1 and heard[i+1:] == caption[i:]:
+        return True
+    # A word boundary may differ. Never discard an extra caption word.
+    if len(heard) < len(caption):
+        heard, caption = caption, heard
+    return (len(heard) == len(caption) + 1 and i < len(caption)
+            and heard[i] + heard[i+1] == caption[i] and heard[i+2:] == caption[i+1:])
+
+
+def _corrected_join(s, text, captions, origins, caption):
+    """Pin the supplied caption verbatim between two unique six-word flanks."""
+    left, right = text.tokens[s.start-6:s.start], text.tokens[s.end:s.end+6]
+    if (text.unique(left) != s.start-6 or text.unique(right) != s.end or
+            not _one_correction(text.tokens[s.start:s.end], caption)):
+        return None
+    a, b = captions.unique(left), captions.unique(right)
+    if a is None or b is None or b != a + 6 + len(caption) or captions.tokens[a+6:b] != caption:
+        return None
+    first, last = origins[a+5], origins[b]
+    if last == first + 1:
+        return first, last
+    return None
 
 
 def _windows(spans, reviewed):
@@ -160,11 +198,13 @@ def scan(paragraphs, para_info, cues, chapters, reviewed):
         if text.unique(phrase) != s.start-margin:
             continue
         if heard:
-            # The twelve surrounding words occur together in the captions.
-            # A listener separately transcribed the intervening recording.
-            if s.tid not in single_joins or words(heard) != book[s.start:s.end]:
-                raise ValueError(f"no matching single omission for {s.tid}")
-            left, right = single_joins[s.tid]
+            # The supplied transcript must match the entire printed sentence.
+            # Check the original caption separately, including both flanks.
+            pair = (_corrected_join(s, text, captions, origins, words(review.caption))
+                    if review.caption else single_joins.get(s.tid))
+            if pair is None or words(heard) != book[s.start:s.end]:
+                raise ValueError(f"no matching reviewed join for {s.tid}")
+            left, right = pair
             context = cues[left:right+1]
         else:
             i = captions.unique(phrase)
@@ -260,7 +300,7 @@ def scan(paragraphs, para_info, cues, chapters, reviewed):
             recovered.append(dict(tid=t.tid, start_ms=cut.start, end_ms=cut.end))
         rows[j+1:j+1] = additions
         if heard:
-            recovered[-1]["uncaptioned"] = True
+            recovered[-1]["corrected_caption" if review.caption else "uncaptioned"] = True
     unused = set(reviewed) - {r["tid"] for r in recovered}
     if unused:
         raise ValueError(f"no unique joined match for {sorted(unused)}")
